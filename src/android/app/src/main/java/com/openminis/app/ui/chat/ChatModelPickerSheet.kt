@@ -526,11 +526,6 @@ internal fun ModelPickerSheet(
                 },
             )
 
-            // [T-android-picker-scroll-guard] Swallow fling momentum at the top
-            // of the list so it cannot dismiss the sheet, while leaving a
-            // deliberate finger drag free to close it.
-            val pickerScrollGuard = rememberSheetScrollGuard()
-
             // [FEAT-261025-02] Where the current selection sits in the list, as
             // (item index, offset in the item): the selected group's row inside
             // the one Model Groups card item, else the active model's row - or
@@ -538,6 +533,14 @@ internal fun ModelPickerSheet(
             // order emitted below. Null when the selection is not listed (a
             // search that filters it out).
             val pickerListState = rememberLazyListState()
+            // [T-android-picker-scroll-guard] Swallow fling momentum at the top
+            // of the list so it cannot dismiss the sheet, while leaving a
+            // deliberate finger drag free to close it.
+            // [T-android-picker-scroll-guard-liststate] pickerListState lets the
+            // guard also swallow finger-drag leftovers while the list is not at
+            // its top — the "sheet slides away before the list reaches the top"
+            // symptom — while a drag once AT the top still dismisses.
+            val pickerScrollGuard = rememberSheetScrollGuard(pickerListState)
             val pickerScope = rememberCoroutineScope()
             var selectedGroupRowTop by remember { mutableStateOf(0) }
             var selectedGroupRowOnScreen by remember { mutableStateOf(false) }
@@ -580,17 +583,24 @@ internal fun ModelPickerSheet(
             ) {
                 // ── Model Groups (grouped section card with embedded header) ──
                 if (filteredGroups.isNotEmpty()) {
-                    // Section card: header + rows live in the same surface so
-                    // the visual unit is unambiguous. Header uses the
-                    // titleSmall + onSurfaceVariant pair so it reads as a
-                    // section label rather than another row.
-                    item {
+                    // [T-android-picker-jank-groups-item] Section card split
+                    // into ONE LAZY ITEM PER GROUP. It used to be a single
+                    // item containing the header + every group + every
+                    // expanded member, so a roster with dozens of groups
+                    // measured and laid out as one monolithic lazy item —
+                    // scrolling stalled and huge rosters could crash the
+                    // sheet. The visual card is preserved by continuing the
+                    // surfaceContainerHigh background across items: top
+                    // corners on the header, bottom corners on the last
+                    // group item, and zero inter-item spacing in between.
+                    item(key = "groups_header") {
                         Column(
                             modifier = Modifier
-                                .padding(horizontal = 16.dp, vertical = 6.dp)
+                                .padding(horizontal = 16.dp)
+                                .padding(top = 6.dp)
                                 .background(
                                     MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    RoundedCornerShape(14.dp),
+                                    RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp),
                                 ),
                         ) {
                             // [T-android-modelpicker-group-edit] Section header
@@ -630,8 +640,25 @@ internal fun ModelPickerSheet(
                                     }
                                 }
                             }
-                            filteredGroups.forEachIndexed { index, group ->
-                                val isSelected = group.id == selectedGroupId
+                        }
+                    }
+                    // One item per group; its expanded members stay inside
+                    // (a single group's member list is bounded by the roster).
+                    itemsIndexed(filteredGroups, key = { _, g -> "group_${g.id}" }) { index, group ->
+                        Column(
+                            modifier = Modifier
+                                .padding(horizontal = 16.dp)
+                                .background(
+                                    MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    // Bottom corners only on the LAST group —
+                                    // the header item carries the top ones.
+                                    RoundedCornerShape(
+                                        bottomStart = if (index == filteredGroups.size - 1) 14.dp else 0.dp,
+                                        bottomEnd = if (index == filteredGroups.size - 1) 14.dp else 0.dp,
+                                    ),
+                                ),
+                        ) {
+                        val isSelected = group.id == selectedGroupId
                                 val isDefault = group.id == defaultPrimaryGroupId
                                 val isExpanded = expandedGroupIds.contains(group.id)
                                 val strategyLabel = when (group.strategy) {
@@ -944,15 +971,14 @@ internal fun ModelPickerSheet(
                                     }
                                 }
 
-                                // Inset hairline between groups, matches MinisMenuDivider rhythm.
-                                if (index < filteredGroups.size - 1) {
-                                    HorizontalDivider(
-                                        modifier = Modifier.padding(start = 48.dp, end = 16.dp),
-                                        thickness = 0.5.dp,
-                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-                                    )
-                                }
-                            }
+                        // Inset hairline between groups, matches MinisMenuDivider rhythm.
+                        if (index < filteredGroups.size - 1) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(start = 48.dp, end = 16.dp),
+                                thickness = 0.5.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                            )
+                        }
                         }
                     }
 

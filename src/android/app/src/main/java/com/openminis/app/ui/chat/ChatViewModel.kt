@@ -2519,6 +2519,10 @@ class ChatViewModel(
             // request and the enum can never advertise a name the resolver
             // would reject.
             rosterNames = providerRepository.subAgents.map { it.name },
+            maxConcurrentSubAgents = com.openminis.app.agent.jobs.AgentJobRegistry.maxConcurrentChildJobsPerParent,
+            modelConcurrencyLimit = com.openminis.app.provider.ModelRequestConcurrency.scheduler.currentLimit(
+                currentProvider?.concurrencyInstanceId ?: "__unassigned__",
+            ),
             userAskExposed = userAskExposedThisRun,
         )
 
@@ -2564,9 +2568,8 @@ class ChatViewModel(
                 true, toolTitle = toolTitle,
             )
         }
-        // Resuming is a real run: it has to respect the same concurrency the
-        // delegate path does, or a restart with five lost agents would start
-        // five at once.
+        // Resuming is a real run and atomically reserves the same global slot
+        // used by fresh delegations.
         val registry = com.openminis.app.agent.jobs.AgentJobRegistry
         val resumed = org.json.JSONArray()
         val deferred = org.json.JSONArray()
@@ -2580,17 +2583,18 @@ class ChatViewModel(
         // away the partial work the resume existed to keep.
         val queued = org.json.JSONArray()
         for (childId in candidates) {
+            val reservationId = registry.tryReserveChildSlot(activeSessionId)
             when {
-                // [T-new-limits] This conversation's own sub agent slots.
-                registry.canStartChildJob(activeSessionId) -> {
-                    if (resumeInterruptedChild(childId)) resumed.put(childId) else deferred.put(childId)
+                reservationId != null -> {
+                    if (resumeInterruptedChild(childId, reservationId)) resumed.put(childId) else deferred.put(childId)
                 }
                 enqueueResume(childId) -> queued.put(childId)
                 // The backlog itself is full — a real refusal, and the only
-                // case where the model should act.
+                // case the model should act on.
                 else -> deferred.put(childId)
             }
         }
+
         return ToolExecutionResult(
             JSONObject()
                 // Queued counts as success: it WILL run, unattended.
@@ -2686,7 +2690,7 @@ class ChatViewModel(
         // Same registration the delegate path does: only a live view model can
         // re-enter a queued item, and the counter feeds the queue's self-heal.
         registry.registerQueuedStarter(parentSid) { item ->
-            startQueuedDelegation(item.argsJson, item.toolUseId)
+            startQueuedDelegation(item.argsJson, item.toolUseId, item.reservationId)
         }
         registry.registerInterruptedCounter(parentSid) { countInterruptedChildren(parentSid) }
         val args = try {
@@ -2709,7 +2713,16 @@ class ChatViewModel(
         )
     }
 
-    private fun resumeInterruptedChild(childId: String): Boolean {
+    private fun resumeInterruptedChild(childId: String, reservationId: String): Boolean {
+        val registry = com.openminis.app.agent.jobs.AgentJobRegistry
+        return try {
+            resumeInterruptedChildWithReservation(childId, reservationId)
+        } finally {
+            registry.releaseChildSlotReservation(reservationId)
+        }
+    }
+
+    private fun resumeInterruptedChildWithReservation(childId: String, reservationId: String): Boolean {
         val hr = com.openminis.app.agent.jobs.HelperRunner
         val registry = com.openminis.app.agent.jobs.AgentJobRegistry
         val parentSid = activeSessionId
@@ -2766,12 +2779,13 @@ class ChatViewModel(
             // final payload must carry the caveat about lost tool context and
             // partial elapsed/turn counts.
             wasResumed = true,
+            reservationId = reservationId,
         )
         registry.registerInterruptedCounter(parentSid) { countInterruptedChildren(parentSid) }
         registry.registerQueuedStarter(parentSid) { item ->
-            startQueuedDelegation(item.argsJson, item.toolUseId)
+            startQueuedDelegation(item.argsJson, item.toolUseId, item.reservationId)
         }
-        viewModelScope.launch {
+        val resumeRun = viewModelScope.launch {
             // A cancelled scope would otherwise skip this body entirely and
             // leave the job PENDING forever — and PENDING holds a slot.
             try {
@@ -2879,6 +2893,16 @@ class ChatViewModel(
             } catch (e: Exception) {
                 AppLogger.warning(TAG, "[subagent_task] resume failed for ${childId.take(8)}: ${e.message}")
                 registry.finish(job.id, com.openminis.app.agent.jobs.AgentJobState.FAILED, null)
+            }
+        }
+        resumeRun.invokeOnCompletion { cause ->
+            if (registry.job(job.id)?.isActive == true) {
+                val state = if (cause is kotlinx.coroutines.CancellationException) {
+                    com.openminis.app.agent.jobs.AgentJobState.CANCELLED
+                } else {
+                    com.openminis.app.agent.jobs.AgentJobState.FAILED
+                }
+                registry.finish(job.id, state, null)
             }
         }
         return true
@@ -3015,9 +3039,11 @@ class ChatViewModel(
             AppLogger.info(TAG, "[subagent_task] card resume: ${childId.take(8)} is not interrupted")
             return CardResume.REFUSED
         }
+        val registry = com.openminis.app.agent.jobs.AgentJobRegistry
+        val reservationId = registry.tryReserveChildSlot(activeSessionId)
         val outcome = when {
-            com.openminis.app.agent.jobs.AgentJobRegistry.canStartChildJob(activeSessionId) ->
-                if (resumeInterruptedChild(childId)) CardResume.STARTED else CardResume.REFUSED
+            reservationId != null ->
+                if (resumeInterruptedChild(childId, reservationId)) CardResume.STARTED else CardResume.REFUSED
             enqueueResume(childId) -> CardResume.QUEUED
             else -> CardResume.REFUSED
         }
@@ -3025,7 +3051,10 @@ class ChatViewModel(
         return outcome
     }
 
-    fun startQueuedDelegation(argsJson: String, toolUseId: String): Boolean {
+    fun startQueuedDelegation(argsJson: String, toolUseId: String): Boolean =
+        startQueuedDelegation(argsJson, toolUseId, null)
+
+    fun startQueuedDelegation(argsJson: String, toolUseId: String, reservationId: String?): Boolean {
         if (activeSessionId.isEmpty()) return false
         // [T-android-subagent-prompt-parity] A queued RESUME re-enters through
         // resumeInterruptedChild, not executeDelegateTask. Routing it as a
@@ -3036,7 +3065,8 @@ class ChatViewModel(
                 .optString(com.openminis.app.agent.jobs.HelperRunner.QUEUED_RESUME_CHILD_KEY, "")
         }.getOrDefault("").ifEmpty { null }
         if (resumeChildId != null) {
-            return resumeInterruptedChild(resumeChildId)
+            val reservedId = reservationId ?: return false
+            return resumeInterruptedChild(resumeChildId, reservedId)
         }
         val args = try {
             JSONObject(argsJson)
@@ -3061,11 +3091,17 @@ class ChatViewModel(
                 toolName = com.openminis.app.agent.jobs.HelperRunner.TOOL_NAME,
             ),
         )
-        viewModelScope.launch {
+        val queuedRun = viewModelScope.launch {
             runCatching {
-                executeDelegateTask(args, toolUseId, scratch, "", "")
+                executeDelegateTask(args, toolUseId, scratch, "", "", reservationId)
             }.onFailure {
+                reservationId?.let(com.openminis.app.agent.jobs.AgentJobRegistry::releaseChildSlotReservation)
                 AppLogger.warning(TAG, "[subagent_task] queued re-entry failed: ${it.message}")
+            }
+        }
+        queuedRun.invokeOnCompletion { cause ->
+            if (cause != null) {
+                reservationId?.let(com.openminis.app.agent.jobs.AgentJobRegistry::releaseChildSlotReservation)
             }
         }
         return true
@@ -4607,6 +4643,15 @@ class ChatViewModel(
                         text = "Compaction failed: ${e.message ?: e.javaClass.simpleName}",
                         iconKind = "compact",
                     )
+                    // [T-android-compact-queue-send] Sends that landed
+                    // mid-compact are queued (not rejected) now — tell the
+                    // user they survived the failure and stay queued, unsent.
+                    if (_promptQueue.value.isNotEmpty()) {
+                        appendSystemInfo(
+                            text = "${_promptQueue.value.size} queued message(s) kept — send again or retry Compact.",
+                            iconKind = "compact",
+                        )
+                    }
                 }
             } finally {
                 _isCompacting.value = false
@@ -8342,6 +8387,23 @@ class ChatViewModel(
     }
 
     /**
+     * [T-android-fork-from-message] Long-press → "Branch From Here": deep-copy
+     * this session's history up to and including [messageId] into a new
+     * session and hand the id back for the pane switch. Gated while streaming
+     * like Retry — the fork reads DB rows the live loop is appending to.
+     * Returns null when nothing could be forked.
+     */
+    suspend fun forkFromMessage(messageId: String): String? {
+        if (_isStreaming.value) return null
+        val forkManager = com.openminis.app.data.SessionForkManager(
+            chatRepository = chatRepository,
+            skillRepository = skillRepository,
+            filesDir = context.filesDir,
+        )
+        return forkManager.forkFromMessage(activeSessionId, messageId)
+    }
+
+    /**
      * Retry from a specific user message: truncate all messages after it
      * (including the assistant response), rebuild agent history, and resend.
      * Mirrors iOS's edit/retry behavior — no duplicate user messages.
@@ -9555,11 +9617,25 @@ class ChatViewModel(
         // The composer text is put back because ChatScreen clears it before
         // calling in; attachments are still in place (cleared further down).
         if (_isCompacting.value) {
-            appendSystemInfo(
-                text = "Wait for the current compact to finish before sending.",
-                iconKind = "compact",
+            // [T-android-compact-queue-send] A send that lands mid-compact used
+            // to be REJECTED here — and since ChatScreen clears the composer
+            // before calling in, the text vanished: not enqueued, not
+            // persisted, only an in-memory system notice that a reload erased.
+            // Queue it instead, exactly like a mid-stream send above: the
+            // queued bubbles show up (withdrawable), and the drain kick at the
+            // end of compactAllImpl sends them once the compact finishes.
+            // When the compact FAILS, compactAllImpl leaves the queue intact
+            // and posts its own notice — the message stays queued, unsent.
+            val before = _promptQueue.value.size
+            enqueuePrompt(
+                text,
+                if (headless && !userAskAnswer) QueuedPromptOrigin.PROGRAMMATIC else QueuedPromptOrigin.USER,
+                prefill,
+                ownsComposer = !headless,
+                ownAttachments = if (headless) headlessAttachments else emptyList(),
             )
-            return SubmitOutcome.Rejected("session_compacting")
+            return if (_promptQueue.value.size == before + 1) SubmitOutcome.Queued
+            else SubmitOutcome.Rejected("enqueue_declined")
         }
         // Context pressure check. Unlike before, needsCompact now HOLDS the
         // send: either compact silently (auto-compact on) or ask first. The
@@ -9838,9 +9914,9 @@ class ChatViewModel(
                     // [T-p1-delegate-task] Helpers bypass the pool (design §4.4):
                     // the parent awaiting them already holds a slot, so routing
                     // children through the same pool would deadlock every parent
-                    // behind its own helpers. [T-new-limits] AgentJobRegistry caps
-                    // helpers at MAX_CONCURRENT_CHILD_JOBS_PER_PARENT per parent;
-                    // sessions get SessionConcurrencyManager.MAX_CONCURRENT (6).
+                    // behind its own helpers. AgentJobRegistry applies the shared
+                    // process-wide child-job cap; normal sessions use the separate
+                    // SessionConcurrencyManager loop limit.
                     if (holdsSlot) SessionConcurrencyManager.acquireSlot(activeSessionId)
                     AppLogger.debug(TAG_STREAM, "send streamJob slot acquired")
                     SessionActivityTracker.setActive(
@@ -11923,6 +11999,8 @@ class ChatViewModel(
                             // provider, so reading the class-level model would send the
                             // NEW model's reasoning decision to the OLD model.
                             thinkingLevel = if (currentProvider.model.supportsReasoning == true) _thinkingLevel.value else ThinkingLevel.OFF,
+                            origin = if (isHelper) com.openminis.app.provider.RequestOrigin.HELPER
+                                else com.openminis.app.provider.RequestOrigin.MAIN,
                         )
                     }
                     attemptUsage = null
@@ -14311,6 +14389,58 @@ class ChatViewModel(
         toolBlocks: MutableList<AssistantBlock>,
         assistantId: String,
         currentText: String,
+        reservationId: String? = null,
+    ): ToolExecutionResult {
+        val registry = com.openminis.app.agent.jobs.AgentJobRegistry
+        var reservationToRelease = reservationId
+        return try {
+            executeDelegateTaskWithReservation(
+                argsJson = argsJson,
+                toolId = toolId,
+                toolBlocks = toolBlocks,
+                assistantId = assistantId,
+                currentText = currentText,
+                reserveChildSlot = { parentSid ->
+                    reservationToRelease ?: registry.tryReserveChildSlot(parentSid).also {
+                        reservationToRelease = it
+                    }
+                },
+                onReservationConsumed = { reservationToRelease = null },
+            )
+        } catch (e: CancellationException) {
+            finishRegisteredChildAfterFailure(
+                activeSessionId, toolId, com.openminis.app.agent.jobs.AgentJobState.CANCELLED,
+            )
+            throw e
+        } catch (e: Exception) {
+            finishRegisteredChildAfterFailure(
+                activeSessionId, toolId, com.openminis.app.agent.jobs.AgentJobState.FAILED,
+            )
+            throw e
+        } finally {
+            reservationToRelease?.let(registry::releaseChildSlotReservation)
+        }
+    }
+
+    private fun finishRegisteredChildAfterFailure(
+        parentSessionId: String,
+        toolId: String,
+        state: com.openminis.app.agent.jobs.AgentJobState,
+    ) {
+        val registry = com.openminis.app.agent.jobs.AgentJobRegistry
+        registry.activeChildren(parentSessionId)
+            .firstOrNull { (it.target as? com.openminis.app.agent.jobs.AgentJobTarget.ChildOfCurrent)?.parentToolUseId == toolId }
+            ?.let { registry.finish(it.id, state, null) }
+    }
+
+    private suspend fun executeDelegateTaskWithReservation(
+        argsJson: String,
+        toolId: String,
+        toolBlocks: MutableList<AssistantBlock>,
+        assistantId: String,
+        currentText: String,
+        reserveChildSlot: (String) -> String?,
+        onReservationConsumed: () -> Unit,
     ): ToolExecutionResult {
         val hr = com.openminis.app.agent.jobs.HelperRunner
         // [T-stop-choice] A "Stop Current Tool Only" from here on bumps this -
@@ -14345,53 +14475,12 @@ class ChatViewModel(
             )
         val parentSid = activeSessionId
         val registry = com.openminis.app.agent.jobs.AgentJobRegistry
-        // [T-sub-agents-queue] A delegation arriving back FROM the queue has
-        // already served the per-turn allowance — it waited for a slot, which
-        // is exactly what the allowance exists to enforce.
-        //
-        // Re-applying the positional test to it is a permanent deadlock, not a
-        // slow path: `priorDelegates` counts this call's position among the
-        // turn's delegate blocks, and that position never changes. A task
-        // queued for being the 4th of five is still the 4th every time a slot
-        // frees, so it would be re-queued forever. (iOS f02b68b4e — anything
-        // past the third delegation of a turn simply never started.)
-        val fromQueue = try {
-            JSONObject(argsJson).optBoolean(hr.QUEUED_REENTRY_KEY, false)
-        } catch (_: Exception) {
-            false
-        }
-        val myIdx = toolBlocks.indexOfFirst { it.id == toolId }
-        // [T-android-subagent-turn-allowance] Count real DELEGATIONS, not every
-        // subagent_task block. The tool is one entry point for five actions,
-        // and a control call (status / steer / cancel / resume) starts no run
-        // and consumes no slot — it returns immediately. Counting them here
-        // made a turn that checked on its agents before delegating burn its
-        // allowance on the check: three status calls and the first real
-        // delegation of that turn was queued behind a queue it had no reason to
-        // be in. iOS counts `.delegateTool` blocks only (HelperRunner.swift:319).
-        val priorDelegates = toolBlocks.take(myIdx.coerceAtLeast(0))
-            .count {
-                it.kind == "tool_use" && hr.isSubAgentToolName(it.toolName) &&
-                    !hr.isControlOnly(it.toolArgs.ifEmpty { null }, it.content.ifEmpty { null })
-            }
-        val overTurnAllowance = !fromQueue && priorDelegates >= hr.MAX_PER_ASSISTANT_TURN
-
-        // [T-sub-agents-queue] Over either limit the call is QUEUED, not
-        // refused, and it returns AT ONCE.
-        //
-        // Suspending here instead would hold the whole assistant turn open —
-        // the dispatcher waits for every tool call in a turn before the model
-        // continues — so the sub agents that DID start could not report back
-        // either. Refusing was the old behaviour and it was worse: a model that
-        // fanned out five tasks saw two come back "rejected" while three ran,
-        // which is precisely the case the queue exists for.
-        // [T-new-limits] The cap is per parent conversation: only THIS
-        // conversation's own running sub agents count.
-        if (overTurnAllowance || !registry.canStartChildJob(parentSid)) {
-            // Only a live view model can re-enter a queued delegation, so
-            // register this one as its parent's starter. Removed in onCleared.
+        // A reservation atomically admits this run against the global child cap.
+        // Queued re-entry carries the reservation acquired by the registry drain.
+        val reservationForJob = reserveChildSlot(parentSid)
+        if (reservationForJob == null) {
             registry.registerQueuedStarter(parentSid) { item ->
-                startQueuedDelegation(item.argsJson, item.toolUseId)
+                startQueuedDelegation(item.argsJson, item.toolUseId, item.reservationId)
             }
             registry.registerInterruptedCounter(parentSid) { countInterruptedChildren(parentSid) }
             val queued = registry.enqueueDelegation(
@@ -14405,21 +14494,15 @@ class ChatViewModel(
                 return reject(
                     "helper_limit",
                     "${com.openminis.app.agent.jobs.AgentJobRegistry.maxConcurrentChildJobsPerParent} sub agents are " +
-                        "already running in this conversation and its queue is full " +
+                        "already running globally and the queue for this conversation is full " +
                         "(${com.openminis.app.agent.jobs.AgentJobRegistry.MAX_QUEUED_DELEGATIONS_PER_PARENT} waiting). " +
                         "Wait for some to finish, then delegate this task again — it was NOT queued.",
                 )
             }
-            val detail = if (overTurnAllowance) {
-                "More than ${hr.MAX_PER_ASSISTANT_TURN} delegations in one turn. This task is QUEUED and will " +
-                    "start automatically as slots free; its result arrives as a new message like any other. " +
-                    "Do not re-delegate it."
-            } else {
-                "All ${com.openminis.app.agent.jobs.AgentJobRegistry.maxConcurrentChildJobsPerParent} sub agent " +
-                    "slots of this conversation are busy. " +
-                    "This task is QUEUED and will start automatically when one frees; its result arrives as a " +
-                    "new message like any other. Do not re-delegate it."
-            }
+            val detail =
+                "The global limit of ${com.openminis.app.agent.jobs.AgentJobRegistry.maxConcurrentChildJobsPerParent} " +
+                    "active sub agents is busy. This task is QUEUED and will start automatically when a slot frees; " +
+                    "its result arrives as a new message. Do not re-delegate it."
             val json = hr.queuedJson(
                 queuedBehind = registry.runningChildJobCount(parentSid) + registry.queuedCount(parentSid) - 1,
                 detail = detail,
@@ -14431,9 +14514,14 @@ class ChatViewModel(
                     updateAssistantMessage(assistantId, currentText, true, toolBlocks)
                 }
             }
-            AppLogger.info(TAG, "[subagent_task] QUEUED tool=${toolId.take(12)} behind ${registry.runningChildJobCount(parentSid)} running in ${parentSid.take(8)}")
+            AppLogger.info(
+                TAG,
+                "[subagent_task] QUEUED tool=${toolId.take(12)} behind " +
+                    "${registry.runningChildJobCount(parentSid)} running in ${parentSid.take(8)}",
+            )
             return ToolExecutionResult(json, true, toolTitle = title)
         }
+
         val parentRow = chatRepository.getSession(parentSid)
         // [T-sub-agents-v1] The definition's pinned group outranks the model's
         // `model_choice`; only an Auto agent consults it.
@@ -14501,7 +14589,9 @@ class ChatViewModel(
             then = if (args.wait) com.openminis.app.agent.jobs.AgentJobThen.None
             else com.openminis.app.agent.jobs.AgentJobThen.FollowUpParent(null),
             agentName = subAgentWireName,
+            reservationId = reservationForJob,
         )
+        onReservationConsumed()
         registry.setModelOrigin(job.id, resolution.origin.wire)
         registry.registerInterruptedCounter(parentSid) { countInterruptedChildren(parentSid) }
         registry.setTierUsed(job.id, resolution.tierUsed.wire)

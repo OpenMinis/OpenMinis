@@ -215,7 +215,7 @@ class BackupImporter(
 
             // Order matters: chats writes sessions before the messages that
             // reference them.
-            for (category in ORDER.filter { it in wanted }) {
+            for (category in ORDER.filter { it in wanted }.sortedBy { if (it == BackupCategory.SCHEDULED_TASKS) 1 else 0 }) {
                 // [T-restore-cancel-propagation] Stop between categories: most
                 // importers below never check for cancellation themselves.
                 coroutineContext.ensureActive()
@@ -245,6 +245,7 @@ class BackupImporter(
                         BackupCategory.MCP_SERVERS -> importMcpServers(work)
                         BackupCategory.PROVIDERS -> importProviders(work)
                         BackupCategory.ENVIRONMENT_VARIABLES -> importEnvironmentVariables(work)
+                        BackupCategory.SCHEDULED_TASKS -> importScheduledTasks(work)
                         else -> null
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {
@@ -283,6 +284,12 @@ class BackupImporter(
                     // miss inside a line of counters.
                     shortfallWarning(it, total)?.let { line -> AppLogger.warning(TAG, line) }
                 }
+            }
+
+            if (BackupCategory.SCHEDULED_TASKS in wanted) {
+                // Run only after provider-group rewrites and every record import;
+                // enabled rows then arm against the final restored state.
+                com.openminis.app.scheduled.ScheduledTaskManager(context).rescheduleAll()
             }
 
             if (report.totalMissingBlobs > 0) {
@@ -975,6 +982,59 @@ class BackupImporter(
         return report
     }
 
+    /**
+     * Merge portable task records by id. Do not remove local tasks absent from a
+     * backup. Session references are portable IDs; if a referenced session or
+     * message is absent on this install, skip the task and report why rather than
+     * changing its target semantics.
+     */
+    private suspend fun importScheduledTasks(root: File): CategoryReport {
+        val report = CategoryReport(BackupCategory.SCHEDULED_TASKS.key)
+        val source = File(root, "data/scheduled_tasks.json")
+        if (!source.isFile) return report // old / cross-platform packages
+        val store = com.openminis.app.scheduled.ScheduledTaskStore(context)
+        val manager = com.openminis.app.scheduled.ScheduledTaskManager(context)
+        val arr = runCatching { org.json.JSONArray(source.readText()) }.getOrElse {
+            report.unreadable += 1
+            return report
+        }
+        val chatDao = db.chatDao()
+        val existingIds = chatDao.listSessions().mapTo(mutableSetOf()) { it.id }
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i)
+            if (obj == null) { report.unreadable++; continue }
+            val taskResult = runCatching { com.openminis.app.scheduled.ScheduledTask.fromJson(obj) }
+            val task = taskResult.getOrNull()
+            if (task == null) { report.unreadable++; continue }
+            val target = task.targetMode
+            val referencesExist = when (target) {
+                is com.openminis.app.scheduled.ScheduledTargetMode.AppendToSession,
+                is com.openminis.app.scheduled.ScheduledTargetMode.ChildOfCurrent ->
+                    target.sessionIdOrNull in existingIds
+                is com.openminis.app.scheduled.ScheduledTargetMode.RerunMessage ->
+                    target.sessionId in existingIds && chatDao.hasMessage(target.sessionId, target.messageId)
+                else -> true
+            }
+            if (!referencesExist) {
+                report.skipped++
+                report.warnings += "Scheduled task '${task.label}' was skipped because its target chat or message is not available on this device."
+                continue
+            }
+            // Model bindings remain opaque portable identifiers. Provider restore
+            // runs before this category and rewrites merged-away group IDs first.
+            val normalized = task
+            val current = store.get(normalized.id)
+            if (current != null && current.toJson().toString() == normalized.toJson().toString()) {
+                report.skipped++
+                continue
+            }
+            manager.update(normalized)
+            if (current == null) report.imported++ else report.updated++
+        }
+        report.declaredAccounted = report.imported + report.updated + report.skipped
+        return report
+    }
+
     /** Read + decode `secrets.json` from the work root; null if absent/unreadable. */
     private fun readSecrets(root: File): BackupSecrets? {
         val f = File(root, "secrets.json")
@@ -1313,6 +1373,7 @@ class BackupImporter(
             // providers first for parity with the iOS restore order.
             BackupCategory.PROVIDERS,
             BackupCategory.ENVIRONMENT_VARIABLES,
+            BackupCategory.SCHEDULED_TASKS,
         )
     }
 }

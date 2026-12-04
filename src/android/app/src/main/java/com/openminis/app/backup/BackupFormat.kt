@@ -175,7 +175,8 @@ enum class BackupCategory(val key: String) {
      * `environment_variables` to match the iOS `BackupCategory` raw value so a
      * cross-platform package is decodable on both sides.
      */
-    ENVIRONMENT_VARIABLES("environment_variables");
+    ENVIRONMENT_VARIABLES("environment_variables"),
+    SCHEDULED_TASKS("scheduled_tasks");
 
     /**
      * Categories that stream file trees through the blob store — the ones the
@@ -185,7 +186,7 @@ enum class BackupCategory(val key: String) {
         get() = when (this) {
             CHATS, SHARED_FILES, SKILLS -> true
             MEMORY, PROVIDERS, MCP_SERVERS, VOICE_CORRECTIONS,
-            ENVIRONMENT_VARIABLES -> false
+            ENVIRONMENT_VARIABLES, SCHEDULED_TASKS -> false
         }
 
     companion object {

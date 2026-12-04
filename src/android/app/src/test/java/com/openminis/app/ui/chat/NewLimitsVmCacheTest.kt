@@ -11,8 +11,8 @@ import org.junit.Test
 import java.util.UUID
 
 /**
- * [T-new-limits] The view model cache next to 6 session slots and up to
- * 6 × 3 = 18 sub agents, driven through the REAL ChatViewModelStore (see
+ * [T-new-limits] The view model cache beside the session-loop pool and bursts
+ * of child sessions, driven through the REAL ChatViewModelStore (see
  * Review0923ViewModelStoreRealTest for why that works on the JVM).
  *
  * A running session is marked busy the way production does it, through
@@ -93,7 +93,7 @@ class NewLimitsVmCacheTest {
     }
 
     @Test
-    fun `running sub agents are never evicted, even at three times the child cap`() {
+    fun `running sub agents are never evicted even when the cache is over capacity`() {
         val kids = (1..18).map { id("c") }
         val stores = kids.map { sid -> open(sid, ChatViewModelStore.PoolKind.CHILD).also { markRunning(sid) } }
         kids.forEachIndexed { i, sid -> assertTrue("running child $i kept", live(sid, stores[i])) }

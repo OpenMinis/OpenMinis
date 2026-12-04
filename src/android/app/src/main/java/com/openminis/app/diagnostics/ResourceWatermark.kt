@@ -221,11 +221,13 @@ object ResourceWatermark {
             field++
         }
         val name = if (field < 5 || i >= line.length) "[anon]" else line.substring(i).trim()
-        val dataDir = name.indexOf("/com.openminis.app/")
-        val short = if (dataDir >= 0 && name.startsWith("/data/")) {
+        val segments = name.split('/')
+        val packageIndex = if (name.startsWith("/data/")) {
+            segments.indexOfFirst { it == "com.openminis.app" || it.startsWith("com.openminis.app.") }
+        } else -1
+        val short = if (packageIndex >= 0 && packageIndex + 1 < segments.size) {
             // Keep the app-relative top directory (files, cache, databases...) only.
-            val rest = name.substring(dataDir + "/com.openminis.app/".length)
-            "<app>/" + rest.substringBefore('/')
+            "<app>/" + segments[packageIndex + 1]
         } else name
         return nameKey(short)
     }

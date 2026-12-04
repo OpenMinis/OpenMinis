@@ -1009,6 +1009,9 @@
     <string name="rootfs_reset_backup_confirm_message">这将备份您的 /root 目录，然后重置 rootfs。您可以稍后恢复备份。</string>
     <string name="rootfs_reset_backup_confirm_button">重置并备份</string>
     <string name="provider_list_providers">AI 服务商</string>
+    <string name="provider_list_request_concurrency_title">模型请求并发</string>
+    <string name="provider_list_request_concurrency_label">同时请求数</string>
+    <string name="provider_list_request_concurrency_hint">所有 AI 服务商共用的模型请求并发上限（2–999，默认 3）。</string>
     <string name="provider_list_add_provider">添加 AI 服务商</string>
     <string name="provider_list_no_providers_configured">未配置 AI 服务商</string>
     <string name="provider_list_add_a_provider_to_get_started">添加一个 AI 服务商以开始使用。</string>
@@ -1343,7 +1346,8 @@
     <string name="add_models_to_group_all_in_group">所有模型都已在该分组里。</string>
     <string name="add_models_to_group_no_match">没有匹配的模型。</string>
     <string name="chat_longpress_edit">编辑</string>
-    <string name="chat_longpress_delete_from_here">从此处删除</string>
+        <string name="chat_longpress_delete_from_here">从此处删除</string>
+    <string name="chat_longpress_fork_from_here">从此创建分支</string>
     <string name="chat_delete_from_here_confirm">删除</string>
     <plurals name="chat_delete_from_here_dialog_body">
         <item quantity="other">将删除本条消息及其之后的全部内容，共 %d 条消息。此操作无法撤销。</item>
@@ -1383,6 +1387,7 @@
     <string name="backup_category_mcp">MCP 服务器</string>
     <string name="backup_category_env_vars">环境变量</string>
     <string name="backup_category_voice">语音校正</string>
+    <string name="backup_category_scheduled_tasks">定时任务</string>
     <string name="backup_max_file_size">单文件大小上限</string>
     <string name="backup_max_file_no_files">不备份文件</string>
     <string name="backup_max_file_unlimited">不限制</string>
@@ -1894,7 +1899,9 @@
     <string name="scheduled_task_run_now_open_session">打开会话</string>
     <string name="scheduled_task_run_now_dismiss">忽略</string>
     <string name="scheduled_task_field_target">触发时，应当</string>
-    <string name="scheduled_task_target_new">新建聊天</string>
+        <string name="scheduled_task_target_new">新建聊天</string>
+    <string name="scheduled_task_new_session_policy_always">持续新建</string>
+    <string name="scheduled_task_new_session_policy_then_follow_up">新建后继续追问</string>
     <string name="scheduled_task_target_followup">继续追问</string>
     <string name="scheduled_task_target_rerun">重新运行</string>
     <string name="scheduled_task_target_agent">代理任务</string>
@@ -2084,6 +2091,8 @@
     <string name="agent_detail_delivery">交付方式</string>
     <string name="agent_detail_delivery_value">结果以新消息送达</string>
     <string name="sub_agents_title">子代理</string>
+    <string name="sub_agents_max_parallel">并行数量</string>
+    <string name="sub_agents_max_parallel_hint">所有会话共用的子代理运行总上限（1–999，默认 3）。</string>
     <string name="sub_agents_add">添加子代理</string>
     <string name="sub_agents_list_header">子代理</string>
     <string name="sub_agents_list_footer">助手按描述来挑选子代理，所以描述要写成“什么时候该用它”。列表顺序就是它看到的顺序。</string>

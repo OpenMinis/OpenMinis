@@ -304,6 +304,9 @@ interface ChatDao {
     @Query("SELECT MIN(created_at) FROM messages WHERE id IN (:ids)")
     suspend fun earliestCreatedAt(ids: List<String>): Long?
 
+    @Query("SELECT EXISTS(SELECT 1 FROM messages WHERE session_id = :sessionId AND id = :messageId)")
+    suspend fun hasMessage(sessionId: String, messageId: String): Boolean
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertMessage(message: MessageEntity)
 

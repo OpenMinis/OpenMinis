@@ -226,6 +226,19 @@ data class ScheduledTask(
      * second finds it taken.
      */
     val runNowSlotMs: Long? = null,
+    /**
+     * [T-android-scheduled-new-session-policy] Sub-option for
+     * [ScheduledTargetMode.NewSession]:
+     *   - [NEW_SESSION_POLICY_ALWAYS_NEW] ("ALWAYS_NEW") — every fire creates
+     *     a fresh session (the historical behaviour; the default every task
+     *     written before this field existed deserializes to).
+     *   - [NEW_SESSION_POLICY_THEN_FOLLOW_UP] ("THEN_FOLLOW_UP") — the first
+     *     fire creates a session and its id is written back onto this task;
+     *     subsequent fires append to that session ("new, then follow up").
+     *     If the follow-up session is later deleted the run falls back to
+     *     creating a new one and re-pins.
+     */
+    val newSessionPolicy: String = NEW_SESSION_POLICY_ALWAYS_NEW,
 ) {
 
     val isCalendar: Boolean get() = triggerKind == ScheduledTriggerKind.CALENDAR
@@ -373,11 +386,23 @@ data class ScheduledTask(
         if (triggeredCount != null) put("triggeredCount", triggeredCount)
         if (creatorSessionId != null) put("creatorSessionId", creatorSessionId)
         if (runNowSlotMs != null) put("runNowSlotMs", runNowSlotMs)
+        // [T-android-scheduled-new-session-policy] Only persisted when it
+        // differs from the default, so old-store JSON is byte-compatible.
+        if (newSessionPolicy != NEW_SESSION_POLICY_ALWAYS_NEW) put("newSessionPolicy", newSessionPolicy)
     }
 
     companion object {
         /** Max recorded executions kept per task. */
         const val MAX_RUN_HISTORY = 50
+
+        /** [T-android-scheduled-new-session-policy] Policy names for newSessionPolicy. */
+        const val NEW_SESSION_POLICY_ALWAYS_NEW = "ALWAYS_NEW"
+        const val NEW_SESSION_POLICY_THEN_FOLLOW_UP = "THEN_FOLLOW_UP"
+
+        /** Unknown values (newer build / hand-edited) fall back to always-new. */
+        fun parseNewSessionPolicy(raw: String?): String =
+            if (raw == NEW_SESSION_POLICY_THEN_FOLLOW_UP) NEW_SESSION_POLICY_THEN_FOLLOW_UP
+            else NEW_SESSION_POLICY_ALWAYS_NEW
 
         fun fromJson(o: JSONObject): ScheduledTask = ScheduledTask(
             id = o.getString("id"),
@@ -426,6 +451,7 @@ data class ScheduledTask(
             triggeredCount = if (o.has("triggeredCount")) o.optInt("triggeredCount") else null,
             creatorSessionId = if (o.has("creatorSessionId")) o.optString("creatorSessionId", null) else null,
             runNowSlotMs = if (o.has("runNowSlotMs")) o.optLong("runNowSlotMs") else null,
+            newSessionPolicy = parseNewSessionPolicy(o.optString("newSessionPolicy", null)),
         )
 
         /** `{{result}}` in an on-completion prompt, replaced by the upstream's result. */

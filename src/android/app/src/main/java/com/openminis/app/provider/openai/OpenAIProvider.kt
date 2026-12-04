@@ -875,7 +875,7 @@ class OpenAIProvider private constructor(
         // minis-model-use (ModelUseOffloadHandler) — get them on
         // LLMResponse.mediaAttachments and can write the image to --output.
         val media = mutableListOf<LLMMediaAttachment>()
-        streamMessage(
+        streamMessageClamped(
             messages = messages,
             systemPrompt = systemPrompt,
             maxTokens = maxTokens,

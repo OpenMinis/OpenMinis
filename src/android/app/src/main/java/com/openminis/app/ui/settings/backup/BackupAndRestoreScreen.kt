@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Alarm
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Share
@@ -1870,6 +1871,7 @@ internal fun categoryNameRes(cat: BackupCategory): Int = when (cat) {
     BackupCategory.MCP_SERVERS -> R.string.backup_category_mcp
     BackupCategory.ENVIRONMENT_VARIABLES -> R.string.backup_category_env_vars
     BackupCategory.VOICE_CORRECTIONS -> R.string.backup_category_voice
+    BackupCategory.SCHEDULED_TASKS -> R.string.backup_category_scheduled_tasks
 }
 
 /**
@@ -1886,6 +1888,7 @@ private fun categoryIcon(cat: BackupCategory): ImageVector = when (cat) {
     BackupCategory.MCP_SERVERS -> Icons.Outlined.Layers          // square.stack.3d.up.fill
     BackupCategory.ENVIRONMENT_VARIABLES -> Icons.Outlined.Terminal // terminal.fill
     BackupCategory.VOICE_CORRECTIONS -> Icons.Outlined.RecordVoiceOver // waveform
+    BackupCategory.SCHEDULED_TASKS -> Icons.Outlined.Alarm
 }
 
 /** Tint per category, mirroring iOS BackupCategoryIcon.tint(for:). */
@@ -1898,6 +1901,7 @@ private fun categoryTint(cat: BackupCategory): Color = when (cat) {
     BackupCategory.MCP_SERVERS -> Color(0xFF32ADE6)      // cyan
     BackupCategory.ENVIRONMENT_VARIABLES -> Color(0xFFA2845E) // brown
     BackupCategory.VOICE_CORRECTIONS -> Color(0xFFAF52DE) // purple
+    BackupCategory.SCHEDULED_TASKS -> Color(0xFFFF9F0A) // orange
 }
 
 /**

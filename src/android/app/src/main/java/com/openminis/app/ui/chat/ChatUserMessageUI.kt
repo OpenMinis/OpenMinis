@@ -295,6 +295,9 @@ internal fun UserMessageBubble(
     // it. Null hides the action (streaming, or a host with no truncation
     // capability).
     onDeleteFromHere: (() -> Unit)? = null,
+    // [T-android-fork-from-message] Branch a new session from this message.
+    // Null hides the action — same streaming gate as Retry/Delete From Here.
+    onForkFromHere: (() -> Unit)? = null,
     // [T-android-compact-above] Summarize everything above this message
     // (iOS parity: ChatMessageViews.swift's `onCompact`). Null hides the
     // action — same streaming gate as Retry/Edit/Delete From Here.
@@ -527,6 +530,15 @@ internal fun UserMessageBubble(
                         text = { Text(stringResource(R.string.chat_search_in_chat)) },
                         onClick = { showMenu = false; onSearchInChat() },
                         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    )
+                }
+                // [T-android-fork-from-message] Branch a new session that keeps
+                // this message's history, leaving the source untouched.
+                if (onForkFromHere != null) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.chat_longpress_fork_from_here)) },
+                        onClick = { showMenu = false; onForkFromHere() },
+                        leadingIcon = { Icon(Icons.Default.AccountTree, contentDescription = null, modifier = Modifier.size(18.dp)) },
                     )
                 }
                 // [T-multi-select-share] Copy / Retry / Edit, a divider, then Share

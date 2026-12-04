@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <application android:label="OpenMinis Debug" tools:replace="android:label">
+        <activity-alias
+            android:name="com.openminis.app.MainActivityIconAuto"
+            android:label="OpenMinis Debug"
+            tools:replace="android:label" />
+        <activity-alias
+            android:name="com.openminis.app.MainActivityIconLight"
+            android:label="OpenMinis Debug"
+            tools:replace="android:label" />
+        <activity-alias
+            android:name="com.openminis.app.MainActivityIconDark"
+            android:label="OpenMinis Debug"
+            tools:replace="android:label" />
+    </application>
+</manifest>
