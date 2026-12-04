@@ -106,7 +106,12 @@ class ClaudeSonnet55Test {
             model = model,
             basePath = server.url("/").toString().trimEnd('/'),
         )
-        runCatching {
+        // The request may legitimately error (e.g. a proxy in the test JVM's
+        // environment intercepting loopback), but it must not be swallowed:
+        // takeRequest() without a timeout would then wait forever and hang the
+        // whole suite at 0% CPU. Surface the failure and bound the wait.
+        var failure: Throwable? = null
+        try {
             runBlocking {
                 provider.sendMessageClamped(
                     messages = listOf(LLMMessage(LLMMessage.Role.USER, "question")),
@@ -118,8 +123,16 @@ class ClaudeSonnet55Test {
                     thinkingLevel = level,
                 )
             }
+        } catch (t: Throwable) {
+            failure = t
         }
-        return JSONObject(server.takeRequest().body.readUtf8())
+        val recorded = server.takeRequest(10, java.util.concurrent.TimeUnit.SECONDS)
+            ?: throw AssertionError(
+                "no request reached MockWebServer within 10s" +
+                    (failure?.let { " — client failed: ${it.javaClass.simpleName}: ${it.message}" } ?: ""),
+                failure,
+            )
+        return JSONObject(recorded.body.readUtf8())
     }
 
     @Test

@@ -69,6 +69,19 @@ class SubAgentToolSchemaTest {
     }
 
     @Test
+    fun `tool description uses the live global limits`() {
+        val tool = AgentTools.makeAgentTools(
+            rosterNames = listOf(SubAgentDefinition.BUILT_IN_NAME),
+            maxConcurrentSubAgents = 11,
+            modelConcurrencyLimit = 7,
+        ).single { it.name == SubAgentDefinition.TOOL_NAME }
+
+        assertTrue(tool.description.contains("global active limit of 11"))
+        assertTrue(tool.description.contains("model request concurrency is 7"))
+        assertFalse(tool.description.contains("in this conversation"))
+    }
+
+    @Test
     fun `the five actions are advertised`() {
         val action = subAgentTool()!!.parameters["action"]!!
         assertEquals(

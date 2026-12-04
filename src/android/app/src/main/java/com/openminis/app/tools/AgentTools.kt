@@ -46,6 +46,8 @@ object AgentTools {
         // would fail to resolve. Empty falls back to the built-in's name so the
         // enum is never an empty list (which some providers reject).
         rosterNames: List<String> = listOf(SubAgentDefinition.BUILT_IN_NAME),
+        maxConcurrentSubAgents: Int = com.openminis.app.agent.jobs.AgentJobRegistry.maxConcurrentChildJobsPerParent,
+        modelConcurrencyLimit: Int = 3,
         // [T-port-user-ask] Decided once per run by UserAskExposure (switch on,
         // not a sub agent, an interactive run). Not in the list = does not
         // exist: no schema, no prompt line, no retries on it. Last, as on iOS.
@@ -64,7 +66,7 @@ object AgentTools {
             add(memoryGetDefinition())
         }
         if (!isHelper && delegateEnabled) {
-            add(subAgentTaskDefinition(rosterNames))
+            add(subAgentTaskDefinition(rosterNames, maxConcurrentSubAgents, modelConcurrencyLimit))
         }
         if (userAskExposed && !isHelper) add(com.openminis.app.agent.userask.UserAskPromptText.definition())
     }
@@ -88,10 +90,14 @@ object AgentTools {
      * action=delegate and meaningless for status/cancel, which JSON Schema
      * cannot express here. The dispatcher rejects a delegate call with no task.
      */
-    private fun subAgentTaskDefinition(rosterNames: List<String>): AgentToolDefinition =
+    private fun subAgentTaskDefinition(
+        rosterNames: List<String>,
+        maxConcurrentSubAgents: Int,
+        modelConcurrencyLimit: Int,
+    ): AgentToolDefinition =
         AgentToolDefinition(
             name = SubAgentDefinition.TOOL_NAME,
-            description = "Delegate a self-contained task to a sub agent — its own isolated context and tool loop, in a hidden child session running concurrently with you — and inspect or stop the ones you started. `action` defaults to `delegate`.\n\nDELEGATE work needing many rounds of exploration (reading lots of files or pages, trial-and-error), producing bulk output you only need a conclusion from, or splitting into independent sub-problems you can run in parallel (several calls in one turn). DO NOT delegate what you can finish in one or two tool calls, what needs the user's confirmation mid-way, or work depending on nuances of this conversation you cannot restate. A sub agent cannot see this conversation and has no memory: write `task` as a complete brief for a capable colleague who just walked in — goal, constraints, where things are, what exactly to return. It costs a full model run, so nothing trivial. Only ${com.openminis.app.agent.jobs.AgentJobRegistry.MAX_CONCURRENT_CHILD_JOBS_PER_PARENT} run at once in this conversation, but delegate everything you need anyway: extras return status=queued and start as slots free, so never re-delegate a queued task or wait for a slot.\n\nwait=false (default) returns at once with status=running and a job_id; the result arrives later as a NEW MESSAGE prefixed [Background task finished …] (also on cancel/timeout/failure). End your turn when you have nothing else to do — never poll in a loop, never promise to report back. You do NOT need action=status to receive results.",
+            description = "Delegate a self-contained task to a sub agent — its own isolated context and tool loop, in a hidden child session running concurrently with you — and inspect or stop the ones you started. `action` defaults to `delegate`.\n\nDELEGATE work needing many rounds of exploration (reading lots of files or pages, trial-and-error), producing bulk output you only need a conclusion from, or splitting into independent sub-problems you can run in parallel (several calls in one turn). DO NOT delegate what you can finish in one or two tool calls, what needs the user's confirmation mid-way, or work depending on nuances of this conversation you cannot restate. A sub agent cannot see this conversation and has no memory: write `task` as a complete brief for a capable colleague who just walked in — goal, constraints, where things are, what exactly to return. It costs a full model run, so nothing trivial. The platform schedules sub agents across all chat sessions, with a global active limit of $maxConcurrentSubAgents. The configured model request concurrency is $modelConcurrencyLimit and includes main-chat and sub-agent model requests. Submit independent tasks without waiting for capacity; tasks beyond the active sub-agent limit are queued by the platform, so never re-delegate a queued task.\n\nwait=false (default) returns at once with status=running and a job_id; the result arrives later as a NEW MESSAGE prefixed [Background task finished …] (also on cancel/timeout/failure). End your turn when you have nothing else to do — never poll in a loop, never promise to report back. You do NOT need action=status to receive results.",
             parameters = mapOf(
             "tool_title" to AgentToolParam("string", "A concise 5-10 word summary shown to the user on the block in the tool bar and in the transcript (e.g. 'Survey repo test layout', 'Check on the research agent'). Use the same language as the user."),
             "action" to AgentToolParam("string", "\"delegate\" (default): start a sub agent on `task`. \"status\": report this conversation's sub agents — state (queued/running/done/cancelled/failed/interrupted), current tool, elapsed, model, finished results; `job_id` for one, omit for all. \"steer\": course-correct a RUNNING one without stopping it (see `message`). \"cancel\": stop the one named by `job_id`; its partial result is still posted back. \"resume\": restart runs the app lost when it was killed (they report `interrupted`); `job_id`/`child_session_id` for one, omit both for all.", enumValues = listOf("delegate", "status", "steer", "cancel", "resume")),

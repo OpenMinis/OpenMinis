@@ -235,6 +235,10 @@ androidComponents {
     beforeVariants(selector().withFlavor("distribution" to "store")) { variant ->
         if (variant.buildType != "release" && !storeDevVariants) variant.enable = false
     }
+    // Keep the GitHub debug build installable alongside the production package.
+    onVariants(selector().withName("githubDebug")) { variant ->
+        variant.applicationId.set("com.openminis.app.githubdebug")
+    }
 }
 for (buildType in listOf("debug", "release", "perf")) {
     val cap = buildType.replaceFirstChar { it.uppercase() }

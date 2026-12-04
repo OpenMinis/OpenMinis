@@ -1104,6 +1104,9 @@
 
     <!-- T172-A providers / models / settings i18n -->
     <string name="provider_list_providers">Providers</string>
+    <string name="provider_list_request_concurrency_title">Model Request Concurrency</string>
+    <string name="provider_list_request_concurrency_label">Concurrent requests</string>
+    <string name="provider_list_request_concurrency_hint">Maximum simultaneous model requests across all providers (2–999, default 3).</string>
     <string name="provider_list_add_provider">Add Provider</string>
     <string name="provider_list_no_providers_configured">No providers configured</string>
     <string name="provider_list_add_a_provider_to_get_started">Add a provider to get started.</string>
@@ -1480,7 +1483,8 @@
 
     <!-- T187 — user-bubble long-press Edit + Exit Edit Mode + Clear Chat dialog -->
     <string name="chat_longpress_edit">Edit</string>
-    <string name="chat_longpress_delete_from_here">Delete From Here</string>
+        <string name="chat_longpress_delete_from_here">Delete From Here</string>
+    <string name="chat_longpress_fork_from_here">Branch From Here</string>
     <string name="chat_delete_from_here_confirm">Delete</string>
     <plurals name="chat_delete_from_here_dialog_body">
         <item quantity="one">This message and everything after it will be deleted. %d message in total. This cannot be undone.</item>
@@ -1528,6 +1532,7 @@
     <string name="backup_category_mcp">MCP Servers</string>
     <string name="backup_category_env_vars">Environment Variables</string>
     <string name="backup_category_voice">Voice Corrections</string>
+    <string name="backup_category_scheduled_tasks">Scheduled Tasks</string>
     <!-- Max Per-File Size picker -->
     <string name="backup_max_file_size">Max Per-File Size</string>
     <string name="backup_max_file_no_files">Don\'t back up files</string>
@@ -2081,7 +2086,9 @@
     <string name="scheduled_task_run_now_dismiss">Dismiss</string>
     <!-- [T-android-scheduled-tasks-full] target mode + pickers + date window -->
     <string name="scheduled_task_field_target">When it runs, it should</string>
-    <string name="scheduled_task_target_new">New chat</string>
+        <string name="scheduled_task_target_new">New chat</string>
+    <string name="scheduled_task_new_session_policy_always">Keep creating new</string>
+    <string name="scheduled_task_new_session_policy_then_follow_up">New, then follow up</string>
     <string name="scheduled_task_target_followup">Follow up</string>
     <string name="scheduled_task_target_rerun">Re-run</string>
     <string name="scheduled_task_target_agent">Agent task</string>
@@ -2282,6 +2289,8 @@
     <string name="agent_detail_delivery">Delivery</string>
     <string name="agent_detail_delivery_value">Result posted as a new message</string>
     <string name="sub_agents_title">Sub Agents</string>
+    <string name="sub_agents_max_parallel">Parallel Sub Agents</string>
+    <string name="sub_agents_max_parallel_hint">Maximum active sub-agent jobs across all chat sessions (1–999, default 3).</string>
     <string name="sub_agents_add">Add Sub Agent</string>
     <string name="sub_agents_list_header">Sub Agents</string>
     <string name="sub_agents_list_footer">The assistant picks a sub agent by its description, so write the description as \u201cwhen to use this\u201d. Order is the order it sees them in.</string>

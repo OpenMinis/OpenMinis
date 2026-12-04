@@ -165,6 +165,10 @@ class BackupExporter(
                         stats[BackupCategory.ENVIRONMENT_VARIABLES.key] = it
                     }
                 }
+                if (BackupCategory.SCHEDULED_TASKS in options.categories) {
+                    onProgress?.invoke("Exporting scheduled tasks…")
+                    stats[BackupCategory.SCHEDULED_TASKS.key] = exportScheduledTasks(dataDir)
+                }
             }
 
             // secrets.json aggregates credentials for BOTH providers and
@@ -489,6 +493,15 @@ class BackupExporter(
         }
         AppLogger.info(TAG, "[Backup] exported ${custom.size} custom sub agent(s)")
         return custom.size
+    }
+
+    /** Scheduled tasks are Android-only and intentionally retain the store's established JSON shape. */
+    private fun exportScheduledTasks(dataDir: File): BackupManifest.CategoryStat {
+        val tasks = com.openminis.app.scheduled.ScheduledTaskStore(context).all()
+        if (tasks.isEmpty()) return BackupManifest.CategoryStat(entries = 0, bytes = 0, encrypted = false)
+        val file = File(dataDir, "scheduled_tasks.json")
+        file.writeText(org.json.JSONArray().apply { tasks.forEach { put(it.toJson()) } }.toString())
+        return BackupManifest.CategoryStat(entries = tasks.size, bytes = file.length(), encrypted = false)
     }
 
     private suspend fun exportThinkingRules(dataDir: File): Int {

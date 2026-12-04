@@ -10,6 +10,7 @@ import com.openminis.app.data.model.ThinkingLevel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.produceIn
 import kotlinx.coroutines.withTimeoutOrNull
@@ -17,6 +18,10 @@ import kotlinx.coroutines.withTimeoutOrNull
 interface LLMProvider {
     val name: String
     var model: LLMModel
+    /** Stable owning ProviderInstance.id used by the per-instance request gate. */
+    var concurrencyInstanceId: String
+        get() = "__unassigned__"
+        set(_) = Unit
 
     /**
      * Effective max output tokens ceiling for the given model.
@@ -68,10 +73,13 @@ interface LLMProvider {
         imageParts: List<LLMMessage.ImagePart> = emptyList(),
         tools: List<AgentToolDefinition> = emptyList(),
         thinkingLevel: ThinkingLevel = ThinkingLevel.OFF,
-    ): LLMResponse = sendMessageClamped(
-        messages, systemPrompt, maxTokens, temperature, imageParts, tools,
-        clampThinkingLevel(thinkingLevel),
-    )
+        origin: RequestOrigin = RequestOrigin.MAIN,
+    ): LLMResponse = ModelRequestConcurrency.scheduler.withPermit(concurrencyInstanceId, origin) {
+        sendMessageClamped(
+            messages, systemPrompt, maxTokens, temperature, imageParts, tools,
+            clampThinkingLevel(thinkingLevel),
+        )
+    }
 
     /** See [sendMessage] — the clamped, provider-implemented counterpart. */
     fun streamMessage(
@@ -82,10 +90,15 @@ interface LLMProvider {
         imageParts: List<LLMMessage.ImagePart> = emptyList(),
         tools: List<AgentToolDefinition> = emptyList(),
         thinkingLevel: ThinkingLevel = ThinkingLevel.OFF,
-    ): Flow<LLMStreamChunk> = streamMessageClamped(
-        messages, systemPrompt, maxTokens, temperature, imageParts, tools,
-        clampThinkingLevel(thinkingLevel),
-    )
+        origin: RequestOrigin = RequestOrigin.MAIN,
+    ): Flow<LLMStreamChunk> = flow {
+        ModelRequestConcurrency.scheduler.withPermit(concurrencyInstanceId, origin) {
+            streamMessageClamped(
+                messages, systemPrompt, maxTokens, temperature, imageParts, tools,
+                clampThinkingLevel(thinkingLevel),
+            ).collect { emit(it) }
+        }
+    }
 
     /**
      * [T-android-thinking-level-arch] Provider implementations override THIS

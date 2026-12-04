@@ -1,0 +1,3 @@
+# Shell/runtime assets are copied byte-for-byte into the Linux rootfs.
+# Keep Unix line endings regardless of the host's core.autocrlf setting.
+/src/android/app/src/main/assets/default_mount/** text eol=lf

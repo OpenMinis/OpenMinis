@@ -301,6 +301,13 @@ class MinisApp : Application(), ImageLoaderFactory {
         // MinisApp.swift's AgentToolSwitch.migrateLegacyIfNeeded().
         com.openminis.app.tools.AgentToolSwitch.migrateLegacyIfNeeded(this)
 
+        // [T-android-subagent-parallel-setting] Seed the process-wide active
+        // sub-agent limit before any delegation can be registered.
+        com.openminis.app.agent.jobs.AgentJobRegistry.loadMaxParallelFromPrefs(this)
+
+        // Initialize the process-wide model request pool before any provider call.
+        com.openminis.app.data.ModelRequestSettings.prime(this)
+
         // T287-followup: ACRA spawns a separate reporter process named
         // "<package>:acra" (declared by the library's manifest) to send
         // the crash report after the main process dies. Application

@@ -51,10 +51,8 @@ class LoadTestLimitsTest {
         assertTrue(scm.contains("if (_runningSessions.value.size < maxConcurrent) {"))
         assertTrue(scm.contains("if (!com.openminis.app.BuildConfig.DEV_TOOLS) return maxConcurrent"))
         val reg = ProductionSources.read("agent/jobs/AgentJobRegistry.kt")
-        assertTrue(reg.contains(
-            "fun canStartChildJob(parentSessionId: String): Boolean =\n" +
-                "        runningChildJobCount(parentSessionId) < maxConcurrentChildJobsPerParent",
-        ))
+        assertTrue(reg.contains("fun canStartChildJob(parentSessionId: String): Boolean = synchronized(capacityLock)"))
+        assertTrue(reg.contains("activeChildJobCountLocked() < maxConcurrentChildJobsPerParent"))
         assertTrue(reg.contains("if (!com.openminis.app.BuildConfig.DEV_TOOLS) return maxConcurrentChildJobsPerParent"))
         val gst = ProductionSources.read("sandbox/GlobalShellThrottle.kt")
         assertTrue(gst.contains("<= processBudget) return"))
@@ -64,13 +62,11 @@ class LoadTestLimitsTest {
     }
 
     @Test
-    fun `limits RPC keeps the childJobs key and accepts the per-parent alias`() {
-        // [T-new-limits] Load-test scripts already send `childJobs`; it keeps
-        // working and now means "per parent". `childJobsPerParent` wins.
+    fun `limits RPC keeps its key and reports global child-job scope`() {
         val rpc = ProductionSources.read("debug/LoadTestDebugMethods.kt")
         assertTrue(rpc.contains("\"childJobsPerParent\""))
         assertTrue(rpc.contains("\"childJobs\""))
-        assertTrue(rpc.contains(".put(\"childJobsScope\", \"per_parent_session\")"))
+        assertTrue(rpc.contains(".put(\"childJobsScope\", \"global\")"))
         assertTrue(rpc.contains("\"childJobsActiveByParent\""))
     }
 

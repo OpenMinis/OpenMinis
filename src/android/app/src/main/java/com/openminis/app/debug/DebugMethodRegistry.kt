@@ -244,7 +244,7 @@ object DebugMethodRegistry {
         ),
         MethodSpec(
             name = "debug.limits.get",
-            description = "[T-loadtest-limits] The concurrency caps admission uses now, with their defaults: agent loop sessions (global), sub agent jobs (per parent conversation, childJobsScope), shell process budget. DEV_TOOLS builds only.",
+            description = "[T-loadtest-limits] The concurrency caps admission uses now, with their defaults: agent loop sessions (global), sub agent jobs (global), shell process budget. DEV_TOOLS builds only.",
             params = emptyList(),
             returns = "{sessions, sessionsDefault, childJobs, childJobsDefault, childJobsScope, queuedDelegationsPerParent, shellProcessBudget, shellProcessBudgetDefault}",
             example = JSONObject(),
@@ -254,8 +254,8 @@ object DebugMethodRegistry {
             description = "[T-loadtest-limits] Override a concurrency cap in memory for a load test (absent = unchanged, null or \"default\" = reset). A process restart resets all. DEV_TOOLS builds only.",
             params = listOf(
                 ParamSpec("sessions", "integer", required = false, description = "Agent loop sessions, global, 1..32 (default 6). Raising it admits queued turns. Sub agents do not use these slots."),
-                ParamSpec("childJobs", "integer", required = false, description = "Sub agent jobs PER PARENT conversation, 1..32 (default 3). Raising it drains the queues."),
-                ParamSpec("childJobsPerParent", "integer", required = false, description = "Alias of childJobs (wins when both are given)."),
+                ParamSpec("childJobs", "integer", required = false, description = "Global active sub agent jobs across all parents, 1..32 (default 3). Raising it drains the queues."),
+                ParamSpec("childJobsPerParent", "integer", required = false, description = "Legacy alias of childJobs (wins when both are given)."),
                 ParamSpec("shellProcessBudget", "integer", required = false, description = "Live Minis child processes the shell gate admits up to, 4..64 (default 16)."),
             ),
             returns = "the caps in effect (as debug.limits.get)",

@@ -119,6 +119,12 @@ fun ScheduledTaskEditScreen(
     var targetSessionTitle by remember { mutableStateOf<String?>(null) }
     var targetMessageId by remember { mutableStateOf<String?>(null) }
     var targetMessagePreview by remember { mutableStateOf<String?>(null) }
+    // [T-android-scheduled-new-session-policy] Sub-option for TargetKind.NEW:
+    // every fire creates a chat, or the first fire creates one and later
+    // fires follow up in it.
+    var newSessionPolicy by remember {
+        mutableStateOf(ScheduledTask.NEW_SESSION_POLICY_ALWAYS_NEW)
+    }
     // Three-way model selection mirroring ChatSessionEntity.modelBinding:
     //   - modelBinding == null  → "use app default" (resolved at run time)
     //   - {"type":"entry","entryId":"…"} → pinned to that entry
@@ -158,7 +164,10 @@ fun ScheduledTaskEditScreen(
         startDateMs = existing.startDateMs
         endDateMs = existing.endDateMs
         when (val m = existing.targetMode) {
-            ScheduledTargetMode.NewSession -> targetKind = TargetKind.NEW
+            ScheduledTargetMode.NewSession -> {
+                targetKind = TargetKind.NEW
+                newSessionPolicy = existing.newSessionPolicy
+            }
             is ScheduledTargetMode.AppendToSession -> {
                 targetKind = TargetKind.FOLLOW_UP
                 targetSessionId = m.sessionId
@@ -217,6 +226,7 @@ fun ScheduledTaskEditScreen(
         },
         startDateMs = startDateMs, endDateMs = endDateMs,
         fixedTrigger = fixedTriggerTask,
+        newSessionPolicy = newSessionPolicy,
     )
 
     // [T-android-scheduled-triggers] The fixed trigger in the detail page's words.
@@ -282,6 +292,8 @@ fun ScheduledTaskEditScreen(
                 if (it == TargetKind.NEW) { targetSessionId = null; targetSessionTitle = null }
                 if (it != TargetKind.RERUN) { targetMessageId = null; targetMessagePreview = null }
             },
+            newSessionPolicy = newSessionPolicy,
+            onNewSessionPolicyChange = { newSessionPolicy = it },
             targetSessionTitle = targetSessionTitle,
             onPickSession = { id, title ->
                 targetSessionId = id; targetSessionTitle = title
@@ -389,6 +401,9 @@ private fun EditFormBody(
     repeatMode: ScheduledRepeatMode, onRepeatModeChange: (ScheduledRepeatMode) -> Unit,
     customDays: Set<Int>, onCustomDaysChange: (Set<Int>) -> Unit,
     targetKind: TargetKind, onTargetKindChange: (TargetKind) -> Unit,
+    // [T-android-scheduled-new-session-policy] Sub-option for TargetKind.NEW.
+    newSessionPolicy: String,
+    onNewSessionPolicyChange: (String) -> Unit,
     targetSessionTitle: String?, onPickSession: (String, String) -> Unit,
     targetMessagePreview: String?, onPickMessage: (String, String) -> Unit,
     targetSessionId: String?,
@@ -461,6 +476,27 @@ private fun EditFormBody(
                     value = targetSessionTitle ?: stringResource(R.string.scheduled_task_pick_session),
                     onClick = { showSessionPicker = true },
                 )
+            }
+            // [T-android-scheduled-new-session-policy] Two sub-options under
+            // "New chat": keep creating a chat every fire, or create one and
+            // follow up in it afterwards. Mirrors the repeat segmented row.
+            if (targetKind == TargetKind.NEW) {
+                Spacer(Modifier.height(8.dp))
+                val policyOpts = listOf(
+                    ScheduledTask.NEW_SESSION_POLICY_ALWAYS_NEW
+                        to R.string.scheduled_task_new_session_policy_always,
+                    ScheduledTask.NEW_SESSION_POLICY_THEN_FOLLOW_UP
+                        to R.string.scheduled_task_new_session_policy_then_follow_up,
+                )
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    policyOpts.forEachIndexed { idx, (policy, resId) ->
+                        SegmentedButton(
+                            selected = newSessionPolicy == policy,
+                            onClick = { onNewSessionPolicyChange(policy) },
+                            shape = SegmentedButtonDefaults.itemShape(idx, policyOpts.size),
+                        ) { Text(stringResource(resId), fontSize = 13.sp) }
+                    }
+                }
             }
             if (targetKind == TargetKind.RERUN) {
                 Spacer(Modifier.height(8.dp))
@@ -925,6 +961,8 @@ private fun buildTask(
     endDateMs: Long?,
     /** [T-android-scheduled-triggers] The task whose non-calendar trigger is kept. */
     fixedTrigger: ScheduledTask? = null,
+    /** [T-android-scheduled-new-session-policy] Sub-option for TargetKind.NEW. */
+    newSessionPolicy: String = ScheduledTask.NEW_SESSION_POLICY_ALWAYS_NEW,
 ): ScheduledTask {
     val targetMode = when (targetKind) {
         TargetKind.NEW -> ScheduledTargetMode.NewSession
@@ -980,6 +1018,11 @@ private fun buildTask(
         onCompletionOf = fixedTrigger?.onCompletionOf,
         anchorMs = fixedTrigger?.anchorMs,
         triggeredCount = fixedTrigger?.triggeredCount,
+        // [T-android-scheduled-new-session-policy] Only meaningful for a new
+        // session target; harmless otherwise (the runner ignores it).
+        newSessionPolicy = if (targetMode is ScheduledTargetMode.NewSession)
+            ScheduledTask.parseNewSessionPolicy(newSessionPolicy)
+        else ScheduledTask.NEW_SESSION_POLICY_ALWAYS_NEW,
     )
 }
 

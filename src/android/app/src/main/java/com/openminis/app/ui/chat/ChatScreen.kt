@@ -4942,6 +4942,17 @@ fun ChatScreen(
                                 onDeleteFromHere = if (isStreaming) null else ({
                                     deleteFromHereTargetId = item.message.id
                                 }),
+                                // [T-android-fork-from-message] Gated while
+                                // streaming like the truncating actions above —
+                                // the fork reads rows the live loop appends to.
+                                // Switches the detail pane to the new session
+                                // on success, same path as Move-to.
+                                onForkFromHere = if (isStreaming) null else ({
+                                    coroutineScope.launch {
+                                        val newId = viewModel.forkFromMessage(item.message.id)
+                                        if (newId != null) onMoveToSession(newId)
+                                    }
+                                }),
                                 // [T-android-compact-above] iOS parity: long-press
                                 // a user bubble to summarize everything above it.
                                 // Gated on isStreaming like the actions above —
@@ -5219,6 +5230,14 @@ fun ChatScreen(
                                 },
                                 // [T-in-chat-search]
                                 onSearchInChat = { chatSearch.activate() },
+                                // [T-android-fork-from-message] Same streaming
+                                // gate as Rerun From Here; jumps to the fork.
+                                onForkFromHere = if (!isStreaming) ({
+                                    coroutineScope.launch {
+                                        val newId = viewModel.forkFromMessage(item.messageId)
+                                        if (newId != null) onMoveToSession(newId)
+                                    }
+                                }) else null,
                             )
                             is FlatChatItem.AssistantInfo -> FallbackInfoBlock(
                                 block = item.block,

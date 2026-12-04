@@ -24,12 +24,14 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.VpnKey
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -44,12 +46,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.key
 import sh.calvin.reorderable.ReorderableColumn
+import com.openminis.app.data.ModelRequestSettings
 import com.openminis.app.data.model.ProviderInstance
 import com.openminis.app.data.repository.ProviderRepository
 import androidx.compose.material.icons.filled.Edit
@@ -414,7 +419,14 @@ private fun ProviderInstanceRow(
     onClick: () -> Unit,
 ) {
     val isActive = isConfigured && instance.isEnabled
+    val context = LocalContext.current
+    var savedConcurrency by remember(instance.id) { mutableStateOf(ModelRequestSettings.maxConcurrent(context, instance.id)) }
+    var concurrencyInput by remember(instance.id) { mutableStateOf(savedConcurrency.toString()) }
+    val parsedConcurrency = concurrencyInput.toIntOrNull()
+    val concurrencyInputValid = parsedConcurrency != null && parsedConcurrency in
+        ModelRequestSettings.MIN_CONCURRENCY..ModelRequestSettings.MAX_CONCURRENCY
 
+    Column {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -502,6 +514,30 @@ private fun ProviderInstanceRow(
             tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
             modifier = Modifier.size(20.dp),
         )
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 34.dp, end = 14.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(stringResource(R.string.provider_list_request_concurrency_title), style = MaterialTheme.typography.labelSmall)
+        OutlinedTextField(
+            value = concurrencyInput,
+            onValueChange = { value -> if (value.all(Char::isDigit)) concurrencyInput = value },
+            label = { Text(stringResource(R.string.provider_list_request_concurrency_label)) },
+            singleLine = true,
+            isError = concurrencyInput.isNotEmpty() && !concurrencyInputValid,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            modifier = Modifier.weight(1f),
+        )
+        Button(
+            enabled = concurrencyInputValid && parsedConcurrency != savedConcurrency,
+            onClick = {
+                val value = parsedConcurrency ?: return@Button
+                if (ModelRequestSettings.setMaxConcurrent(context, instance.id, value)) savedConcurrency = value
+            },
+        ) { Text(stringResource(R.string.save)) }
+    }
     }
 }
 
