@@ -10,8 +10,14 @@ package com.openminis.app.speech
  * spoken while keeping the visible text and the punctuation that drives
  * prosody.
  *
- * Ordering matters and mirrors iOS: fenced code → inline code → links/images →
+ * Ordering matters and mirrors iOS: reply body → inline code → links/images →
  * emphasis → line-leading block markers → leftover markers.
+ *
+ * DIVERGENCE FROM iOS (deliberate): the first stage resolves the reply BODY.
+ * Reasoning, tool calls written as text, HTML comments, fenced code and
+ * display math are dropped whole, content included — see [SpeechBlocks] for
+ * why that has to run before anything strips a tag. iOS has no such stage: a
+ * `<think>` block that leaks into `content` is read aloud there.
  *
  * DIVERGENCE FROM iOS (deliberate): iOS hardcodes the Chinese link phrases
  * "<host> 的链接" / "链接". Here the phrase is supplied by the caller via
@@ -36,13 +42,47 @@ object VoiceTextSanitizer {
     private val DEFAULT_PHRASES = LinkPhrases()
 
     /**
-     * Strip Markdown syntax and non-speakable glyphs, then tidy whitespace.
-     * Returns the cleaned, speakable string — which may legitimately be empty
-     * (e.g. a message that was nothing but a fenced code block), and callers
-     * must treat empty as "nothing to speak" rather than speaking the original.
+     * HTML a model writes inside prose, less the style tags
+     * `InlineHtmlTags.stripForPreview` has already taken. Only real tag names
+     * count — the block and inline tag lists CommonMark uses — because
+     * `x<y 且 y>z` in a comparison is a sentence, not markup, and must keep
+     * its words.
+     *
+     * A tag with attributes must open with a `name="value"` pair: by the
+     * letter of the HTML grammar `a<b and b>c` is a `<b>` tag with two bare
+     * attributes, and stripping it would read the comparison as "ac".
+     */
+    private val HTML_TAG = Regex(
+        "</?(?:a|abbr|address|area|article|aside|base|basefont|bdo|big|blockquote|body|br|button|" +
+            "caption|center|cite|code|col|colgroup|data|dd|del|details|dfn|dialog|dir|div|dl|dt|" +
+            "em|fieldset|figcaption|figure|font|footer|form|frame|frameset|h[1-6]|head|header|" +
+            "hr|html|i|iframe|img|input|ins|kbd|label|legend|li|link|listing|main|map|mark|" +
+            "marquee|menu|meta|nobr|object|ol|optgroup|option|p|param|picture|pre|q|rp|rt|ruby|" +
+            "s|samp|search|section|select|small|source|span|strike|strong|sub|summary|sup|table|" +
+            "tbody|td|template|textarea|tfoot|th|thead|time|title|tr|track|tt|u|ul|var|wbr|xmp)" +
+            // First attribute: a name and its value.
+            """(?:\s+[A-Za-z_:][A-Za-z0-9_.:-]*\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+)""" +
+            // Any behind it may be bare (`<input type="x" checked>`).
+            """(?:\s+[A-Za-z_:][A-Za-z0-9_.:-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*""" +
+            """\s*)?/?>""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /**
+     * Strip what is not spoken — non-body blocks, Markdown syntax, non-speakable
+     * glyphs — then tidy whitespace. Returns the cleaned, speakable string,
+     * which may legitimately be empty (e.g. a message that was nothing but a
+     * fenced code block), and callers must treat empty as "nothing to speak"
+     * rather than speaking the original.
      */
     fun sanitize(text: String, phrases: LinkPhrases = DEFAULT_PHRASES): String {
-        var s = stripMarkdown(text, phrases)
+        // `<br>` → space and whitelisted style tags out, so "b" / "br" are never
+        // read aloud; code is left for the rules below.
+        var s = com.openminis.app.ui.markdown.InlineHtmlTags.stripForPreview(text)
+        // Body first: a block dropped here can no longer leave its inner text
+        // behind for the rules below to speak.
+        s = dropNonBodyBlocks(s)
+        s = stripMarkdown(s, phrases)
         // Any remaining bare URL in plain text → spoken phrase, so the reader
         // never voices a long, unstoppable URL.
         s = rewriteBareUrls(s, phrases)
@@ -63,17 +103,63 @@ object VoiceTextSanitizer {
     }
 
     /**
+     * [T-android-tts-paragraph-pipeline] Remove every non-body block WITH its
+     * content: reasoning, tool calls, app envelopes, HTML comments, fenced code
+     * and display math ([SpeechBlocks] is the one definition of them).
+     *
+     * Inline code is copied verbatim and so is spared: `` `<think>` `` in a
+     * reply that EXPLAINS the tag is an example, not a block, and must not take
+     * the rest of the paragraph with it. Its backticks come off further down,
+     * in [stripMarkdown].
+     *
+     * An opener that never closes ends the reply's body right there when it
+     * owns what follows — a fence, a comment, math, or a tag opening the text:
+     * nothing after it can be told apart from the block. A tag in the middle of
+     * a sentence is only a tag, and just the tag goes.
+     */
+    internal fun dropNonBodyBlocks(text: String): String {
+        if (text.indexOf('<') < 0 && text.indexOf("```") < 0 && text.indexOf("$$") < 0) return text
+        val out = StringBuilder(text.length)
+        var i = 0
+        while (i < text.length) {
+            if (text[i] == '`') {
+                val spanEnd = SpeechBlocks.inlineCodeEnd(text, i)
+                if (spanEnd > i) {
+                    out.append(text, i, spanEnd)
+                    i = spanEnd
+                    continue
+                }
+            }
+            val end = SpeechBlocks.blockEnd(text, i)
+            when {
+                end > i -> {
+                    // A space, so the words either side do not fuse.
+                    out.append(' ')
+                    i = end
+                }
+                end == SpeechBlocks.UNCLOSED -> {
+                    val midSentence = SpeechBlocks.startsInline(text, i, SpeechBlocks.lineStartOf(text, i))
+                    if (!midSentence) return out.toString()
+                    i = SpeechBlocks.parseTag(text, i)?.end ?: i + 1
+                }
+                else -> {
+                    out.append(text[i])
+                    i++
+                }
+            }
+        }
+        return out.toString()
+    }
+
+    /**
      * Remove the Markdown syntax that shouldn't be pronounced, keeping the
-     * visible text.
+     * visible text. Fenced code is not dealt with here — it is a non-body
+     * block and went in [dropNonBodyBlocks].
      */
     private fun stripMarkdown(text: String, phrases: LinkPhrases): String {
-        // [T-md-inline-html] <br> → space and whitelisted style tags out, so
-        // "b" / "br" are never read aloud; code is left for the rules below.
-        var s = com.openminis.app.ui.markdown.InlineHtmlTags.stripForPreview(text)
-        // Fenced code blocks are dropped entirely — reading code aloud is noise.
-        s = s.replace(Regex("```[\\s\\S]*?```"), " ")
-        // Inline `code` → keep the inner text.
-        s = s.replace(Regex("`([^`]+)`"), "$1")
+        var s = text
+        // Inline `code` → keep the inner text. A span does not cross a line.
+        s = s.replace(Regex("`([^`\\n]+)`"), "$1")
         // Links/images before emphasis, so a description containing * is safe.
         s = rewriteMarkdownLinks(s, phrases)
         // Emphasis: **x** __x__ *x* _x_ ~~x~~ → x
@@ -102,6 +188,8 @@ object VoiceTextSanitizer {
         // meaningful mid-identifier and stay unconditional.
         s = s.replace(Regex("(?<!\\w)_+|_+(?!\\w)"), "")
         s = s.replace(Regex("[*~`]+"), "")
+        // HTML left in prose keeps its text and loses its tags.
+        s = HTML_TAG.replace(s, "")
         return s
     }
 

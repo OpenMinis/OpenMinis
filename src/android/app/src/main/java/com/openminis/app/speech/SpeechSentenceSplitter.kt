@@ -8,6 +8,13 @@ package com.openminis.app.speech
  *
  * Port of the guards in iOS `AIChatViewModel+SSEStream.extractSentencesStatic`
  * (T-tts-decimal-split).
+ *
+ * [T-android-tts-paragraph-pipeline] Read-aloud no longer speaks sentence by
+ * sentence — its units are whole lines ([SpeechParagraphSplitter]). What is
+ * kept here is still used: the sentence cut a provider's length rejection
+ * falls back to when a unit has to be split ([ReadAloudPlayer]), and the
+ * legacy [TextToSpeechManager.appendText]. The digit-flank rule below is the
+ * one that splitter applies to a period too; keep the two in step.
  */
 object SpeechSentenceSplitter {
 

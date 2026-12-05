@@ -171,4 +171,59 @@ class VoiceTextSanitizerTest {
         assertTrue(out.contains("the guide"))
         assertTrue(out.contains("first item"))
     }
+
+    // -- Reply body: what is never spoken ([T-android-tts-paragraph-pipeline]) --
+
+    @Test
+    fun `reasoning written as a tag is not read`() {
+        assertEquals("答案是四。", clean("<think>\n用户问二加二。\n先推理一下！\n</think>\n\n答案是四。"))
+    }
+
+    @Test
+    fun `a think block that never closes owns what follows it`() {
+        // Opening the text, it is reasoning that was cut short: nothing after it is prose.
+        assertEquals("", clean("<think>\n还在推理，没有闭合。"))
+    }
+
+    @Test
+    fun `a tag a reply merely explains does not take the sentence with it`() {
+        assertEquals("把结果包在 标签里。", clean("把结果包在 <think> 标签里。"))
+        // The same tag as an example in code.
+        assertEquals("use the <think> tag here", clean("use the `<think>` tag here"))
+    }
+
+    @Test
+    fun `a tool call written as text is not read`() {
+        assertEquals(
+            "我来查一下。\n\n结果如下。",
+            clean("我来查一下。\n<tool_call>\n{\"name\": \"shell_execute\", \"arguments\": {\"command\": \"ls -la\"}}\n</tool_call>\n结果如下。"),
+        )
+        // The XML form: the call and its parameters, attributes and all.
+        assertEquals(
+            "好的。",
+            clean("<function_calls><invoke name=\"read_file\"><parameter name=\"path\">/etc/hosts</parameter></invoke></function_calls>好的。"),
+        )
+    }
+
+    @Test
+    fun `app envelopes and comments are not read`() {
+        assertEquals("正文。", clean("<system-reminder>内部提示，不该读出来。</system-reminder>正文。"))
+        assertEquals("正文。", clean("正文。<!-- a note for the renderer -->"))
+    }
+
+    @Test
+    fun `display math is not read`() {
+        assertEquals("公式如下。", clean("公式如下。\n$$\nx = \\frac{-b}{2a}\n$$"))
+    }
+
+    @Test
+    fun `html left in prose keeps its text and loses its tags`() {
+        assertEquals("标题内容", clean("<details><summary>标题</summary>内容</details>"))
+        assertEquals("a b", clean("a <span class=\"x\">b</span>"))
+    }
+
+    @Test
+    fun `a comparison is prose, not markup`() {
+        assertEquals("若 x<y 且 y>z 则成立。", clean("若 x<y 且 y>z 则成立。"))
+    }
 }
