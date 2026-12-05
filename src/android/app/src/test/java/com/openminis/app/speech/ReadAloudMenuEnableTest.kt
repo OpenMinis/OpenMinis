@@ -2,6 +2,7 @@ package com.openminis.app.speech
 
 import com.openminis.app.ProductionSources
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -64,10 +65,31 @@ class ReadAloudMenuEnableTest {
     }
 
     @Test
-    fun `speak queues sentence by sentence, not one utterance`() {
+    fun `read-aloud units are whole lines within the engine limit`() {
+        // [T-android-tts-paragraph-pipeline] The unit read-aloud speaks is a
+        // line, cut only past SpeechParagraphSplitter.HARD_LIMIT — never past
+        // MAX_UNIT, whatever the engine's own limit turns out to be.
+        val paragraph = ("这是一段没有换行的长文本，").repeat(120) + "结束。\n\n"
+        val reply = paragraph.repeat(6) // ~9k chars
+        val buf = StringBuilder(reply)
+        val units = SpeechParagraphSplitter.extract(buf, streaming = false)
+        assertEquals("", buf.toString())
+        assertTrue(units.size >= 12)
+        assertTrue("every unit is within the cap", units.all { it.length <= SpeechParagraphSplitter.MAX_UNIT })
+        assertTrue(
+            "nothing is lost",
+            units.joinToString("").replace(Regex("\\s"), "") == reply.replace(Regex("\\s"), ""),
+        )
+        // A paragraph is one request: the short lines of a list are not one each.
+        val list = StringBuilder("- 第一项\n- 第二项\n- 第三项\n")
+        assertEquals(listOf("- 第一项\n- 第二项\n- 第三项"), SpeechParagraphSplitter.extract(list, streaming = false))
+    }
+
+    @Test
+    fun `speak queues unit by unit, not one utterance`() {
         val src = ProductionSources.read("speech/ReadAloudPlayer.kt")
         val body = src.substring(src.indexOf("fun speak(text: String)")).substringBefore("\n    }")
-        assertTrue(body.contains("sentenceBuffer.append(text)"))
+        assertTrue("it goes through the feed, which cuts whole lines", body.contains("appendText(bubble, text)"))
         assertTrue(body.contains("flush()"))
         assertFalse("no single whole-text utterance", body.contains("enqueue(text)"))
     }

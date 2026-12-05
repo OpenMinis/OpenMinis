@@ -11,9 +11,10 @@ package com.openminis.app.shared
  * single definition is deliberate: a second, slightly different set elsewhere
  * would silently misalign sentences between the two.
  *
- * NOTE this is a different set from [com.openminis.app.speech.ReadAloudPlayer]'s
- * TTS chunking terminators, which deliberately includes `\n` (a line break is a
- * natural place to breathe) and excludes `；`/`…`. These two are not
+ * NOTE this is a different set from read-aloud's ([SpeechSentenceSplitter],
+ * and the line-based [SpeechParagraphSplitter] that leaves a unit whole up to
+ * a length cap): that one deliberately includes `\n` (a line break is a
+ * natural place to breathe) and excludes `；`/`…`. These are not
  * interchangeable; do not merge them.
  */
 object SentenceSplitter {
