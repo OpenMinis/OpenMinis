@@ -93,8 +93,20 @@ class TextToSpeechManager : TextToSpeech.OnInitListener {
      * replayed in order from [onInit] instead. Guarded by [queueLock];
      * `onInit` may arrive on a binder thread.
      */
-    private val preInitQueue = mutableListOf<String>()
+    private val preInitQueue = mutableListOf<Utterance>()
     private val queueLock = Any()
+
+    /** [T-android-tts-paragraph-pipeline] Text plus the hooks its waiter is suspended on. */
+    private class Utterance(val text: String, val hooks: Hooks?)
+
+    private class Hooks(val onStart: (() -> Unit)?, val onDone: ((Boolean) -> Unit)?)
+
+    /**
+     * Hooks of the utterances in flight, by utterance id. Main-thread confined
+     * like [pendingTexts]: written by speakQueued/stop and by the progress
+     * listener's posts.
+     */
+    private val hooksById = HashMap<String, Hooks>()
 
     private val _isSpeaking = MutableStateFlow(false)
     val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
@@ -200,15 +212,20 @@ class TextToSpeechManager : TextToSpeech.OnInitListener {
             if (queued.isNotEmpty()) {
                 Handler(Looper.getMainLooper()).post {
                     if (tts != null && isInitialized) {
-                        for (text in queued) speakQueued(text)
+                        for (u in queued) speakQueued(u.text, u.hooks?.onStart, u.hooks?.onDone)
                     } else {
                         Log.d(TAG, "pre-init replay dropped — engine shut down during init")
+                        queued.forEach { it.hooks?.onDone?.invoke(false) }
                     }
                 }
             }
         } else {
             initFailed = true
-            synchronized(queueLock) { preInitQueue.clear() }
+            synchronized(queueLock) {
+                // Nothing can ever speak these: release whoever is waiting on them.
+                preInitQueue.forEach { it.hooks?.onDone?.invoke(false) }
+                preInitQueue.clear()
+            }
             _isSpeaking.value = false
             Log.e(TAG, "TTS initialization failed with status: $status")
         }
@@ -239,7 +256,7 @@ class TextToSpeechManager : TextToSpeech.OnInitListener {
             if (!initFailed) {
                 synchronized(queueLock) {
                     preInitQueue.clear() // speak() semantics: flush what came before
-                    preInitQueue.add(text)
+                    preInitQueue.add(Utterance(text, null))
                 }
                 _isSpeaking.value = true
             }
@@ -273,9 +290,24 @@ class TextToSpeechManager : TextToSpeech.OnInitListener {
 
     /**
      * Adds text to the speech queue without interrupting (QUEUE_ADD).
+     *
+     * [T-android-tts-paragraph-pipeline] [onStart] fires when the engine
+     * actually begins the utterance, and [onDone] exactly once when it is over
+     * — with `true` when it was spoken to the end, `false` when it errored,
+     * was rejected, or was dropped by [stop] — so a caller waiting on it can
+     * never be left hanging. Both run on the main thread.
+     *
+     * @return false when the engine did not take the text.
      */
-    fun speakQueued(text: String) {
-        if (text.isBlank()) return
+    fun speakQueued(
+        text: String,
+        onStart: (() -> Unit)? = null,
+        onDone: ((Boolean) -> Unit)? = null,
+    ): Boolean {
+        if (text.isBlank()) {
+            onDone?.invoke(false)
+            return false
+        }
         if (!isInitialized) {
             // [T-android-tts-diag] A field report of "read replies is on but
             // nothing is spoken" could not be diagnosed from the log: this
@@ -283,11 +315,13 @@ class TextToSpeechManager : TextToSpeech.OnInitListener {
             // engine was unknowable. Queued-before-init is the one silent
             // outcome that looks identical to success from the caller's side.
             Log.i(TAG, "speakQueued deferred (init pending) len=${text.length} initFailed=$initFailed")
-            if (!initFailed) {
-                synchronized(queueLock) { preInitQueue.add(text) }
-                _isSpeaking.value = true
+            if (initFailed) {
+                onDone?.invoke(false)
+                return false
             }
-            return
+            synchronized(queueLock) { preInitQueue.add(Utterance(text, Hooks(onStart, onDone))) }
+            _isSpeaking.value = true
+            return true
         }
         Log.i(TAG, "speakQueued len=${text.length}")
 
@@ -295,16 +329,27 @@ class TextToSpeechManager : TextToSpeech.OnInitListener {
         autoDetectAndSetLanguage(text)
 
         val params = buildSpeechParams()
+        val id = generateUtteranceId()
+        val hooks = if (onStart == null && onDone == null) null else Hooks(onStart, onDone)
+        if (hooks != null) hooksById[id] = hooks
         // [T-android-tts-rom-compat] Same rejected-enqueue guard as speak().
-        val rc = tts?.speak(text, TextToSpeech.QUEUE_ADD, params, generateUtteranceId())
+        val rc = tts?.speak(text, TextToSpeech.QUEUE_ADD, params, id)
         if (rc != TextToSpeech.SUCCESS) {
             Log.w(TAG, "speakQueued rejected by engine (rc=$rc len=${text.length})")
+            // Take the text back out, or onDone's count of finished utterances
+            // never reaches this list's length again.
+            pendingTexts.removeAt(pendingTexts.size - 1)
+            if (hooks != null) {
+                hooksById.remove(id)
+                hooks.onDone?.invoke(false)
+            }
             // Only clear the flag when nothing else is in flight — a QUEUE_ADD
             // rejection must not mark an ongoing earlier utterance as done.
             if (pendingTexts.isEmpty()) _isSpeaking.value = false
-            return
+            return false
         }
         _isSpeaking.value = true
+        return true
     }
 
     /**
@@ -367,7 +412,15 @@ class TextToSpeechManager : TextToSpeech.OnInitListener {
         sentenceBuffer.setLength(0)
         // A stop while the engine is still binding must also drop the buffered
         // utterances, or they'd blurt out the moment onInit lands.
-        synchronized(queueLock) { preInitQueue.clear() }
+        synchronized(queueLock) {
+            preInitQueue.forEach { it.hooks?.onDone?.invoke(false) }
+            preInitQueue.clear()
+        }
+        // Likewise an utterance the engine was told to drop never reports
+        // completion: tell whoever is waiting on it, so it does not time out.
+        val stopped = hooksById.values.toList()
+        hooksById.clear()
+        stopped.forEach { it.onDone?.invoke(false) }
         _isSpeaking.value = false
     }
 
@@ -506,6 +559,8 @@ class TextToSpeechManager : TextToSpeech.OnInitListener {
 
             override fun onStart(utteranceId: String?) {
                 _isSpeaking.value = true
+                // Posted, not run here: the hook touches the caller's state.
+                Handler(Looper.getMainLooper()).post { utteranceId?.let { id -> hooksById[id]?.onStart?.invoke() } }
             }
 
             override fun onDone(utteranceId: String?) {
@@ -522,18 +577,26 @@ class TextToSpeechManager : TextToSpeech.OnInitListener {
                     if (pausedAtIndex >= pendingTexts.size) {
                         _isSpeaking.value = false
                     }
+                    utteranceId?.let { id -> hooksById.remove(id)?.onDone?.invoke(true) }
                 }
             }
 
             @Deprecated("Deprecated in API level 21")
             override fun onError(utteranceId: String?) {
                 Log.e(TAG, "TTS error for utterance: $utteranceId")
-                _isSpeaking.value = false
+                failed(utteranceId)
             }
 
             override fun onError(utteranceId: String?, errorCode: Int) {
                 Log.e(TAG, "TTS error for utterance $utteranceId, code: $errorCode")
+                failed(utteranceId)
+            }
+
+            private fun failed(utteranceId: String?) {
                 _isSpeaking.value = false
+                Handler(Looper.getMainLooper()).post {
+                    utteranceId?.let { id -> hooksById.remove(id)?.onDone?.invoke(false) }
+                }
             }
         }
 }

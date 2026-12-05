@@ -7661,152 +7661,179 @@ fun ChatScreen(
                             // IT STREAMS. Previously this waited for isStreaming
                             // to flip false and then spoke the whole finished
                             // message, so the user heard nothing until
-                            // generation completed — while the sentence-splitting
-                            // machinery built for exactly this sat uncalled.
+                            // generation completed.
                             //
                             // Now each new chunk of the in-flight assistant
-                            // message is fed to the player, which emits complete
-                            // sentences immediately and flushes the tail at
+                            // message is fed to the player, which emits whole
+                            // lines as they complete and flushes the tail at
                             // stream end (mirrors iOS feedDynamicTTS).
                             //
-                            // `spokenUpTo` tracks how much of the current
-                            // message has been handed over, so a recomposition
-                            // mid-stream doesn't re-speak the prefix. It resets
-                            // whenever the target message identity changes.
-                            val lastAssistant = messages.lastOrNull { it.role == "assistant" }
-                            val lastAssistantId = lastAssistant?.id
-                            var spokenUpTo by remember(lastAssistantId) { mutableStateOf(0) }
                             // [T-android-readreplies-sidechannel] Feed the TTS
                             // from the STREAMING SIDE-CHANNEL, not the messages
-                            // list. The previous effect keyed on
-                            // `lastAssistant?.content` — but under
-                            // T-streaming-side-channel the canonical list stays
-                            // STATIC during a turn (per-token text rides
-                            // streamingById; messages is only rewritten at turn
-                            // end). So the effect fired exactly twice per turn:
-                            //  1. Turn start (empty placeholder): fell through
-                            //     the guard, marked lastSpokenAssistantKey, had
-                            //     no text to feed — spokenUpTo stayed 0.
-                            //  2. Turn end (final content lands): spokenUpTo was
-                            //     still 0, and the key it now compared against
-                            //     was the one IT marked in step 1 —
-                            //     alreadySeen=true, whole message suppressed.
-                            // Net effect: TTS engines bound and initialized on
-                            // every panel entry and speak() was never called
-                            // once — minis-2026-08-16.log has 5 "suppressed"
-                            // lines, 0 "feeding" lines, which is exactly the
-                            // reported "朗读回复开了但没有任何声音". The
-                            // self-poisoning also explains the paradoxical
-                            // `alreadySeen=true streaming=true` entries.
+                            // list. Under T-streaming-side-channel the canonical
+                            // list stays STATIC during a run (per-token text
+                            // rides streamingById; messages is only rewritten at
+                            // run end), so an effect keyed on a message fired
+                            // exactly twice per run and never while text was
+                            // arriving — "朗读回复开了但没有任何声音"
+                            // (minis-2026-08-16.log: 5 "suppressed" lines, 0
+                            // "feeding" lines). The effect below collects live
+                            // deltas instead.
                             //
-                            // Keys are (id, toggle) ONLY — the effect survives
-                            // the whole turn and collects live deltas inside,
-                            // so the history guard runs once per message
-                            // identity and can no longer poison itself.
-                            LaunchedEffect(lastAssistantId, readReplies) {
-                                if (!readReplies || lastAssistantId == null) return@LaunchedEffect
-                                val key = lastAssistantId.hashCode()
-                                val alreadySeen = com.openminis.app.ui.chat.voice.VoiceModePrefs
-                                    .lastSpokenAssistantKey == key
-                                val liveAtEntry =
-                                    viewModel.streamingById.value.containsKey(lastAssistantId)
-                                // History on entry must not be read aloud: only
-                                // a message that is live right now (or mid-turn
-                                // awaiting its first token) is followed.
-                                if (alreadySeen || (!viewModel.isStreaming.value && !liveAtEntry)) {
-                                    android.util.Log.i(
-                                        "ReadReplies",
-                                        "suppressed: alreadySeen=$alreadySeen " +
-                                            "streamingNow=${viewModel.isStreaming.value} " +
-                                            "(history is never spoken)",
-                                    )
-                                    com.openminis.app.ui.chat.voice.VoiceModePrefs
-                                        .lastSpokenAssistantKey = key
-                                    return@LaunchedEffect
-                                }
-                                com.openminis.app.ui.chat.voice.VoiceModePrefs
-                                    .lastSpokenAssistantKey = key
-                                // [T-android-tts-scope-align] New reply → stop
-                                // the PREVIOUS reply's still-playing speech and
-                                // drop its queue, exactly once per followed
-                                // message. iOS does this on the first text delta
-                                // of a turn (hasClearedTTSForCurrentTurn +
-                                // stopSpeechForThisSession); without it the old
-                                // reply keeps talking and the new one queues
-                                // BEHIND it, minutes late on long replies.
-                                replyTts.stop()
-                                // [T-android-tts-scope-align] Tool-boundary
-                                // flush, from iOS's toolCallStart handler: text
-                                // that streamed just before a tool call and
-                                // never met a terminator must speak BEFORE the
-                                // tool runs, not sit buffered until stream end.
+                            // [T-android-tts-paragraph-pipeline] The feed follows
+                            // the RUN, not the bubble. A run does not keep one
+                            // bubble: context compaction seals it mid-run and a
+                            // queued prompt opens a fresh one below. The effect
+                            // used to restart per assistant id and begin with
+                            // replyTts.stop(), so each of those cut the unit in
+                            // progress and dropped everything queued behind it —
+                            // the reply jumped. Now one effect keys on the toggle
+                            // alone: a bubble that appears mid-run is simply
+                            // continued from its first character, and only a run
+                            // that genuinely started stops the previous speech.
+                            //
+                            // The player is handed each bubble's whole text
+                            // (ReadAloudFeed does the diffing), so the effect
+                            // restarting — mute → unmute — changes nothing
+                            // either: reading goes on where it was cut. It used
+                            // to mark the bubble "already seen" there and stay
+                            // silent for the rest of the reply.
+                            LaunchedEffect(readReplies) {
+                                if (!readReplies) return@LaunchedEffect
+                                var wasStreaming = viewModel.isStreaming.value
+                                // Streaming rose since the last bubble change: the
+                                // next bubble to turn up is a new reply, not a
+                                // continuation of the one being read.
+                                var newRun = false
+                                // The bubble left unfollowed as history, until a
+                                // run starts on it after all (a retry).
+                                var skippedBubble: String? = null
                                 var lastToolCount = 0
                                 kotlinx.coroutines.flow.combine(
                                     viewModel.streamingById,
                                     viewModel.isStreaming,
-                                ) { stream, streamingNow ->
-                                    Triple(
-                                        stream[lastAssistantId]?.content,
-                                        streamingNow,
-                                        stream[lastAssistantId]?.toolBlocks ?: emptyList(),
-                                    )
-                                }.collect { (live, streamingNow, toolBlocks) ->
-                                    val toolCount = toolBlocks.size
-                                    if (toolCount > lastToolCount) {
-                                        // Flush first so the half-sentence that
-                                        // preceded the tool call is spoken
-                                        // BEFORE the announcement, not after it.
-                                        replyTts.flush()
-                                        // [T-android-tts-tool-announce] Announce
-                                        // each newly-started tool, mirroring iOS
-                                        // (makeToolSpeech + speakQueued). Without
-                                        // this a listener hears the narration stop
-                                        // dead for however long the tool runs,
-                                        // with no cue as to why — the screen shows
-                                        // a pill, but the whole point of read-aloud
-                                        // is not having to look.
-                                        //
-                                        // Queued, never speak(): that would stop
-                                        // playback and cut off the sentence just
-                                        // flushed above.
-                                        for (i in lastToolCount until toolCount) {
-                                            val b = toolBlocks.getOrNull(i) ?: continue
-                                            replyTts.speakQueued(
-                                                com.openminis.app.speech.ToolSpeech.announcement(
-                                                    name = b.toolName,
-                                                    argsJson = b.toolArgs,
-                                                    title = b.toolTitle.takeIf { it.isNotBlank() },
-                                                )
+                                    viewModel.messages,
+                                ) { stream, streamingNow, list ->
+                                    Triple(stream, streamingNow, list.lastOrNull { it.role == "assistant" }?.id)
+                                }.collect { (stream, streamingNow, bubbleId) ->
+                                    if (streamingNow && !wasStreaming) {
+                                        newRun = true
+                                        skippedBubble = null
+                                    }
+                                    wasStreaming = streamingNow
+                                    if (bubbleId == null) return@collect
+                                    val delta = stream[bubbleId]
+                                    // Left unfollowed as history, and still not
+                                    // being written: a run that starts on it
+                                    // (a retry) brings its overlay back.
+                                    if (bubbleId == skippedBubble && delta == null) return@collect
+                                    if (bubbleId != replyTts.bubbleId) {
+                                        // First sight of this bubble. History on
+                                        // entry must not be read aloud: only a
+                                        // message that is live right now — or a
+                                        // fresh placeholder awaiting its first
+                                        // token — is followed.
+                                        val canonical = viewModel.messages.value.lastOrNull { it.id == bubbleId }?.content
+                                        val freshPlaceholder = streamingNow && (delta?.content ?: canonical ?: "").isBlank()
+                                        val key = bubbleId.hashCode()
+                                        val seenBefore = com.openminis.app.ui.chat.voice.VoiceModePrefs
+                                            .lastSpokenAssistantKey == key
+                                        if ((delta == null && !freshPlaceholder) || (seenBefore && !newRun)) {
+                                            android.util.Log.i(
+                                                "ReadReplies",
+                                                "suppressed: alreadySeen=$seenBefore " +
+                                                    "streamingNow=$streamingNow " +
+                                                    "(history is never spoken)",
                                             )
+                                            com.openminis.app.ui.chat.voice.VoiceModePrefs
+                                                .lastSpokenAssistantKey = key
+                                            skippedBubble = bubbleId
+                                            return@collect
                                         }
+                                        // [T-android-tts-scope-align] New reply → stop
+                                        // the PREVIOUS reply's still-playing speech and
+                                        // drop its queue. iOS does this on the first text delta
+                                        // of a turn (hasClearedTTSForCurrentTurn +
+                                        // stopSpeechForThisSession); without it the old
+                                        // reply keeps talking and the new one queues
+                                        // BEHIND it, minutes late on long replies. A
+                                        // bubble opened mid-run is NOT a new reply:
+                                        // the speech runs straight on into it.
+                                        if (newRun) replyTts.stop()
+                                        com.openminis.app.ui.chat.voice.VoiceModePrefs
+                                            .lastSpokenAssistantKey = key
+                                        lastToolCount = 0
+                                        // [T-android-tts-paragraph-pipeline] The
+                                        // bubble before this one was sealed
+                                        // mid-run (compaction, a queued prompt)
+                                        // and the reply goes on below it. The
+                                        // side channel is throttled, so its last
+                                        // chunks were never published: they went
+                                        // straight into the canonical list when
+                                        // it was sealed. Hand that tail over —
+                                        // and with it the line still open —
+                                        // BEFORE moving on, or the speech jumps
+                                        // from the last published chunk to here.
+                                        // (After the stop of a new run the feed
+                                        // owes the old bubble nothing.)
+                                        replyTts.bubbleId
+                                            ?.takeIf { it != bubbleId }
+                                            ?.let { previous ->
+                                                viewModel.messages.value
+                                                    .lastOrNull { it.id == previous }
+                                                    ?.content
+                                                    ?.takeIf { it.isNotEmpty() }
+                                                    ?.let { replyTts.appendFinalText(previous, it) }
+                                            }
+                                    } else if (newRun) {
+                                        // A new run on the bubble being read — a
+                                        // retry keeps its id: same stop, before
+                                        // the re-streamed text restarts it.
+                                        replyTts.stop()
+                                    }
+                                    // Consumed by the first bubble the run
+                                    // shows, whichever it is: left standing, it
+                                    // would cut the reply at its next bubble.
+                                    newRun = false
+                                    // [T-android-tts-scope-align] Tool-boundary
+                                    // flush, from iOS's toolCallStart handler: text
+                                    // that streamed just before a tool call and
+                                    // never met a line end must speak BEFORE the
+                                    // tool runs, not sit buffered until the model
+                                    // goes on. The call itself is not read aloud.
+                                    val toolCount = delta?.toolBlocks?.size ?: 0
+                                    if (toolCount > lastToolCount) {
+                                        replyTts.flush()
                                         lastToolCount = toolCount
                                     }
-                                    // Turn end drains the side-channel AFTER
+                                    // Run end drains the side-channel AFTER
                                     // publishing the final list — fall back to
                                     // the canonical message so the tail past the
                                     // last delta still gets spoken.
-                                    val text = live
-                                        ?: viewModel.messages.value
-                                            .lastOrNull { it.id == lastAssistantId }?.content
+                                    val text = delta?.content
+                                        ?: viewModel.messages.value.lastOrNull { it.id == bubbleId }?.content
                                         ?: return@collect
-                                    if (text.length > spokenUpTo) {
-                                        // [T-android-tts-diag] Kept: a field log
-                                        // must show WHY nothing spoke (or that
-                                        // feeding did happen and the fault is
-                                        // further down, in the player/engine).
-                                        android.util.Log.i(
-                                            "ReadReplies",
-                                            "feeding tts +${text.length - spokenUpTo} chars " +
-                                                "(total=${text.length}) live=${live != null} " +
-                                                "streaming=$streamingNow",
-                                        )
-                                        replyTts.appendText(text.substring(spokenUpTo))
-                                        spokenUpTo = text.length
+                                    // [T-android-tts-diag] Kept: a field log must
+                                    // show WHY nothing spoke (or that feeding did
+                                    // happen and the fault is further down, in the
+                                    // player/engine).
+                                    android.util.Log.i(
+                                        "ReadReplies",
+                                        "feeding tts (total=${text.length}) live=${delta != null} streaming=$streamingNow",
+                                    )
+                                    // Run over and side-channel drained: the
+                                    // canonical text is the final one, so the
+                                    // line that never got its end goes out too.
+                                    // A run still going hands over what has
+                                    // streamed; a final text that differs from
+                                    // it is a rewrite, not a retraction to read
+                                    // again (ReadAloudFeed).
+                                    val final = delta == null && !streamingNow
+                                    if (final) {
+                                        replyTts.appendFinalText(bubbleId, text)
+                                    } else {
+                                        replyTts.appendText(bubbleId, text)
                                     }
-                                    // Stream over and side-channel drained —
-                                    // flush the trailing fragment that never got
-                                    // a sentence terminator.
-                                    if (!streamingNow && live == null) replyTts.flush()
                                 }
                             }
                             // [T-android-read-replies-pill-metrics] Balancing
