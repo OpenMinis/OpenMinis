@@ -253,6 +253,9 @@ class RootfsManager private constructor(private val context: Context) {
      * Ensure session-specific directories exist on the host filesystem.
      */
     fun ensureSessionDirs(sessionId: String) {
+        // [T-message-summary] The read-only inbox has no workspace; never
+        // create a per-session directory for it.
+        if (com.openminis.app.delivery.MessageSummarySession.isSummary(sessionId)) return
         val sessionBase = File(context.filesDir, "minis-sessions/$sessionId")
         val subdirs = listOf("attachments", "offloads", "workspace", "browser")
         for (subdir in subdirs) {

@@ -1009,6 +1009,9 @@
     <string name="rootfs_reset_backup_confirm_message">这将备份您的 /root 目录，然后重置 rootfs。您可以稍后恢复备份。</string>
     <string name="rootfs_reset_backup_confirm_button">重置并备份</string>
     <string name="provider_list_providers">AI 服务商</string>
+    <string name="provider_list_request_concurrency_title">模型请求并发</string>
+    <string name="provider_list_request_concurrency_label">同时请求数</string>
+    <string name="provider_list_request_concurrency_hint">所有 AI 服务商共用的模型请求并发上限（2–999，默认 3）。</string>
     <string name="provider_list_add_provider">添加 AI 服务商</string>
     <string name="provider_list_no_providers_configured">未配置 AI 服务商</string>
     <string name="provider_list_add_a_provider_to_get_started">添加一个 AI 服务商以开始使用。</string>
@@ -1343,7 +1346,8 @@
     <string name="add_models_to_group_all_in_group">所有模型都已在该分组里。</string>
     <string name="add_models_to_group_no_match">没有匹配的模型。</string>
     <string name="chat_longpress_edit">编辑</string>
-    <string name="chat_longpress_delete_from_here">从此处删除</string>
+        <string name="chat_longpress_delete_from_here">从此处删除</string>
+    <string name="chat_longpress_fork_from_here">从此创建分支</string>
     <string name="chat_delete_from_here_confirm">删除</string>
     <plurals name="chat_delete_from_here_dialog_body">
         <item quantity="other">将删除本条消息及其之后的全部内容，共 %d 条消息。此操作无法撤销。</item>
@@ -1383,6 +1387,14 @@
     <string name="backup_category_mcp">MCP 服务器</string>
     <string name="backup_category_env_vars">环境变量</string>
     <string name="backup_category_voice">语音校正</string>
+    <string name="backup_category_scheduled_tasks">定时任务</string>
+    <string name="backup_category_message_summary">消息汇总</string>
+    <string name="message_summary_title">消息汇总</string>
+    <string name="message_summary_source">来源：%1$s（会话 ID: %2$s）</string>
+    <string name="message_summary_unknown_source">未知来源</string>
+    <string name="message_summary_empty">暂无消息汇总</string>
+    <string name="message_summary_read_aloud">朗读</string>
+    <string name="message_summary_stop_reading">停止朗读</string>
     <string name="backup_max_file_size">单文件大小上限</string>
     <string name="backup_max_file_no_files">不备份文件</string>
     <string name="backup_max_file_unlimited">不限制</string>
@@ -1894,7 +1906,9 @@
     <string name="scheduled_task_run_now_open_session">打开会话</string>
     <string name="scheduled_task_run_now_dismiss">忽略</string>
     <string name="scheduled_task_field_target">触发时，应当</string>
-    <string name="scheduled_task_target_new">新建聊天</string>
+        <string name="scheduled_task_target_new">新建聊天</string>
+    <string name="scheduled_task_new_session_policy_always">持续新建</string>
+    <string name="scheduled_task_new_session_policy_then_follow_up">新建后继续追问</string>
     <string name="scheduled_task_target_followup">继续追问</string>
     <string name="scheduled_task_target_rerun">重新运行</string>
     <string name="scheduled_task_target_agent">代理任务</string>
@@ -1949,6 +1963,17 @@
     <string name="chat_error_model_refused_category">模型服务商的使用政策拦截了这个请求（类别：%1$s）。在这个对话里继续或换个说法，大概率仍会被拦截——请换用其他模型，或开一个新对话。</string>
     <string name="chat_error_max_tokens_truncated">回复被截断（已达到最大 Token 数）</string>
     <string name="chat_error_dsml_tool_call_leak">模型的工具调用格式出错（被写进了思考内容），已自动重试 2 次仍未成功。点「继续」再试一次。</string>
+    <!-- [T-android-no-implicit-model-fallback] 未设置模型时必须直接报错，不得借用其他模型。 -->
+    <string name="chat_error_model_unset">此会话未设置模型。请先从顶部选择一个模型再发送。</string>
+    <string name="chat_error_model_unavailable">模型不可用：%1$s（%2$s）。此会话不会自动切换模型，请从顶部手动选择。</string>
+    <string name="chat_error_model_group_unavailable">模型不可用：模型组「%1$s」中没有可用模型。此会话不会自动切换模型，请从顶部手动选择。</string>
+    <string name="chat_error_model_group_missing">模型不可用：此会话配置的模型组已不存在。</string>
+    <string name="chat_error_model_removed">模型不可用：此会话配置的模型已被移除。</string>
+    <string name="chat_error_model_reason_provider_missing">其供应商已不存在</string>
+    <string name="chat_error_model_reason_provider_disabled">其供应商已停用</string>
+    <string name="chat_error_model_reason_not_signed_in">其供应商未登录</string>
+    <string name="chat_error_model_reason_not_listed">供应商已不再提供该模型</string>
+
     <string name="error_empty_response_context_large">模型返回了空响应。会话上下文可能过大 —— 请尝试压缩上下文或开启新会话。</string>
     <string name="error_empty_response_after_tool">在工具结果之后，即使经过提醒，模型仍未返回任何响应。它可能已过载 —— 请重试或切换模型。</string>
     <string name="thinking_truncated_hint">显示最后 %1$dK / 共 %2$dK 字符</string>
@@ -2084,6 +2109,8 @@
     <string name="agent_detail_delivery">交付方式</string>
     <string name="agent_detail_delivery_value">结果以新消息送达</string>
     <string name="sub_agents_title">子代理</string>
+    <string name="sub_agents_max_parallel">并行数量</string>
+    <string name="sub_agents_max_parallel_hint">所有会话共用的子代理运行总上限（1–999，默认 3）。</string>
     <string name="sub_agents_add">添加子代理</string>
     <string name="sub_agents_list_header">子代理</string>
     <string name="sub_agents_list_footer">助手按描述来挑选子代理，所以描述要写成“什么时候该用它”。列表顺序就是它看到的顺序。</string>

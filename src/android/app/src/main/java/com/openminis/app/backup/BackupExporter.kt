@@ -138,6 +138,11 @@ class BackupExporter(
                     stats[BackupCategory.CHATS.key] =
                         exportChats(dataDir, trees, options.snapshotAtMillis)
                 }
+                if (BackupCategory.MESSAGE_SUMMARY in options.categories) {
+                    onProgress?.invoke("Exporting message summary…")
+                    stats[BackupCategory.MESSAGE_SUMMARY.key] =
+                        exportMessageSummary(dataDir, trees, options.snapshotAtMillis)
+                }
                 if (BackupCategory.SHARED_FILES in options.categories) {
                     onProgress?.invoke("Exporting shared files…")
                     stats[BackupCategory.SHARED_FILES.key] = exportSharedFiles(trees)
@@ -164,6 +169,10 @@ class BackupExporter(
                     exportEnvironmentVariables(dataDir)?.let {
                         stats[BackupCategory.ENVIRONMENT_VARIABLES.key] = it
                     }
+                }
+                if (BackupCategory.SCHEDULED_TASKS in options.categories) {
+                    onProgress?.invoke("Exporting scheduled tasks…")
+                    stats[BackupCategory.SCHEDULED_TASKS.key] = exportScheduledTasks(dataDir)
                 }
             }
 
@@ -266,6 +275,11 @@ class BackupExporter(
                 BackupJsonlWriter(dataDir, "compact_markers").use { markers ->
                     BackupJsonlWriter(dataDir, "folders").use { folders ->
                         for (session in dao.listSessions()) {
+                            // [T-message-summary] The inbox has its own
+                            // category; a chats backup must not carry it.
+                            if (com.openminis.app.delivery.MessageSummarySession.isSummary(session.id)) {
+                                continue
+                            }
                             // Snapshot cut-off: a session updated after the user
                             // pressed Create Backup is not part of this backup's
                             // view. Excluding the WHOLE session rather than
@@ -315,6 +329,48 @@ class BackupExporter(
             encrypted = false,
             messages = messageCount,
             files = fileCount,
+        )
+    }
+
+    /**
+     * [T-message-summary] The inbox on its own: `data/message_summary/messages`
+     * plus the report files under `shared/summaries`.
+     *
+     * The summary session row itself is NOT written — it is a fixed reserved
+     * id and `ensure` recreates it on restore. Only the messages (the delivery
+     * envelopes) and their files are portable.
+     */
+    private suspend fun exportMessageSummary(
+        dataDir: File,
+        trees: BackupFileTreeExporter,
+        snapshotAtMillis: Long,
+    ): BackupManifest.CategoryStat {
+        val dao = db.chatDao()
+        var messageCount = 0
+        var jsonlBytes = 0L
+        val messageDir = File(dataDir, "message_summary").apply { mkdirs() }
+        BackupJsonlWriter(messageDir, "messages").use { messages ->
+            for (msg in dao.loadMessages(
+                com.openminis.app.delivery.MessageSummarySession.ID,
+            )) {
+                if (msg.createdAt > snapshotAtMillis) continue
+                messages.write("MessageV2", 1, messageRecord(msg))
+                messageCount += 1
+            }
+            jsonlBytes = messages.totalBytes
+        }
+
+        val r = trees.export(
+            File(context.filesDir, "minis-global/shared/summaries"),
+            "message_summary/summaries",
+            BackupCategory.MESSAGE_SUMMARY,
+        )
+        return BackupManifest.CategoryStat(
+            entries = messageCount + r.filesIncluded,
+            bytes = jsonlBytes + r.bytesIncluded,
+            encrypted = false,
+            messages = messageCount,
+            files = r.filesIncluded,
         )
     }
 
@@ -489,6 +545,15 @@ class BackupExporter(
         }
         AppLogger.info(TAG, "[Backup] exported ${custom.size} custom sub agent(s)")
         return custom.size
+    }
+
+    /** Scheduled tasks are Android-only and intentionally retain the store's established JSON shape. */
+    private fun exportScheduledTasks(dataDir: File): BackupManifest.CategoryStat {
+        val tasks = com.openminis.app.scheduled.ScheduledTaskStore(context).all()
+        if (tasks.isEmpty()) return BackupManifest.CategoryStat(entries = 0, bytes = 0, encrypted = false)
+        val file = File(dataDir, "scheduled_tasks.json")
+        file.writeText(org.json.JSONArray().apply { tasks.forEach { put(it.toJson()) } }.toString())
+        return BackupManifest.CategoryStat(entries = tasks.size, bytes = file.length(), encrypted = false)
     }
 
     private suspend fun exportThinkingRules(dataDir: File): Int {

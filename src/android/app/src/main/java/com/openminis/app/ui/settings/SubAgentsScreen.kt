@@ -7,9 +7,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -50,8 +51,11 @@ import com.openminis.app.data.model.ThinkingLevel
 import com.openminis.app.data.model.SubAgentLimits
 import com.openminis.app.data.model.SubAgentRoster
 import com.openminis.app.data.repository.ProviderRepository
+import com.openminis.app.agent.jobs.AgentJobRegistry
+import com.openminis.app.agent.jobs.AgentSettings
 import com.openminis.app.provider.effectiveMaxThinkingLevel
 import com.openminis.app.tools.AgentToolSwitch
+import com.openminis.app.ui.components.MinisTextButton
 
 /** [T-sub-agents-v1] Sentinel id for a definition being created. */
 internal const val DRAFT_AGENT_ID = "__new__"
@@ -79,6 +83,12 @@ fun SubAgentsScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
     // matching iOS HelperSettingsView: one place to look, no cross-reference to
     // keep in sync with Settings > Tools.
     var agentsEnabled by remember { mutableStateOf(AgentToolSwitch.AGENTS.isEnabled(context)) }
+
+    // [T-android-subagent-parallel-setting] Global active sub-agent limit.
+    // Edited through a dialog with a numeric field (1..999, default 3) rather
+    // than a stepped slider: heavy users fan out far beyond slider ranges.
+    var maxParallel by remember { mutableStateOf(AgentSettings.maxParallel(context)) }
+    var showMaxParallelDialog by remember { mutableStateOf(false) }
 
     SettingsScaffold(title = stringResource(R.string.sub_agents_title), onBack = onBack) {
         SettingsSection(footer = stringResource(R.string.agent_settings_allow_footer)) {
@@ -130,6 +140,15 @@ fun SubAgentsScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
                     },
                 )
             }
+            // [T-android-subagent-parallel-setting] Total active sub-agent jobs
+            // across all chat sessions. Value row + numeric edit
+            // dialog; the registry cap is applied live on save.
+            SettingsValueRow(
+                title = stringResource(R.string.sub_agents_max_parallel),
+                value = maxParallel.toString(),
+                onClick = { showMaxParallelDialog = true },
+                showDivider = false,
+            )
         }
         // Dimmed but still editable when the switch is off: off means "not
         // offered to the model", not "cannot be configured" — the same rule the
@@ -213,6 +232,71 @@ fun SubAgentsScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
                 )
             }
         }
+        }
+    }
+
+    // [T-android-subagent-parallel-setting] Numeric edit dialog: free-form
+    // integer input, clamped to 1..999 on save (invalid/blank input keeps the
+    // current value). Applied to the live registry cap on confirm.
+    if (showMaxParallelDialog) {
+        var text by remember { mutableStateOf(maxParallel.toString()) }
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { showMaxParallelDialog = false },
+        ) {
+            androidx.compose.material3.Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 6.dp,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                androidx.compose.foundation.layout.Column(
+                    modifier = Modifier.fillMaxWidth().padding(24.dp),
+                ) {
+                    Text(
+                        stringResource(R.string.sub_agents_max_parallel),
+                        style = MaterialTheme.typography.titleLarge,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        stringResource(
+                            R.string.sub_agents_max_parallel_hint,
+                            AgentSettings.MIN_MAX_PARALLEL,
+                            AgentSettings.MAX_MAX_PARALLEL,
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    OutlinedTextField(
+                        value = text,
+                        onValueChange = { text = it.filter { ch -> ch.isDigit() } },
+                        singleLine = true,
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                            keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.End,
+                    ) {
+                        MinisTextButton(onClick = { showMaxParallelDialog = false }) {
+                            Text(stringResource(R.string.cancel))
+                        }
+                        MinisTextButton(onClick = {
+                            val parsed = text.trim().toIntOrNull()
+                            if (parsed != null) {
+                                maxParallel = AgentSettings.setMaxParallel(context, parsed)
+                                AgentJobRegistry.applyMaxParallelChildJobs(maxParallel)
+                            }
+                            showMaxParallelDialog = false
+                        }) {
+                            Text(stringResource(R.string.ok))
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -489,6 +573,7 @@ fun SubAgentDetailScreen(agentId: String, onBack: () -> Unit) {
         }
     }
 }
+
 
 /**
  * [T-android-subagent-settings-parity] `count/limit` under a bounded field,

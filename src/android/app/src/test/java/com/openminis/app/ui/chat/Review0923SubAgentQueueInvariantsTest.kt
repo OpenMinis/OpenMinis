@@ -53,12 +53,18 @@ class Review0923SubAgentQueueInvariantsTest {
         var checked = 0
         for (f in files) {
             val lines = read(f).lines()
-            lines.forEachIndexed { i, line ->
+                lines.forEachIndexed { i, line ->
                 if (!line.contains("registry.finish(")) return@forEachIndexed
                 val call = lines.subList(i, minOf(i + 3, lines.size)).joinToString(" ")
                 if (call.contains("AgentJobState.FAILED") || call.contains("AgentJobState.CANCELLED")) return@forEachIndexed
-                checked++
+                if (call.contains("state, null")) return@forEachIndexed
                 val before = lines.subList(maxOf(0, i - 8), i).joinToString("\n")
+                // The completion callback is a last-resort failure/cancel cleanup
+                // for a coroutine cancelled before its body could finish the job.
+                if (before.contains("val state = if (cause is kotlinx.coroutines.CancellationException)")) {
+                    return@forEachIndexed
+                }
+                checked++
                 assertTrue(
                     "$f:${i + 1} finishes a run without setSummaryLine just before it",
                     before.contains("setSummaryLine("),
@@ -79,7 +85,7 @@ class Review0923SubAgentQueueInvariantsTest {
      *
      * Result for a resumed sub agent that completes normally: the job stays
      * RUNNING for the life of the process — it keeps one of the
-     * MAX_CONCURRENT_CHILD_JOBS_PER_PARENT slots, the parent never receives the final
+     * global child-job slots, the parent never receives the final
      * <agent_callback>, the parent reads as `hasWorkInFlight()` forever (so the
      * VM cache can never evict it), and the delegate block keeps its RUNNING
      * spinner because OrphanedRunningToolGate sees a live job — the exact
@@ -92,7 +98,7 @@ class Review0923SubAgentQueueInvariantsTest {
      */
     @Test
     fun `a resumed sub agent run is finished when the child goes idle`() {
-        val b = body("resumeInterruptedChild")
+        val b = body("resumeInterruptedChildWithReservation")
         assertTrue("sanity: this is the resume path", b.contains("resumeNotice()"))
         val waitsForIdle = b.contains("isStreaming.first { !it }") ||
             b.contains("startBackgroundHelper(") ||

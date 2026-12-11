@@ -164,42 +164,51 @@ data class AgentJobCompletion(
 object AgentJobRegistry {
     private const val TAG = "AgentJobRegistry"
 
-    /**
-     * [T-new-limits] Sub agent (child-session) jobs that may run at once PER
-     * PARENT conversation (design §4.3; was 3 for all parents together).
-     *
-     * Counted per parent so one conversation's fan-out never starves
-     * another's: each parent has its own 3, and a parent that is full queues
-     * only its OWN further delegations. Scheduled child-of-current runs count
-     * against their parent's 3 like any delegation.
-     *
-     * These jobs do NOT take one of SessionConcurrencyManager's slots
-     * ([com.openminis.app.service.SessionConcurrencyManager.MAX_CONCURRENT]):
-     * a child's loop skips acquireSlot (`helperConfig != null`). A parent
-     * awaiting its helper holds its own slot, so routing helpers through the
-     * same pool would deadlock every parent behind its own children (§4.4).
-     * Worst case is therefore 6 parents × 3 children + 6 = 24 loops.
-     */
-    const val MAX_CONCURRENT_CHILD_JOBS_PER_PARENT = 3
+    /** Maximum active ChildOfCurrent jobs shared by every parent session. */
+    const val MAX_CONCURRENT_CHILD_JOBS = 3
 
-    /**
-     * [T-loadtest-limits] The per-parent cap admission uses:
-     * [MAX_CONCURRENT_CHILD_JOBS_PER_PARENT] unless a DEV_TOOLS build
-     * overrides it for a load test. In memory only.
-     */
+    /** Compatibility alias retained for callers compiled against the old name. */
+    const val MAX_CONCURRENT_CHILD_JOBS_PER_PARENT = MAX_CONCURRENT_CHILD_JOBS
+
+    /** Global active-child cap. The old property name remains for compatibility. */
     @Volatile
-    var maxConcurrentChildJobsPerParent: Int = MAX_CONCURRENT_CHILD_JOBS_PER_PARENT
+    var maxConcurrentChildJobsPerParent: Int = MAX_CONCURRENT_CHILD_JOBS
         private set
 
+    private val capacityLock = Any()
+    private val childSlotReservations = HashMap<String, String>()
+    private val inFlightQueuedReservationIdsByParent = HashMap<String, MutableSet<String>>()
+    private val capacityRevision = MutableStateFlow(0)
+
     /**
-     * [T-loadtest-limits] DEV_TOOLS only: set the PER-PARENT child cap (null =
-     * default), 1..32; drains the queue. Name and RPC key (`childJobs`) kept for
-     * the load-test scripts; since [T-new-limits] the number is per parent.
+     * Seed the global child cap from Settings › Sub Agents and apply changes
+     * live. Settings clamps to 1..999, and the registry enforces the same bounds.
      */
+    fun applyMaxParallelChildJobs(n: Int) {
+        synchronized(capacityLock) {
+            maxConcurrentChildJobsPerParent = n.coerceIn(
+                AgentSettings.MIN_MAX_PARALLEL,
+                AgentSettings.MAX_MAX_PARALLEL,
+            )
+            capacityRevision.value++
+        }
+        AppLogger.info(TAG, "global maxConcurrentChildJobs=${maxConcurrentChildJobsPerParent} (user setting)")
+        drainIfStalled()
+    }
+
+    /** Reads the stored preference and applies it. Call once at app start. */
+    fun loadMaxParallelFromPrefs(context: android.content.Context) {
+        applyMaxParallelChildJobs(AgentSettings.maxParallel(context))
+    }
+
+    /** DEV_TOOLS-only global cap override for load tests. */
     fun debugSetMaxConcurrentChildJobs(n: Int?): Int {
         if (!com.openminis.app.BuildConfig.DEV_TOOLS) return maxConcurrentChildJobsPerParent
-        maxConcurrentChildJobsPerParent = (n ?: MAX_CONCURRENT_CHILD_JOBS_PER_PARENT).coerceIn(1, 32)
-        AppLogger.info(TAG, "[T-loadtest-limits] maxConcurrentChildJobsPerParent=$maxConcurrentChildJobsPerParent")
+        synchronized(capacityLock) {
+            maxConcurrentChildJobsPerParent = (n ?: MAX_CONCURRENT_CHILD_JOBS).coerceIn(1, 32)
+            capacityRevision.value++
+        }
+        AppLogger.info(TAG, "[T-loadtest-limits] global maxConcurrentChildJobs=$maxConcurrentChildJobsPerParent")
         drainIfStalled()
         return maxConcurrentChildJobsPerParent
     }
@@ -247,6 +256,8 @@ object AgentJobRegistry {
         runSessionId: String? = null,
         /** [T-android-subagent-prompt-parity] See [AgentJob.wasResumed]. */
         wasResumed: Boolean = false,
+        /** Atomically converts a reserved global child slot into this PENDING job. */
+        reservationId: String? = null,
     ): AgentJob {
         val resolvedThen = then ?: if (target.isChildOfCurrent) AgentJobThen.FollowUpParent(null) else AgentJobThen.None
         val job = AgentJob(
@@ -254,7 +265,25 @@ object AgentJobRegistry {
             trigger = trigger, target = target, prompt = prompt, then = resolvedThen,
             agentName = agentName, runSessionId = runSessionId, wasResumed = wasResumed,
         )
-        _jobs.value = _jobs.value + (job.id to job)
+        synchronized(capacityLock) {
+            if (target.isChildOfCurrent) {
+                if (reservationId != null) {
+                    val parent = target.parentSessionIdOrNull!!
+                    require(childSlotReservations[reservationId] == parent) {
+                        "child slot reservation is missing or belongs to another parent"
+                    }
+                    removeReservationLocked(reservationId)
+                } else {
+                    check(activeChildJobCountLocked() < maxConcurrentChildJobsPerParent) {
+                        "global child-job capacity is full; reserve a slot before registering"
+                    }
+                }
+            } else {
+                require(reservationId == null) { "reservationId is only valid for ChildOfCurrent jobs" }
+            }
+            _jobs.value = _jobs.value + (job.id to job)
+            capacityRevision.value++
+        }
         AppLogger.info(TAG, "REGISTER ${job.logLabel} then=$resolvedThen")
         return job
     }
@@ -274,40 +303,89 @@ object AgentJobRegistry {
     fun jobForSession(runSessionId: String): AgentJob? =
         _jobs.value.values.firstOrNull { it.runSessionId == runSessionId }
 
-    /**
-     * [T-new-limits] Active child jobs of ONE parent. PENDING counts too: a job
-     * is reserved from `register` on, so the window between registering and
-     * `markRunning` (session creation, vm readiness) cannot be used to exceed
-     * the cap.
-     */
+    /** Active child jobs of [parentSessionId], retained for diagnostics. */
     fun runningChildJobCount(parentSessionId: String): Int =
         _jobs.value.values.count { it.target.parentSessionIdOrNull == parentSessionId && it.isActive }
 
-    /** All active child jobs, every parent — diagnostics only, never admission. */
+    /** All active child jobs, every parent, including reservations. */
     val totalRunningChildJobCount: Int
-        get() = _jobs.value.values.count { it.target.isChildOfCurrent && it.isActive }
+        get() = synchronized(capacityLock) { activeChildJobCountLocked() }
 
     /** Active child jobs per parent — diagnostics (load-test snapshot). */
     fun runningChildJobCountsByParent(): Map<String, Int> =
         _jobs.value.values.filter { it.isActive }.mapNotNull { it.target.parentSessionIdOrNull }
             .groupingBy { it }.eachCount()
 
-    /** [T-new-limits] Whether [parentSessionId] may start one more child job now. */
-    fun canStartChildJob(parentSessionId: String): Boolean =
-        runningChildJobCount(parentSessionId) < maxConcurrentChildJobsPerParent
+    /** Whether the global child capacity has room for another reservation. */
+    fun canStartChildJob(parentSessionId: String): Boolean = synchronized(capacityLock) {
+        activeChildJobCountLocked() < maxConcurrentChildJobsPerParent
+    }
 
     /**
-     * [T-new-limits] Wait until [parentSessionId] has a free child slot, at most
-     * [timeoutMs]. For the scheduled child-of-current path, which has no tool
-     * call to answer "queued" to: it waits (defers the fire) instead of
-     * silently exceeding the cap. True = a slot is free now.
+     * Atomically reserves one slot shared by all parents. A non-null id must be
+     * passed to register or released when child-session creation cannot proceed.
      */
+    fun tryReserveChildSlot(parentSessionId: String): String? = synchronized(queuedDelegations) {
+        if (parentSessionId.isEmpty() || queuedDelegations.isNotEmpty()) {
+            null
+        } else {
+            synchronized(capacityLock) { reserveChildSlotLocked(parentSessionId) }
+        }
+    }
+
+    /** Must be called under [capacityLock]. */
+    private fun reserveChildSlotLocked(parentSessionId: String): String? {
+        if (activeChildJobCountLocked() >= maxConcurrentChildJobsPerParent) return null
+        val id = UUID.randomUUID().toString()
+        childSlotReservations[id] = parentSessionId
+        capacityRevision.value++
+        return id
+    }
+
+    /** Release an unconsumed reservation. Safe to call more than once. */
+    fun releaseChildSlotReservation(reservationId: String) {
+        if (releaseChildSlotReservationWithoutDrain(reservationId)) drainQueuedDelegations()
+    }
+
+    private fun releaseChildSlotReservationWithoutDrain(reservationId: String): Boolean =
+        synchronized(capacityLock) { removeReservationLocked(reservationId) }
+
+    /** Wait up to [timeoutMs] for and atomically reserve a global child slot. */
+    suspend fun awaitChildSlotReservation(parentSessionId: String, timeoutMs: Long): String? =
+        kotlinx.coroutines.withTimeoutOrNull(timeoutMs) {
+            while (true) {
+                val observedRevision = capacityRevision.value
+                tryReserveChildSlot(parentSessionId)?.let { return@withTimeoutOrNull it }
+                capacityRevision.first { it != observedRevision }
+            }
+            @Suppress("UNREACHABLE_CODE")
+            null
+        }
+
+    /** Compatibility helper for existing boolean waiters. */
     suspend fun awaitChildSlot(parentSessionId: String, timeoutMs: Long): Boolean {
-        if (canStartChildJob(parentSessionId)) return true
-        return kotlinx.coroutines.withTimeoutOrNull(timeoutMs) {
-            jobs.first { canStartChildJob(parentSessionId) }
-            true
-        } ?: false
+        val reservationId = awaitChildSlotReservation(parentSessionId, timeoutMs) ?: return false
+        releaseChildSlotReservation(reservationId)
+        return true
+    }
+
+    private fun activeChildJobCountLocked(): Int =
+        _jobs.value.values.count { it.target.isChildOfCurrent && it.isActive } + childSlotReservations.size
+
+    /** Must be called under [capacityLock]. */
+    private fun removeReservationLocked(reservationId: String): Boolean {
+        val parent = childSlotReservations.remove(reservationId) ?: return false
+        inFlightQueuedReservationIdsByParent[parent]?.let { ids ->
+            ids.remove(reservationId)
+            if (ids.isEmpty()) inFlightQueuedReservationIdsByParent.remove(parent)
+        }
+        capacityRevision.value++
+        return true
+    }
+
+    /** Must be called under [capacityLock] for a queued starter reservation. */
+    private fun markQueuedReservationLocked(parentSessionId: String, reservationId: String) {
+        inFlightQueuedReservationIdsByParent.getOrPut(parentSessionId) { mutableSetOf() }.add(reservationId)
     }
 
     // ── Delegation queue  [T-sub-agents-queue] ──────────────────────────────
@@ -325,6 +403,7 @@ object AgentJobRegistry {
         val argsJson: String,
         val toolUseId: String,
         val queuedAtMs: Long = System.currentTimeMillis(),
+        val reservationId: String? = null,
     )
 
     /**
@@ -435,56 +514,68 @@ object AgentJobRegistry {
      * the user had already ended.
      */
     fun dropQueuedDelegations(parentSessionId: String, reason: String) {
-        val removed = synchronized(queuedDelegations) {
+        val (removed, releasedReservations) = synchronized(queuedDelegations) {
             val hit = queuedDelegations.filter { it.parentSessionId == parentSessionId }
             queuedDelegations.removeAll(hit)
+            val released = synchronized(capacityLock) {
+                hit.forEach { item -> item.reservationId?.let { removeReservationLocked(it) } }
+                val inFlight = inFlightQueuedReservationIdsByParent.remove(parentSessionId).orEmpty().toList()
+                inFlight.count { removeReservationLocked(it) }
+            }
             queueRevision.value++
-            hit.size
+            hit.size to released
         }
         if (removed > 0) AppLogger.info(TAG, "QUEUE drop $removed for ${parentSessionId.take(8)} ($reason)")
+        if (removed > 0 || releasedReservations > 0) drainQueuedDelegations()
     }
 
-    /**
-     * Start queued delegations whose parent has a free slot.
-     *
-     * [T-new-limits] The earliest entry of a parent WITH room is taken, not the
-     * head of the queue: a parent that is full must not block the entries of
-     * other parents behind it (head-of-line blocking).
-     *
-     * At most ONE per parent per call, on purpose: a fresh delegation only
-     * occupies its slot once it registers (asynchronously, on its parent's
-     * view model), so draining a parent's whole backlog here would blow past
-     * its cap. The next `finish` of that parent's job drains its next one.
-     */
+    private data class QueuedStart(
+        val item: QueuedDelegation,
+        val starter: ((QueuedDelegation) -> Boolean)?,
+    )
+
+    /** Reserve capacity before removing each queued entry and invoking its starter. */
     private fun drainQueuedDelegations() {
-        val startedFor = HashSet<String>()
         while (true) {
-            val next = synchronized(queuedDelegations) {
-                val i = queuedDelegations.indexOfFirst {
-                    it.parentSessionId !in startedFor && canStartChildJob(it.parentSessionId)
-                }
-                if (i < 0) null else queuedDelegations.removeAt(i).also { queueRevision.value++ }
-            } ?: return
-            val starter = queuedStarters[next.parentSessionId]
-            if (starter == null) {
-                // The parent conversation is not live (closed, or the process
-                // was restarted). Nothing can start it, and the block is
-                // surfaced as never-started on the next load rather than
-                // sitting at "Queued" forever.
-                AppLogger.info(
-                    TAG,
-                    "QUEUE parent ${next.parentSessionId.take(8)} not live — dropping ${next.toolUseId.take(12)}",
-                )
-                continue
-            }
-            val started = runCatching { starter(next) }.getOrElse { e ->
-                AppLogger.warning(TAG, "QUEUE start failed for ${next.toolUseId.take(12)}: ${e.message}")
+            val next = takeNextQueuedStart() ?: return
+            val starter = next.starter ?: continue
+            val item = next.item
+            val started = runCatching { starter(item) }.getOrElse { e ->
+                AppLogger.warning(TAG, "QUEUE start failed for ${item.toolUseId.take(12)}: ${e.message}")
                 false
             }
-            AppLogger.info(TAG, "QUEUE - tool=${next.toolUseId.take(12)} parent=${next.parentSessionId.take(8)} started=$started")
-            // A parent that no longer exists takes its queued work with it;
-            // move on to the next rather than stalling the whole backlog.
-            if (started) startedFor.add(next.parentSessionId)
+            if (!started) releaseChildSlotReservationWithoutDrain(item.reservationId!!)
+            AppLogger.info(
+                TAG,
+                "QUEUE - tool=${item.toolUseId.take(12)} parent=${item.parentSessionId.take(8)} started=$started",
+            )
+        }
+    }
+
+    /** Caller-visible queue changes and reservation happen under queue→capacity lock order. */
+    private fun takeNextQueuedStart(): QueuedStart? = synchronized(queuedDelegations) {
+        synchronized(capacityLock) {
+            val hasCapacity = activeChildJobCountLocked() < maxConcurrentChildJobsPerParent
+            val index = if (hasCapacity && queuedDelegations.isNotEmpty()) 0 else -1
+            if (index < 0) return@synchronized null
+
+            val queued = queuedDelegations[index]
+            val starter = queuedStarters[queued.parentSessionId]
+            queuedDelegations.removeAt(index)
+            queueRevision.value++
+            capacityRevision.value++
+            if (starter == null) {
+                AppLogger.info(
+                    TAG,
+                    "QUEUE parent ${queued.parentSessionId.take(8)} not live — dropping ${queued.toolUseId.take(12)}",
+                )
+                return@synchronized QueuedStart(queued, null)
+            }
+
+            val reservationId = reserveChildSlotLocked(queued.parentSessionId)
+                ?: error("child capacity changed while queue and capacity locks were held")
+            markQueuedReservationLocked(queued.parentSessionId, reservationId)
+            QueuedStart(queued.copy(reservationId = reservationId), starter)
         }
     }
 
@@ -625,9 +716,18 @@ object AgentJobRegistry {
     fun finish(jobId: String, state: AgentJobState, result: String?) {
         val cur = _jobs.value[jobId] ?: return
         if (!cur.isActive) return
-        val job = update(jobId) {
-            it.copy(state = state, finishedAtMs = System.currentTimeMillis(), resultText = result)
-        } ?: return
+        val job = synchronized(capacityLock) {
+            val current = _jobs.value[jobId] ?: return
+            if (!current.isActive) return
+            val finished = current.copy(
+                state = state,
+                finishedAtMs = System.currentTimeMillis(),
+                resultText = result,
+            )
+            _jobs.value = _jobs.value + (jobId to finished)
+            capacityRevision.value++
+            finished
+        }
         cancelHooks.remove(jobId)
         steerHooks.remove(jobId)
         // [T-android-browser-tab-ownership] Release before the completion hook
@@ -784,7 +884,19 @@ object AgentJobRegistry {
 
     /** Test hook. */
     internal fun resetForTest() {
-        _jobs.value = emptyMap(); cancelHooks.clear(); completionHooks.clear()
+        synchronized(capacityLock) {
+            _jobs.value = emptyMap()
+            childSlotReservations.clear()
+            inFlightQueuedReservationIdsByParent.clear()
+            maxConcurrentChildJobsPerParent = MAX_CONCURRENT_CHILD_JOBS
+            capacityRevision.value++
+        }
+        synchronized(queuedDelegations) {
+            queuedDelegations.clear()
+            queueRevision.value++
+        }
+        queuedStarters.clear()
+        cancelHooks.clear(); completionHooks.clear()
         AppLogger.info(TAG, "[stop-diag] mute CLEAR-ALL (test reset) set=${mutedSnapshot()}")
         followUpDispatcher = null; mutedParents.clear()
     }

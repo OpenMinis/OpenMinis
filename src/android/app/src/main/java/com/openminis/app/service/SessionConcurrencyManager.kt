@@ -13,9 +13,9 @@ import kotlin.coroutines.resume
  * Limits concurrent agent loop sessions to [maxConcurrent].
  * Excess sessions are suspended in a FIFO queue until a slot frees up.
  *
- * Sub agent (helper) child sessions never take a slot here: their loop skips
- * acquireSlot (`helperConfig != null`), and they are capped separately, per
- * parent, by [com.openminis.app.agent.jobs.AgentJobRegistry.MAX_CONCURRENT_CHILD_JOBS_PER_PARENT].
+ * Sub-agent child sessions never take a loop slot here: their loop skips
+ * acquireSlot (`helperConfig != null`) and the shared registry schedules them
+ * under its process-wide active-child limit.
  */
 object SessionConcurrencyManager {
     /** [T-new-limits] Agent loop sessions running at once, global (was 5). */

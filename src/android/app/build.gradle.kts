@@ -235,6 +235,10 @@ androidComponents {
     beforeVariants(selector().withFlavor("distribution" to "store")) { variant ->
         if (variant.buildType != "release" && !storeDevVariants) variant.enable = false
     }
+    // Keep the GitHub debug build installable alongside the production package.
+    onVariants(selector().withName("githubDebug")) { variant ->
+        variant.applicationId.set("com.openminis.app.githubdebug")
+    }
 }
 for (buildType in listOf("debug", "release", "perf")) {
     val cap = buildType.replaceFirstChar { it.uppercase() }
@@ -389,6 +393,11 @@ dependencies {
     implementation("androidx.compose.material3.adaptive:adaptive-layout:1.2.0")
     implementation("androidx.compose.material3.adaptive:adaptive-navigation:1.2.0")
     implementation("androidx.compose.ui:ui")
+    // graphics-path ships a native library, and the 1.0.1 that Compose UI 1.9
+    // pulls in ends its RELRO segment inside a 16 KB page — the system's 16 KB
+    // page size check (Android 15+) then flags the whole app. 1.1.0 links it
+    // compliant and is API-compatible; declared so it wins resolution.
+    implementation("androidx.graphics:graphics-path:1.1.0")
     // [T-android-jankdiag] ProfileVerifier (ART compile state in the jank log).
     // Already in the APK through Compose at this version; declared to compile against it.
     implementation("androidx.profileinstaller:profileinstaller:1.4.0")
@@ -413,8 +422,10 @@ dependencies {
     implementation("androidx.room:room-ktx:2.6.1")
     ksp("androidx.room:room-compiler:2.6.1")
 
-    // DataStore
-    implementation("androidx.datastore:datastore-preferences:1.1.1")
+    // DataStore. 1.1.1 ships a native shared-counter library with the same
+    // 16 KB RELRO defect as graphics-path 1.0.1 (above); every 1.1.x and
+    // 1.2.0 does. 1.2.1 is the first release with it linked compliant.
+    implementation("androidx.datastore:datastore-preferences:1.2.1")
 
     // Security (EncryptedSharedPreferences)
     implementation("androidx.security:security-crypto:1.1.0-alpha06")

@@ -110,13 +110,13 @@ class ReadAloudVolumeTest {
     fun `both playback paths read the same read-aloud volume`() {
         val src = ProductionSources.read("speech/ReadAloudPlayer.kt")
         val system = src.substring(src.indexOf("private suspend fun speakViaSystem"))
-            .substringBefore("system.speak(text)")
+            .substringBefore("val handed = ArrayList")
         assertTrue("system engine gets the volume before speak()",
             system.contains("val volume = VoiceOutputState.volume.value") &&
                 system.contains("system.speechVolume = ReadAloudBoost.linearGain(volume)") &&
                 system.contains("system.audioSessionId = systemSessionId") &&
                 system.contains("systemBoost.apply(volume)"))
-        val provider = src.substring(src.indexOf("private suspend fun playBytes"))
+        val provider = src.substring(src.indexOf("private suspend fun playAudioFile"))
             .substringBefore("mp.start()")
         assertTrue("provider player gets the volume before start()",
             provider.contains("VoiceOutputState.volume.value") && provider.contains("mp.setVolume(gain, gain)") &&

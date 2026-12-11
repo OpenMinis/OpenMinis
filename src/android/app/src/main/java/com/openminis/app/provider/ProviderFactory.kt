@@ -291,6 +291,8 @@ object ProviderFactory {
         // user-authored custom rules. Only OpenAIProvider consults the resolver's
         // custom-rule path (Gemini/Anthropic use their own emitters), so this is the
         // only type that needs it.
+        provider.concurrencyInstanceId = instance.id
+        context?.let { com.openminis.app.data.ModelRequestSettings.prime(it, instance.id) }
         (provider as? OpenAIProvider)?.thinkingRuleInstanceId = instance.id
         // [T-net-android-phase3] Settings > Network: this instance's route
         // (providerRoutes, device-local) is looked up by its policy tag on

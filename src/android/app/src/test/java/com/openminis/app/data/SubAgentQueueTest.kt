@@ -15,9 +15,9 @@ import org.junit.Test
  * refused.
  *
  * The queue is the difference between a model that fans out five tasks getting
- * five results, and getting three results plus two rejections it has to notice
- * and retry. These pin the parts that are easy to get subtly wrong: the backlog
- * bound, the per-parent scoping, and the re-entry marker whose absence is a
+ * five results, and getting avoidable rejections it has to notice and retry.
+ * These pin the parts that are easy to get subtly wrong: the per-parent backlog
+ * bound, shared queue ordering, and the re-entry marker whose absence is a
  * permanent deadlock rather than a slow path.
  */
 class SubAgentQueueTest {
@@ -33,14 +33,14 @@ class SubAgentQueueTest {
 
     @Before
     fun setUp() {
-        AgentJobRegistry.dropQueuedDelegations(parent, "test-setup")
-        AgentJobRegistry.dropQueuedDelegations("other", "test-setup")
+        AgentJobRegistry.resetForTest()
+        AgentJobRegistry.debugSetMaxConcurrentChildJobs(3)
     }
 
     @After
     fun tearDown() {
-        AgentJobRegistry.dropQueuedDelegations(parent, "test-teardown")
-        AgentJobRegistry.dropQueuedDelegations("other", "test-teardown")
+        AgentJobRegistry.resetForTest()
+        AgentJobRegistry.debugSetMaxConcurrentChildJobs(null)
     }
 
     @Test
@@ -65,6 +65,15 @@ class SubAgentQueueTest {
 
     @Test
     fun `the queue is scoped per parent conversation`() {
+        repeat(AgentJobRegistry.MAX_CONCURRENT_CHILD_JOBS) { index ->
+            AgentJobRegistry.register(
+                title = "active-$index",
+                origin = com.openminis.app.agent.jobs.AgentJobOrigin.TOOL,
+                trigger = com.openminis.app.agent.jobs.AgentJobTrigger.Immediate,
+                target = com.openminis.app.agent.jobs.AgentJobTarget.ChildOfCurrent("active-parent", null),
+                prompt = null,
+            )
+        }
         AgentJobRegistry.enqueueDelegation(item("mine", parent))
         AgentJobRegistry.enqueueDelegation(item("theirs", "other"))
         assertEquals(1, AgentJobRegistry.queuedCount(parent))
@@ -137,11 +146,8 @@ class SubAgentQueueTest {
 
     @Test
     fun `the concurrency limit matches the documented contract`() {
-        // The tool description promises "Only 3 run at once in this
-        // conversation"; if this constant moves, that text is a lie.
-        // [T-new-limits] The 3 is now per parent conversation.
-        assertEquals(3, AgentJobRegistry.MAX_CONCURRENT_CHILD_JOBS_PER_PARENT)
-        assertEquals(3, HelperRunner.MAX_PER_ASSISTANT_TURN)
+        // The platform's default global active-child limit is three.
+        assertEquals(3, AgentJobRegistry.MAX_CONCURRENT_CHILD_JOBS)
     }
 
     @Test

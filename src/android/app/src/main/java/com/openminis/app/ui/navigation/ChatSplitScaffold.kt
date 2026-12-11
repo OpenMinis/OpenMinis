@@ -946,6 +946,26 @@ fun ChatSplitScaffoldRoute(
         },
         detailPane = { sessionId, onBackInPane, onNewChatInPane, onMoveToInPane,
             onToggleSidebar, sidebarCollapsed ->
+            // [T-message-summary] The inbox is a read-only screen, not a chat.
+            // Branching here keeps ChatScreen (composer, model picker, agent
+            // loop) from ever being constructed for it.
+            if (sessionId == com.openminis.app.delivery.MessageSummarySession.ID) {
+                com.openminis.app.ui.chat.summary.MessageSummaryScreen(
+                    chatRepository = chatRepository,
+                    isTwoPane = shouldUseTwoPane(),
+                    onBack = onBackInPane,
+                    onToggleSidebar = onToggleSidebar,
+                    sidebarCollapsed = sidebarCollapsed,
+                    onPreviewAttachment = { item ->
+                        FilePreviewHolder.currentItem = item
+                        FilePreviewHolder.currentSessionId = sessionId
+                        navController.safeNavigate(Routes.FILE_PREVIEW)
+                    },
+                    onBrowseChatFolder = { path ->
+                        navController.safeNavigate(Routes.chatFiles(sessionId, path))
+                    },
+                )
+            } else {
             com.openminis.app.ui.chat.ChatScreen(
                 // The pane navigator's contentKey IS the session id, so a
                 // draft ("__new__…") flows through unchanged and ChatScreen's
@@ -1007,6 +1027,7 @@ fun ChatSplitScaffoldRoute(
                 onModelGroupsClick = { navController.safeNavigate(Routes.MODEL_GROUPS) },
                 onEditProviderClick = { id -> navController.safeNavigate(Routes.providerDetail(id)) },
             )
+            }
         },
     )
 }

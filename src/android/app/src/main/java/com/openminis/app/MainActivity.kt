@@ -588,7 +588,14 @@ class MainActivity : ComponentActivity() {
                                 if (previous != null) {
                                     SessionActivityTracker.setAbsent(previous)
                                 }
-                                if (sid != null) {
+                                // [T-message-summary] The read-only inbox does
+                                // not need the chat foreground-service hold:
+                                // it never streams or runs tools. Tracking it
+                                // as present would pin the process while the
+                                // user merely reads delivered messages.
+                                if (sid != null &&
+                                    !com.openminis.app.delivery.MessageSummarySession.isSummary(sid)
+                                ) {
                                     SessionActivityTracker.setPresent(sid)
                                 }
                                 currentChatSessionId = sid

@@ -301,6 +301,13 @@ class MinisApp : Application(), ImageLoaderFactory {
         // MinisApp.swift's AgentToolSwitch.migrateLegacyIfNeeded().
         com.openminis.app.tools.AgentToolSwitch.migrateLegacyIfNeeded(this)
 
+        // [T-android-subagent-parallel-setting] Seed the process-wide active
+        // sub-agent limit before any delegation can be registered.
+        com.openminis.app.agent.jobs.AgentJobRegistry.loadMaxParallelFromPrefs(this)
+
+        // Initialize the process-wide model request pool before any provider call.
+        com.openminis.app.data.ModelRequestSettings.prime(this)
+
         // T287-followup: ACRA spawns a separate reporter process named
         // "<package>:acra" (declared by the library's manifest) to send
         // the crash report after the main process dies. Application
@@ -888,6 +895,20 @@ class MinisApp : Application(), ImageLoaderFactory {
                 com.openminis.app.data.session.OrphanChildSweeper.sweep(this@MinisApp, chatRepository)
             }.onFailure {
                 com.openminis.app.logging.AppLogger.warning("OrphanSweep", "sweep threw: ${it.message}")
+            }
+        }
+
+        // [T-message-summary] The read-only inbox has no workspace. Remove any
+        // per-session directory left by older builds or a restore; its messages
+        // are database rows and its reports live in the global shared folder.
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            runCatching {
+                com.openminis.app.delivery.MessageSummarySession.removeWorkspace(filesDir)
+            }.onFailure {
+                com.openminis.app.logging.AppLogger.warning(
+                    "SummarySweep",
+                    "remove summary workspace threw: ${it.message}",
+                )
             }
         }
 

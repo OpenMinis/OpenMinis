@@ -117,23 +117,15 @@ object ChatViewModelStore {
     internal const val MAX_CACHED_NORMAL = 8
 
     /**
-     * Cap for the child pool.
+     * Cap for the child pool. The value 6 was chosen from Android measurements
+     * when the process-wide active-child limit was 3, allowing two generations
+     * of child sessions plus read-back at roughly 1 MB per cached session.
      *
-     * Sized from Android's own numbers rather than copied from iOS (which uses
-     * 10): when this was set the sub agent cap was a global 3, so 6 held two
-     * full generations of concurrent jobs plus their read-back, at the ~1MB per
-     * child session measured previously ~6MB. Larger would mostly cache
-     * transcripts nobody reopens.
-     *
-     * [T-new-limits] The cap is now 3 PER PARENT conversation
-     * (AgentJobRegistry.MAX_CONCURRENT_CHILD_JOBS_PER_PARENT), so up to 6
-     * parents × 3 = 18 children can be live at once. Left at 6 on purpose: it
-     * is a SOFT cap — a child whose job is still active is never evicted
-     * (ChatViewModel.hasWorkInFlight counts its own PENDING/RUNNING job, which
-     * also covers the start-up gap before its first send), and neither is a
-     * transcript the user is reading ([holdWhileViewed]). So live children all
-     * stay and the pool only runs over until they finish; the bound limits
-     * cached FINISHED transcripts, which are cheap to reload from the database.
+     * This remains a SOFT cache cap. A child whose job is active is never evicted
+     * (ChatViewModel.hasWorkInFlight includes PENDING and RUNNING jobs), and
+     * neither is a transcript the user is reading ([holdWhileViewed]). The pool
+     * can temporarily exceed the cap until busy children finish. The active job
+     * limit itself is configured independently in AgentJobRegistry.
      */
     internal const val MAX_CACHED_CHILD = 6
 
@@ -264,8 +256,7 @@ object ChatViewModelStore {
      * by store key, refcounted. ChatScreen claims [setActiveSession]; the sub
      * agent transcript screen does not (it must not become the "current
      * session" config reads target), so without this a finished child the
-     * user was reading could be evicted by any other child starting — with
-     * 6 parents × 3 children that is a routine event, not an edge case.
+     * user was reading could be evicted as the child pool fills.
      */
     private val viewers = java.util.concurrent.ConcurrentHashMap<String, Int>()
 
@@ -389,9 +380,8 @@ object ChatViewModelStore {
      *
      * Only the pool that just grew is considered, and only its own members are
      * eligible for eviction, so a burst of sub agents can no longer push the
-     * user's chats out of the cache (or each other — a running child is never
-     * evicted, so even 6 parents × 3 children over MAX_CACHED_CHILD = 6 only
-     * makes the pool run over until they finish).
+     * user's chats out of the cache. Running or viewed children stay in the pool,
+     * so it can exceed MAX_CACHED_CHILD until they become eligible for eviction.
      *
      * Both carve-outs from the single-pool version still apply, in both pools,
      * for unchanged reasons: a session whose agent loop is running would have

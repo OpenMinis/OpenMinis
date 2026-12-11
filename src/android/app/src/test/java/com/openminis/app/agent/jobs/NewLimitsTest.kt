@@ -22,14 +22,8 @@ import org.junit.Test
 import java.util.UUID
 
 /**
- * [T-new-limits] 6 session slots, and sub agents capped at 3 PER PARENT
- * conversation (not a global 3), outside those 6 slots.
- *
- * What these pin: parents count independently, a full parent at the head of
- * the delegation queue cannot starve another parent's entries behind it, the
- * queue bound is per parent, a scheduled child-of-current fire waits for its
- * parent's slot instead of overrunning it, and session slots pair — including
- * a turn cancelled while it was still waiting for one.
+ * Global child-job capacity, queue ordering, reservation lifecycle, and the
+ * independent session-slot lifecycle.
  */
 class NewLimitsTest {
 
@@ -62,49 +56,64 @@ class NewLimitsTest {
     private fun queued(parent: String, tool: String) =
         AgentJobRegistry.QueuedDelegation(parentSessionId = parent, argsJson = "{}", toolUseId = tool)
 
-    // ── Constants ───────────────────────────────────────────────────────────
+    // ── Global capacity and reservation accounting ────────────────────────
 
     @Test
-    fun `the shipped caps are 6 sessions, 3 sub agents per parent, 10 queued per parent`() {
+    fun `the shipped caps are 6 sessions, 3 global child jobs, and 10 queued per parent`() {
         assertEquals(6, SessionConcurrencyManager.MAX_CONCURRENT)
-        assertEquals(3, AgentJobRegistry.MAX_CONCURRENT_CHILD_JOBS_PER_PARENT)
+        assertEquals(3, AgentJobRegistry.MAX_CONCURRENT_CHILD_JOBS)
         assertEquals(10, AgentJobRegistry.MAX_QUEUED_DELEGATIONS_PER_PARENT)
     }
 
-    // ── Per-parent counting ────────────────────────────────────────────────
-
     @Test
-    fun `a parent's children count only against that parent`() {
-        repeat(3) { child(p) }
-        assertFalse("P is full at 3", AgentJobRegistry.canStartChildJob(p))
-        assertEquals(3, AgentJobRegistry.runningChildJobCount(p))
-        assertTrue("Q is untouched by P's children", AgentJobRegistry.canStartChildJob(q))
-        assertEquals(0, AgentJobRegistry.runningChildJobCount(q))
-        assertEquals(3, AgentJobRegistry.totalRunningChildJobCount)
-        assertEquals(mapOf(p to 3), AgentJobRegistry.runningChildJobCountsByParent())
-    }
-
-    @Test
-    fun `two full parents run six children and free slots independently`() {
-        val pJobs = (1..3).map { child(p) }
-        repeat(3) { child(q) }
-        assertEquals("6 children live at once — the old global cap stopped at 3",
-            6, AgentJobRegistry.totalRunningChildJobCount)
-        assertFalse(AgentJobRegistry.canStartChildJob(p))
+    fun `children from different parents share the global cap`() {
+        val first = child(p)
+        val second = child(q)
+        val third = child(p)
         assertFalse(AgentJobRegistry.canStartChildJob(q))
-        AgentJobRegistry.finish(pJobs[0].id, AgentJobState.DONE, "ok")
-        assertTrue("P's finished child freed P's slot", AgentJobRegistry.canStartChildJob(p))
-        assertFalse("and not Q's", AgentJobRegistry.canStartChildJob(q))
+        assertEquals(2, AgentJobRegistry.runningChildJobCount(p))
+        assertEquals(1, AgentJobRegistry.runningChildJobCount(q))
+        assertEquals(3, AgentJobRegistry.totalRunningChildJobCount)
+        AgentJobRegistry.finish(first.id, AgentJobState.DONE, "ok")
+        assertTrue(AgentJobRegistry.canStartChildJob(q))
+        assertEquals(2, AgentJobRegistry.totalRunningChildJobCount)
+        assertEquals(AgentJobState.PENDING, AgentJobRegistry.job(third.id)?.state)
     }
 
     @Test
-    fun `the debug override applies per parent`() {
+    fun `the debug override changes global admission`() {
         assertEquals(1, AgentJobRegistry.debugSetMaxConcurrentChildJobs(1))
         child(p)
-        assertFalse(AgentJobRegistry.canStartChildJob(p))
-        assertTrue(AgentJobRegistry.canStartChildJob(q))
+        assertFalse(AgentJobRegistry.canStartChildJob(q))
         assertEquals(3, AgentJobRegistry.debugSetMaxConcurrentChildJobs(null))
-        assertTrue(AgentJobRegistry.canStartChildJob(p))
+        assertTrue(AgentJobRegistry.canStartChildJob(q))
+    }
+
+    @Test
+    fun `concurrent reservations cannot overbook the last global slot`() = runBlocking {
+        AgentJobRegistry.debugSetMaxConcurrentChildJobs(1)
+        val attempts = (1..32).map { index ->
+            async(Dispatchers.Default) { AgentJobRegistry.tryReserveChildSlot("parent-$index") }
+        }.map { it.await() }
+        val acquired = attempts.filterNotNull()
+        assertEquals(1, acquired.size)
+        assertEquals(1, AgentJobRegistry.totalRunningChildJobCount)
+        acquired.forEach(AgentJobRegistry::releaseChildSlotReservation)
+        assertEquals(0, AgentJobRegistry.totalRunningChildJobCount)
+    }
+
+    @Test
+    fun `register atomically consumes a reservation and pending job keeps the slot`() {
+        AgentJobRegistry.debugSetMaxConcurrentChildJobs(1)
+        val reservation = AgentJobRegistry.tryReserveChildSlot(p)!!
+        val job = AgentJobRegistry.register(
+            title = "reserved", origin = AgentJobOrigin.TOOL, trigger = AgentJobTrigger.Immediate,
+            target = AgentJobTarget.ChildOfCurrent(p, "tu"), prompt = "do", reservationId = reservation,
+        )
+        assertEquals(1, AgentJobRegistry.totalRunningChildJobCount)
+        assertFalse(AgentJobRegistry.canStartChildJob(q))
+        AgentJobRegistry.finish(job.id, AgentJobState.DONE, "ok")
+        assertEquals(0, AgentJobRegistry.totalRunningChildJobCount)
     }
 
     // ── Queue: per-parent bound and no head-of-line blocking ───────────────
@@ -121,36 +130,61 @@ class NewLimitsTest {
     }
 
     @Test
-    fun `a full parent at the head of the queue does not starve another parent`() {
-        repeat(3) { child(p) }
+    fun `queued delegations start in FIFO order across parents`() {
         val started = mutableListOf<String>()
-        AgentJobRegistry.registerQueuedStarter(p) { started += it.toolUseId; true }
-        AgentJobRegistry.registerQueuedStarter(q) { started += it.toolUseId; true }
+        AgentJobRegistry.registerQueuedStarter(p) { item ->
+            started += item.toolUseId
+            AgentJobRegistry.register(
+                title = item.toolUseId, origin = AgentJobOrigin.TOOL, trigger = AgentJobTrigger.Immediate,
+                target = AgentJobTarget.ChildOfCurrent(p, item.toolUseId), prompt = "do",
+                reservationId = item.reservationId,
+            )
+            true
+        }
+        AgentJobRegistry.registerQueuedStarter(q) { item ->
+            started += item.toolUseId
+            AgentJobRegistry.register(
+                title = item.toolUseId, origin = AgentJobOrigin.TOOL, trigger = AgentJobTrigger.Immediate,
+                target = AgentJobTarget.ChildOfCurrent(q, item.toolUseId), prompt = "do",
+                reservationId = item.reservationId,
+            )
+            true
+        }
         AgentJobRegistry.enqueueDelegation(queued(p, "p1"))
-        AgentJobRegistry.enqueueDelegation(queued(p, "p2"))
         AgentJobRegistry.enqueueDelegation(queued(q, "q1"))
+        AgentJobRegistry.enqueueDelegation(queued(p, "p2"))
 
         AgentJobRegistry.drainIfStalled()
 
-        assertEquals("Q's entry behind P's two starts; P's stay queued", listOf("q1"), started)
-        assertTrue(AgentJobRegistry.isQueued("p1"))
-        assertTrue(AgentJobRegistry.isQueued("p2"))
+        assertEquals(listOf("p1", "q1", "p2"), started)
+        assertEquals(3, AgentJobRegistry.totalRunningChildJobCount)
     }
 
     @Test
-    fun `a freed slot starts that parent's EARLIEST entry, one per drain`() {
-        val pJobs = (1..3).map { child(p) }
+    fun `queued starter failure releases its reservation and allows the next FIFO item`() {
+        AgentJobRegistry.debugSetMaxConcurrentChildJobs(1)
         val started = mutableListOf<String>()
-        AgentJobRegistry.registerQueuedStarter(p) { started += it.toolUseId; true }
-        AgentJobRegistry.enqueueDelegation(queued(p, "p1"))
-        AgentJobRegistry.enqueueDelegation(queued(p, "p2"))
+        AgentJobRegistry.registerQueuedStarter(p) { item ->
+            started += item.toolUseId
+            false
+        }
+        AgentJobRegistry.registerQueuedStarter(q) { item ->
+            started += item.toolUseId
+            AgentJobRegistry.register(
+                title = item.toolUseId, origin = AgentJobOrigin.TOOL, trigger = AgentJobTrigger.Immediate,
+                target = AgentJobTarget.ChildOfCurrent(q, item.toolUseId), prompt = "do",
+                reservationId = item.reservationId,
+            )
+            true
+        }
+        AgentJobRegistry.enqueueDelegation(queued(p, "p-fails"))
+        AgentJobRegistry.enqueueDelegation(queued(q, "q-starts"))
 
-        AgentJobRegistry.finish(pJobs[0].id, AgentJobState.DONE, "ok")
+        AgentJobRegistry.drainIfStalled()
 
-        // A queued re-entry takes its slot asynchronously, so one drain must not
-        // start the parent's whole backlog on a single free slot.
-        assertEquals(listOf("p1"), started)
-        assertTrue(AgentJobRegistry.isQueued("p2"))
+        assertEquals(listOf("p-fails", "q-starts"), started)
+        assertEquals(1, AgentJobRegistry.totalRunningChildJobCount)
+        assertFalse(AgentJobRegistry.canStartChildJob(p))
     }
 
     @Test
@@ -165,17 +199,30 @@ class NewLimitsTest {
     }
 
     @Test
-    fun `awaitChildSlot returns when the parent's own slot frees, and times out otherwise`() = runBlocking {
-        val pJobs = (1..3).map { child(p) }
-        assertTrue("room already → immediate", AgentJobRegistry.awaitChildSlot(q, 10))
-        assertFalse("full and nothing finishes → false", AgentJobRegistry.awaitChildSlot(p, 50))
-        val waiter = async(Dispatchers.Default) { AgentJobRegistry.awaitChildSlot(p, 5_000) }
-        delay(50)
-        repeat(3) { child(q) }  // another parent's children do not free P
+    fun `await reservation survives other parents and cancellation releases its slot`() = runBlocking {
+        AgentJobRegistry.debugSetMaxConcurrentChildJobs(1)
+        val active = child(p)
+        val waiter = async(Dispatchers.Default) {
+            AgentJobRegistry.awaitChildSlotReservation(q, 5_000)
+        }
         delay(50)
         assertFalse(waiter.isCompleted)
-        AgentJobRegistry.finish(pJobs[1].id, AgentJobState.DONE, "ok")
-        assertTrue(withTimeout(5_000) { waiter.await() })
+        AgentJobRegistry.finish(active.id, AgentJobState.DONE, "ok")
+        val reservation = withTimeout(5_000) { waiter.await() }!!
+        assertFalse(AgentJobRegistry.canStartChildJob(p))
+        AgentJobRegistry.releaseChildSlotReservation(reservation)
+        assertTrue(AgentJobRegistry.canStartChildJob(p))
+
+        val holder = AgentJobRegistry.tryReserveChildSlot(p)!!
+        val cancelled = async(Dispatchers.Default) {
+            AgentJobRegistry.awaitChildSlotReservation(q, 5_000)
+        }
+        delay(50)
+        cancelled.cancel()
+        cancelled.join()
+        assertEquals(1, AgentJobRegistry.totalRunningChildJobCount)
+        AgentJobRegistry.releaseChildSlotReservation(holder)
+        assertEquals(0, AgentJobRegistry.totalRunningChildJobCount)
     }
 
     // ── Scheduled child-of-current path ────────────────────────────────────
@@ -186,28 +233,25 @@ class NewLimitsTest {
     )
 
     @Test
-    fun `a scheduled child-of-current fire needs a slot only when its parent is full`() {
-        assertNull(ScheduledAgentRunner.needsChildSlot(task(ScheduledTargetMode.ChildOfCurrent(p))))
-        repeat(3) { child(p) }
+    fun `every scheduled child-of-current fire requires the shared child scheduler`() {
         assertEquals(p, ScheduledAgentRunner.needsChildSlot(task(ScheduledTargetMode.ChildOfCurrent(p))))
-        assertNull("another parent is unaffected",
-            ScheduledAgentRunner.needsChildSlot(task(ScheduledTargetMode.ChildOfCurrent(q))))
+        repeat(3) { child(if (it == 2) q else p) }
+        assertEquals(p, ScheduledAgentRunner.needsChildSlot(task(ScheduledTargetMode.ChildOfCurrent(p))))
+        assertEquals(q, ScheduledAgentRunner.needsChildSlot(task(ScheduledTargetMode.ChildOfCurrent(q))))
         assertNull("a new-session task is not a child",
             ScheduledAgentRunner.needsChildSlot(task(ScheduledTargetMode.NewSession)))
     }
 
     @Test
-    fun `the scheduled run defers on bgScope before creating anything`() {
+    fun `the scheduled run reserves before resolving or creating a child session`() {
         val src = ProductionSources.read("scheduled/ScheduledAgentRunner.kt")
-        val run = src.substringAfter("needsChildSlot(task)?.let { parentSid ->")
-        val gate = run.substringBefore("val firedAt = System.currentTimeMillis()")
-        assertTrue("the gate sits before the fire is stamped / a session resolved",
-            gate.length < run.length)
-        assertTrue("non-waiting callers (alarm goAsync) defer on bgScope",
-            gate.contains("if (!waitForCompletion) {\n                bgScope.launch {"))
-        assertTrue(gate.contains("registry.awaitChildSlot(parentSid, CHILD_SLOT_WAIT_MS)"))
-        assertTrue("the deferred fire re-enters run() once a slot frees",
-            gate.contains("run(context, task, waitForCompletion = false, scheduledFire = scheduledFire)"))
+        val run = src.substringAfter("suspend fun run(").substringBefore("private suspend fun resolveSessionId")
+        val reservation = run.indexOf("registry.tryReserveChildSlot(parentSid)")
+        val sessionResolution = run.indexOf("resolveSessionId(app, task, reservationId)")
+        assertTrue("child capacity is reserved before session resolution", reservation >= 0 && reservation < sessionResolution)
+        assertTrue("waiters reserve from the global scheduler", run.contains("registry.awaitChildSlotReservation(parentSid, CHILD_SLOT_WAIT_MS)"))
+        assertTrue("deferred fire hands its reservation into the next run", run.contains("childSlotReservationId = awaitedReservation"))
+        assertTrue("unconsumed reservations are released on every exit", run.contains("reservationId?.let(registry::releaseChildSlotReservation)"))
     }
 
     // ── Session slots ──────────────────────────────────────────────────────
@@ -269,8 +313,10 @@ class NewLimitsTest {
     }
 
     @Test
-    fun `the model-facing tool text reads the per-parent constant`() {
-        val tools = ProductionSources.read("tools/AgentTools.kt")
-        assertTrue(tools.contains("AgentJobRegistry.MAX_CONCURRENT_CHILD_JOBS_PER_PARENT} run at once in this conversation"))
+    fun `global child cap retains a compatibility alias`() {
+        assertEquals(
+            AgentJobRegistry.MAX_CONCURRENT_CHILD_JOBS,
+            AgentJobRegistry.MAX_CONCURRENT_CHILD_JOBS_PER_PARENT,
+        )
     }
 }

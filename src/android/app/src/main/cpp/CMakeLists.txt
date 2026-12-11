@@ -1,6 +1,13 @@
 cmake_minimum_required(VERSION 3.22.1)
 project(minis_native CXX C)
 
+# 16 KB page sizes (Android 15+ devices): every LOAD segment must be 16 KB
+# aligned, and the RELRO segment must end on a 16 KB boundary. NDK r28 links
+# that way by itself; r27 and lower need BOTH flags — max-page-size alone
+# leaves RELRO ending inside a page, and the data after it is then written
+# through a read-only mapping on a 16 KB device (SIGSEGV).
+add_link_options("-Wl,-z,max-page-size=16384" "-Wl,-z,common-page-size=16384")
+
 add_library(pty_bridge SHARED pty_bridge.c)
 
 # T283: NDK signal handler for native crashes (SIGSEGV/SIGABRT/...).

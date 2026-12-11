@@ -12,6 +12,12 @@ import org.junit.Test
  * machine is modelled here instead. What these pin is the part that has bitten
  * before: which transitions resume, and whether a resume can strand or
  * duplicate held utterances.
+ *
+ * [T-android-tts-paragraph-pipeline] The player no longer drains its queue
+ * into a holding list at all — its pipeline keeps unspoken units in place and
+ * simply starts nothing while paused (ReadAloudPipelineTest covers that
+ * directly). The contract below is unchanged: what was not spoken is spoken
+ * after the capture, once.
  */
 class CapturePauseLogicTest {
 

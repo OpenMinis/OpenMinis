@@ -14,6 +14,32 @@ object AgentSettings {
     const val KEY_ENABLED = "agent.helpers.enabled"
 
     /**
+     * [T-android-subagent-parallel-setting] Maximum active sub-agent jobs
+     * across all parent conversations in this app process. Stored in the same
+     * prefs file as the delegation switch and applied to the shared scheduler.
+     */
+    const val KEY_MAX_PARALLEL = "agent.helpers.maxParallel"
+    const val DEFAULT_MAX_PARALLEL = 3
+    const val MIN_MAX_PARALLEL = 1
+    const val MAX_MAX_PARALLEL = 999
+
+    /** Parsed + clamped, [DEFAULT_MAX_PARALLEL] when unset or unparseable. */
+    fun maxParallel(context: Context): Int {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY_MAX_PARALLEL, null) ?: return DEFAULT_MAX_PARALLEL
+        val parsed = raw.trim().toIntOrNull() ?: return DEFAULT_MAX_PARALLEL
+        return parsed.coerceIn(MIN_MAX_PARALLEL, MAX_MAX_PARALLEL)
+    }
+
+    /** Persists the clamped value; returns what was actually stored. */
+    fun setMaxParallel(context: Context, value: Int): Int {
+        val clamped = value.coerceIn(MIN_MAX_PARALLEL, MAX_MAX_PARALLEL)
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(KEY_MAX_PARALLEL, clamped.toString()).apply()
+        return clamped
+    }
+
+    /**
      * [T-tools-granular-switches] Delegates to
      * [com.openminis.app.tools.AgentToolSwitch.AGENTS], which is now the single
      * source of truth for "may the assistant delegate".

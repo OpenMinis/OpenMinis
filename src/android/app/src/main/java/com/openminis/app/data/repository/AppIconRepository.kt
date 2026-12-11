@@ -29,12 +29,10 @@ object AppIconRepository {
     private const val TAG = "AppIconRepository"
     private const val PREFS = "app_icon_prefs"
     private const val KEY_SELECTED_ID = "selected_icon_id"
-    private const val PACKAGE_NAME = "com.openminis.app"
-
-    enum class Variant(val id: String, val aliasClass: String) {
-        Auto("auto", "$PACKAGE_NAME.MainActivityIconAuto"),
-        ClassicLight("classic_light", "$PACKAGE_NAME.MainActivityIconLight"),
-        ClassicDark("classic_dark", "$PACKAGE_NAME.MainActivityIconDark"),
+    enum class Variant(val id: String, val aliasClassName: String) {
+        Auto("auto", "com.openminis.app.MainActivityIconAuto"),
+        ClassicLight("classic_light", "com.openminis.app.MainActivityIconLight"),
+        ClassicDark("classic_dark", "com.openminis.app.MainActivityIconDark"),
         ;
 
         companion object {
@@ -62,7 +60,7 @@ object AppIconRepository {
         val pm = ctx.packageManager
         try {
             for (variant in Variant.entries) {
-                val component = ComponentName(ctx, variant.aliasClass)
+                val component = ComponentName(ctx, variant.aliasClassName)
                 val desiredState = if (variant == target) {
                     PackageManager.COMPONENT_ENABLED_STATE_ENABLED
                 } else {

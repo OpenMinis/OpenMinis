@@ -86,6 +86,7 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Favorite
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.MoreHoriz
@@ -219,6 +220,8 @@ private fun categoryStyle(category: String?): CategoryStyle {
         "productivity" -> CategoryStyle(Icons.Outlined.CalendarMonth, Color(0xFFFFCC00))
         "support"      -> CategoryStyle(Icons.Outlined.Settings, Color(0xFF8B6914))
         "other"        -> CategoryStyle(Icons.Outlined.GridView, Color(0xFF8E8E93))
+        // [T-message-summary] The read-only cross-session inbox.
+        "message_summary" -> CategoryStyle(Icons.Outlined.Inbox, Color(0xFF5E5CE6))
         else           -> CategoryStyle(Icons.Outlined.Forum, Color(0xFF8E8E93))
     }
 }
@@ -759,6 +762,10 @@ fun SessionListScreen(
     // leftovers go through date bucketing. Assembly order below is
     // Pinned → group block → date buckets, matching iOS.
     val folders by viewModel.folders.collectAsState()
+    // [T-message-summary] The permanent inbox row, drawn above every pinned
+    // session and folder. It is not part of `sessions`, so grouping, selection
+    // and search never see it.
+    val summarySession by viewModel.summarySession.collectAsState()
     // [T-android-groups-collapsed-on-launch] In memory only: null (all
     // collapsed) on every cold start.
     val expandedFolderId by viewModel.expandedFolderId.collectAsState()
@@ -776,6 +783,14 @@ fun SessionListScreen(
     val searchFolderPages by viewModel.searchFolderPages.collectAsState()
     // [T-search-folder-collapse] Folded for this search only; never saved.
     val searchCollapsedFolderIds by viewModel.searchCollapsedFolderIds.collectAsState()
+    // [T-message-summary] Show the inbox once there is something to show: a
+    // real session exists, or the inbox already holds messages (so deleting
+    // every normal session does not lock the user out of what was delivered).
+    // A querying search hides it — the results are a filtered view, and the
+    // row is not a session result.
+    val showSummaryRow = summarySession != null &&
+        !(isSearchActive && searchQuery.isNotBlank()) &&
+        (sessions.isNotEmpty() || summarySession?.lastMessage != null)
     val showFolderBlock = !isSearchActive || searchQuery.isBlank() || searchResultsActive
     // [T-android-group-pause-badge-restamp] Snapshot the fresh-badge set ONCE
     // per grouping pass (iOS does the same in computeGroupedSessionIDs). The
@@ -856,9 +871,11 @@ fun SessionListScreen(
     val pinnedFirst = groupedSessions.firstOrNull()?.first == DatePeriod.PINNED
     val leadingDateGroups = if (pinnedFirst) groupedSessions.take(1) else emptyList()
     val trailingDateGroups = if (pinnedFirst) groupedSessions.drop(1) else groupedSessions
-    val folderHeaderIndices = remember(leadingDateGroups, folderBlocks) {
+    val folderHeaderIndices = remember(leadingDateGroups, folderBlocks, showSummaryRow) {
         buildMap {
-            var idx = 0
+            // [T-message-summary] The inbox occupies item 0, ahead of the
+            // pinned header; shift every folder header by one.
+            var idx = if (showSummaryRow) 1 else 0
             leadingDateGroups.forEach { (_, rows) -> idx += 1 + rows.size }
             if (folderBlocks.isNotEmpty()) {
                 idx += 1 // the "分组" section header item
@@ -888,7 +905,8 @@ fun SessionListScreen(
     LaunchedEffect(Unit) {
         viewModel.newTopSessionEvent.collect {
             if (!viewModel.isSearchActive.value && !viewModel.isSelecting.value) {
-                listState.animateScrollToItem(0)
+                // [T-message-summary] + the fixed inbox row above everything.
+                listState.animateScrollToItem(if (viewModel.summarySession.value != null) 1 else 0)
             }
         }
     }
@@ -1135,7 +1153,7 @@ fun SessionListScreen(
             if (isInitialLoadComplete) Column(modifier = Modifier.fillMaxSize()) {
                 // [T-search-folder-expand] A folder whose name matched is a result
                 // even with no member: the list shows it rather than "no results".
-                if (sessions.isEmpty() && !(searchResultsActive && folderBlocks.isNotEmpty())) {
+                if (sessions.isEmpty() && !showSummaryRow && !(searchResultsActive && folderBlocks.isNotEmpty())) {
                     if (isSearchActive && searchQuery.isNotBlank()) {
                         Box(
                             modifier = Modifier.fillMaxSize(),
@@ -1306,6 +1324,30 @@ fun SessionListScreen(
                                     },
                                     isFolderMember = inFolder,
                                 )
+                                }
+                            }
+                        }
+
+                        // [T-message-summary] The permanent inbox row sits
+                        // above the pinned section and every group. It has no
+                        // long-press menu: there is nothing to pin, rename,
+                        // group or delete. The title is localized at render
+                        // time; the row itself never needs a model.
+                        if (showSummaryRow) {
+                            val summary = summarySession
+                            if (summary != null) {
+                                item(key = "message_summary") {
+                                    SessionRow(
+                                        session = summary.copy(
+                                            title = stringResource(R.string.message_summary_title),
+                                            lastMessage = summary.lastMessage
+                                                ?: stringResource(R.string.message_summary_empty),
+                                        ),
+                                        onClick = {
+                                            com.openminis.app.delivery.MessageSummarySession.ID
+                                                .let(onSessionClickGuarded)
+                                        },
+                                    )
                                 }
                             }
                         }

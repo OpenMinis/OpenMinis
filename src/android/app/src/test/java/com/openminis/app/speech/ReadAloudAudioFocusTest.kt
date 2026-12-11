@@ -222,16 +222,22 @@ class ReadAloudAudioFocusTest {
             src.contains("requestAudioFocus") || src.contains("abandonAudioFocus"))
         assertTrue(src.contains("ReadAloudAudioFocus.shared(appContext)"))
         val system = src.substring(src.indexOf("private suspend fun speakViaSystem"))
-            .substringBefore("system.speak(text)")
+            .substringBefore("val handed = ArrayList")
         assertTrue("system engine acquires before speaking", system.contains("focus.acquire(this, onFocusLost)"))
-        val provider = src.substring(src.indexOf("private suspend fun playBytes")).substringBefore("mp.start()")
+        val provider = src.substring(src.indexOf("private suspend fun playAudioFile")).substringBefore("mp.start()")
         assertTrue("provider acquires before start", provider.contains("focus.acquire(this@ReadAloudPlayer, onFocusLost)"))
-        val worker = src.substring(src.indexOf("for (text in queue)")).substringBefore("pending.decrementAndGet()")
-        assertTrue("every utterance releases in finally",
-            worker.contains("finally") && worker.contains("focus.releaseSoon("))
-        assertTrue("a queued next sentence gets the synthesis wait, an empty queue the grace",
-            worker.contains("pending.get() > 1") &&
-                worker.contains("ReadAloudAudioFocus.SYNTH_WAIT_MS else ReadAloudAudioFocus.GRACE_MS"))
+        // [T-android-tts-paragraph-pipeline] Each unit played is accounted for
+        // by the pipeline once it is over, and that is what releases focus.
+        val hook = src.substring(src.indexOf("onUnitEnd = { moreQueued ->")).substringBefore("onIdle = ")
+        assertTrue("every unit releases", hook.contains("focus.releaseSoon("))
+        assertTrue("a queued next unit gets the synthesis wait, an empty queue the grace",
+            hook.contains("ReadAloudAudioFocus.SYNTH_WAIT_MS else ReadAloudAudioFocus.GRACE_MS"))
+        val pipeline = ProductionSources.read("speech/ReadAloudPipeline.kt")
+        val consumer = pipeline.substring(pipeline.indexOf("val unit = next()")).substringBefore("private fun finishedOne")
+        assertTrue("every unit of a run is accounted for after its play returns",
+            consumer.contains("for (played in handle.taken) finishedOne()"))
+        assertTrue("'more queued' means a unit is still owed when this one ends",
+            pipeline.contains("val moreQueued = _pending.value > 1"))
         for (fn in listOf("fun stop()", "fun suspendForCapture()")) {
             val body = src.substring(src.indexOf(fn)).substringBefore("\n    }")
             assertTrue("$fn releases immediately", body.contains("focus.releaseNow(this)"))

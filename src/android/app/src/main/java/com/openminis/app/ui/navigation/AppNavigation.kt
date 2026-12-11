@@ -401,7 +401,13 @@ fun AppNavigation(
         // [T-android-first-launch-lands-home] Read once, before the mode
         // branches: "is this device set up at all?" is the question that
         // outranks the launch preference.
-        val hasAnySession = chatRepository.dao.listSessions().isNotEmpty()
+        // [T-message-summary] The inbox row exists as soon as the user has a
+        // real session, but it is not "history" to resume into: it has no
+        // composer and cannot be a launch destination.
+        val launchableSessions = chatRepository.dao.listSessions().filter {
+            !it.isChild && !com.openminis.app.delivery.MessageSummarySession.isSummary(it.id)
+        }
+        val hasAnySession = launchableSessions.isNotEmpty()
         // [T-android-hang-false-positive] Wait for the provider config to load
         // by SUSPENDING, bounded, instead of blocking the main thread: the
         // getter used to take configLock and waited up to 21 s behind a
@@ -428,7 +434,7 @@ fun AppNavigation(
             // steps that explain why. Once the user has either a session or a
             // provider, their preference is honoured again.
             !hasAnySession && !hasAnyProvider -> null
-            mode == 1 -> chatRepository.dao.listSessions().firstOrNull { !it.isChild }?.let { Routes.chat(it.id) }
+            mode == 1 -> launchableSessions.firstOrNull()?.let { Routes.chat(it.id) }
             mode == 2 -> Routes.chat("__new__${java.util.UUID.randomUUID()}")
             mode == 3 -> null
             else -> {
@@ -440,7 +446,7 @@ fun AppNavigation(
                 // when nothing was ever done.
                 // [T-child-session-leak] "Resume what I was doing" must never
                 // land in a hidden agent child session.
-                val latest = chatRepository.dao.listSessions().firstOrNull { !it.isChild }
+                val latest = launchableSessions.firstOrNull()
                     ?: return@LaunchedEffect
                 val fresh = System.currentTimeMillis() - latest.updatedAt < autoThresholdMs
                 // [XSessionDiag] Hypothesis 1: auto mode silently RESUMES the most

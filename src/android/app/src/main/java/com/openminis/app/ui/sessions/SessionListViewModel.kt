@@ -14,6 +14,7 @@ import com.openminis.app.data.model.ThinkingLevel
 import com.openminis.app.data.repository.ChatRepository
 import com.openminis.app.data.session.SessionDeleter
 import com.openminis.app.data.repository.ProviderRepository
+import com.openminis.app.delivery.MessageSummarySession
 import com.openminis.app.logging.AppLogger
 import com.openminis.app.provider.ProviderFactory
 import com.openminis.app.ui.chat.ChatViewModelStore
@@ -123,6 +124,18 @@ class SessionListViewModel(
     }
 
     private val _allSessions = MutableStateFlow<List<ChatSessionEntity>>(emptyList())
+
+    /**
+     * [T-message-summary] The read-only inbox row, kept OUT of [_allSessions]
+     * so grouping, search, select-all, badges and the new-session detector
+     * never touch it. The list screen draws it as a fixed first row.
+     *
+     * The row is created lazily once the user has a real session: an install
+     * that has never chatted keeps the normal onboarding and no empty inbox.
+     */
+    private val _summarySession = MutableStateFlow<ChatSessionEntity?>(null)
+    val summarySession: StateFlow<ChatSessionEntity?> = _summarySession.asStateFlow()
+    private var summaryEnsured = false
 
     /**
      * Tracks whether the first DB emission has landed. Before this flips true
@@ -381,7 +394,21 @@ class SessionListViewModel(
                 // DAO: sync, backup and the debug RPC must still see them. Done
                 // at the source rather than only in displayedSessions so group
                 // counts, select-all and the new-session detector agree.
-                val it = rows.filter { !it.isChild }
+                val it = rows.filter { !it.isChild && !MessageSummarySession.isSummary(it.id) }
+                // [T-message-summary] Create the inbox on first real use, not
+                // on every emission: ensure() is idempotent, but the write
+                // would otherwise re-trigger this observer forever.
+                if (it.isNotEmpty() && !summaryEnsured && _summarySession.value == null) {
+                    summaryEnsured = true
+                    runCatching {
+                        chatRepository.ensureSummarySession()
+                        // The inbox has no workspace; drop any directory left by
+                        // an older build or restore.
+                        MessageSummarySession.removeWorkspace(context.filesDir)
+                    }.onFailure { Log.w(TAG, "ensure summary session failed: ${it.message}") }
+                }
+                _summarySession.value =
+                    rows.firstOrNull { MessageSummarySession.isSummary(it.id) }
                 _allSessions.value = it
                 if (!_isInitialLoadComplete.value) _isInitialLoadComplete.value = true
                 detectNewTopSession(it)
@@ -441,7 +468,14 @@ class SessionListViewModel(
                         // [T-search-folder-expand] A folder whose name matches brings
                         // all its members along (iOS 6b0ee14c1, any keyword).
                         val folderHits = SearchFolders.matchedFolderIds(folders.value, q)
-                        searchResults.value = SearchFolders.withFolderMembers(hits.map { it.session }, _allSessions.value, folderHits)
+                        // [T-message-summary] The inbox is not a normal result:
+                        // searching it would surface a row the rest of the list
+                        // machinery (grouping, selection) does not know about.
+                        searchResults.value = SearchFolders.withFolderMembers(
+                            hits.map { it.session }.filterNot { MessageSummarySession.isSummary(it.id) },
+                            _allSessions.value,
+                            folderHits,
+                        )
                         searchSnippets.value = hits.mapNotNull { h -> h.snippet?.let { h.session.id to it } }.toMap()
                         searchMatchedFolderIds.value = folderHits
                         searchFolderPages.value = emptyMap()
@@ -501,7 +535,7 @@ class SessionListViewModel(
     }
 
     fun deleteSelected() {
-        val ids = selectedIds.value.toList()
+        val ids = selectedIds.value.filterNot { MessageSummarySession.isSummary(it) }
         viewModelScope.launch {
             // [T-android-child-session-delete-storage] One funnel: DB rows,
             // files, ViewModel, badges, running helper jobs — for the session
@@ -512,6 +546,7 @@ class SessionListViewModel(
     }
 
     fun deleteSession(id: String) {
+        if (MessageSummarySession.isSummary(id)) return
         viewModelScope.launch {
             SessionDeleter.deleteTree(context, chatRepository, id, "list-single")
         }
@@ -873,6 +908,7 @@ class SessionListViewModel(
         }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
 
     fun togglePin(id: String) {
+        if (MessageSummarySession.isSummary(id)) return
         viewModelScope.launch {
             val session = chatRepository.getSession(id) ?: return@launch
             val newPinnedAt = if (session.pinnedAt != null) null else System.currentTimeMillis()
@@ -881,12 +917,14 @@ class SessionListViewModel(
     }
 
     fun updateTitleAndCategory(id: String, title: String, category: String?) {
+        if (MessageSummarySession.isSummary(id)) return
         viewModelScope.launch {
             chatRepository.updateSessionTitleAndCategory(id, title, category)
         }
     }
 
     fun regenerateTitle(id: String) {
+        if (MessageSummarySession.isSummary(id)) return
         viewModelScope.launch(Dispatchers.IO) {
             withContext(Dispatchers.Main) {
                 regeneratingIds.value = regeneratingIds.value + id
@@ -921,6 +959,7 @@ class SessionListViewModel(
     private val reservedDuplicateTitles = HashSet<String>()
 
     fun duplicateSession(id: String) {
+        if (MessageSummarySession.isSummary(id)) return
         viewModelScope.launch {
             val session = chatRepository.getSession(id) ?: return@launch
             // [ISS-038] "Foo (Copy)", then "Foo (Copy 2)", "Foo (Copy 3)"...,

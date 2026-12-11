@@ -8,8 +8,10 @@ import com.openminis.app.service.AgentForegroundService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * [T-android-scheduled-tasks-design] Headless agent launch for scheduled
@@ -38,15 +40,9 @@ object ScheduledAgentRunner {
      */
     internal const val CHILD_SLOT_WAIT_MS = 30 * 60 * 1000L
 
-    /**
-     * [T-new-limits] Whether a fire of [task] must wait for a sub agent slot:
-     * only a child-of-current task, and only while its parent already runs
-     * AgentJobRegistry.maxConcurrentChildJobsPerParent sub agents. Pure.
-     */
-    internal fun needsChildSlot(task: ScheduledTask): String? {
-        val mode = task.targetMode as? ScheduledTargetMode.ChildOfCurrent ?: return null
-        return mode.sessionId.takeIf { !com.openminis.app.agent.jobs.AgentJobRegistry.canStartChildJob(it) }
-    }
+    /** Parent session for a child-of-current task, retained for diagnostics. */
+    internal fun needsChildSlot(task: ScheduledTask): String? =
+        (task.targetMode as? ScheduledTargetMode.ChildOfCurrent)?.sessionId
 
     /**
      * App-scoped scope for fire-and-forget completion work when a caller asks
@@ -87,7 +83,11 @@ object ScheduledAgentRunner {
         task: ScheduledTask,
         waitForCompletion: Boolean = true,
         scheduledFire: Boolean = false,
+        childSlotReservationId: String? = null,
     ): String? {
+        val registry = com.openminis.app.agent.jobs.AgentJobRegistry
+        var reservationId = childSlotReservationId
+        try {
         // [T-android-scheduled-lateinit-crash-156] `as? MinisApp` only rules out
         // a null / wrong-type Application — it does NOT mean the Application is
         // INITIALIZED, which is what the old comment here claimed. Every
@@ -126,40 +126,48 @@ object ScheduledAgentRunner {
             toolStatus = "Scheduled: ${task.label.ifBlank { "task" }}",
         )
 
-        // [T-new-limits] A child-of-current run counts against its parent's
-        // sub agent cap (AgentJobRegistry.MAX_CONCURRENT_CHILD_JOBS_PER_PARENT)
-        // like any delegation. It used to register without checking, so a fire
-        // landing on a parent with 3 running agents silently made it 4. There
-        // is no tool call to answer "queued" to, so the fire is DEFERRED until
-        // a slot frees (at most CHILD_SLOT_WAIT_MS, then skipped and logged),
-        // and nothing is created meanwhile (no orphan child session).
-        //  - waitForCompletion=false (the alarm receiver, Run now, triggers):
-        //    the wait and the re-run happen on bgScope and this returns at once,
-        //    so a receiver's ~10 s goAsync budget is never spent waiting
-        //    (GH#197). Returns the PARENT session id: the fire is accepted and
-        //    its result will land there.
-        //  - waitForCompletion=true (the CLI, on its own offload thread): waits
-        //    inline.
-        needsChildSlot(task)?.let { parentSid ->
-            val registry = com.openminis.app.agent.jobs.AgentJobRegistry
-            AppLogger.info(
-                TAG,
-                "task ${task.id}: parent ${parentSid.take(8)} runs " +
-                    "${registry.runningChildJobCount(parentSid)}/${registry.maxConcurrentChildJobsPerParent} " +
-                    "sub agents — deferring this fire until a slot frees (wait=$waitForCompletion)",
-            )
-            if (!waitForCompletion) {
+        val childMode = task.targetMode as? ScheduledTargetMode.ChildOfCurrent
+        val parentSid = childMode?.sessionId
+        if (parentSid != null && reservationId == null) {
+            reservationId = registry.tryReserveChildSlot(parentSid)
+                ?: if (waitForCompletion) {
+                    registry.awaitChildSlotReservation(parentSid, CHILD_SLOT_WAIT_MS)
+                } else {
+                    null
+                }
+            if (reservationId == null && !waitForCompletion) {
+                AppLogger.info(
+                    TAG,
+                    "task ${task.id}: parent ${parentSid.take(8)} has " +
+                        "${registry.runningChildJobCount(parentSid)}/${registry.maxConcurrentChildJobsPerParent} " +
+                        "active child jobs; deferring this fire",
+                )
                 bgScope.launch {
-                    if (registry.awaitChildSlot(parentSid, CHILD_SLOT_WAIT_MS)) {
-                        run(context, task, waitForCompletion = false, scheduledFire = scheduledFire)
+                    val awaitedReservation = registry.awaitChildSlotReservation(parentSid, CHILD_SLOT_WAIT_MS)
+                    if (awaitedReservation == null) {
+                        AppLogger.warning(
+                            TAG,
+                            "task ${task.id}: no child slot freed in " +
+                                "${CHILD_SLOT_WAIT_MS / 60_000} min for parent ${parentSid.take(8)} — fire skipped",
+                        )
                     } else {
-                        AppLogger.warning(TAG, "task ${task.id}: no sub agent slot freed in ${CHILD_SLOT_WAIT_MS / 60_000} min for parent ${parentSid.take(8)} — fire skipped, cap not exceeded")
+                        run(
+                            context,
+                            task,
+                            waitForCompletion = false,
+                            scheduledFire = scheduledFire,
+                            childSlotReservationId = awaitedReservation,
+                        )
                     }
                 }
                 return parentSid
             }
-            if (!registry.awaitChildSlot(parentSid, CHILD_SLOT_WAIT_MS)) {
-                AppLogger.warning(TAG, "task ${task.id}: no sub agent slot freed in ${CHILD_SLOT_WAIT_MS / 60_000} min for parent ${parentSid.take(8)} — fire skipped, cap not exceeded")
+            if (reservationId == null) {
+                AppLogger.warning(
+                    TAG,
+                    "task ${task.id}: no child slot freed in " +
+                        "${CHILD_SLOT_WAIT_MS / 60_000} min for parent ${parentSid.take(8)} — fire skipped",
+                )
                 return null
             }
         }
@@ -168,7 +176,7 @@ object ScheduledAgentRunner {
         // its envelope and its run record so the two can be matched.
         val firedAt = System.currentTimeMillis()
         val sessionId = withContext(Dispatchers.IO) {
-            resolveSessionId(app, task)
+            resolveSessionId(app, task, reservationId)
         } ?: return null
 
         AppLogger.info(
@@ -222,6 +230,9 @@ object ScheduledAgentRunner {
             if (scheduledFire) ScheduledCompletionTriggers.onScheduledRunFinished(app, task.id, result.responseText)
         }
         return sessionId
+        } finally {
+            reservationId?.let(registry::releaseChildSlotReservation)
+        }
     }
 
     /**
@@ -308,6 +319,18 @@ object ScheduledAgentRunner {
             )
         }
     }.getOrElse { t ->
+        if (task.targetMode is ScheduledTargetMode.ChildOfCurrent) {
+            val registry = com.openminis.app.agent.jobs.AgentJobRegistry
+            registry.jobForSession(sessionId)?.takeIf { it.isActive }?.let { job ->
+                val state = if (t is kotlinx.coroutines.CancellationException) {
+                    com.openminis.app.agent.jobs.AgentJobState.CANCELLED
+                } else {
+                    com.openminis.app.agent.jobs.AgentJobState.FAILED
+                }
+                registry.finish(job.id, state, null)
+            }
+        }
+        if (t is kotlinx.coroutines.CancellationException) throw t
         AppLogger.error(TAG, "task ${task.id} dispatch failed: ${t.message}")
         HeadlessChatRunner.PromptResult(
             status = "Error",
@@ -316,7 +339,11 @@ object ScheduledAgentRunner {
         )
     }
 
-    private suspend fun resolveSessionId(app: MinisApp, task: ScheduledTask): String? {
+    private suspend fun resolveSessionId(
+        app: MinisApp,
+        task: ScheduledTask,
+        childSlotReservationId: String?,
+    ): String? {
         return when (val mode = task.targetMode) {
             is ScheduledTargetMode.AppendToSession -> {
                 // Follow-up: the target session must still exist. If the user
@@ -336,23 +363,69 @@ object ScheduledAgentRunner {
                     mode.sessionId
                 }
             }
-            is ScheduledTargetMode.ChildOfCurrent -> resolveChildOfCurrent(app, task, mode.sessionId)
+            is ScheduledTargetMode.ChildOfCurrent -> resolveChildOfCurrent(
+                app,
+                task,
+                mode.sessionId,
+                requireNotNull(childSlotReservationId) { "ChildOfCurrent requires a reserved child slot" },
+            )
             ScheduledTargetMode.NewSession -> {
+                // [T-android-no-implicit-model-fallback] "The app has no
+                // default" must be a real answer, not a cold-start race: a
+                // fire can arrive before ProviderRepository finished loading,
+                // and reading defaultPrimaryGroupId then returns null even
+                // though one is configured. Wait (bounded — a broken config
+                // must not pin the fire) so the only implicit source this
+                // branch has is read from a loaded config.
+                app.providerRepository.ensureConfigLoaded()
+                withTimeoutOrNull(10_000L) {
+                    app.providerRepository.configLoaded.first { it }
+                }
+                // [T-android-scheduled-new-session-policy] THEN_FOLLOW_UP:
+                // "new, then follow up". The first fire creates a session and
+                // rewrites the task into an explicit follow-up to it, so later
+                // fires (and the edit screen) append to that chat instead of
+                // treating the task as still-new. A pinned session written by
+                // an older build is converted here on its next fire.
+                if (task.newSessionPolicy == ScheduledTask.NEW_SESSION_POLICY_THEN_FOLLOW_UP) {
+                    val pinned = task.lastResultSessionId
+                    if (pinned != null && app.chatRepository.getSession(pinned) != null) {
+                        AppLogger.info(TAG, "task ${task.id}: follow-up policy — appending to pinned session ${pinned.take(8)}")
+                        ScheduledTaskStore(app).update(task.id) { it.withFollowUpTarget(pinned) }
+                        return pinned
+                    }
+                    if (pinned != null) {
+                        AppLogger.info(TAG, "task ${task.id}: pinned follow-up session gone — creating a new one")
+                    }
+                }
                 // Resolution priority (mirrors the UI's normal-chat boot):
                 //   1. task.modelBinding (user picked a group or specific entry
                 //      on the task editor) → write it through verbatim so the
                 //      new session lights up the same group/entry chip.
                 //   2. legacy task.modelId (pre-binding, kept for backcompat) →
                 //      pin to that entry, no binding.
-                //   3. default primary group → write a group binding so the
-                //      session boots through the user's default group.
-                //   4. first visible entry → last-resort fallback.
+                //   3. app default group → write ONLY that group binding.
+                // [T-android-no-implicit-model-fallback] There is deliberately
+                // no tier 4. "App default" means the app's configured default
+                // group or nothing at all — never the first visible entry, the
+                // last used model, or a new-session guess. A task with no model
+                // now creates a session whose model is the empty sentinel; the
+                // first fire reports "model not set" in that session instead of
+                // silently running (and billing) something the user never
+                // chose.
                 // [OpenMinis#445] A task created by an older `minis-scheduled
                 // --model` holds the raw flag in modelId; `entry:<id>`,
                 // `group:<id>` or a bare entry id is honoured here as the
                 // binding it names. A bare model id keeps the legacy path.
+                // [T-android-no-implicit-model-fallback] Legacy CLI sentinel:
+                // before ScheduledModelSource existed, `minis-scheduled create`
+                // stored the literal default "m" in modelId when --model was
+                // omitted. That never named a model — it meant "use the app
+                // default". Treat it as null (default group / unset), not as a
+                // removed model that would fail every future fire.
+                val legacyModelId = task.modelId?.takeIf { it != "m" }
                 val healed = if (task.modelBinding == null) {
-                    task.modelId?.let { raw ->
+                    legacyModelId?.let { raw ->
                         val cfg = app.providerRepository.config.value
                         ScheduledModelSource.healLegacy(
                             raw,
@@ -365,18 +438,18 @@ object ScheduledAgentRunner {
                     AppLogger.info(TAG, "task ${task.id}: legacy --model '${task.modelId}' read as ${healed.display}")
                 }
                 val explicitBinding = healed?.bindingJson ?: task.modelBinding
-                val pinnedModelId = if (healed != null) healed.modelId else task.modelId
+                val pinnedModelId = if (healed != null) healed.modelId else legacyModelId
                 val defaultGroupId =
                     if (explicitBinding == null && pinnedModelId == null) {
                         app.providerRepository.defaultPrimaryGroupId
                     } else null
 
-                // Derive the seed modelId for the session row (must be valid
-                // even before restoreFromBinding runs).
+                // Derive the seed modelId for the session row. Empty is a valid
+                // value: it means "no model set" and the chat layer reports it.
                 val seedModelId: String = pinnedModelId
                     ?: run {
-                        // Try to peek a member from whichever binding we'll
-                        // write — explicit takes priority, then default group.
+                        // Peek a member from whichever binding we'll write —
+                        // explicit takes priority, then the app default group.
                         val groupIdForSeed: String? = explicitBinding
                             ?.let { parseGroupIdFromBinding(it) }
                             ?: defaultGroupId
@@ -395,11 +468,7 @@ object ScheduledAgentRunner {
                                 // the auth error.
                                 ?.let { g -> app.providerRepository.availableMemberEntries(g).firstOrNull()?.model?.id }
                     }
-                    ?: app.providerRepository.allVisibleEntries().firstOrNull()?.baseModel?.id
-                    ?: run {
-                        AppLogger.warning(TAG, "task ${task.id}: no provider — abort")
-                        return null
-                    }
+                    ?: ""
                 val title = task.label.ifBlank { "Scheduled task" }
                 val memoryOn = com.openminis.app.data.MemoryGlobalPrefs.isGlobalEnabled(app)
                 val session = app.chatRepository.createSession(
@@ -418,6 +487,13 @@ object ScheduledAgentRunner {
                 if (bindingToWrite != null) {
                     app.chatRepository.updateSessionBinding(session.id, bindingToWrite, seedModelId)
                 }
+                // [T-android-scheduled-new-session-policy] Rewrite the task as
+                // a follow-up to the fresh session: subsequent fires append
+                // here, and the edit screen shows "Follow up in" with this
+                // chat selected instead of "New chat" with no target.
+                if (task.newSessionPolicy == ScheduledTask.NEW_SESSION_POLICY_THEN_FOLLOW_UP) {
+                    ScheduledTaskStore(app).update(task.id) { it.withFollowUpTarget(session.id) }
+                }
                 session.id
             }
         }
@@ -434,7 +510,12 @@ object ScheduledAgentRunner {
      * is dispatched by [dispatch] on the child session id; [closeChildJob]
      * closes the job when that returns.
      */
-    private suspend fun resolveChildOfCurrent(app: MinisApp, task: ScheduledTask, parentSid: String): String? {
+    private suspend fun resolveChildOfCurrent(
+        app: MinisApp,
+        task: ScheduledTask,
+        parentSid: String,
+        reservationId: String,
+    ): String? {
         // [T-tools-granular-switches] A child-of-current task IS a helper: a
         // hidden session with helper config that reports back to the parent.
         // The user who turned Agents off must not keep getting them from a
@@ -474,25 +555,37 @@ object ScheduledAgentRunner {
             trigger = com.openminis.app.agent.jobs.AgentJobTrigger.Immediate,
             target = com.openminis.app.agent.jobs.AgentJobTarget.ChildOfCurrent(parentSid, null),
             prompt = task.prompt, then = com.openminis.app.agent.jobs.AgentJobThen.FollowUpParent(null),
+            reservationId = reservationId,
         )
-        registry.setTierUsed(job.id, resolution.tierUsed.wire)
-        withContext(Dispatchers.Main) {
-            val parentVm = HeadlessChatRunner.viewModelFor(app, parentSid)
-            // [T-android-vm-store-dual-pool] The CHILD is tagged; `parentVm`
-            // above is a normal session and deliberately keeps the default.
-            HeadlessChatRunner.viewModelFor(
-                app, child.id, com.openminis.app.ui.chat.ChatViewModelStore.PoolKind.CHILD,
-            ).also {
-                it.helperConfig = com.openminis.app.agent.jobs.HelperConfig(
-                    parentSessionId = parentSid, parentToolUseId = "", jobId = job.id,
-                    maxTurns = com.openminis.app.agent.jobs.HelperRunner.MAX_TURNS, title = title, tierUsed = resolution.tierUsed,
-                )
-                it.adoptBrowserTabPool(parentVm.browserTabPool)
-                registry.markRunning(job.id, child.id) { if (it.isStreaming.value) it.cancelStream() }
+        try {
+            registry.setTierUsed(job.id, resolution.tierUsed.wire)
+            withContext(Dispatchers.Main) {
+                val parentVm = HeadlessChatRunner.viewModelFor(app, parentSid)
+                // [T-android-vm-store-dual-pool] The CHILD is tagged; `parentVm`
+                // above is a normal session and deliberately keeps the default.
+                HeadlessChatRunner.viewModelFor(
+                    app, child.id, com.openminis.app.ui.chat.ChatViewModelStore.PoolKind.CHILD,
+                ).also {
+                    it.helperConfig = com.openminis.app.agent.jobs.HelperConfig(
+                        parentSessionId = parentSid, parentToolUseId = "", jobId = job.id,
+                        maxTurns = com.openminis.app.agent.jobs.HelperRunner.MAX_TURNS,
+                        title = title,
+                        tierUsed = resolution.tierUsed,
+                    )
+                    it.adoptBrowserTabPool(parentVm.browserTabPool)
+                    registry.markRunning(job.id, child.id) { if (it.isStreaming.value) it.cancelStream() }
+                }
             }
+            AppLogger.info(TAG, "task ${task.id}: child ${child.id.take(8)} of ${parentSid.take(8)} job=${job.id.take(8)} tier=${resolution.tierUsed.wire}")
+            return child.id
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            registry.finish(job.id, com.openminis.app.agent.jobs.AgentJobState.CANCELLED, null)
+            throw e
+        } catch (e: Exception) {
+            AppLogger.warning(TAG, "task ${task.id}: child setup failed: ${e.message}")
+            registry.finish(job.id, com.openminis.app.agent.jobs.AgentJobState.FAILED, null)
+            return null
         }
-        AppLogger.info(TAG, "task ${task.id}: child ${child.id.take(8)} of ${parentSid.take(8)} job=${job.id.take(8)} tier=${resolution.tierUsed.wire}")
-        return child.id
     }
 
     /** Close a child-of-current job after its prompt returned; `then` posts the callback. */

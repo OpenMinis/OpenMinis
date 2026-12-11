@@ -15,13 +15,18 @@ package com.openminis.app.ui.chat
  *    possibly its own prefilled tool call; merged with other prompts it
  *    became one message holding several unrelated triggers, and a prefill
  *    had no single turn to belong to.
+ *  - A cross-session delivery also travels ALONE. Its stored row must start
+ *    with the `<session_delivery>` envelope so a reload can show the body and
+ *    the sender header; merged with another prompt that prefix is gone.
  *  - At the tool boundary only a user follow-up or a scheduled fire may go
- *    in. Other programmatic prompts (agent callbacks, RPC/CLI sends) keep
- *    waiting for the drain, as [QueuedPromptOrigin] describes.
- *  - One scheduled fire per boundary. Several pending fires are delivered one
- *    boundary (or drain round) at a time, oldest first, so the original task
- *    still gets a model turn between them.
- *  - Non-scheduled prompts keep their old behaviour: merged into one message.
+ *    in. Other programmatic prompts (agent callbacks, RPC/CLI sends,
+ *    cross-session deliveries) keep waiting for the drain, as
+ *    [QueuedPromptOrigin] describes.
+ *  - One scheduled fire or delivery per boundary. Several pending ones are
+ *    delivered one boundary (or drain round) at a time, oldest first, so the
+ *    original task still gets a model turn between them.
+ *  - Non-scheduled, non-delivery prompts keep their old behaviour: merged
+ *    into one message.
  */
 internal object QueuedPromptBatching {
 
@@ -29,13 +34,15 @@ internal object QueuedPromptBatching {
     fun nextInsertBatch(queue: List<QueuedPrompt>): List<QueuedPrompt> {
         val first = queue.firstOrNull { it.isScheduledFire || it.origin == QueuedPromptOrigin.USER }
             ?: return emptyList()
-        return if (first.isScheduledFire) listOf(first) else queue.filterNot { it.isScheduledFire }
+        return if (first.isScheduledFire) listOf(first)
+        else queue.filterNot { it.isScheduledFire || it.isDeliveryEnvelope }
     }
 
     /** What the drain sends as its next turn; empty = the queue is empty. */
     fun nextDrainBatch(queue: List<QueuedPrompt>): List<QueuedPrompt> {
         val first = queue.firstOrNull() ?: return emptyList()
-        return if (first.isScheduledFire) listOf(first) else queue.filterNot { it.isScheduledFire }
+        return if (first.isScheduledFire || first.isDeliveryEnvelope) listOf(first)
+        else queue.filterNot { it.isScheduledFire || it.isDeliveryEnvelope }
     }
 
     /**

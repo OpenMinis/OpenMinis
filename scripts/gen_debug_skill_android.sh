@@ -23,6 +23,9 @@ OUT_DIR="$REPO_ROOT/src/android/app/src/debug/assets/debug-skill"
 
 mkdir -p "$OUT_DIR/examples"
 
+# The default GithubDebug package ID differs from release; keep its adb example valid.
+DEBUG_APP_ID="${MINIS_DEBUG_APP_ID:-com.openminis.app.githubdebug}"
+
 # 1. The manual itself, verbatim.
 if [ -f "$SKILL_DIR/SKILL.md" ]; then
   cp -f "$SKILL_DIR/SKILL.md" "$OUT_DIR/SKILL.md"
@@ -50,7 +53,7 @@ Transport notes (Android differs from iOS!):
     /pair step. Do not use the iOS protocol-v1 clients against this server.
   - Auth: loopback (via `adb forward`) needs no token. NON-loopback (LAN)
     clients must send the per-install device token:
-        adb shell run-as com.openminis.app cat files/debug_server_token
+        adb shell run-as @DEBUG_APP_ID@ cat files/debug_server_token
     Passed as X-Minis-Token (Authorization: Bearer also accepted).
     Or set MINIS_DEBUG_TOKEN in the environment.
 """
@@ -80,7 +83,7 @@ def call(host: str, method: str, params: dict, token: str | None) -> dict:
             raise SystemExit(
                 "401 Unauthorized — this is a non-loopback (LAN) connection, so a token is\n"
                 "required. Read it with:\n"
-                "  adb shell run-as com.openminis.app cat files/debug_server_token\n"
+                "  adb shell run-as @DEBUG_APP_ID@ cat files/debug_server_token\n"
                 "then pass --token / MINIS_DEBUG_TOKEN. (Over `adb forward` no token is needed.)\n"
                 f"server said: {payload}"
             )
@@ -108,6 +111,7 @@ def main() -> None:
 if __name__ == "__main__":
     main()
 PYCLIENT
+sed -i "s/@DEBUG_APP_ID@/$DEBUG_APP_ID/g" "$OUT_DIR/examples/minis_rpc_android.py"
 
 # 3. A curl crib sheet — the zero-dependency path.
 cat > "$OUT_DIR/examples/curl.md" <<'CURLDOC'
@@ -121,7 +125,7 @@ adb forward tcp:5321 tcp:5321
 curl -s localhost:5321/ -d '{"jsonrpc":"2.0","id":1,"method":"debug.appInfo","params":{}}'
 
 # LAN (non-loopback) — token required
-TOK=$(adb shell run-as com.openminis.app cat files/debug_server_token)
+TOK=$(adb shell run-as $DEBUG_APP_ID cat files/debug_server_token)
 curl -s http://<device-ip>:5321/ \
      -H "X-Minis-Token: $TOK" \
      -d '{"jsonrpc":"2.0","id":1,"method":"debug.appInfo","params":{}}'
@@ -135,5 +139,6 @@ curl localhost:5321/skill                                   # JSON + inlined cli
 curl localhost:5321/skill/examples/python > minis_rpc_android.py
 ```
 CURLDOC
+sed -i "s/@DEBUG_APP_ID@/$DEBUG_APP_ID/g" "$OUT_DIR/examples/curl.md"
 
 echo "[gen_debug_skill_android] staged skill assets → $OUT_DIR"

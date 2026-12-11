@@ -168,6 +168,95 @@ class SessionForkManager(
     }
 
     /**
+     * [T-android-fork-from-message] Branch a session at a message: copies the
+     * history UP TO AND INCLUDING [messageId] into a fresh session titled
+     * "(Branch)". Everything after the branch point stays in the source only;
+     * compact markers referencing it are skipped rather than dangling.
+     *
+     * Reuses the same copy machinery as [duplicateSession] (metadata carry-
+     * over, usage copy-marking, marker remapping) with a truncated message
+     * list. Returns the new session id, or null when the session or message
+     * doesn't exist.
+     */
+    suspend fun forkFromMessage(sessionId: String, messageId: String): String? {
+        val source = chatRepository.getSession(sessionId) ?: run {
+            AppLogger.warning(TAG, "forkFromMessage: session $sessionId not found")
+            return null
+        }
+        val messages = chatRepository.loadMessages(sessionId)
+        val idx = messages.indexOfFirst { it.id == messageId }
+        if (idx < 0) {
+            AppLogger.warning(TAG, "forkFromMessage: message $messageId not in $sessionId")
+            return null
+        }
+        val kept = messages.subList(0, idx + 1)
+        val dupTitle = "${source.title ?: "Chat"} (Branch)"
+        val new = chatRepository.createSession(
+            modelId = source.modelId,
+            title = dupTitle,
+        )
+        if (source.category != null) {
+            chatRepository.updateSessionTitleAndCategory(new.id, dupTitle, source.category)
+        }
+        if (source.modelBinding != null) {
+            chatRepository.updateSessionBinding(new.id, source.modelBinding, source.modelId)
+        }
+        if (source.memoryEnabled == 0) {
+            chatRepository.dao.updateMemoryEnabled(new.id, 0)
+        }
+        source.thinkingOverride?.let { override ->
+            chatRepository.dao.updateThinkingOverride(new.id, override)
+        }
+        val oldToNewId = HashMap<String, String>()
+        val oldToNewSort = HashMap<String, Int>()
+        for (msg in kept) {
+            val newMsg = chatRepository.appendMessage(
+                sessionId = new.id,
+                role = msg.role,
+                partsJson = msg.partsJson,
+                tokenUsage = com.openminis.app.usage.StoredUsageJson.markCopied(msg.tokenUsage),
+                reasoningContent = msg.reasoningContent,
+            )
+            oldToNewId[msg.id] = newMsg.id
+            oldToNewSort[msg.id] = newMsg.sortOrder
+        }
+        // Copy only markers that sit fully inside the kept prefix; a marker
+        // referencing a truncated message would dangle, so it is skipped.
+        val keptIds = oldToNewId.keys
+        val markers = chatRepository.dao.listCompactMarkers(sessionId)
+        var copied = 0
+        for (marker in markers) {
+            val referenced = listOfNotNull(
+                marker.firstKeptMessageId,
+                marker.lastCompactedMessageId,
+                marker.boundaryMessageId,
+            )
+            if (referenced.any { it !in keptIds }) continue
+            fun remapId(id: String?): String? = id?.let { oldToNewId[it] }
+            fun remapSort(messageId: String?, original: Int): Int =
+                messageId?.let { oldToNewSort[it] } ?: original
+            val copy = marker.copy(
+                id = java.util.UUID.randomUUID().toString(),
+                sessionId = new.id,
+                firstKeptSortOrder = remapSort(marker.firstKeptMessageId, marker.firstKeptSortOrder),
+                uiBoundarySortOrder = marker.uiBoundarySortOrder?.let {
+                    remapSort(marker.boundaryMessageId, it)
+                },
+                boundaryMessageId = remapId(marker.boundaryMessageId),
+                firstKeptMessageId = remapId(marker.firstKeptMessageId),
+                lastCompactedMessageId = remapId(marker.lastCompactedMessageId),
+            )
+            chatRepository.dao.insertCompactMarker(copy)
+            copied++
+        }
+        AppLogger.info(
+            TAG,
+            "forkFromMessage: $sessionId@$messageId → ${new.id} (${kept.size}/${messages.size} msgs, $copied marker(s) copied)",
+        )
+        return new.id
+    }
+
+    /**
      * Clone a skill into the local library. When [skillRepository] is wired,
      * reuses `importFromContent` so the skill lands in DB + `SKILL.md` just
      * like a fresh import. Returns whether the import succeeded.

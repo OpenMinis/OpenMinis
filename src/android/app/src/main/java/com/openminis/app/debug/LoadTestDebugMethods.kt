@@ -14,10 +14,9 @@ import java.util.concurrent.atomic.AtomicIntegerArray
  * [T-loadtest-limits] DEV_TOOLS-only support for on-device load tests:
  *
  * - `debug.limits.get` / `debug.limits.set`: read or override, in memory, the
- *   concurrency caps admission uses - agent loop sessions (default 6), sub
- *   agent jobs PER PARENT conversation (3; [T-new-limits], the key is still
- *   `childJobs`, `childJobsPerParent` is accepted as an alias) and the shell
- *   process budget (16). Absent = unchanged,
+ *   concurrency caps admission uses - agent loop sessions (default 6), globally
+ *   shared child agent jobs (default 3; `childJobs` and the legacy alias
+ *   `childJobsPerParent`) and the shell process budget (16). Absent = unchanged,
  *   null / "default" = back to the default. A process restart always resets
  *   them, and release builds neither run the debug server nor accept the
  *   override (each setter checks BuildConfig.DEV_TOOLS too).
@@ -44,11 +43,10 @@ internal object LoadTestDebugMethods {
         return JSONObject()
             .put("sessions", SessionConcurrencyManager.maxConcurrent)
             .put("sessionsDefault", SessionConcurrencyManager.MAX_CONCURRENT)
-            // [T-new-limits] Per parent conversation since the cap stopped being
-            // global; the key keeps its name for existing load-test scripts.
+            // The setting and this debug override share global child capacity.
             .put("childJobs", AgentJobRegistry.maxConcurrentChildJobsPerParent)
-            .put("childJobsDefault", AgentJobRegistry.MAX_CONCURRENT_CHILD_JOBS_PER_PARENT)
-            .put("childJobsScope", "per_parent_session")
+            .put("childJobsDefault", AgentJobRegistry.MAX_CONCURRENT_CHILD_JOBS)
+            .put("childJobsScope", "global")
             .put("queuedDelegationsPerParent", AgentJobRegistry.MAX_QUEUED_DELEGATIONS_PER_PARENT)
             .put("shellProcessBudget", GlobalShellThrottle.processBudget)
             .put("shellProcessBudgetDefault", GlobalShellThrottle.PROCESS_BUDGET)

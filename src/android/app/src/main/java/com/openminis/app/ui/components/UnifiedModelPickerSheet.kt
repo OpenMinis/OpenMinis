@@ -286,9 +286,14 @@ fun UnifiedModelPickerSheet(
 
             // [T-android-picker-scroll-guard] See rememberSheetScrollGuard: fling
             // momentum is absorbed, a deliberate drag still dismisses.
-            val unifiedPickerScrollGuard = rememberSheetScrollGuard()
+            // [T-android-picker-scroll-guard-liststate] The list state lets the
+            // guard also swallow finger-drag leftovers while the list is not at
+            // its top, so scrolling down can never start dismissing mid-list.
+            val unifiedPickerListState = androidx.compose.foundation.lazy.rememberLazyListState()
+            val unifiedPickerScrollGuard = rememberSheetScrollGuard(unifiedPickerListState)
 
             LazyColumn(
+                state = unifiedPickerListState,
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f, fill = false)

@@ -7,6 +7,8 @@ import com.openminis.app.data.db.FolderEntity
 import com.openminis.app.data.db.MessageEntity
 import com.openminis.app.data.db.MessageHeadRow
 import com.openminis.app.data.model.ModelAttributionSnapshot
+import com.openminis.app.delivery.MessageSummarySession
+import com.openminis.app.delivery.SessionDeliveryMarker
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -45,6 +47,20 @@ class ChatRepository(internal val dao: ChatDao) {
     }
 
     suspend fun getSession(id: String): ChatSessionEntity? = dao.getSession(id)
+
+    /** Create the built-in read-only inbox if it does not exist yet. */
+    suspend fun ensureSummarySession(): ChatSessionEntity = MessageSummarySession.ensure(this)
+
+    /**
+     * Wipe a session's messages (the clear-chat action), keeping its files.
+     * Shared by the normal chat and the read-only inbox; the inbox also uses
+     * it to reset its preview and read position.
+     */
+    suspend fun clearSessionMessages(sessionId: String) {
+        dao.deleteMessages(sessionId)
+        dao.deleteCompactMarkers(sessionId)
+        dao.updateLastMessage(sessionId, null, System.currentTimeMillis())
+    }
 
     /** All persisted token_usage JSON strings for a session (one per LLM call). */
     suspend fun sessionTokenUsages(sessionId: String): List<String> = dao.tokenUsages(sessionId)
@@ -145,6 +161,9 @@ class ChatRepository(internal val dao: ChatDao) {
      * rollback, tests).
      */
     suspend fun deleteSession(id: String) {
+        // The built-in inbox is permanent: clearing it removes messages, but
+        // no delete funnel (list, bulk, folder, debug) may remove the row.
+        if (MessageSummarySession.isSummary(id)) return
         for (sid in sessionSubtreeIds(id)) {
             com.openminis.app.agent.jobs.AgentJobRegistry.jobForSession(sid)
                 ?.let { com.openminis.app.agent.jobs.AgentJobRegistry.cancel(it.id, "parent-deleted") }
@@ -154,6 +173,7 @@ class ChatRepository(internal val dao: ChatDao) {
 
     /** Rows + messages of exactly one session — NO cascade. Funnel primitive. */
     suspend fun deleteSessionOnly(id: String) {
+        if (MessageSummarySession.isSummary(id)) return
         dao.deleteMessages(id)
         dao.deleteSession(id)
     }
@@ -532,6 +552,19 @@ class ChatRepository(internal val dao: ChatDao) {
         }
         return TurnErrorWrite.Skipped("scan cap $MAX_TURN_ERROR_SCAN reached")
     }
+
+    /**
+     * [T-android-no-implicit-model-fallback] Append a standalone error row for
+     * a turn that never started because the session has no usable model.
+     *
+     * [persistTurnError] deliberately attaches errors to the newest assistant
+     * row and skips a session with NO rows ("no rows") — but a scheduled task's
+     * fresh session is exactly that, and the user must still see why the run
+     * failed when they open it. This carrier has no user turn of its own and is
+     * never sent to the model (see [isEmptyAssistantCarrier]).
+     */
+    suspend fun appendErrorCarrier(sessionId: String, errorInfo: String): TurnErrorWrite =
+        insertErrorCarrier(sessionId, errorInfo)
 
     private suspend fun insertErrorCarrier(sessionId: String, errorInfo: String): TurnErrorWrite {
         val carrier = MessageEntity(
@@ -1134,6 +1167,12 @@ class ChatRepository(internal val dao: ChatDao) {
                     if (type == "text") {
                         val text = obj.optString("value", "")
                         if (text.isNotBlank()) {
+                            // [session-delivery] A cross-session message previews
+                            // as its visible body, never as the raw envelope.
+                            SessionDeliveryMarker.parse(text)?.let { delivery ->
+                                val preview = cleanPreview(delivery.body)
+                                if (preview.isNotEmpty()) return preview.take(100)
+                            }
                             // [T-p2-agent-callback] An agent's report reads as
                             // "Agent result · title · status", never as raw XML.
                             com.openminis.app.agent.jobs.AgentCallback.parse(text)?.let { cb ->

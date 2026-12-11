@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Alarm
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Share
@@ -44,6 +45,7 @@ import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Link
@@ -1863,6 +1865,7 @@ internal fun categoryLabel(key: String): String =
 /** Localized display name per category. */
 internal fun categoryNameRes(cat: BackupCategory): Int = when (cat) {
     BackupCategory.CHATS -> R.string.backup_category_chats
+    BackupCategory.MESSAGE_SUMMARY -> R.string.backup_category_message_summary
     BackupCategory.SHARED_FILES -> R.string.backup_category_shared_files
     BackupCategory.SKILLS -> R.string.backup_category_skills
     BackupCategory.MEMORY -> R.string.backup_category_memory
@@ -1870,6 +1873,7 @@ internal fun categoryNameRes(cat: BackupCategory): Int = when (cat) {
     BackupCategory.MCP_SERVERS -> R.string.backup_category_mcp
     BackupCategory.ENVIRONMENT_VARIABLES -> R.string.backup_category_env_vars
     BackupCategory.VOICE_CORRECTIONS -> R.string.backup_category_voice
+    BackupCategory.SCHEDULED_TASKS -> R.string.backup_category_scheduled_tasks
 }
 
 /**
@@ -1879,6 +1883,7 @@ internal fun categoryNameRes(cat: BackupCategory): Int = when (cat) {
  */
 private fun categoryIcon(cat: BackupCategory): ImageVector = when (cat) {
     BackupCategory.CHATS -> Icons.Outlined.Forum                 // bubble.left.and.bubble.right
+    BackupCategory.MESSAGE_SUMMARY -> Icons.Outlined.Inbox
     BackupCategory.SHARED_FILES -> Icons.Outlined.Description    // doc.fill
     BackupCategory.SKILLS -> Icons.Outlined.Extension            // puzzlepiece.fill
     BackupCategory.MEMORY -> Icons.Outlined.Psychology           // brain.head.profile
@@ -1886,11 +1891,13 @@ private fun categoryIcon(cat: BackupCategory): ImageVector = when (cat) {
     BackupCategory.MCP_SERVERS -> Icons.Outlined.Layers          // square.stack.3d.up.fill
     BackupCategory.ENVIRONMENT_VARIABLES -> Icons.Outlined.Terminal // terminal.fill
     BackupCategory.VOICE_CORRECTIONS -> Icons.Outlined.RecordVoiceOver // waveform
+    BackupCategory.SCHEDULED_TASKS -> Icons.Outlined.Alarm
 }
 
 /** Tint per category, mirroring iOS BackupCategoryIcon.tint(for:). */
 private fun categoryTint(cat: BackupCategory): Color = when (cat) {
     BackupCategory.CHATS -> Color(0xFF007AFF)                 // blue
+    BackupCategory.MESSAGE_SUMMARY -> Color(0xFF5E5CE6)      // indigo (inbox)
     BackupCategory.SHARED_FILES -> Color(0xFF5856D6)         // indigo
     BackupCategory.SKILLS -> Color(0xFFFF9500)              // orange
     BackupCategory.MEMORY -> Color(0xFFFF2D55)             // pink
@@ -1898,6 +1905,7 @@ private fun categoryTint(cat: BackupCategory): Color = when (cat) {
     BackupCategory.MCP_SERVERS -> Color(0xFF32ADE6)      // cyan
     BackupCategory.ENVIRONMENT_VARIABLES -> Color(0xFFA2845E) // brown
     BackupCategory.VOICE_CORRECTIONS -> Color(0xFFAF52DE) // purple
+    BackupCategory.SCHEDULED_TASKS -> Color(0xFFFF9F0A) // orange
 }
 
 /**

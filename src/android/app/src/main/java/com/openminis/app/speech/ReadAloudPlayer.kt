@@ -8,22 +8,43 @@ import com.openminis.app.MinisApp
 import com.openminis.app.R
 import com.openminis.app.logging.AppLogger
 import com.openminis.app.provider.voice.VoiceOutputRequest
+import com.openminis.app.provider.voice.VoiceProviderException
 import com.openminis.app.provider.voice.VoiceProviderFactory
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.coroutineContext
 import kotlin.coroutines.resume
+import kotlinx.coroutines.isActive
+
+/**
+ * One unit with its audio resolved. [audio] is the synthesized provider
+ * audio, one file per piece; null means the on-device engine speaks it.
+ */
+private class Prepared(
+    override val text: String,
+    val audio: List<File>?,
+    val modelLabel: String?,
+    /** A provider was configured for this unit and could not make its audio. */
+    val providerFailed: Boolean,
+) : ReadAloudPipeline.Entry
+
+/** What a run of [ReadAloudPlayer] may do with the units prepared behind its own. */
+private typealias UnitRun = ReadAloudPipeline<Prepared>.Run
 
 /**
  * [T-android-provider-tts-readaloud] Read-aloud playback that routes through
@@ -37,27 +58,35 @@ import kotlin.coroutines.resume
  * settings Quick Test sheet, so no provider voice was usable in chat.
  *
  * ## Routing
- * Each utterance asks [com.openminis.app.data.repository.ProviderRepository
- * .resolveVoiceOutputChoice] (added in the P0-1 commit) where to go:
+ * Each unit asks [com.openminis.app.data.repository.ProviderRepository
+ * .resolveVoiceOutputEntry] where to go:
  *  - System choice, no credentials, unsupported vendor, or ANY synthesis
  *    failure → [TextToSpeechManager] (the on-device engine).
  *  - Provider choice → `synthesize()` then play the returned bytes.
  *
- * Fallback is per-utterance and silent by design: a mid-reply network blip
- * degrades to the device voice rather than dropping the sentence.
+ * Fallback is per-unit and silent by design: a mid-reply network blip
+ * degrades to the device voice rather than dropping the paragraph.
  *
- * ## Ordering
- * Utterances go through a [Channel] consumed by a single worker coroutine, so
- * sentence N+1 is synthesized/played only after N finishes. Without this,
- * concurrent `synthesize()` calls would return out of order and the reply would
- * be read scrambled. This is the Android stand-in for iOS's
- * `VoiceOutputPlayer` queue (we deliberately do NOT prefetch-ahead yet — that
- * is P1 territory).
+ * ## Units
+ * [T-android-tts-paragraph-pipeline] What is spoken one at a time is a whole
+ * line — a paragraph, a run of list items — not a sentence
+ * ([SpeechParagraphSplitter]); the units used to be sentences, and every one
+ * of them was a separate request made only after the previous one had
+ * finished playing.
  *
- * Text is sanitized via [VoiceTextSanitizer] before either path, so Markdown,
- * URLs and emoji are never pronounced.
+ * ## Ordering and prefetch
+ * Units go through [ReadAloudPipeline]: one coroutine synthesizes unit N+1
+ * while another plays N, so the audio of the next paragraph is on disk before
+ * the current one ends and playback runs on without a wait. Results cannot
+ * interleave because the producer works one unit at a time. The on-device
+ * engine has nothing to pre-synthesize, so for it the next unit is handed to
+ * the engine's own queue (QUEUE_ADD) while the current one is being spoken.
+ * Mirrors Operit's `QueuedTtsPlayback` and iOS's pipelined `VoiceOutputPlayer`.
  *
- * Not thread-safe beyond the channel; call from the main thread.
+ * Text is cleaned via [VoiceTextSanitizer] before either path, so Markdown,
+ * URLs, code and tool calls are never pronounced.
+ *
+ * Not thread-safe beyond the pipeline; call from the main thread.
  */
 class ReadAloudPlayer(context: Context) {
 
@@ -65,8 +94,6 @@ class ReadAloudPlayer(context: Context) {
     private val system = TextToSpeechManager().also { it.init(appContext) }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val queue = Channel<String>(Channel.UNLIMITED)
-    private var worker: Job? = null
 
     /** Currently playing provider audio, if any — held so [stop] can cancel it. */
     private var player: MediaPlayer? = null
@@ -85,9 +112,9 @@ class ReadAloudPlayer(context: Context) {
     private val systemBoost = ReadAloudBoost(systemSessionId)
 
     /**
-     * Completes the in-flight [playBytes] suspension when [stop] tears the
+     * Completes the in-flight [playAudioFile] suspension when [stop] tears the
      * MediaPlayer down. Releasing the player means its completion/error
-     * callbacks will never fire, so without this the worker coroutine would
+     * callbacks will never fire, so without this the consumer coroutine would
      * wait forever and the queue would wedge.
      */
     private var playbackFinisher: (() -> Unit)? = null
@@ -101,11 +128,8 @@ class ReadAloudPlayer(context: Context) {
     @Volatile
     private var progressListenerBroken = false
 
-    /** Utterances enqueued but not yet finished; drives [isSpeaking]. */
-    private val pending = AtomicInteger(0)
-
     /**
-     * [T-android-tts-player-registry] True when THIS player owns the capsule.
+     * [T-android-tts-capsule] True when THIS player owns the capsule.
      *
      * Two players can be alive at once (the reply channel, and the selection
      * Read-Aloud player). Both used to write the shared
@@ -120,7 +144,7 @@ class ReadAloudPlayer(context: Context) {
 
     /**
      * [T-readaloud-focus] Shared MAY_DUCK focus holder for both engines, held
-     * across a whole run of sentences (see [ReadAloudAudioFocus]).
+     * across a whole run of units (see [ReadAloudAudioFocus]).
      */
     private val focus = ReadAloudAudioFocus.shared(appContext)
 
@@ -131,25 +155,31 @@ class ReadAloudPlayer(context: Context) {
     }
 
     /**
-     * Rolling buffer for streaming input. Mirrors [TextToSpeechManager]'s own
-     * buffer, but lives here so the sentence split happens BEFORE the routing
-     * decision (each sentence is independently a provider or system utterance).
+     * The text stage: what of the reply has arrived, what has been cut into
+     * units, and what is still owed. The cut happens BEFORE the routing
+     * decision: each unit is independently a provider or system utterance.
      */
-    private val sentenceBuffer = StringBuilder()
+    private val feed = ReadAloudFeed()
+
+    /** How many explicit "read this" requests this player has served; each is a bubble of its own. */
+    private var manualReads = 0
 
     /**
-     * [T-android-tts-stop-on-capture] Utterances parked by [suspendForCapture]
-     * while the microphone is open, replayed by [resumeAfterCapture].
-     *
-     * Guarded by the same main-thread confinement the rest of this class
-     * relies on (see the queue-state note on [stop]) — both entry points are
-     * driven from the recognizer's state flow, which is collected on main.
+     * [T-android-tts-stop-on-capture] True while the microphone is open. No new
+     * unit may start; what is queued and what is prepared stays put and plays
+     * once the capture is over (see [suspendForCapture]).
      */
-    private val heldForCapture = mutableListOf<String>()
+    private val capturePaused = MutableStateFlow(false)
 
-    /** True between [suspendForCapture] and [resumeAfterCapture]/[stop]. */
-    @Volatile
-    private var capturePaused = false
+    /** Provider audio held PAUSED by [suspendForCapture], to be continued by [resumeAfterCapture]. */
+    private var pausedPlayback = false
+
+    /** A unit of this run ran out its completion budget; see [awaitSystemUnit]. */
+    private var systemTimedOut = false
+
+    /** This player's synthesized audio files, `readaloud_tts_<player>_<n>.audio`. */
+    private val audioPrefix = "$AUDIO_FAMILY${System.identityHashCode(this)}_"
+    private val audioSeq = AtomicInteger(0)
 
     private val linkPhrases by lazy {
         VoiceTextSanitizer.LinkPhrases(
@@ -158,38 +188,41 @@ class ReadAloudPlayer(context: Context) {
         )
     }
 
+    /** Prepare and play units in order, one prepared ahead of the one playing (see the class notes). */
+    private val pipeline = ReadAloudPipeline<Prepared>(
+        parent = scope,
+        prepare = ::prepareUnit,
+        play = { unit, run ->
+            try {
+                playUnit(unit, run)
+            } finally {
+                deleteAudio(unit.audio)
+            }
+        },
+        onUnitEnd = { moreQueued ->
+            // [T-readaloud-focus] Every unit ends here, done or failed, so
+            // focus can never outlive it by more than the window. The next
+            // unit starting inside it keeps focus held without a re-request.
+            // A unit still queued means one is only waiting on synthesis
+            // (cloud TTS measured 3-4 s per request): hold longer for it.
+            focus.releaseSoon(
+                this,
+                if (moreQueued) ReadAloudAudioFocus.SYNTH_WAIT_MS else ReadAloudAudioFocus.GRACE_MS,
+            )
+        },
+        onIdle = ::publishState,
+        onError = { what, e -> AppLogger.error(TAG, "$what: $e") },
+    )
+
     init {
         // [T-android-tts-capsule] Register as the active player so the global
         // capsule's mute/close/stop actions reach this instance, and mirror the
         // live speaking flag into the global state the capsule renders from.
         VoiceOutputState.init(appContext)
         VoiceOutputState.registerPlayer(this)
-        worker = scope.launch {
-            for (text in queue) {
-                try {
-                    runCatching { speakOne(text) }
-                        .onFailure { AppLogger.error(TAG, "utterance failed: $it") }
-                } finally {
-                    // [T-readaloud-focus] Every utterance ends here — done,
-                    // failed, or cancelled — so focus can never outlive it by
-                    // more than the window. The next sentence starting inside
-                    // it keeps focus held without a re-request. `pending` still
-                    // counts this utterance, so > 1 means another is queued and
-                    // only waiting on synthesis: hold longer for it.
-                    val moreQueued = pending.get() > 1
-                    focus.releaseSoon(
-                        this@ReadAloudPlayer,
-                        if (moreQueued) ReadAloudAudioFocus.SYNTH_WAIT_MS else ReadAloudAudioFocus.GRACE_MS,
-                    )
-                }
-                // Queue drained → speech is over. Counter rather than
-                // Channel.isEmpty, which is experimental API.
-                if (pending.decrementAndGet() <= 0) {
-                    _isSpeaking.value = false
-                    if (ownsCapsule()) VoiceOutputState.isSpeaking.value = false
-                }
-            }
-        }
+        // Audio left on disk by an earlier run of this player, or by a process
+        // that died mid-reply.
+        scope.launch(Dispatchers.IO) { sweepAudio() }
         // [T-readaloud-volume] Follow the read-aloud volume slider live on the
         // provider path: MediaPlayer.setVolume applies to audio already
         // playing, so the sentence being read changes as the thumb moves. The
@@ -205,71 +238,91 @@ class ReadAloudPlayer(context: Context) {
                 systemBoost.apply(v)
             }
         }
+        scope.launch {
+            combine(pipeline.pending, pipeline.preparing, pipeline.playing, capturePaused) { _, _, _, _ -> Unit }
+                .collect { publishState() }
+        }
     }
 
     /**
-     * Feed a chunk of streaming assistant output. Complete sentences are
-     * enqueued as they appear so the first one starts speaking the moment its
-     * terminator arrives, instead of waiting for the whole reply.
+     * Mirror the pipeline into the speaking / synthesizing flags the capsule
+     * renders from.
+     *
+     * Synthesizing means "a unit is generating and NOTHING is playing" (iOS
+     * `VoiceOutputPlayer.refreshSynthesizingState`): once a unit plays, a
+     * prefetch in flight behind it is the normal state, not a spinner.
      */
-    fun appendText(chunk: String) {
-        if (chunk.isEmpty()) return
-        sentenceBuffer.append(chunk)
-        for (sentence in extractCompleteSentences(sentenceBuffer)) {
-            enqueue(sentence)
+    private fun publishState() {
+        val speaking = pipeline.pending.value > 0 && !capturePaused.value
+        _isSpeaking.value = speaking
+        if (ownsCapsule()) {
+            VoiceOutputState.isSpeaking.value = speaking
+            VoiceOutputState.isSynthesizing.value =
+                speaking && pipeline.preparing.value && !pipeline.playing.value
         }
     }
 
-    /** Emit the buffered tail (a fragment with no terminator). Call at stream end. */
-    fun flush() {
-        if (sentenceBuffer.isEmpty()) return
-        // [T-android-tts-scope-align] Terminal extraction first (streaming =
-        // false): a held-back unclosed code fence is dropped here rather than
-        // spoken raw, and a trailing decimal look-ahead commits. Only the
-        // genuine no-terminator remainder goes out as the tail unit.
-        for (s in SpeechSentenceSplitter.extractCompleteSentences(sentenceBuffer, streaming = false)) {
-            enqueue(s)
+    /** The bubble whose text was last fed, or null before the first one. */
+    val bubbleId: String? get() = feed.bubbleId
+
+    /**
+     * Feed [text]: the WHOLE text of bubble [bubble] so far, not just what is
+     * new. Units are enqueued as their lines complete, so the first one starts
+     * speaking as soon as it exists instead of waiting for the whole reply.
+     *
+     * What this does about a bubble that is re-streamed, or a new bubble opened
+     * mid-reply, is in [ReadAloudFeed].
+     */
+    fun appendText(bubble: String, text: String) = feedToSpeech(bubble, text, live = true)
+
+    /**
+     * [text] is the WHOLE final text of bubble [bubble]: the run is over, or
+     * it has sealed this bubble and gone on to another. What arrived since
+     * the last feed goes in, then the line still open goes out with it.
+     */
+    fun appendFinalText(bubble: String, text: String) {
+        feedToSpeech(bubble, text, live = false)
+        flush()
+    }
+
+    private fun feedToSpeech(bubble: String, text: String, live: Boolean) {
+        when (val step = feed.onText(bubble, text, live, eager = pipeline.pending.value == 0)) {
+            is ReadAloudFeed.Step.Feed -> {
+                // The reply was taken back and streamed again: the speech made
+                // from the old text goes before the new units are queued.
+                if (step.restart) stop()
+                for (unit in step.units) enqueue(unit)
+            }
+            ReadAloudFeed.Step.None -> Unit
         }
-        val tail = sentenceBuffer.toString().trim()
-        sentenceBuffer.setLength(0)
-        if (tail.isNotEmpty()) enqueue(tail)
+    }
+
+    /** The run paused on a tool or ended: speak the line still open. */
+    fun flush() {
+        when (val step = feed.flush()) {
+            is ReadAloudFeed.Step.Feed -> for (unit in step.units) enqueue(unit)
+            ReadAloudFeed.Step.None -> Unit
+        }
     }
 
     /**
-     * Speak [text] after stopping anything in flight, one sentence per queued
-     * utterance.
+     * Speak [text] after stopping anything in flight, one unit at a time.
      *
      * [T-android-readaloud-split] It used to be ONE utterance. "Read from
      * Start" passes a whole reply, and the system engine refuses input longer
      * than `TextToSpeech.getMaxSpeechInputLength()` (~4000 chars): speak()
      * returns ERROR and nothing plays, so a long reply was silent even with
-     * read-replies on. iOS `readReplyFromStart` splits into sentences first
-     * and queues each; this does the same through the streaming path's own
-     * splitter and [flush], so a menu read and live reply TTS cut text the
-     * same way (and provider TTS gets request-sized pieces too).
+     * read-replies on. iOS `readReplyFromStart` splits first and queues each
+     * piece; this does the same through the streaming path's own splitter and
+     * [flush], so a menu read and live reply TTS cut text the same way (and
+     * provider TTS gets request-sized pieces too).
      */
     fun speak(text: String) {
         stop()
-        sentenceBuffer.append(text)
+        // A bubble of its own every time: the same text asked for twice is read twice.
+        val bubble = "manual:${manualReads++}"
+        appendText(bubble, text)
         flush()
-    }
-
-    /**
-     * Speak [text] AFTER whatever is already queued, without interrupting it.
-     *
-     * [speak] stops playback first, which is right for a user-initiated "read
-     * this" but wrong for an announcement that has to slot into a running
-     * narration — a tool announcement must follow the sentence that preceded
-     * the tool call and precede whatever the model says next. Mirrors iOS
-     * `speakQueued` (AIChatViewModel+SSEStream), which exists for the same
-     * reason.
-     *
-     * Goes through [enqueue], so it inherits the mute / mic-capture / sanitize
-     * gating rather than re-deriving it.
-     */
-    fun speakQueued(text: String) {
-        if (text.isBlank()) return
-        enqueue(text)
     }
 
     private fun enqueue(raw: String) {
@@ -290,14 +343,11 @@ class ReadAloudPlayer(context: Context) {
             AppLogger.info(TAG, "enqueue dropped — mic capturing (state=$recState)")
             return
         }
-        // Sanitize here, not at playback: a chunk that is pure Markdown (e.g. a
+        // Sanitize here, not at playback: a unit that is pure Markdown (e.g. a
         // fenced code block) sanitizes to empty and must not occupy the queue.
         val clean = VoiceTextSanitizer.sanitize(raw, linkPhrases)
         if (clean.isBlank()) return
-        pending.incrementAndGet()
-        _isSpeaking.value = true
-        if (ownsCapsule()) VoiceOutputState.isSpeaking.value = true
-        queue.trySend(clean)
+        pipeline.submit(clean)
     }
 
     /**
@@ -306,84 +356,83 @@ class ReadAloudPlayer(context: Context) {
      * back up.
      *
      * Distinct from [stop], which drops the queue: this is a pause, not a
-     * cancel. The utterance that is mid-playback is abandoned (there is no
-     * seek-within-utterance on either engine, and re-speaking a whole paragraph
-     * to recover two words is worse than losing them), but everything still
-     * queued behind it is preserved and re-queued on resume.
+     * cancel. Nothing is drained — the pipeline holds its queued and prepared
+     * units where they are, and the consumer simply does not start the next
+     * one. Only the unit in progress needs dealing with, and only where there
+     * is no way to hold it: the on-device engine cannot pause, so its unit is
+     * abandoned (there is no seek-within-utterance, and re-speaking a whole
+     * paragraph to recover two words is worse than losing them). Provider
+     * audio CAN pause, so it is held at its position and continued instead.
      */
     fun suspendForCapture() {
-        if (capturePaused) return
-        capturePaused = true
-        // Drain into the holding list rather than onto the floor.
-        val held = mutableListOf<String>()
-        while (true) {
-            val r = queue.tryReceive()
-            if (r.isSuccess) held.add(r.getOrThrow()) else break
+        if (capturePaused.value) return
+        capturePaused.value = true
+        pipeline.setPaused(true)
+        val mp = player
+        val held = mp != null && runCatching { mp.isPlaying }.getOrDefault(false) &&
+            runCatching { mp.pause() }.isSuccess
+        if (held) {
+            pausedPlayback = true
+        } else {
+            playbackFinisher?.invoke()
+            releasePlayer()
         }
-        // The un-terminated tail counts as pending speech too.
-        val tail = sentenceBuffer.toString().trim()
-        sentenceBuffer.setLength(0)
-        if (tail.isNotEmpty()) held.add(tail)
-        heldForCapture.addAll(held)
-
-        playbackFinisher?.invoke()
-        releasePlayer()
+        // Units the engine was handed ahead of time but never began are given
+        // back by speakViaSystem; they play first after the capture.
         system.stop()
         focus.releaseNow(this)
-        pending.set(0)
-        _isSpeaking.value = false
-        if (ownsCapsule()) {
-            VoiceOutputState.isSpeaking.value = false
-            VoiceOutputState.isSynthesizing.value = false
-        }
-        AppLogger.info(TAG, "suspended for mic capture — held ${heldForCapture.size} utterance(s)")
+        AppLogger.info(TAG, "suspended for mic capture — ${pipeline.pending.value} unit(s) kept")
+        publishState()
     }
 
-    /** Re-queue whatever [suspendForCapture] held back. */
+    /** Let playback continue after a [suspendForCapture]. */
     fun resumeAfterCapture() {
-        if (!capturePaused) return
-        capturePaused = false
-        if (heldForCapture.isEmpty()) return
-        val toSpeak = heldForCapture.toList()
-        heldForCapture.clear()
-        // Back through enqueue so the mute / still-capturing / sanitize gates
-        // all re-apply — the user may have muted or started talking again
-        // while we were paused.
-        toSpeak.forEach { enqueue(it) }
-        AppLogger.info(TAG, "resumed after mic capture — re-queued ${toSpeak.size} utterance(s)")
+        if (!capturePaused.value) return
+        capturePaused.value = false
+        pipeline.setPaused(false)
+        if (pausedPlayback) {
+            pausedPlayback = false
+            // Focus was given up for the microphone: take it back before the
+            // audio continues, as a fresh unit would.
+            focus.acquire(this, onFocusLost)
+            player?.let { mp -> runCatching { if (!mp.isPlaying) mp.start() } }
+        }
+        AppLogger.info(TAG, "resumed after mic capture — ${pipeline.pending.value} unit(s) pending")
+        publishState()
     }
 
     /** Stop playback and drop everything pending. */
     fun stop() {
         // A real stop supersedes a capture pause: nothing held is still wanted.
-        capturePaused = false
-        heldForCapture.clear()
-        sentenceBuffer.setLength(0)
-        while (queue.tryReceive().isSuccess) { /* drain */ }
-        // Unblock the worker BEFORE releasing, so the in-flight utterance's
-        // suspension completes instead of waiting on callbacks that a released
+        capturePaused.value = false
+        pausedPlayback = false
+        pipeline.setPaused(false)
+        // The half-line not yet cut into a unit is not lost with the queue: if
+        // the same bubble is fed again (unmute), the feed rebuilds it.
+        feed.wipe()
+        // Drops the queue and cancels the synthesis or playback in flight.
+        pipeline.stop()
+        // Unblock the in-flight playback BEFORE releasing, so its suspension
+        // completes instead of waiting on callbacks that a released
         // MediaPlayer will never deliver.
         playbackFinisher?.invoke()
         releasePlayer()
         system.stop()
         // [T-readaloud-focus] Stop / mute / disable / dispose: no grace.
         focus.releaseNow(this)
-        pending.set(0)
-        _isSpeaking.value = false
-        if (ownsCapsule()) {
-            VoiceOutputState.isSpeaking.value = false
-            if (ownsCapsule()) VoiceOutputState.isSynthesizing.value = false
-        }
+        scope.launch(Dispatchers.IO) { sweepAudio() }
+        publishState()
     }
 
     /** Release both engines. Call from the owner's DisposableEffect. */
     fun shutdown() {
         stop()
-        worker?.cancel()
-        queue.close()
+        pipeline.dispose()
         scope.cancel()
         system.shutdown()
         systemBoost.release()
+        // The scope is gone, so the sweep stop() queued is not going to run.
+        sweepAudio()
         // Deregister by identity: removing a mid-stack player leaves the rest
         // intact, and dropping the top hands the capsule back to the player
         // beneath (typically the reply channel) instead of orphaning it.
@@ -392,40 +441,176 @@ class ReadAloudPlayer(context: Context) {
 
     // -- internals --
 
-    private suspend fun speakOne(text: String) {
+    /**
+     * Resolve one unit: provider audio on disk, or nothing — meaning the
+     * on-device engine speaks it. Never throws: any provider failure falls
+     * back to the system engine for THIS unit, silently.
+     */
+    private suspend fun prepareUnit(text: String): Prepared {
         val entry = runCatching {
             (appContext as? MinisApp)?.providerRepository?.resolveVoiceOutputEntry()
         }.getOrNull()
-
         if (entry != null) {
             val (instance, modelEntry) = entry
-            // [T-android-tts-capsule] Surface the ACTUALLY-synthesizing model
-            // on the capsule's chip (falls back to the system label below when
-            // this path fails over).
-            if (ownsCapsule()) {
-                VoiceOutputState.activeModelLabel.value =
-                    modelEntry.model.displayName.ifBlank { modelEntry.model.id }
+            val audio = synthesizeProvider(instance, modelEntry, text)
+            if (audio != null) {
+                val model = modelEntry.model
+                return Prepared(text, audio, model.displayName.ifBlank { model.id }, providerFailed = false)
             }
-            val ok = runCatching { speakViaProvider(instance, modelEntry, text) }
-                .getOrElse {
-                    AppLogger.error(
-                        TAG,
-                        "provider TTS failed (model=${modelEntry.model.id} " +
-                            "vendor=${instance.providerType}), falling back to system engine: $it",
-                    )
-                    false
-                }
-            if (ok) return
+        }
+        return Prepared(text, null, null, providerFailed = entry != null)
+    }
+
+    /** @return the unit's audio files, or null when the provider could not make them. */
+    private suspend fun synthesizeProvider(
+        instance: com.openminis.app.data.model.ProviderInstance,
+        modelEntry: com.openminis.app.data.model.ModelEntry,
+        text: String,
+    ): List<File>? {
+        // [T-android-safemode-lateinit-crash-147] `?.` guards a null
+        // Application but NOT an unassigned lateinit — the getter throws.
+        // Read-aloud can be driven from a notification action with no
+        // Activity, so gate on subsystemsReady() before touching a repository.
+        // Each bail-out logs its reason: these gates used to return false
+        // silently, which made "no sound" undiagnosable from a user device
+        // (the daily log files showed nothing at all).
+        val repo = (appContext as? MinisApp)
+            ?.takeIf { it.subsystemsReady() }
+            ?.providerRepository
+            ?: return null.also { AppLogger.error(TAG, "provider TTS skipped: repository unavailable") }
+        val apiKey = repo.loadApiKey(instance.id)
+            ?: return null.also { AppLogger.error(TAG, "provider TTS skipped: no API key for ${instance.id}") }
+        val voice = VoiceProviderFactory.make(instance, apiKey)
+            ?: return null.also { AppLogger.error(TAG, "provider TTS skipped: no voice adapter for ${instance.providerType}/${instance.customBaseURL}") }
+        if (!voice.supportsVoiceOutput) {
+            AppLogger.error(TAG, "provider TTS skipped: ${voice.javaClass.simpleName} does not support output")
+            return null
+        }
+        val model = modelEntry.model
+        // The entry id doubles as the voice id — template voices carry the
+        // voice id as the model id (same convention QuickTestSheet relies on,
+        // iOS 0a52bdbf).
+        fun request(piece: String) = VoiceOutputRequest(
+            input = piece,
+            model = model.id,
+            voice = model.id,
+            resolvedModel = model,
+        )
+        val failed: (String, Throwable) -> Unit = { why, e ->
+            AppLogger.error(
+                TAG,
+                "provider TTS failed ($why; model=${model.id} vendor=${instance.providerType}), " +
+                    "falling back to system engine: $e",
+            )
+        }
+        try {
+            val data = withContext(Dispatchers.IO) { voice.synthesize(request(text)) }
+            if (data.isEmpty()) {
+                AppLogger.error(TAG, "provider TTS returned empty audio (model=${model.id})")
+                return null
+            }
+            return listOf(writeAudio(data))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: VoiceProviderException.Http) {
+            if (!isLengthRejection(e.code) || text.length < SPLIT_MIN_CHARS) return null.also { failed("HTTP ${e.code}", e) }
+            return splitIntoSentences(voice, ::request, text, e)
+        } catch (e: Exception) {
+            return null.also { _ -> failed(e.javaClass.simpleName, e) }
+        }
+    }
+
+    /**
+     * The provider refused the unit outright. A 4xx on a long unit is most
+     * often a per-request length limit — several vendors cap one request at a
+     * few hundred bytes — and the same words in sentence-sized pieces pass
+     * (iOS `VoiceOutputPlayer.synthWithRetry` has the same split phase). The
+     * pieces are played back to back as one unit.
+     *
+     * A first piece that fails too ends the attempt: the requests all have the
+     * same shape, so the rest would only add their own wait to a unit that is
+     * already late.
+     */
+    private suspend fun splitIntoSentences(
+        voice: com.openminis.app.provider.voice.VoiceProvider,
+        request: (String) -> VoiceOutputRequest,
+        text: String,
+        cause: Exception,
+    ): List<File>? {
+        val pieces = sentencePieces(text)
+        if (pieces.size < 2) return null.also { AppLogger.error(TAG, "provider TTS rejected a ${text.length}-char unit: $cause") }
+        AppLogger.warning(TAG, "provider TTS rejected a ${text.length}-char unit; retrying as ${pieces.size} sentences")
+        val files = ArrayList<File>(pieces.size)
+        try {
+            for (piece in pieces) {
+                val data = withContext(Dispatchers.IO) { voice.synthesize(request(piece)) }
+                if (data.isEmpty()) throw VoiceProviderException.NoAudioData()
+                files += writeAudio(data)
+            }
+            return files
+        } catch (e: CancellationException) {
+            files.forEach { it.delete() }
+            throw e
+        } catch (e: Exception) {
+            AppLogger.error(TAG, "provider TTS failed on a sentence piece, falling back to system engine: $e")
+            files.forEach { it.delete() }
+            return null
+        }
+    }
+
+    private fun sentencePieces(text: String): List<String> {
+        val buffer = StringBuilder(text)
+        val pieces = SpeechSentenceSplitter.extractCompleteSentences(buffer, streaming = false).toMutableList()
+        buffer.toString().trim().takeIf { it.isNotEmpty() }?.let(pieces::add)
+        return pieces
+    }
+
+    private suspend fun writeAudio(data: ByteArray): File {
+        val file = withContext(Dispatchers.IO) {
+            File(appContext.cacheDir, "$audioPrefix${audioSeq.incrementAndGet()}.audio").apply { writeBytes(data) }
+        }
+        // The run was stopped while the request was in flight. The request
+        // itself cannot be interrupted, so its result must not outlive it.
+        if (!coroutineContext.isActive) {
+            file.delete()
+            throw CancellationException("read-aloud stopped during synthesis")
+        }
+        return file
+    }
+
+    private fun deleteAudio(files: List<File>?) {
+        if (files.isNullOrEmpty()) return
+        scope.launch(Dispatchers.IO) { files.forEach { it.delete() } }
+    }
+
+    /** Delete this player's audio files, plus any a dead process left behind. */
+    private fun sweepAudio() {
+        runCatching {
+            val cutoff = System.currentTimeMillis() - STALE_AUDIO_MS
+            appContext.cacheDir.listFiles { f -> f.name.startsWith(AUDIO_FAMILY) }?.forEach { f ->
+                if (f.name.startsWith(audioPrefix) || f.lastModified() < cutoff) f.delete()
+            }
+        }.onFailure { AppLogger.warning(TAG, "could not sweep read-aloud audio: $it") }
+    }
+
+    /** Speak one unit: the cloud audio prepared for it, or the on-device engine. */
+    private suspend fun playUnit(unit: Prepared, run: UnitRun) {
+        if (unit.audio != null) {
+            // [T-android-tts-capsule] Surface the model this audio came from on
+            // the capsule's chip.
+            if (ownsCapsule()) VoiceOutputState.activeModelLabel.value = unit.modelLabel
+            for (file in unit.audio) playAudioFile(file)
+            return
         }
         if (ownsCapsule()) VoiceOutputState.activeModelLabel.value = null // system engine
-        if (!speakViaSystem(text)) {
+        if (!speakViaSystem(unit, run)) {
             // [T-android-tts-silent-blackhole] Terminal state: the provider path
             // did not produce audio AND the device speech engine is unusable.
             // iOS can't reach this (AVSpeechSynthesizer always exists), which is
             // why read-aloud "just works" there while Android could go silent
             // with no feedback at all — the reported OPPO symptom. Tell the user
             // once instead of swallowing it.
-            notifySpeechUnavailable(providerConfigured = entry != null)
+            notifySpeechUnavailable(providerConfigured = unit.providerFailed)
         }
     }
 
@@ -440,7 +625,7 @@ class ReadAloudPlayer(context: Context) {
         )
         if (unavailableNotified) return
         unavailableNotified = true
-        // The worker runs on Dispatchers.Main.immediate, so Toast is safe here.
+        // The consumer runs on Dispatchers.Main.immediate, so Toast is safe here.
         Toast.makeText(
             appContext,
             appContext.getString(R.string.read_aloud_unavailable),
@@ -448,69 +633,196 @@ class ReadAloudPlayer(context: Context) {
         ).show()
     }
 
-    /** @return true when provider audio was synthesized AND played. */
-    private suspend fun speakViaProvider(
-        instance: com.openminis.app.data.model.ProviderInstance,
-        modelEntry: com.openminis.app.data.model.ModelEntry,
-        text: String,
-    ): Boolean {
-        // [T-android-safemode-lateinit-crash-147] `?.` guards a null
-        // Application but NOT an unassigned lateinit — the getter throws.
-        // Read-aloud can be driven from a notification action with no
-        // Activity, so gate on subsystemsReady() before touching a repository.
-        // Each bail-out logs its reason: these gates used to return false
-        // silently, which made "no sound" undiagnosable from a user device
-        // (the daily log files showed nothing at all).
-        val repo = (appContext as? MinisApp)
-            ?.takeIf { it.subsystemsReady() }
-            ?.providerRepository
-            ?: return false.also { AppLogger.error(TAG, "provider TTS skipped: repository unavailable") }
-        val apiKey = repo.loadApiKey(instance.id)
-            ?: return false.also { AppLogger.error(TAG, "provider TTS skipped: no API key for ${instance.id}") }
-        val voice = VoiceProviderFactory.make(instance, apiKey)
-            ?: return false.also { AppLogger.error(TAG, "provider TTS skipped: no voice adapter for ${instance.providerType}/${instance.customBaseURL}") }
-        if (!voice.supportsVoiceOutput) {
-            AppLogger.error(TAG, "provider TTS skipped: ${voice.javaClass.simpleName} does not support output")
-            return false
-        }
+    /** A unit handed to the on-device engine, and when the engine reports it over. */
+    private class SystemUnit(val unit: Prepared) {
+        /** Completes when the engine reports the unit over. */
+        val finished = CompletableDeferred<Unit>()
 
-        // [T-android-tts-capsule] Drives the capsule's rotating-arc loading
-        // indicator while the network request is in flight (iOS
-        // voicePlayer.isSynthesizing).
-        if (ownsCapsule()) VoiceOutputState.isSynthesizing.value = true
-        val data = try {
-            withContext(Dispatchers.IO) {
-                voice.synthesize(
-                    // The entry id doubles as the voice id — template voices carry
-                    // the voice id as the model id (same convention QuickTestSheet
-                    // relies on, iOS 0a52bdbf).
-                    VoiceOutputRequest(
-                        input = text,
-                        model = modelEntry.model.id,
-                        voice = modelEntry.model.id,
-                        resolvedModel = modelEntry.model,
-                    ),
-                )
-            }
-        } finally {
-            VoiceOutputState.isSynthesizing.value = false
-        }
-        if (data.isEmpty()) {
-            AppLogger.error(TAG, "provider TTS returned empty audio (model=${modelEntry.model.id})")
-            return false
-        }
-        playBytes(data)
-        return true
+        /** The engine began speaking it (as opposed to holding it queued). */
+        var started = false
+
+        /** The engine's report was "spoken to the end"; false when it errored or was dropped. */
+        var spokenToTheEnd = false
+
+        /** Dropped before a word of it was spoken — by a stop, so it is still owed. */
+        val neverBegan: Boolean
+            get() = !started && finished.isCompleted && !spokenToTheEnd
     }
 
     /**
-     * Write [data] to a cache file and play it to completion. Same approach as
-     * QuickTestSheet — MediaPlayer needs a file/descriptor, not a byte array.
+     * Speak [first] through the on-device engine and wait for it to finish, so
+     * the pipeline stays ordered. The units already prepared behind it go to
+     * the engine's own queue first (QUEUE_ADD, at most [SYSTEM_LOOKAHEAD] of
+     * them): while one is being spoken the engine already holds the next, and
+     * moves on to it without waiting to be asked.
+     *
+     * @return false when the engine is unusable — the caller surfaces that
+     *   instead of pretending the unit was spoken.
      */
-    private suspend fun playBytes(data: ByteArray) {
-        val file = withContext(Dispatchers.IO) {
-            File(appContext.cacheDir, "readaloud_tts.audio").apply { writeBytes(data) }
+    private suspend fun speakViaSystem(
+        first: Prepared,
+        run: UnitRun,
+    ): Boolean {
+        // [T-android-tts-silent-blackhole] Engine binding is async; speaking
+        // before it settled used to drop the text on the floor. Wait (bounded)
+        // for a verdict first.
+        if (!system.awaitReady()) return false
+        // [T-android-tts-capsule] Apply the capsule's speed each utterance —
+        // the property setter forwards to tts.setSpeechRate, so mid-reply
+        // speed changes take effect from the next sentence.
+        system.speechRate = VoiceOutputState.speed.value
+        // [T-android-system-voice-catalog] Apply the picked system voice (null
+        // = engine default / auto language), and surface its label on the
+        // capsule chip — matching iOS, whose chip shows "Tingting (Chinese)"
+        // rather than a generic "System TTS" once a voice is chosen.
+        system.preferredVoiceName = VoiceOutputState.systemVoiceName.value
+        // [T-readaloud-volume] Per-utterance gain via KEY_PARAM_VOLUME
+        // (buildSpeechParams), capped at 1.0 by the engine.
+        // [T-readaloud-volume-boost] Above 100 % the utterance plays on our own
+        // session, which carries the LoudnessEnhancer for the rest.
+        val volume = VoiceOutputState.volume.value
+        system.speechVolume = ReadAloudBoost.linearGain(volume)
+        system.audioSessionId = systemSessionId
+        systemBoost.apply(volume)
+        logVolume("system", volume)
+        if (ownsCapsule()) {
+            VoiceOutputState.activeModelLabel.value = VoiceOutputState.systemVoiceLabel.value
         }
+        // [T-readaloud-focus] The system engine now ducks other apps too.
+        focus.acquire(this, onFocusLost)
+        systemTimedOut = false
+        val handed = ArrayList<SystemUnit>(SYSTEM_LOOKAHEAD + 1)
+        var next: Prepared? = first
+        while (next != null) {
+            // The microphone opened: nothing more may be handed over. A unit
+            // already taken from the pipeline goes back, or it would be counted
+            // as spoken.
+            if (capturePaused.value) {
+                run.requeue(next)
+                break
+            }
+            val su = handToEngine(next)
+            // [T-android-tts-rom-compat] speak() may have been REJECTED by the
+            // engine (missing language data on AOSP/OEM engines). With nothing
+            // before it in flight that is a failure to report, not a unit to
+            // pretend was spoken.
+            if (su == null) {
+                if (handed.isEmpty()) return false
+                // Something earlier is still speaking: this one goes again on its own.
+                run.requeue(next)
+                break
+            }
+            handed += su
+            next = takeSystemUnit(handed, run)
+        }
+        // By index: waiting on one unit can hand the engine another.
+        var index = 0
+        while (index < handed.size) {
+            awaitSystemUnit(handed[index], handed, run)
+            index++
+        }
+        // [T-android-tts-stop-on-capture] The capture pause stopped the engine
+        // (see suspendForCapture). A unit it never began is still owed: play it
+        // first once playback may continue, instead of counting it as done.
+        if (capturePaused.value) {
+            for (su in handed) if (su.neverBegan) run.requeue(su.unit)
+        }
+        return !systemTimedOut
+    }
+
+    /** Give [unit] to the on-device engine; null when the engine would not take it. */
+    private fun handToEngine(unit: Prepared): SystemUnit? {
+        val su = SystemUnit(unit)
+        val accepted = system.speakQueued(
+            unit.text,
+            onStart = { su.started = true },
+            onDone = { spokenToTheEnd ->
+                su.spokenToTheEnd = spokenToTheEnd
+                su.finished.complete(Unit)
+            },
+        )
+        return if (accepted) su else null
+    }
+
+    /**
+     * The next unit already prepared for the on-device engine, if the engine
+     * has room to hold it ahead. Cloud audio is left in line: it must not be
+     * played under a system utterance.
+     */
+    private fun takeSystemUnit(handed: ArrayList<SystemUnit>, run: UnitRun): Prepared? {
+        if (handed.count { !it.finished.isCompleted } > SYSTEM_LOOKAHEAD) return null
+        return run.takeNext { it.audio == null }
+    }
+
+    /**
+     * Wait for [su] to be over, handing the engine a unit prepared behind it
+     * whenever there is room. Latches [progressListenerBroken] and
+     * [systemTimedOut] when the engine never reports completion.
+     */
+    private suspend fun awaitSystemUnit(
+        su: SystemUnit,
+        handed: ArrayList<SystemUnit>,
+        run: UnitRun,
+    ) {
+        // [T-android-tts-broken-listener] Once this engine has proved its
+        // progress listener never fires, stop paying the budget on EVERY
+        // unit. Estimate the duration instead and let it run to completion —
+        // crucially without stop(), which is what used to cut words in half.
+        if (progressListenerBroken) {
+            delay(estimatedSpeechMs(su.unit.text))
+            return
+        }
+        // [T-android-tts-rom-compat] BOUNDED. Some OEM engines accept the
+        // utterance but never deliver UtteranceProgressListener callbacks
+        // (fragmented listener support), which left the wait unbounded and
+        // wedged the whole read-aloud queue. Budget scales with length —
+        // generous enough for 0.5× zh speech — and on expiry we log and move
+        // on rather than freeze for the rest of the process.
+        val budgetMs = (su.unit.text.length * 600L + 10_000L).coerceAtMost(180_000L)
+        val deadline = System.currentTimeMillis() + budgetMs
+        while (!su.finished.isCompleted) {
+            // The microphone opened: the engine was stopped for it; offering
+            // it more now would speak under the recorder.
+            if (!capturePaused.value) {
+                val prepared = takeSystemUnit(handed, run)
+                if (prepared != null) {
+                    val queued = handToEngine(prepared)
+                    if (queued == null) run.requeue(prepared) else handed += queued
+                }
+            }
+            // Event-driven; the timeout is only how often the engine is offered more.
+            val reported = withTimeoutOrNull(SYSTEM_FEED_MS) { su.finished.await() }
+            if (reported != null) return
+            if (System.currentTimeMillis() > deadline) {
+                AppLogger.error(
+                    TAG,
+                    "system TTS completion never reported (len=${su.unit.text.length}, " +
+                        "waited ${budgetMs}ms) — engine's progress listener is broken; moving on",
+                )
+                // Do NOT system.stop() here. The engine is very likely still
+                // speaking correctly — only its CALLBACKS are broken — so
+                // stopping truncates the unit mid-word. Order is preserved
+                // without it: every unit went in through QUEUE_ADD.
+                progressListenerBroken = true
+                systemTimedOut = true
+                return
+            }
+        }
+    }
+
+    /**
+     * Rough utterance duration for the broken-listener path. Deliberately on
+     * the short side of real speech: overlapping slightly is far less bad than
+     * the multi-second dead air the full budget produced.
+     */
+    private fun estimatedSpeechMs(text: String): Long =
+        (text.length * 90L + 400L).coerceIn(600L, 30_000L)
+
+    /**
+     * Play [file] to completion. Same approach as QuickTestSheet: MediaPlayer
+     * needs a file/descriptor, not a byte array.
+     */
+    private suspend fun playAudioFile(file: File) {
         suspendCancellableCoroutine { cont ->
             val mp = MediaPlayer()
             player = mp
@@ -531,7 +843,7 @@ class ReadAloudPlayer(context: Context) {
                 // Android had neither, and some OEM ROMs (ColorOS among them)
                 // will silently mute focus-less media playback. Focus denial is
                 // logged but non-fatal — muting is the exception, not the rule.
-                // [T-readaloud-focus] Focus is now the shared run-long holder,
+                // [T-readaloud-focus] Focus is the shared run-long holder,
                 // acquired just before start() below.
                 mp.setAudioAttributes(ReadAloudAudioFocus.ATTRIBUTES)
                 mp.setDataSource(file.absolutePath)
@@ -577,104 +889,6 @@ class ReadAloudPlayer(context: Context) {
         }
     }
 
-    /**
-     * Speak via the on-device engine and wait for it to finish, so the queue
-     * stays ordered. [TextToSpeechManager.isSpeaking] flips false on the last
-     * utterance's onDone.
-     *
-     * @return false when the engine is unusable (init failed / never bound) —
-     *   the caller surfaces that instead of pretending the sentence was spoken.
-     */
-    private suspend fun speakViaSystem(text: String): Boolean {
-        // [T-android-tts-silent-blackhole] Engine binding is async; speaking
-        // before it settles used to drop the text on the floor. Wait (bounded)
-        // for a verdict first.
-        if (!system.awaitReady()) return false
-        // [T-android-tts-capsule] Apply the capsule's speed each utterance —
-        // the property setter forwards to tts.setSpeechRate, so mid-reply
-        // speed changes take effect from the next sentence.
-        system.speechRate = VoiceOutputState.speed.value
-        // [T-android-system-voice-catalog] Apply the picked system voice (null
-        // = engine default / auto language), and surface its label on the
-        // capsule chip — matching iOS, whose chip shows "Tingting (Chinese)"
-        // rather than a generic "System TTS" once a voice is chosen.
-        system.preferredVoiceName = VoiceOutputState.systemVoiceName.value
-        // [T-readaloud-volume] Per-utterance gain via KEY_PARAM_VOLUME
-        // (buildSpeechParams), capped at 1.0 by the engine.
-        // [T-readaloud-volume-boost] Above 100 % the utterance plays on our own
-        // session, which carries the LoudnessEnhancer for the rest.
-        val volume = VoiceOutputState.volume.value
-        system.speechVolume = ReadAloudBoost.linearGain(volume)
-        system.audioSessionId = systemSessionId
-        systemBoost.apply(volume)
-        logVolume("system", volume)
-        if (ownsCapsule()) {
-            VoiceOutputState.activeModelLabel.value = VoiceOutputState.systemVoiceLabel.value
-        }
-        // [T-readaloud-focus] The system engine now ducks other apps too.
-        focus.acquire(this, onFocusLost)
-        system.speak(text)
-        // [T-android-tts-rom-compat] speak() may have been REJECTED by the
-        // engine (missing language data on AOSP/OEM engines) — the manager
-        // clears isSpeaking in that case, so the loop below exits immediately
-        // and we report failure instead of pretending the text was spoken.
-        if (!system.isSpeaking.value) return false
-        // Poll rather than plumb a callback through: utterances are short and
-        // this keeps TextToSpeechManager's public surface unchanged.
-        //
-        // [T-android-tts-rom-compat] BOUNDED. Some OEM engines accept the
-        // utterance but never deliver UtteranceProgressListener callbacks
-        // (fragmented listener support), which left this loop spinning forever
-        // and wedged the whole read-aloud queue. Budget scales with length —
-        // generous enough for 0.5× zh speech — and on expiry we log and move
-        // on rather than freeze the worker for the rest of the process.
-        // [T-android-tts-broken-listener] Once this engine has proved its
-        // progress listener never fires, stop paying the budget on EVERY
-        // sentence. Estimate the duration instead and let the utterance run to
-        // completion — crucially without stop(), which is what used to cut
-        // words in half.
-        if (progressListenerBroken) {
-            kotlinx.coroutines.delay(estimatedSpeechMs(text))
-            return true
-        }
-        val budgetMs = (text.length * 600L + 10_000L).coerceAtMost(180_000L)
-        val deadline = System.currentTimeMillis() + budgetMs
-        var timedOut = false
-        while (system.isSpeaking.value) {
-            if (System.currentTimeMillis() > deadline) {
-                AppLogger.error(
-                    TAG,
-                    "system TTS completion never reported (len=${text.length}, " +
-                        "waited ${budgetMs}ms) — engine's progress listener is broken; moving on",
-                )
-                timedOut = true
-                break
-            }
-            kotlinx.coroutines.delay(POLL_MS)
-        }
-        if (timedOut) {
-            // Do NOT system.stop() here. The engine is very likely still
-            // speaking correctly — only its CALLBACKS are broken — so stopping
-            // truncates the sentence mid-word. The next utterance uses
-            // QUEUE_FLUSH anyway, so ordering is preserved without it.
-            //
-            // Report failure so the "read-aloud unavailable" path runs ONCE,
-            // and latch the flag so subsequent sentences take the estimated
-            // -duration path above instead of burning >=10 s of dead air each.
-            progressListenerBroken = true
-            return false
-        }
-        return true
-    }
-
-    /**
-     * Rough utterance duration for the broken-listener path. Deliberately on
-     * the short side of real speech: overlapping slightly is far less bad than
-     * the multi-second dead air the full budget produced.
-     */
-    private fun estimatedSpeechMs(text: String): Long =
-        (text.length * 90L + 400L).coerceIn(600L, 30_000L)
-
     /** Last (path, volume) logged — one line per change, not per sentence. */
     private var lastVolumeLog: Pair<String, Float>? = null
 
@@ -694,17 +908,34 @@ class ReadAloudPlayer(context: Context) {
         player = null
     }
 
-    /**
-     * [T-android-tts-intranumber-guard] Delegates to the shared
-     * [SpeechSentenceSplitter] so this path and [TextToSpeechManager] apply the
-     * same terminator set AND the same intra-number guards ("3.14" is never cut
-     * into "3." + "14").
-     */
-    private fun extractCompleteSentences(buffer: StringBuilder): List<String> =
-        SpeechSentenceSplitter.extractCompleteSentences(buffer)
-
     companion object {
         private const val TAG = "ReadAloud"
-        private const val POLL_MS = 80L
+
+        /**
+         * Units the on-device engine may hold queued ahead of the one it is
+         * speaking. One is enough for an unbroken handover; more only means
+         * audio the engine must be told to drop when the user stops.
+         */
+        private const val SYSTEM_LOOKAHEAD = 1
+
+        /** How often the on-device engine is offered a unit prepared in the meantime. */
+        private const val SYSTEM_FEED_MS = 250L
+
+        /** Below this a provider rejection is not about length; splitting would not help. */
+        private const val SPLIT_MIN_CHARS = 80
+
+        private const val AUDIO_FAMILY = "readaloud_tts_"
+
+        /** Audio untouched for this long belongs to no live player. */
+        private const val STALE_AUDIO_MS = 10 * 60_000L
+
+        /**
+         * A 4xx that may mean "too long" (or otherwise unaccepted as one
+         * request). Auth, routing, throttling and timeouts are excluded:
+         * retrying the same words in pieces cannot fix those, and would only
+         * add their own wait to a unit that is already late.
+         */
+        private fun isLengthRejection(code: Int): Boolean =
+            code in 400..499 && code != 401 && code != 403 && code != 404 && code != 408 && code != 429
     }
 }

@@ -784,6 +784,9 @@ internal fun ToolCallPill(
     onCopyDetails: (() -> Unit)? = null,
     // [T-in-chat-search] Opens Search in Chat (iOS: the tool capsule menu).
     onSearchInChat: (() -> Unit)? = null,
+    // [T-android-fork-from-message] Branch a new session keeping everything
+    // up to and including this tool call. Null hides the action.
+    onForkFromHere: (() -> Unit)? = null,
 ) {
     // T-android-jank-profile: this log was firing on every ToolCallPill
     // recomposition (every streaming token while a tool call is live),
@@ -1023,6 +1026,14 @@ internal fun ToolCallPill(
                     text = { Text(stringResource(R.string.chat_search_in_chat)) },
                     onClick = { showToolMenu = false; onSearchInChat() },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                )
+            }
+            // [T-android-fork-from-message] Same gate as the user bubble's item.
+            if (onForkFromHere != null) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.chat_longpress_fork_from_here)) },
+                    onClick = { showToolMenu = false; onForkFromHere() },
+                    leadingIcon = { Icon(Icons.Default.AccountTree, contentDescription = null, modifier = Modifier.size(18.dp)) },
                 )
             }
         }
