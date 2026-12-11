@@ -133,7 +133,11 @@ fun MoveToSessionSheet(
         chatRepository.dao.observeSessions()
             .map { all ->
                 all.asSequence()
-                    .filter { it.id != currentSessionId && !it.isChild }
+                    .filter {
+                        it.id != currentSessionId &&
+                            !it.isChild &&
+                            !com.openminis.app.delivery.MessageSummarySession.isSummary(it.id)
+                    }
                     .take(MOVE_TO_SESSION_LIMIT)
                     .toList()
             }
@@ -152,7 +156,7 @@ fun MoveToSessionSheet(
             chatRepository.dao.listRecentMovableSessions(
                 excludeId = currentSessionId,
                 limit = MOVE_TO_SESSION_LIMIT,
-            )
+            ).filterNot { com.openminis.app.delivery.MessageSummarySession.isSummary(it.id) }
         }
     }
 

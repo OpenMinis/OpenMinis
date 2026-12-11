@@ -199,6 +199,13 @@ data class ChatMessage(
     // only when usage is present.
     val tokenUsage: ChatTokenUsage? = null,
     val completedAt: Long? = null,
+    /**
+     * [T-message-summary] Set when this user message arrived through
+     * `session_message`. [content] is the delivered BODY; this carries the
+     * sender/provenance the bubble headers show. The raw XML envelope stays
+     * in the DB row and in agentHistory so the model can reply.
+     */
+    val delivery: com.openminis.app.delivery.SessionDeliveryMarker? = null,
 ) {
     /**
      * [T-bridge-message-ui-leak-android] True when this UI message is the
@@ -312,6 +319,11 @@ data class QueuedPrompt(
      *  model this finished sub agent callback is waiting; see
      *  [QueuedCallbackReminder]. In memory only. */
     val reminderSent: Boolean = false,
+    /** [T-message-summary] A cross-session delivery envelope. It must drain
+     *  as its own turn: merging it with a user prompt would persist a combined
+     *  row that no longer starts with `<session_delivery>`, so a reload would
+     *  show raw XML instead of the body and provenance header. */
+    val isDeliveryEnvelope: Boolean = false,
 ) {
     val isScheduledFire: Boolean get() = scheduledTaskId != null
 }

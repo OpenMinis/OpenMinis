@@ -641,6 +641,9 @@ fun ChatScreen(
     val compactProgress by viewModel.compactProgress.collectAsState()
     val error by viewModel.error.collectAsState()
     val modelName by viewModel.modelName.collectAsState()
+    // [T-android-no-implicit-model-fallback] Non-null when the chat has no
+    // usable model; the header must not read as "signed in / ready".
+    val modelUnavailable by viewModel.modelUnavailable.collectAsState()
     val sessionTitle by viewModel.sessionTitle.collectAsState()
     val sessionCategory by viewModel.sessionCategory.collectAsState()
     val attachments by viewModel.attachments.collectAsState()
@@ -3110,9 +3113,10 @@ fun ChatScreen(
                                 ) {
                                     // [T-quota-low-dot] green / yellow (the current
                                     // model's quota or balance is low) / orange
-                                    // (signed out).
+                                    // (signed out / unavailable). A chat with no
+                                    // model must not show the green "ready" dot.
                                     com.openminis.app.ui.quota.ModelQuotaStatusDot(
-                                        isAuthed = modelName.isNotEmpty(),
+                                        isAuthed = modelName.isNotEmpty() && modelUnavailable == null,
                                         activeEntryId = viewModel.activeEntryId,
                                         providerRepository = providerRepository,
                                     )

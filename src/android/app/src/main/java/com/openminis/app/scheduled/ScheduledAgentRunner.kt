@@ -8,8 +8,10 @@ import com.openminis.app.service.AgentForegroundService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * [T-android-scheduled-tasks-design] Headless agent launch for scheduled
@@ -368,15 +370,28 @@ object ScheduledAgentRunner {
                 requireNotNull(childSlotReservationId) { "ChildOfCurrent requires a reserved child slot" },
             )
             ScheduledTargetMode.NewSession -> {
+                // [T-android-no-implicit-model-fallback] "The app has no
+                // default" must be a real answer, not a cold-start race: a
+                // fire can arrive before ProviderRepository finished loading,
+                // and reading defaultPrimaryGroupId then returns null even
+                // though one is configured. Wait (bounded — a broken config
+                // must not pin the fire) so the only implicit source this
+                // branch has is read from a loaded config.
+                app.providerRepository.ensureConfigLoaded()
+                withTimeoutOrNull(10_000L) {
+                    app.providerRepository.configLoaded.first { it }
+                }
                 // [T-android-scheduled-new-session-policy] THEN_FOLLOW_UP:
                 // "new, then follow up". The first fire creates a session and
-                // pins its id on the task; every later fire appends to it
-                // (like AppendToSession). A deleted follow-up session falls
-                // back to creating a new one and re-pins.
+                // rewrites the task into an explicit follow-up to it, so later
+                // fires (and the edit screen) append to that chat instead of
+                // treating the task as still-new. A pinned session written by
+                // an older build is converted here on its next fire.
                 if (task.newSessionPolicy == ScheduledTask.NEW_SESSION_POLICY_THEN_FOLLOW_UP) {
                     val pinned = task.lastResultSessionId
                     if (pinned != null && app.chatRepository.getSession(pinned) != null) {
                         AppLogger.info(TAG, "task ${task.id}: follow-up policy — appending to pinned session ${pinned.take(8)}")
+                        ScheduledTaskStore(app).update(task.id) { it.withFollowUpTarget(pinned) }
                         return pinned
                     }
                     if (pinned != null) {
@@ -389,15 +404,28 @@ object ScheduledAgentRunner {
                 //      new session lights up the same group/entry chip.
                 //   2. legacy task.modelId (pre-binding, kept for backcompat) →
                 //      pin to that entry, no binding.
-                //   3. default primary group → write a group binding so the
-                //      session boots through the user's default group.
-                //   4. first visible entry → last-resort fallback.
+                //   3. app default group → write ONLY that group binding.
+                // [T-android-no-implicit-model-fallback] There is deliberately
+                // no tier 4. "App default" means the app's configured default
+                // group or nothing at all — never the first visible entry, the
+                // last used model, or a new-session guess. A task with no model
+                // now creates a session whose model is the empty sentinel; the
+                // first fire reports "model not set" in that session instead of
+                // silently running (and billing) something the user never
+                // chose.
                 // [OpenMinis#445] A task created by an older `minis-scheduled
                 // --model` holds the raw flag in modelId; `entry:<id>`,
                 // `group:<id>` or a bare entry id is honoured here as the
                 // binding it names. A bare model id keeps the legacy path.
+                // [T-android-no-implicit-model-fallback] Legacy CLI sentinel:
+                // before ScheduledModelSource existed, `minis-scheduled create`
+                // stored the literal default "m" in modelId when --model was
+                // omitted. That never named a model — it meant "use the app
+                // default". Treat it as null (default group / unset), not as a
+                // removed model that would fail every future fire.
+                val legacyModelId = task.modelId?.takeIf { it != "m" }
                 val healed = if (task.modelBinding == null) {
-                    task.modelId?.let { raw ->
+                    legacyModelId?.let { raw ->
                         val cfg = app.providerRepository.config.value
                         ScheduledModelSource.healLegacy(
                             raw,
@@ -410,18 +438,18 @@ object ScheduledAgentRunner {
                     AppLogger.info(TAG, "task ${task.id}: legacy --model '${task.modelId}' read as ${healed.display}")
                 }
                 val explicitBinding = healed?.bindingJson ?: task.modelBinding
-                val pinnedModelId = if (healed != null) healed.modelId else task.modelId
+                val pinnedModelId = if (healed != null) healed.modelId else legacyModelId
                 val defaultGroupId =
                     if (explicitBinding == null && pinnedModelId == null) {
                         app.providerRepository.defaultPrimaryGroupId
                     } else null
 
-                // Derive the seed modelId for the session row (must be valid
-                // even before restoreFromBinding runs).
+                // Derive the seed modelId for the session row. Empty is a valid
+                // value: it means "no model set" and the chat layer reports it.
                 val seedModelId: String = pinnedModelId
                     ?: run {
-                        // Try to peek a member from whichever binding we'll
-                        // write — explicit takes priority, then default group.
+                        // Peek a member from whichever binding we'll write —
+                        // explicit takes priority, then the app default group.
                         val groupIdForSeed: String? = explicitBinding
                             ?.let { parseGroupIdFromBinding(it) }
                             ?: defaultGroupId
@@ -440,11 +468,7 @@ object ScheduledAgentRunner {
                                 // the auth error.
                                 ?.let { g -> app.providerRepository.availableMemberEntries(g).firstOrNull()?.model?.id }
                     }
-                    ?: app.providerRepository.allVisibleEntries().firstOrNull()?.baseModel?.id
-                    ?: run {
-                        AppLogger.warning(TAG, "task ${task.id}: no provider — abort")
-                        return null
-                    }
+                    ?: ""
                 val title = task.label.ifBlank { "Scheduled task" }
                 val memoryOn = com.openminis.app.data.MemoryGlobalPrefs.isGlobalEnabled(app)
                 val session = app.chatRepository.createSession(
@@ -463,11 +487,12 @@ object ScheduledAgentRunner {
                 if (bindingToWrite != null) {
                     app.chatRepository.updateSessionBinding(session.id, bindingToWrite, seedModelId)
                 }
-                // [T-android-scheduled-new-session-policy] Pin the fresh
-                // session onto the task so the next THEN_FOLLOW_UP fire
-                // appends here instead of creating another chat.
+                // [T-android-scheduled-new-session-policy] Rewrite the task as
+                // a follow-up to the fresh session: subsequent fires append
+                // here, and the edit screen shows "Follow up in" with this
+                // chat selected instead of "New chat" with no target.
                 if (task.newSessionPolicy == ScheduledTask.NEW_SESSION_POLICY_THEN_FOLLOW_UP) {
-                    ScheduledTaskStore(app).update(task.id) { it.copy(lastResultSessionId = session.id) }
+                    ScheduledTaskStore(app).update(task.id) { it.withFollowUpTarget(session.id) }
                 }
                 session.id
             }

@@ -37,6 +37,7 @@ import com.openminis.app.data.model.LLMMessage
 import com.openminis.app.data.model.LLMModel
 import com.openminis.app.data.model.LLMStreamChunk
 import com.openminis.app.data.model.LLMUsage
+import com.openminis.app.data.model.ModelEntry
 import com.openminis.app.data.model.ModelGroup
 import com.openminis.app.data.model.RoutingStrategy
 import com.openminis.app.data.model.hasImageInput
@@ -1320,6 +1321,15 @@ class ChatViewModel(
 
     private val _modelName = MutableStateFlow("")
     val modelName: StateFlow<String> = _modelName.asStateFlow()
+
+    /**
+     * [T-android-no-implicit-model-fallback] Non-null when this chat has no
+     * usable model: nothing was ever selected, or the configured model /
+     * group is unavailable. Sending then fails with this message instead of
+     * quietly borrowing another model. Cleared by an explicit pick.
+     */
+    private val _modelUnavailable = MutableStateFlow<String?>(null)
+    val modelUnavailable: StateFlow<String?> = _modelUnavailable.asStateFlow()
 
     /** T201: gate the init-time `config.collect` re-resolver so the StateFlow's
      *  replay cache can't beat [loadSession] to setting `_modelName`. Without
@@ -6140,47 +6150,53 @@ class ChatViewModel(
                             persistBinding("""{"type":"group","groupId":"$groupBound","lastEntryId":"$it"}""")
                         }
                     } else {
-                        // Whole group is now unavailable (all members disabled /
-                        // credential-less) — fall through to the default group /
-                        // new-chat fallback chain by clearing the cached provider
-                        // so the guard below re-runs the standard resolution.
+                        // [T-android-no-implicit-model-fallback] The whole
+                        // group is now unusable (all members disabled /
+                        // credential-less). Report it in the session and stop —
+                        // the old code fell through to the default group, which
+                        // silently moved the conversation onto another model.
                         AppLogger.warning(
                             TAG,
-                            "🔀RESOLVE group=$groupBound active entry=$before provider disabled and group has no enabled member — falling back",
+                            "🔀RESOLVE group=$groupBound active entry=$before provider disabled and group has no enabled member — reporting unavailable",
                         )
                         currentProvider = null
+                        markGroupUnavailable(groupBound)
                     }
                 }
-                if (currentProvider == null && config.modelEntries.isNotEmpty()) {
+                if (currentProvider == null && isConfigReady()) {
                     // T306: re-attempt the persisted binding now that config
-                    // has entries. For an existing session whose loadSession
+                    // has loaded. For an existing session whose loadSession
                     // ran before config finished (so restoreFromBinding fell
                     // through), the binding pointed at the right entry all
-                    // along — we just couldn't resolve it. Try it again
-                    // before falling back to the default group, so the
-                    // fallback target survives a cold start that races
-                    // ProviderRepository's async load.
+                    // along — we just couldn't resolve it.
+                    //
+                    // [T-android-no-implicit-model-fallback] There is no
+                    // default-group tier after this. A session keeps its own
+                    // binding; a draft may only take the app default group.
                     val sid = realSessionId.takeIf { it.isNotEmpty() }
                     if (sid != null) {
                         val session = runCatching { chatRepository.getSession(sid) }.getOrNull()
-                        if (session?.modelBinding != null && restoreFromBinding(session.modelBinding)) {
-                            return@collect
+                        if (session != null) {
+                            if (session.modelBinding != null && restoreFromBinding(session.modelBinding)) {
+                                return@collect
+                            }
+                            if (session.modelBinding.isNullOrBlank() &&
+                                restoreEntryFromModelId(session.modelId)
+                            ) {
+                                return@collect
+                            }
                         }
-                    }
-                    val effectiveGroupId = initialGroupId ?: providerRepository.defaultPrimaryGroupId
-                    var resolved = false
-                    if (effectiveGroupId != null) {
-                        resolved = resolveProviderFromGroup(effectiveGroupId)
-                        if (resolved) {
-                            _selectedGroupId.value = effectiveGroupId
+                    } else {
+                        val effectiveGroupId = initialGroupId ?: providerRepository.defaultPrimaryGroupId
+                        if (effectiveGroupId != null) {
+                            if (resolveProviderFromGroup(effectiveGroupId)) {
+                                _selectedGroupId.value = effectiveGroupId
+                                return@collect
+                            }
+                            markGroupUnavailable(effectiveGroupId)
+                        } else {
+                            markNoModelSelected()
                         }
-                    }
-                    if (!resolved) {
-                        // [T-newchat-default-model-fallback-android] Same
-                        // new-chat fallback chain as the draft branch in
-                        // loadSession: last-used → newest-provider/newest-text.
-                        // Was allVisibleEntries().firstOrNull().
-                        applyNewChatDefaultModel()
                     }
                 }
             }
@@ -6253,7 +6269,11 @@ class ChatViewModel(
     /** Ensure the session exists in the database. Called before first message. */
     private suspend fun ensureSession(): String {
         if (realSessionId.isNotEmpty()) return realSessionId
-        val modelId = currentModel?.id ?: providerRepository.allVisibleEntries().firstOrNull()?.model?.id ?: "unknown"
+        // [T-android-no-implicit-model-fallback] No model means the empty
+        // sentinel, never a guessed "first visible" entry. Sending without a
+        // model is rejected before this point; the empty value only exists for
+        // rows that must be created while the choice is still unset.
+        val modelId = currentModel?.id ?: ""
         // [T-memory-global-toggle-settings-ui-android] Snapshot the
         // current in-memory `_memoryEnabled` into the new row. For a
         // draft VM this matches the global default we seeded at
@@ -6440,26 +6460,27 @@ class ChatViewModel(
             _availableGroups.value = config.modelGroups
 
             if (isDraft) {
-                // Draft session: just set up provider using default group or first entry
+                // [T-android-no-implicit-model-fallback] A new chat starts on
+                // the group it was created for, or the app default group. There
+                // is deliberately NO second tier: "no default model" means the
+                // chat opens with no model, and the first send reports it.
+                // Last-used / newest-provider guesses could bill a model the
+                // user never chose.
                 _sessionTitle.value = UNTITLED_SESSION_TITLE
                 _sessionCategory.value = null
                 val effectiveGroupId = initialGroupId ?: providerRepository.defaultPrimaryGroupId
-                var resolved = false
                 if (effectiveGroupId != null) {
-                    resolved = resolveProviderFromGroup(effectiveGroupId)
-                    if (resolved) {
+                    if (resolveProviderFromGroup(effectiveGroupId)) {
                         _selectedGroupId.value = effectiveGroupId
                         // T312: pull group session defaults onto the new draft.
                         // ensureSession will persist the override once the
                         // first message is sent and the DB row materialises.
                         applyGroupSessionDefaults(effectiveGroupId)
+                    } else if (isConfigReady()) {
+                        markGroupUnavailable(effectiveGroupId)
                     }
-                }
-                if (!resolved) {
-                    // [T-newchat-default-model-fallback-android] No default
-                    // group (or it had no usable model) → last-used model, then
-                    // newest-provider/newest-text-model. Was firstOrNull().
-                    applyNewChatDefaultModel()
+                } else if (isConfigReady()) {
+                    markNoModelSelected()
                 }
                 return@launch
             }
@@ -6517,50 +6538,15 @@ class ChatViewModel(
                 }
             }
 
-            // Priority 2: fall back to stored model_id
-            if (!resolved) {
-                val entry = findModelEntry(session.modelId)
-                if (entry != null) {
-                    currentModel = entry.model
-                    _modelName.value = entry.model.displayName
-                    _activeEntryId.value = entry.id
-                    val instance = providerRepository.instance(entry.providerInstanceId)
-                    if (instance != null) {
-                        // [T-android-group-resolve-skip-uncredentialed] Gate on
-                        // hasAnyCredential — keying off the API key alone left a
-                        // session whose model lives on an OAuth provider unable
-                        // to restore, despite being signed in.
-                        val apiKey = providerRepository.usableApiKey(instance) ?: ""
-                        if (providerRepository.hasAnyCredential(instance)) {
-                            currentProvider = ProviderFactory.create(instance, apiKey, entry.model, context, sessionId = activeSessionId, overrides = entry.overrides)
-                            _providerName.value = instance.label.ifEmpty { entry.model.provider }
-                            resolved = true
-                            // No binding row (e.g. a synced session that only
-                            // carried model_id). If the entry belongs to the
-                            // default group, adopt that group so group fallback
-                            // works — otherwise buildFallbackProviders returns
-                            // empty and provider errors never fall back. NOT
-                            // applied to an explicit "entry" binding (user pin),
-                            // which restoreFromBinding handles above. Mirrors
-                            // the iOS runAgentLoop group-discovery fix.
-                            val defaultGroupId = providerRepository.defaultPrimaryGroupId
-                            if (defaultGroupId != null &&
-                                providerRepository.group(defaultGroupId)?.memberEntryIds?.contains(entry.id) == true
-                            ) {
-                                _selectedGroupId.value = defaultGroupId
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Priority 3: fall back to default group
-            if (!resolved) {
-                val defaultGroupId = providerRepository.defaultPrimaryGroupId
-                if (defaultGroupId != null) {
-                    resolved = resolveProviderFromGroup(defaultGroupId)
-                    if (resolved) _selectedGroupId.value = defaultGroupId
-                }
+            // Priority 2: legacy sessions that only carry model_id.
+            // [T-android-no-implicit-model-fallback] A model_id is a single
+            // explicit model, never a group, so it restores as-is and gets no
+            // switching rights. And it is only consulted when there is no
+            // binding at all: a group-bound session whose group failed must
+            // report "group unavailable" rather than quietly continue on the
+            // last active member, which would bypass the group policy.
+            if (!resolved && session.modelBinding.isNullOrBlank()) {
+                resolved = restoreEntryFromModelId(session.modelId)
             }
 
             // [T-HANG-DIAG] measure DB load + transform separately so a long
@@ -7233,7 +7219,164 @@ class ChatViewModel(
         )
     }
 
-    /** Restore provider state from a JSON binding string. Returns true if successfully resolved. */
+    /**
+     * [T-android-no-implicit-model-fallback] Why [entry] cannot be used right
+     * now, as a user-facing message, or null when it is usable.
+     */
+    private fun entryUnavailabilityMessage(entry: ModelEntry): String? {
+        val instance = providerRepository.instance(entry.providerInstanceId)
+        val reason = when {
+            instance == null -> context.getString(R.string.chat_error_model_reason_provider_missing)
+            !instance.isEnabled -> context.getString(R.string.chat_error_model_reason_provider_disabled)
+            !providerRepository.hasAnyCredential(instance) -> context.getString(R.string.chat_error_model_reason_not_signed_in)
+            entry.isUnavailableFromProvider -> context.getString(R.string.chat_error_model_reason_not_listed)
+            else -> return null
+        }
+        return context.getString(R.string.chat_error_model_unavailable, entry.model.displayName, reason)
+    }
+
+    private fun groupUnavailabilityMessage(groupId: String): String {
+        val group = providerRepository.group(groupId)
+        return if (group == null) {
+            context.getString(R.string.chat_error_model_group_missing)
+        } else {
+            context.getString(R.string.chat_error_model_group_unavailable, group.name)
+        }
+    }
+
+    /**
+     * Terminal "there is no model to run on" state. The bound model's identity
+     * stays on screen when there is one, so the user can see WHICH model is
+     * unavailable; a group binding keeps the group name and clears the
+     * per-model part (no member is active).
+     */
+    private fun markModelUnavailable(message: String) {
+        _modelUnavailable.value = message
+        currentProvider = null
+    }
+
+    private fun markNoModelSelected() {
+        currentProvider = null
+        currentModel = null
+        _modelName.value = ""
+        _providerName.value = ""
+        _activeEntryId.value = null
+        _selectedGroupId.value = null
+        _selectedGroupName.value = ""
+        _modelUnavailable.value = context.getString(R.string.chat_error_model_unset)
+    }
+
+    private fun markGroupUnavailable(groupId: String) {
+        val group = providerRepository.group(groupId)
+        _selectedGroupId.value = groupId
+        _selectedGroupName.value = group?.name ?: ""
+        currentProvider = null
+        currentModel = null
+        _modelName.value = ""
+        _providerName.value = ""
+        _activeEntryId.value = null
+        _modelUnavailable.value = groupUnavailabilityMessage(groupId)
+    }
+
+    private fun clearModelUnavailable() {
+        _modelUnavailable.value = null
+    }
+
+    private fun isConfigReady(): Boolean = providerRepository.configLoaded.value
+
+    /**
+     * [T-android-no-implicit-model-fallback] Surface "no model / model
+     * unavailable" in this conversation. The in-memory notice is immediate;
+     * headless callers also persist an error carrier so a scheduled run's
+     * failure is visible when the user later opens its session.
+     */
+    internal suspend fun reportModelUnavailableToSession(message: String? = null) {
+        val text = message
+            ?: _modelUnavailable.value
+            ?: context.getString(R.string.chat_error_model_unset)
+        showModelUnavailable(text)
+        val sid = realSessionId.takeIf { it.isNotEmpty() } ?: return
+        runCatching { chatRepository.appendErrorCarrier(sid, text) }
+    }
+
+    /** In-memory half of [reportModelUnavailableToSession]. */
+    private fun showModelUnavailable(text: String) {
+        _modelUnavailable.value = text
+        _error.value = text
+        appendSystemInfo(text, "error")
+    }
+
+    /**
+     * Resolve exactly ONE entry. Never falls through to another model: an
+     * entry binding (and a legacy model_id) is a single-model choice, so the
+     * only alternatives are "works" and "report unavailable".
+     */
+    private fun restoreEntry(entry: ModelEntry): Boolean {
+        currentModel = entry.model
+        _modelName.value = entry.model.displayName
+        _selectedGroupId.value = null
+        _selectedGroupName.value = ""
+        val instance = providerRepository.instance(entry.providerInstanceId)
+        _providerName.value = instance?.label?.ifEmpty { entry.model.provider } ?: entry.model.provider
+
+        val unavailable = entryUnavailabilityMessage(entry)
+        if (unavailable != null) {
+            // [T-android-no-implicit-model-fallback] An unavailable entry is
+            // never "active": the readiness signal (activeEntryId) must not
+            // overlap the failure signal, or a headless waiter could mistake it
+            // for "model resolved".
+            _activeEntryId.value = null
+            if (isConfigReady()) markModelUnavailable(unavailable)
+            currentProvider = null
+            return false
+        }
+        // Non-null by construction: entryUnavailabilityMessage() returns a
+        // reason for a missing instance.
+        instance ?: return false
+        val apiKey = providerRepository.usableApiKey(instance) ?: ""
+        currentProvider = ProviderFactory.create(
+            instance, apiKey, entry.model, context,
+            sessionId = activeSessionId, overrides = entry.overrides,
+        )
+        // Clear BEFORE publishing the active entry: success then reads as
+        // "no failure + active entry", never the reverse overlap.
+        clearModelUnavailable()
+        _activeEntryId.value = entry.id
+        return true
+    }
+
+    /**
+     * Legacy sessions that only carry `model_id` (no binding). That column is
+     * a SINGLE model, not a group, so it may not borrow the default group or
+     * another entry when it stops resolving.
+     */
+    private fun restoreEntryFromModelId(modelId: String): Boolean {
+        if (modelId.isBlank()) {
+            if (isConfigReady()) markNoModelSelected()
+            return false
+        }
+        val entry = findModelEntry(modelId)
+        if (entry == null) {
+            if (isConfigReady()) markModelUnavailable(context.getString(R.string.chat_error_model_removed))
+            return false
+        }
+        return restoreEntry(entry)
+    }
+
+    /**
+     * Restore provider state from a JSON binding string.
+     *
+     * [T-android-no-implicit-model-fallback] The binding TYPE is the whole
+     * switching policy:
+     *  - `group` (with or without `lastEntryId`): only members of that group
+     *    may be used; the group may route / fall back among them.
+     *  - `entry`: only that entry — even when the entry also belongs to some
+     *    group. A provider-list pick is NOT a group choice.
+     *
+     * A failed resolution leaves a terminal unavailable state and returns
+     * false. Callers must NOT fall through to the default group or another
+     * model.
+     */
     private fun restoreFromBinding(bindingJson: String?): Boolean {
         bindingJson ?: return false
         return try {
@@ -7242,26 +7385,25 @@ class ChatViewModel(
                 "group" -> {
                     val groupId = obj.optString("groupId").takeIf { it.isNotEmpty() } ?: return false
                     val lastEntryId = obj.optString("lastEntryId").takeIf { it.isNotEmpty() }
-                    val resolved = resolveProviderFromGroup(groupId, lastEntryId)
-                    if (resolved) _selectedGroupId.value = groupId
-                    resolved
+                    val group = providerRepository.group(groupId)
+                    _selectedGroupId.value = groupId
+                    _selectedGroupName.value = group?.name ?: ""
+                    if (group == null) {
+                        if (isConfigReady()) markModelUnavailable(groupUnavailabilityMessage(groupId))
+                        return false
+                    }
+                    if (resolveProviderFromGroup(groupId, lastEntryId)) return true
+                    if (isConfigReady()) markGroupUnavailable(groupId)
+                    false
                 }
                 "entry" -> {
                     val entryId = obj.optString("entryId").takeIf { it.isNotEmpty() } ?: return false
-                    val entry = providerRepository.config.value.modelEntries.find { it.id == entryId } ?: return false
-                    val instance = providerRepository.instance(entry.providerInstanceId) ?: return false
-                    // [T-android-group-resolve-skip-uncredentialed] An explicit
-                    // entry pin on an OAuth provider must restore too.
-                    if (!providerRepository.hasAnyCredential(instance)) return false
-                    val apiKey = providerRepository.usableApiKey(instance) ?: ""
-                    currentModel = entry.model
-                    _modelName.value = entry.model.displayName
-                    _providerName.value = instance.label.ifEmpty { entry.model.provider }
-                    _selectedGroupId.value = null
-                    _selectedGroupName.value = ""
-                    _activeEntryId.value = entry.id
-                    currentProvider = ProviderFactory.create(instance, apiKey, entry.model, context, sessionId = activeSessionId, overrides = entry.overrides)
-                    true
+                    val entry = providerRepository.config.value.modelEntries.find { it.id == entryId }
+                    if (entry == null) {
+                        if (isConfigReady()) markModelUnavailable(context.getString(R.string.chat_error_model_removed))
+                        return false
+                    }
+                    restoreEntry(entry)
                 }
                 else -> false
             }
@@ -7334,8 +7476,10 @@ class ChatViewModel(
         _modelName.value = targetEntry.model.displayName
         _providerName.value = instance.label.ifEmpty { targetEntry.model.provider }
         _selectedGroupName.value = group.name
-        _activeEntryId.value = targetEntry.id
         currentProvider = ProviderFactory.create(instance, apiKey, targetEntry.model, context, sessionId = activeSessionId, overrides = targetEntry.overrides)
+        // Clear before publishing the active entry (see restoreEntry).
+        clearModelUnavailable()
+        _activeEntryId.value = targetEntry.id
         return true
     }
 
@@ -7547,6 +7691,11 @@ class ChatViewModel(
         if (resolved) {
             persistBinding("""{"type":"group","groupId":"$groupId"}""")
             applyGroupSessionDefaults(groupId)
+        } else {
+            // [T-android-no-implicit-model-fallback] The user asked for this
+            // group; report that it has no usable model instead of leaving the
+            // previous model silently active.
+            markGroupUnavailable(groupId)
         }
     }
 
@@ -7564,6 +7713,11 @@ class ChatViewModel(
             // resolved active entry as last-used (resolveProviderFromGroup may
             // fall back off a disabled member, so _activeEntryId is the truth).
             _activeEntryId.value?.let { providerRepository.lastUsedEntryId = it }
+        } else {
+            // [T-android-no-implicit-model-fallback] No member of the group is
+            // usable. Keep the group selected and say so in the session; do not
+            // borrow a model from outside it.
+            markGroupUnavailable(groupId)
         }
     }
 
@@ -7609,40 +7763,13 @@ class ChatViewModel(
     }
 
     /**
-     * [T-newchat-default-model-fallback-android] Resolve and apply the default
-     * model for a NEW chat when no default group produced a model. Fallback
-     * chain tiers 2→3 (tier 1, the default group, is handled by the caller
-     * before this runs):
-     *
-     *   2) last-used model — the entry the user last actively selected / used,
-     *      if it still exists, is visible, and its provider is enabled.
-     *   3) newest provider's newest text-output model — the final catch-all so
-     *      a first-ever chat with providers but no group/last-used still gets a
-     *      sensible, text-capable default (image/audio-only models excluded).
-     *
-     * Sets currentModel / currentProvider / the name + activeEntry state flows.
-     * Returns true when a model was applied. Mirrors iOS #636. The legacy
-     * behaviour here was `allVisibleEntries().firstOrNull()` (the FIRST entry),
-     * which ignored both last-used and add-order — replaced by this chain.
+     * [T-newchat-default-model-fallback-android] REMOVED.
+     * [T-android-no-implicit-model-fallback] This used to pick the last-used
+     * model, then the newest provider's newest text model, whenever a new chat
+     * had no default group. That silently chose (and billed) a model the user
+     * never selected. A new chat now opens unset unless the app default group
+     * resolves; see the draft branch of [loadSession].
      */
-    private fun applyNewChatDefaultModel(): Boolean {
-        val entry = providerRepository.lastUsedVisibleEntry()
-            ?: providerRepository.newestProviderNewestTextEntry()
-            ?: return false
-        val instance = providerRepository.instance(entry.providerInstanceId) ?: return false
-        currentModel = entry.model
-        _modelName.value = entry.model.displayName
-        _activeEntryId.value = entry.id
-        _providerName.value = instance.label.ifEmpty { entry.model.provider }
-        // [T-android-group-resolve-skip-uncredentialed] Build the provider for
-        // an OAuth instance too — otherwise this tier set the model name in the
-        // UI but left currentProvider null, and the first send failed.
-        if (providerRepository.hasAnyCredential(instance)) {
-            val apiKey = providerRepository.usableApiKey(instance) ?: ""
-            currentProvider = ProviderFactory.create(instance, apiKey, entry.model, context, sessionId = activeSessionId, overrides = entry.overrides)
-        }
-        return true
-    }
 
     /** Select a specific model entry (bypasses group selection). */
     fun selectEntry(entryId: String) {
@@ -7689,10 +7816,15 @@ class ChatViewModel(
         _selectedGroupName.value = ""
         _activeEntryId.value = entry.id
         currentProvider = ProviderFactory.create(instance, apiKey, entry.model, context, sessionId = activeSessionId, overrides = entry.overrides)
+        // [T-android-no-implicit-model-fallback] An explicit pick clears the
+        // "no model / unavailable" notice.
+        clearModelUnavailable()
         persistBinding("""{"type":"entry","entryId":"$entryId"}""")
-        // [T-newchat-default-model-fallback-android] Remember this as the
-        // global last-used model so the NEXT new chat (when no default group
-        // is set) defaults back to it. Tier 2 of the new-chat fallback chain.
+        // [T-newchat-default-model-fallback-android] Record this as the
+        // global last-used model. [T-android-no-implicit-model-fallback] It is
+        // NO LONGER consulted when starting a new chat — that fallback billed
+        // a model the user never chose for this conversation. Kept as the
+        // user's own "last pick" fact only.
         providerRepository.lastUsedEntryId = entryId
     }
 
@@ -7800,13 +7932,13 @@ class ChatViewModel(
     }
 
     private fun buildFallbackProviders(primaryProvider: LLMProvider): List<FallbackCandidate> {
-        // [T-android-compact-fallback] A session bound to a SINGLE entry (no
-        // group) used to return an empty chain here, so "my model ran out of
-        // quota" had no recovery at all — which is the exact situation users
-        // hit. Fall back to the default primary group's members, minus the
-        // entry we are already on.
-        val groupId = _selectedGroupId.value
-            ?: return directEntryFallbackCandidates(primaryProvider)
+        // [T-android-no-implicit-model-fallback] Fallback exists ONLY inside a
+        // model group the session is bound to. A session on a single model gets
+        // an empty chain and reports the failure — the old
+        // directEntryFallbackCandidates routed a failed single-model turn onto
+        // the app's default group (another vendor, another quota) without the
+        // user ever choosing it.
+        val groupId = _selectedGroupId.value ?: return emptyList()
         val config = providerRepository.config.value
         val group = config.modelGroups.find { it.id == groupId } ?: return emptyList()
         val members = group.memberEntryIds
@@ -7887,47 +8019,11 @@ class ChatViewModel(
     }
 
     /**
-     * [T-android-compact-fallback] Fallback candidates for a session bound to a
-     * single model entry rather than a group.
-     *
-     * Source is the user's DEFAULT PRIMARY GROUP — the same set the app already
-     * treats as "the models this user actually wants used". Anything without a
-     * usable credential, on a disabled instance, or identical to the entry we
-     * are already on is filtered, matching the group path's rules so selection
-     * and fallback cannot disagree.
-     *
-     * Deliberately NOT "every configured entry": silently routing a failed turn
-     * onto an arbitrary provider the user never nominated is worse than
-     * surfacing the failure.
+     * [T-android-no-implicit-model-fallback] `directEntryFallbackCandidates`
+     * used to live here. It let a single-model session fall back into the
+     * app's default primary group. A single model is an explicit pin: it may
+     * never switch, so the helper is gone rather than merely unused.
      */
-    private fun directEntryFallbackCandidates(
-        primaryProvider: LLMProvider,
-    ): List<FallbackCandidate> {
-        val config = providerRepository.config.value
-        val groupId = config.defaultPrimaryGroupId ?: return emptyList()
-        val group = config.modelGroups.find { it.id == groupId } ?: return emptyList()
-        val activeEntry = _activeEntryId.value
-        val out = mutableListOf<FallbackCandidate>()
-        for (entryId in group.memberEntryIds) {
-            if (entryId == activeEntry) continue
-            val entry = config.modelEntries.find { it.id == entryId } ?: continue
-            if (entry.isHidden) continue
-            // Skip an entry that is merely the same model we just failed on.
-            if (entry.model.id == primaryProvider.model.id &&
-                entry.providerInstanceId ==
-                config.modelEntries.find { it.id == activeEntry }?.providerInstanceId
-            ) continue
-            val instance = config.instances.find { it.id == entry.providerInstanceId } ?: continue
-            if (!instance.isEnabled) continue
-            if (!providerRepository.hasAnyCredential(instance)) continue
-            val apiKey = providerRepository.usableApiKey(instance) ?: ""
-            val p = try {
-                ProviderFactory.create(instance, apiKey, entry.model, context, sessionId = activeSessionId, overrides = entry.overrides)
-            } catch (_: Exception) { continue }
-            out.add(FallbackCandidate(provider = p, entryId = entry.id))
-        }
-        return out
-    }
 
     /**
      * [T-android-compact-fallback] Adopt [candidate] as the session's live
@@ -8238,7 +8334,7 @@ class ChatViewModel(
 
         val initialProvider = currentProvider
         if (initialProvider == null) {
-            _error.value = "No provider configured"
+            showModelUnavailable(_modelUnavailable.value ?: context.getString(R.string.chat_error_model_unset))
             return false
         }
         _canResume.value = false
@@ -8423,7 +8519,7 @@ class ChatViewModel(
 
         val initialProvider = currentProvider
         if (initialProvider == null) {
-            _error.value = "No provider configured"
+            showModelUnavailable(_modelUnavailable.value ?: context.getString(R.string.chat_error_model_unset))
             return
         }
         val provider: LLMProvider = initialProvider
@@ -9035,6 +9131,8 @@ class ChatViewModel(
             scheduledTaskId = if (origin == QueuedPromptOrigin.PROGRAMMATIC) {
                 com.openminis.app.scheduled.ScheduledTaskMarker.parse(trimmed)?.taskId
             } else null,
+            isDeliveryEnvelope = com.openminis.app.delivery.SessionDeliveryMarker
+                .isMarkerText(trimmed),
         )
         // [T-scheduled-preemptive-insert] A newer undelivered fire of the same
         // task replaces the older one (queue entry and its dashed bubble).
@@ -9051,15 +9149,19 @@ class ChatViewModel(
         val attachmentNames = pendingAttachments.map { it.fileName }
         val imageUris = pendingAttachments.filter { it.isImage }.map { it.uri }
         val attachmentUris = pendingAttachments.filterNot { it.isImage }.map { it.uri }
+        // [T-message-summary] A delivery that lands while the target is busy
+        // queues its envelope; the queued bubble must show the body, not XML.
+        val queuedDelivery = com.openminis.app.delivery.SessionDeliveryMarker.parse(trimmed)
         val chatMsg = ChatMessage(
             id = "queued_msg_${prompt.id}",
             role = "user",
-            content = userBubbleText(trimmed),
+            content = queuedDelivery?.body ?: userBubbleText(trimmed),
             imageUris = imageUris,
             attachmentNames = attachmentNames,
             attachmentUris = attachmentUris,
             isQueued = true,
             queuedPromptId = prompt.id,
+            delivery = queuedDelivery,
         )
         _messages.value = _messages.value + chatMsg
         if (PromptAttachments.clearsComposer(ownsComposer)) clearAttachments()
@@ -9489,6 +9591,10 @@ class ChatViewModel(
             instance, apiKey, currentModel ?: entry.model, context,
             sessionId = activeSessionId, overrides = entry.overrides,
         )
+        // [T-android-no-implicit-model-fallback] The edited instance now
+        // resolves (e.g. the user signed in), so the earlier "unavailable"
+        // notice is no longer true.
+        clearModelUnavailable()
         _providerName.value = instance.label.ifEmpty { entry.model.provider }
         AppLogger.info(TAG, "[provider-edit] rebuilt provider for edited instance ${id.take(8)} (responses=${instance.useResponsesAPI})")
     }
@@ -9690,8 +9796,18 @@ class ChatViewModel(
         rebuildProviderIfEdited()
         val initialProvider = currentProvider
         if (initialProvider == null) {
-            _error.value = "No provider configured"
-            return SubmitOutcome.Rejected("no_provider")
+            // [T-android-no-implicit-model-fallback] No model is set, or the
+            // configured one is gone. Report it here and stop — never borrow
+            // another model. A headless caller (scheduled task / RPC) also gets
+            // a persisted error row so the failure is visible in its session.
+            val message = _modelUnavailable.value
+                ?: context.getString(R.string.chat_error_model_unset)
+            if (headless) {
+                viewModelScope.launch { reportModelUnavailableToSession(message) }
+            } else {
+                showModelUnavailable(message)
+            }
+            return SubmitOutcome.Rejected("model_unavailable")
         }
         var provider: LLMProvider = initialProvider
 
@@ -9802,6 +9918,10 @@ class ChatViewModel(
             )
             val persistedUser = chatRepository.appendMessage(activeSessionId, "user", userPartsJson)
 
+            // [T-message-summary] A cross-session delivery persists as the raw
+            // XML envelope (the model must see it), but the bubble shows only
+            // the body plus a provenance header.
+            val delivered = com.openminis.app.delivery.SessionDeliveryMarker.parse(trimmed)
             val userMsg = ChatMessage(
                 id = persistedUser.id,
                 role = "user",
@@ -9811,7 +9931,7 @@ class ChatViewModel(
                 // file cards now stand for them. Only ids that actually
                 // resolved are removed, so a literal the user typed for an
                 // unknown id survives as text, matching how it is persisted.
-                content = userBubbleText(pasted?.let { p ->
+                content = delivered?.body ?: userBubbleText(pasted?.let { p ->
                     p.consumedIds.fold(trimmed) { acc, id ->
                         acc.replace(PastedText.placeholderFor(id), "")
                     }.trim()
@@ -9823,6 +9943,7 @@ class ChatViewModel(
                 // ChatMessage.attachmentNames depends on.
                 attachmentNames = prepared.attachmentNames + (pasted?.uiNames ?: emptyList()),
                 attachmentUris = prepared.nonImageUris + (pasted?.uiUris ?: emptyList()),
+                delivery = delivered,
             )
             _messages.value = _messages.value + userMsg
             val imageParts = prepared.imageParts
@@ -14252,6 +14373,17 @@ class ChatViewModel(
                     toolDisabledResult("browser_use")
                 }
             "memory_write" -> executeMemoryWriteTool(argsJson)
+            // [T-message-summary] Cross-session delivery. The sender is this
+            // session, so the model never supplies (or spoofs) it.
+            com.openminis.app.delivery.SessionMessageTool.NAME ->
+                com.openminis.app.delivery.SessionMessageTool.execute(
+                    context = context,
+                    repo = chatRepository,
+                    senderSessionId = activeSessionId,
+                    senderTitle = overlaySessionTitle().orEmpty(),
+                    argsJson = argsJson,
+                    senderIsHelper = isHelper,
+                )
             // [T-sub-agents-v1] One tool, five actions. The legacy names are
             // accepted so a replayed call from a transcript written before the
             // rename still dispatches instead of hitting "Unknown tool".
@@ -16444,6 +16576,14 @@ Memory system (currently DISABLED):
         val modelUseDelegateNote = if (delegationOffered) {
             " For delegating a whole task that needs tools and multiple rounds, use the subagent_task tool instead."
         } else ""
+        // [T-message-summary] Cross-session delivery is a user-facing
+        // capability, so helpers (depth 1) never see it.
+        val sessionMessageBullet = if (isHelper) "" else
+            "- session_message: Message another chat session. action=\"list\" finds a target id; " +
+                "action=\"send\" delivers a message the target processes automatically (reply with " +
+                "the same tool and the sender id shown in its header); action=\"summary\" reports " +
+                "to the read-only \"消息汇总\" inbox, whose inline part must stay within 300 " +
+                "characters — link to a file for a long report.\n"
         val browserPromptBullet = if (browserToolEnabled) """- browser_use: Web browsing (navigate, screenshot, click, type, get_text, scroll, scroll_and_collect, get_readable, get_backbone, fetch, etc.). Starts with a desktop Chrome user agent. Use screenshot to see the page.
   当 browser_use 触达 Google 登录 / OAuth 页（accounts.google.com、signin.google.com、myaccount.google.com、oauth2.googleapis.com 等）或网页返回 "disallowed_useragent" / 403 包含 "browser is not secure" 字样时，**不要重试或尝试登录** — Google 永久禁止 in-app WebView 完成登录，重试只会浪费 turn。改为告诉用户："此页面需要在系统 Chrome 完成登录" 并给出可点击的 Markdown link [在 Chrome 中打开](https://accounts.google.com/...)。点该 link 时 app 会跳出 Custom Tab；用户在 Chrome 完成操作后，请他**把所需结果（邮件正文 / 文档摘要 / 表格数据）粘贴回 chat**，你再继续帮他处理。这是 Android 平台限制，不是 bug。${toolListMemoryBullets}""" else ""
         // [T-port-user-ask] The only user_ask text in the system prompt, and
@@ -16466,7 +16606,7 @@ Available tools:
 - file_read: Read file contents (faster than cat).
 - file_write: Create new files or overwrite existing files (faster than echo/tee).
 - file_edit: Edit existing files with exact string replacement (old_string → new_string). Preferred over file_write for modifications — always file_read first.
-${browserPromptBullet}${userAskPromptLine}
+${sessionMessageBullet}${browserPromptBullet}${userAskPromptLine}
 
 Shared directory /var/minis/ (bidirectional read/write between shell and app):
   /var/minis/attachments/ — Media files (images, audio, video). Display inline with ![desc](minis://attachments/filename).
@@ -18070,7 +18210,7 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
         com.openminis.app.agent.jobs.AgentJobRegistry.clearDelegationMute(activeSessionId)
         rebuildProviderIfEdited()
         val provider = currentProvider ?: run {
-            _error.value = "No provider configured"
+            showModelUnavailable(_modelUnavailable.value ?: context.getString(R.string.chat_error_model_unset))
             return
         }
         _canResume.value = false
@@ -18335,6 +18475,11 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
         // Filter out user messages that only contain toolResult parts (no visible text)
         return mapNotNull { entity ->
             var text = ""
+            // [T-message-summary] The delivery envelope must be recognised
+            // BEFORE the system-reminder/attachment stripping below, which
+            // would otherwise leave the XML wrapper visible in the bubble.
+            val rawText = StringBuilder()
+            var delivery: com.openminis.app.delivery.SessionDeliveryMarker? = null
             val blocks = mutableListOf<AssistantBlock>()
             // T128: media attachments persisted under user messages as `mediaRef`
             // parts. Restored to file:// URIs (stable across app restarts) and
@@ -18378,6 +18523,7 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
                     when (obj.optString("type")) {
                         "text" -> {
                             val raw = obj.optString("value", "")
+                            rawText.append(raw)
                             // Strip <system-reminder>...</system-reminder> blocks
                             // here only — agentHistory in memory and the DB row
                             // both keep the raw text, so the LLM still sees the
@@ -18496,6 +18642,14 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
                     "${entity.partsJson.length} bytes)"
             }
 
+            // [T-message-summary] Display the delivered body and keep the
+            // provenance for the bubble header. `toLLMMessage` still hands the
+            // raw envelope to the model, so a reply can name the sender.
+            com.openminis.app.delivery.SessionDeliveryMarker.parse(rawText.toString())?.let {
+                delivery = it
+                text = it.body
+            }
+
             // Skip user messages with no visible content (toolResult-only internal messages,
             // or messages that were entirely a system-reminder). A user message that is
             // *only* an image attachment (no caption) still has visible content and must
@@ -18537,6 +18691,7 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
                 // a non-null "" would render an empty banner. Defends against any
                 // legacy/other-writer "" row.
                 error = entity.errorInfo?.takeIf { it.isNotBlank() },
+                delivery = delivery,
             )
         }.let { messages ->
             // Merge consecutive assistant messages into one:

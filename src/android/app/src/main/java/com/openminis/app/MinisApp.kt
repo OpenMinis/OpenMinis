@@ -898,6 +898,20 @@ class MinisApp : Application(), ImageLoaderFactory {
             }
         }
 
+        // [T-message-summary] The read-only inbox has no workspace. Remove any
+        // per-session directory left by older builds or a restore; its messages
+        // are database rows and its reports live in the global shared folder.
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            runCatching {
+                com.openminis.app.delivery.MessageSummarySession.removeWorkspace(filesDir)
+            }.onFailure {
+                com.openminis.app.logging.AppLogger.warning(
+                    "SummarySweep",
+                    "remove summary workspace threw: ${it.message}",
+                )
+            }
+        }
+
         // T180-bg-notif: background-settings + task-completion notifier.
         // The notifier is wired into SessionActivityTracker's completion
         // hook so any session whose stream finishes (success or error)

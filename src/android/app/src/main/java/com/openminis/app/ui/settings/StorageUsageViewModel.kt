@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.openminis.app.data.db.ChatSessionEntity
 import com.openminis.app.data.repository.ChatRepository
+import com.openminis.app.delivery.MessageSummarySession
 import com.openminis.app.data.session.SessionDeleter
 import com.openminis.app.data.session.OrphanedSessionFiles
 import com.openminis.app.data.session.SessionStorage
@@ -184,6 +185,7 @@ internal class StorageUsageViewModel(
                 // created in between is then in the id set.
                 val listedFolders = orphans.listFolders()
                 val allSessions = repo.dao.listSessions()
+                    .filter { !MessageSummarySession.isSummary(it.id) }
                 val orphanScan = orphans.scan(
                     listedFolders, allSessions.mapTo(HashSet()) { it.id }, sessionsInUse(), System.currentTimeMillis(),
                 )
@@ -258,7 +260,9 @@ internal class StorageUsageViewModel(
     /** A fresh scan of what would be cleaned now. Deletes nothing. */
     private suspend fun scanOrphans(): OrphanedSessionFiles.Scan = withContext(Dispatchers.IO) {
         val listed = orphans.listFolders()
-        val ids = repo.dao.listSessions().mapTo(HashSet()) { it.id }
+            val ids = repo.dao.listSessions()
+                .filterNot { MessageSummarySession.isSummary(it.id) }
+                .mapTo(HashSet()) { it.id }
         orphans.scan(listed, ids, sessionsInUse(), System.currentTimeMillis())
     }
 

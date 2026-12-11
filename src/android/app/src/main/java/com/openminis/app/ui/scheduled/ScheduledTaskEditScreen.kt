@@ -728,7 +728,8 @@ private fun EditFormBody(
             cfg.modelGroups.firstOrNull { it.id == id }
         }
         // Pre-highlight the user's prior pick when re-opening the sheet:
-        //   - binding pinned to a group → highlight that group
+        //   - binding pinned to a group → highlight that group, and the
+        //     specific member when the binding carries `lastEntryId`
         //   - binding pinned to an entry → highlight that entry (no group)
         //   - binding == null ("use default") → fall through to the app's
         //     default primary group so the user sees it as the implicit
@@ -746,9 +747,15 @@ private fun EditFormBody(
                 b == null -> cfg.defaultPrimaryGroupId
                 else -> null
             }
-            preselectEntryId = if (ptype == "entry") {
-                parsed.optString("entryId").takeIf { it.isNotEmpty() }
-            } else null
+            preselectEntryId = when (ptype) {
+                "entry" -> parsed.optString("entryId").takeIf { it.isNotEmpty() }
+                // [T-android-no-implicit-model-fallback] Selecting a member
+                // inside a group stores a GROUP binding plus lastEntryId (it
+                // is still a group choice, so it may switch later within the
+                // group). Highlight the member that was picked.
+                "group" -> parsed.optString("lastEntryId").takeIf { it.isNotEmpty() }
+                else -> null
+            }
         }
         com.openminis.app.ui.chat.ModelPickerSheet(
             groups = cfg.modelGroups,
@@ -762,13 +769,17 @@ private fun EditFormBody(
                 val json = """{"type":"group","groupId":"$groupId"}"""
                 onPickModel(json, name); showModelPicker = false
             },
-            onSelectGroupEntry = { _, entryId ->
-                // User explicitly picked a single entry inside a group → pin
-                // to that entry; matches the chat screen's per-group entry
-                // override semantics.
+            onSelectGroupEntry = { groupId, entryId ->
+                // [T-android-no-implicit-model-fallback] Picking a member
+                // INSIDE a group is a group choice: keep the group binding and
+                // record the member as lastEntryId. Writing a bare "entry"
+                // binding made the session a single-model pin with no right to
+                // switch, so a scheduled task could not fail over within its
+                // own group. A standalone entry (onSelectEntry) remains an
+                // entry binding.
                 val entry = entryById(entryId)
                 val name = entry?.model?.displayName ?: "Model"
-                val json = """{"type":"entry","entryId":"$entryId"}"""
+                val json = """{"type":"group","groupId":"$groupId","lastEntryId":"$entryId"}"""
                 onPickModel(json, name); showModelPicker = false
             },
             onSelectEntry = { entryId ->

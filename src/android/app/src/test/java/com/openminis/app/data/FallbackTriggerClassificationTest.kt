@@ -447,7 +447,7 @@ class FallbackTriggerClassificationTest {
         assertTrue(walk.contains("if (!providerRepository.hasAnyCredential(instance)) continue"))
         val single = vmSrc.substringAfter("private fun resolveNextFallbackProvider(").substringBefore("return null\n    }")
         assertTrue("the single-step chain had the same bug once; keep it filtered", single.contains("if (!instance.isEnabled) continue"))
-        val unavailable = vmSrc.substringAfter("private fun unavailableGroupMembers(").substringBefore("private fun directEntryFallbackCandidates(")
+        val unavailable = vmSrc.substringAfter("private fun unavailableGroupMembers(").substringBefore("private fun adoptFallbackCandidate(")
         assertTrue(unavailable.contains("!instance.isEnabled -> \"Disabled\""))
     }
 }

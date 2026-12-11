@@ -45,6 +45,12 @@ object SessionDeleter {
         rootId: String,
         reason: String,
     ): Report = withContext(Dispatchers.IO) {
+        // [T-message-summary] The inbox is a permanent fixture. "Clear chat"
+        // inside it empties the messages; no delete path may remove the row
+        // or its files.
+        if (com.openminis.app.delivery.MessageSummarySession.isSummary(rootId)) {
+            return@withContext Report(emptyList(), 0L, 0)
+        }
         val storage = SessionStorage(context.applicationContext.filesDir)
         val ids = SessionTree.subtreeDeepestFirst(rootId) { repo.dao.childSessionIds(it) }
         var freed = 0L
@@ -107,6 +113,7 @@ object SessionDeleter {
      */
     suspend fun clearTreeFiles(context: Context, repo: ChatRepository, rootId: String): Long =
         withContext(Dispatchers.IO) {
+            if (com.openminis.app.delivery.MessageSummarySession.isSummary(rootId)) return@withContext 0L
             val storage = SessionStorage(context.applicationContext.filesDir)
             val ids = SessionTree.subtreeDeepestFirst(rootId) { repo.dao.childSessionIds(it) }
             ids.sumOf { storage.deleteFiles(it) }

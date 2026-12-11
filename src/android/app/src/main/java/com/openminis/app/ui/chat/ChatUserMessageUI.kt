@@ -12,6 +12,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import java.io.File
 import androidx.core.content.ContextCompat
+import com.openminis.app.ui.chat.StreamingMarkdownText
 import androidx.compose.foundation.Image
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -367,6 +368,26 @@ internal fun UserMessageBubble(
                 horizontalAlignment = Alignment.End,
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                // [T-message-summary] Cross-session provenance. The stored row
+                // is the raw envelope; the bubble shows only the body, so the
+                // sender has to be stated here or a delivered message reads
+                // as if the user typed it.
+                message.delivery?.let { delivery ->
+                    Text(
+                        text = stringResource(
+                            R.string.message_summary_source,
+                            delivery.senderTitle.ifBlank {
+                                stringResource(R.string.message_summary_unknown_source)
+                            },
+                            delivery.senderId,
+                        ),
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.outline,
+                        textAlign = TextAlign.End,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 // Attachments ABOVE the text bubble, right-aligned FlowRow (iOS UserAttachmentList)
                 val hasAttachments = message.imageUris.isNotEmpty() || message.attachmentNames.isNotEmpty()
                 if (hasAttachments) {
@@ -432,22 +453,40 @@ internal fun UserMessageBubble(
                             // but legacy sessions can carry pasted log dumps) blow
                             // up text layout the same way large assistant content
                             // does. User bubbles never stream so isStreaming=false.
-                            LargeContentGuard(
-                                content = message.content,
-                                isStreaming = false,
-                                stableKey = "user:${message.id}",
-                            ) {
-                                Text(
-                                    // [T-in-chat-search] matches painted in place
-                                    text = com.openminis.app.ui.chat.search.rememberChatSearchHighlighted(message.content, com.openminis.app.ui.chat.search.ChatSearchUnits.BODY),
-                                    color = textColor,
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 16.5.sp),
+                            // [T-message-summary] A cross-session delivery carries
+                            // the sender's text plus file links. Plain `Text`
+                            // cannot make `minis://` links clickable, so the
+                            // delivered body is rendered as markdown (the same
+                            // renderer the summary inbox uses) and stays inside
+                            // the DisableSelection bubble.
+                            if (message.delivery != null) {
+                                StreamingMarkdownText(
+                                    content = message.content,
+                                    isStreaming = false,
                                     modifier = bubbleModifier
                                         .background(bubbleBg, shape)
                                         .clip(shape)
                                         .then(dashedStroke)
                                         .padding(horizontal = 14.dp, vertical = 8.dp),
                                 )
+                            } else {
+                                LargeContentGuard(
+                                    content = message.content,
+                                    isStreaming = false,
+                                    stableKey = "user:${message.id}",
+                                ) {
+                                    Text(
+                                        // [T-in-chat-search] matches painted in place
+                                        text = com.openminis.app.ui.chat.search.rememberChatSearchHighlighted(message.content, com.openminis.app.ui.chat.search.ChatSearchUnits.BODY),
+                                        color = textColor,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 16.5.sp),
+                                        modifier = bubbleModifier
+                                            .background(bubbleBg, shape)
+                                            .clip(shape)
+                                            .then(dashedStroke)
+                                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                                    )
+                                }
                             }
                         }
                         if (isQueued && onWithdraw != null) {

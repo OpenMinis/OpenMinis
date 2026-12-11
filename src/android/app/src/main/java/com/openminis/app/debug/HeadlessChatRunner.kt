@@ -132,6 +132,38 @@ internal object HeadlessChatRunner {
         com.openminis.app.ui.chat.ChatViewModelStore.existing(sessionId)
 
     /**
+     * [T-android-no-implicit-model-fallback] Sentinel: the VM resolved a
+     * provider (as opposed to "reported unavailable").
+     */
+    private const val MODEL_READY = "\u0000model_ready"
+
+    /**
+     * Wait until this session either has a resolved model OR has reported why
+     * it has none. Returns [MODEL_READY], a human-readable unavailability
+     * message, or null on timeout.
+     *
+     * Before this, the only readiness signal was `activeEntryId`, so a session
+     * with no model (or an unavailable one) waited the full 5 s and returned a
+     * generic timeout — hiding the actual reason and letting callers assume
+     * "running".
+     */
+    private suspend fun awaitModelResolution(vm: ChatViewModel): String? =
+        withContext(Dispatchers.Default) {
+            withTimeoutOrNull(5000L) {
+                kotlinx.coroutines.flow.combine(vm.activeEntryId, vm.modelUnavailable) { entry, unavailable ->
+                    when {
+                        // Both can be non-null on a failed restore (the name of
+                        // the configured model is kept for the header); the
+                        // failure always wins.
+                        unavailable != null -> unavailable
+                        entry != null -> MODEL_READY
+                        else -> null
+                    }
+                }.first { it != null }
+            }
+        }
+
+    /**
      * Ensure a session exists in the DB before binding a ViewModel. Mirrors
      * the in-app flow that creates a draft session lazily; for RPC-driven
      * automation we materialize it eagerly so subsequent reads can resolve
@@ -140,9 +172,11 @@ internal object HeadlessChatRunner {
     suspend fun ensureSession(context: Context, modelId: String? = null): String =
         withContext(Dispatchers.IO) {
             val app = app(context)
-            val resolvedModel = modelId
-                ?: app.providerRepository.allVisibleEntries().firstOrNull()?.baseModel?.id
-                ?: "unknown"
+            // [T-android-no-implicit-model-fallback] No model means the empty
+            // sentinel. Seeding the first visible provider entry here let a
+            // headless caller (scheduled task / RPC) run — and bill — a model
+            // nobody chose.
+            val resolvedModel = modelId ?: ""
             val s = app.chatRepository.createSession(modelId = resolvedModel, title = null)
             // Mark source so the UI session list shows it came from RPC.
             app.chatRepository.dao.updateSource(s.id, "debug")
@@ -169,10 +203,9 @@ internal object HeadlessChatRunner {
         val cfg = app.providerRepository.config.value
         // No explicit model → bind to the user's default primary group (the
         // `isDefault: true` group in provider.groups.list), matching the in-app
-        // "new chat, no model picked" path (ChatViewModel priority-3 fallback on
-        // providerRepository.defaultPrimaryGroupId). Without this the session
-        // kept whatever model ensureSession seeded — the first visible provider
-        // entry (e.g. OpenRouter's aion-labs/aion-3.0-mini) — not the default group.
+        // "new chat, no model picked" path (ChatViewModel's draft boot reads
+        // `defaultPrimaryGroupId`; there is no further fallback). Without this
+        // an RPC-created session would stay on the empty seed.
         val resolvedGroupId = modelGroupId ?: run {
             if (modelEntryId != null) return@run null
             cfg.defaultPrimaryGroupId?.takeIf { gid -> cfg.modelGroups.any { it.id == gid } }
@@ -246,14 +279,8 @@ internal object HeadlessChatRunner {
                 // VM's loadSession() never gets to populate _activeEntryId. Hop to
                 // Default for the wait, then come back to Main for setThinkingLevel.
                 // setThinkingLevel itself silently no-ops on a model that doesn't
-                // support reasoning — that gating is intentional UI parity, the
-                // 3 s ceiling here just keeps us from blocking forever if the VM
-                // never resolves a model (no provider configured, etc.).
-                withContext(Dispatchers.Default) {
-                    withTimeoutOrNull(3000L) {
-                        vm.activeEntryId.first { it != null }
-                    }
-                }
+                // support reasoning — that gating is intentional UI parity.
+                awaitModelResolution(vm)
                 vm.setThinkingLevel(thinkingLevel)
             }
             // Wait for ChatViewModel.currentProvider to resolve before sendMessage.
@@ -268,15 +295,23 @@ internal object HeadlessChatRunner {
             // Hop off Main for the wait: the VM's resolver runs on Main.immediate,
             // so suspending Main here would deadlock the resolver (same pattern as
             // the thinkingLevel wait above).
-            val ready = withContext(Dispatchers.Default) {
-                withTimeoutOrNull(5000L) {
-                    vm.activeEntryId.first { it != null }
-                }
-            }
-            if (ready == null) {
+            val resolution = awaitModelResolution(vm)
+            if (resolution == null) {
                 return@withContext PromptResult(
                     status = "Error",
                     responseText = "no_provider_resolved_in_5s",
+                    timedOut = false,
+                )
+            }
+            if (resolution != MODEL_READY) {
+                // [T-android-no-implicit-model-fallback] There is no model (or
+                // the configured one is unavailable). Report it IN the session
+                // and fail the prompt; do not let the funnel start a turn on a
+                // substitute model.
+                vm.reportModelUnavailableToSession(resolution)
+                return@withContext PromptResult(
+                    status = "Error",
+                    responseText = resolution,
                     timedOut = false,
                 )
             }
@@ -356,15 +391,21 @@ internal object HeadlessChatRunner {
 
             // Same readiness gate as prompt() — retryFromMessage hits the same
             // currentProvider-null early-return if invoked before resolve.
-            val ready = withContext(Dispatchers.Default) {
-                withTimeoutOrNull(5000L) {
-                    vm.activeEntryId.first { it != null }
-                }
-            }
-            if (ready == null) {
+            val resolution = awaitModelResolution(vm)
+            if (resolution == null) {
                 return@withContext PromptResult(
                     status = "Error",
                     responseText = "no_provider_resolved_in_5s",
+                    timedOut = false,
+                    deletedMessageCount = deletedCount,
+                    retriedMessageId = targetMsgId,
+                )
+            }
+            if (resolution != MODEL_READY) {
+                vm.reportModelUnavailableToSession(resolution)
+                return@withContext PromptResult(
+                    status = "Error",
+                    responseText = resolution,
                     timedOut = false,
                     deletedMessageCount = deletedCount,
                     retriedMessageId = targetMsgId,
@@ -418,13 +459,21 @@ internal object HeadlessChatRunner {
     ): PromptResult = withContext(Dispatchers.Main) {
         val app = app(context)
         val vm = viewModel(context, sessionId)
-        val ready = withContext(Dispatchers.Default) {
-            withTimeoutOrNull(5000L) { vm.activeEntryId.first { it != null } }
-        }
-        if (ready == null) {
+        val resolution = awaitModelResolution(vm)
+        if (resolution == null) {
             return@withContext PromptResult(
                 status = "Error",
                 responseText = "no_provider_resolved_in_5s",
+                timedOut = false,
+                deletedMessageCount = 0,
+                retriedMessageId = assistantMessageId,
+            )
+        }
+        if (resolution != MODEL_READY) {
+            vm.reportModelUnavailableToSession(resolution)
+            return@withContext PromptResult(
+                status = "Error",
+                responseText = resolution,
                 timedOut = false,
                 deletedMessageCount = 0,
                 retriedMessageId = assistantMessageId,
@@ -494,17 +543,21 @@ internal object HeadlessChatRunner {
         val vm = viewModel(context, sessionId)
         // Same readiness wait as prompt(): compactAll() needs currentProvider
         // resolved before it can call provider.sendMessage for the summary.
-        val ready = withContext(Dispatchers.Default) {
-            withTimeoutOrNull(5000L) {
-                vm.activeEntryId.first { it != null }
-            }
-        }
-        if (ready == null) {
+        val resolution = awaitModelResolution(vm)
+        if (resolution == null) {
             return@withContext CompactResult(
                 status = "Error",
                 summary = null,
                 timedOut = false,
                 error = "no_provider_resolved_in_5s",
+            )
+        }
+        if (resolution != MODEL_READY) {
+            return@withContext CompactResult(
+                status = "Error",
+                summary = null,
+                timedOut = false,
+                error = resolution,
             )
         }
         if (vm.isStreaming.value) {

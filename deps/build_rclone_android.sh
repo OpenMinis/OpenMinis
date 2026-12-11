@@ -46,11 +46,18 @@ cd "$SRC"
 echo "==> $(go version) tags='${GO_TAGS}'"
 
 # arm64-v8a only, matching the app's existing ndk abiFilters.
+#
+# 16 KB page sizes (Android 15+ devices): NDK r27 and lower link for 4 KB
+# pages unless told otherwise, and the result needs the system's compat mode
+# on a 16 KB device. Both flags: max-page-size alone leaves the RELRO segment
+# ending inside a page. Harmless on NDK r28, which does this by default.
+# They go in ONE -extldflags: it takes a single value, so a second
+# -extldflags= would silently replace the first.
 gomobile bind -v \
   -target=android/arm64 \
   -androidapi 24 \
   -javapkg=com.openminis.rclone \
-  -ldflags="-s -w" \
+  -ldflags="-s -w '-extldflags=-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384'" \
   ${GO_TAGS:+-tags "$GO_TAGS"} \
   -o "$BUILD/rclone.aar" \
   ./gomobile

@@ -111,6 +111,14 @@ interface ChatDao {
     suspend fun insertSession(session: ChatSessionEntity)
 
     /**
+     * Create a row only when the id is still free. The built-in message-summary
+     * inbox is created lazily from several entry points (home list, tool,
+     * restore); REPLACE there would wipe an inbox another caller just created.
+     */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertSessionIgnore(session: ChatSessionEntity)
+
+    /**
      * [T-android-chat-title-follows-store] The stored title and category of
      * one session, re-emitted when the sessions table changes; null while the
      * row does not exist. No schema change - a projection of existing columns.
@@ -327,8 +335,19 @@ interface ChatDao {
     @Query("SELECT COALESCE(MAX(sort_order), -1) + 1 FROM messages WHERE session_id = :sessionId")
     suspend fun nextSortOrder(sessionId: String): Int
 
+    /**
+     * Restore merge: renumber one row after the merged inbox has been sorted
+     * by `created_at`, so an older restored message does not land below newer
+     * live deliveries.
+     */
+    @Query("UPDATE messages SET sort_order = :sortOrder WHERE id = :messageId")
+    suspend fun updateMessageSortOrder(messageId: String, sortOrder: Int)
+
     @Query("DELETE FROM messages WHERE session_id = :sessionId")
     suspend fun deleteMessages(sessionId: String)
+
+    @Query("DELETE FROM messages WHERE id = :messageId")
+    suspend fun deleteMessageById(messageId: String)
 
     @Query("DELETE FROM messages WHERE session_id = :sessionId AND sort_order >= :keepCount")
     suspend fun deleteMessagesAfter(sessionId: String, keepCount: Int)

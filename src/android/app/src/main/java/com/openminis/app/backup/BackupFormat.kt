@@ -161,6 +161,17 @@ object BackupFormat {
  */
 enum class BackupCategory(val key: String) {
     CHATS("chats"),
+
+    /**
+     * [T-message-summary] The read-only cross-session inbox, backed up on its
+     * own. Its messages are delivery envelopes and its files are the long
+     * reports under `shared/summaries`; keeping it out of CHATS means a
+     * normal chat backup never carries it and restoring it is an explicit
+     * choice. Unknown to iOS, whose importer ignores categories it does not
+     * know.
+     */
+    MESSAGE_SUMMARY("message_summary"),
+
     SHARED_FILES("shared_files"),
     SKILLS("skills"),
     MEMORY("memory"),
@@ -184,7 +195,7 @@ enum class BackupCategory(val key: String) {
      */
     val carriesFileTree: Boolean
         get() = when (this) {
-            CHATS, SHARED_FILES, SKILLS -> true
+            CHATS, MESSAGE_SUMMARY, SHARED_FILES, SKILLS -> true
             MEMORY, PROVIDERS, MCP_SERVERS, VOICE_CORRECTIONS,
             ENVIRONMENT_VARIABLES, SCHEDULED_TASKS -> false
         }

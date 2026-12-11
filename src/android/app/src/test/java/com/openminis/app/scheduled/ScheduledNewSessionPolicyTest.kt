@@ -69,4 +69,22 @@ class ScheduledNewSessionPolicyTest {
             ScheduledTask.parseNewSessionPolicy(ScheduledTask.NEW_SESSION_POLICY_THEN_FOLLOW_UP),
         )
     }
+
+    @Test
+    fun `withFollowUpTarget rewrites the task as an explicit follow-up`() {
+        val converted = task(ScheduledTask.NEW_SESSION_POLICY_THEN_FOLLOW_UP)
+            .withFollowUpTarget("S1")
+
+        // The edit screen reads targetMode, so this is what makes it open on
+        // "Follow up in" with the freshly created chat preselected.
+        assertEquals(ScheduledTargetMode.AppendToSession("S1"), converted.targetMode)
+        assertEquals(ScheduledTask.NEW_SESSION_POLICY_ALWAYS_NEW, converted.newSessionPolicy)
+        assertEquals("S1", converted.lastResultSessionId)
+
+        // And it survives the store round-trip the next fire reads.
+        val back = ScheduledTask.fromJson(converted.toJson())
+        assertEquals(ScheduledTargetMode.AppendToSession("S1"), back.targetMode)
+        assertEquals(ScheduledTask.NEW_SESSION_POLICY_ALWAYS_NEW, back.newSessionPolicy)
+        assertEquals("S1", back.lastResultSessionId)
+    }
 }

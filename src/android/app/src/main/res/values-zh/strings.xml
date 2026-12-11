@@ -1388,6 +1388,13 @@
     <string name="backup_category_env_vars">环境变量</string>
     <string name="backup_category_voice">语音校正</string>
     <string name="backup_category_scheduled_tasks">定时任务</string>
+    <string name="backup_category_message_summary">消息汇总</string>
+    <string name="message_summary_title">消息汇总</string>
+    <string name="message_summary_source">来源：%1$s（会话 ID: %2$s）</string>
+    <string name="message_summary_unknown_source">未知来源</string>
+    <string name="message_summary_empty">暂无消息汇总</string>
+    <string name="message_summary_read_aloud">朗读</string>
+    <string name="message_summary_stop_reading">停止朗读</string>
     <string name="backup_max_file_size">单文件大小上限</string>
     <string name="backup_max_file_no_files">不备份文件</string>
     <string name="backup_max_file_unlimited">不限制</string>
@@ -1956,6 +1963,17 @@
     <string name="chat_error_model_refused_category">模型服务商的使用政策拦截了这个请求（类别：%1$s）。在这个对话里继续或换个说法，大概率仍会被拦截——请换用其他模型，或开一个新对话。</string>
     <string name="chat_error_max_tokens_truncated">回复被截断（已达到最大 Token 数）</string>
     <string name="chat_error_dsml_tool_call_leak">模型的工具调用格式出错（被写进了思考内容），已自动重试 2 次仍未成功。点「继续」再试一次。</string>
+    <!-- [T-android-no-implicit-model-fallback] 未设置模型时必须直接报错，不得借用其他模型。 -->
+    <string name="chat_error_model_unset">此会话未设置模型。请先从顶部选择一个模型再发送。</string>
+    <string name="chat_error_model_unavailable">模型不可用：%1$s（%2$s）。此会话不会自动切换模型，请从顶部手动选择。</string>
+    <string name="chat_error_model_group_unavailable">模型不可用：模型组「%1$s」中没有可用模型。此会话不会自动切换模型，请从顶部手动选择。</string>
+    <string name="chat_error_model_group_missing">模型不可用：此会话配置的模型组已不存在。</string>
+    <string name="chat_error_model_removed">模型不可用：此会话配置的模型已被移除。</string>
+    <string name="chat_error_model_reason_provider_missing">其供应商已不存在</string>
+    <string name="chat_error_model_reason_provider_disabled">其供应商已停用</string>
+    <string name="chat_error_model_reason_not_signed_in">其供应商未登录</string>
+    <string name="chat_error_model_reason_not_listed">供应商已不再提供该模型</string>
+
     <string name="error_empty_response_context_large">模型返回了空响应。会话上下文可能过大 —— 请尝试压缩上下文或开启新会话。</string>
     <string name="error_empty_response_after_tool">在工具结果之后，即使经过提醒，模型仍未返回任何响应。它可能已过载 —— 请重试或切换模型。</string>
     <string name="thinking_truncated_hint">显示最后 %1$dK / 共 %2$dK 字符</string>

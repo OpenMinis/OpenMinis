@@ -1003,10 +1003,13 @@ class ProviderRepository(private val context: Context) {
 
     /**
      * The model entry id the user last actively selected (model picker tap) or
-     * sent a message with. Persisted globally (not per-session) so a brand-new
-     * chat can fall back to "the model I was just using" when no default group
-     * is configured. Null until the user has picked / used a model at least
-     * once. Mirrors iOS #636 lastUsedModelEntryId.
+     * sent a message with. Persisted globally (not per-session).
+     *
+     * [T-android-no-implicit-model-fallback] This is NOT a default for new
+     * chats any more: a brand-new chat opens unset unless the app default group
+     * resolves. Keeping the fact recorded is harmless, but do not use it to
+     * fill an unset model — that is exactly what billed a model the user never
+     * chose.
      */
     var lastUsedEntryId: String?
         get() = prefs.getString(KEY_LAST_USED_ENTRY, null)

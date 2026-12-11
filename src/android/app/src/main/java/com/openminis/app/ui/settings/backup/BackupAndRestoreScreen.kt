@@ -45,6 +45,7 @@ import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Link
@@ -1864,6 +1865,7 @@ internal fun categoryLabel(key: String): String =
 /** Localized display name per category. */
 internal fun categoryNameRes(cat: BackupCategory): Int = when (cat) {
     BackupCategory.CHATS -> R.string.backup_category_chats
+    BackupCategory.MESSAGE_SUMMARY -> R.string.backup_category_message_summary
     BackupCategory.SHARED_FILES -> R.string.backup_category_shared_files
     BackupCategory.SKILLS -> R.string.backup_category_skills
     BackupCategory.MEMORY -> R.string.backup_category_memory
@@ -1881,6 +1883,7 @@ internal fun categoryNameRes(cat: BackupCategory): Int = when (cat) {
  */
 private fun categoryIcon(cat: BackupCategory): ImageVector = when (cat) {
     BackupCategory.CHATS -> Icons.Outlined.Forum                 // bubble.left.and.bubble.right
+    BackupCategory.MESSAGE_SUMMARY -> Icons.Outlined.Inbox
     BackupCategory.SHARED_FILES -> Icons.Outlined.Description    // doc.fill
     BackupCategory.SKILLS -> Icons.Outlined.Extension            // puzzlepiece.fill
     BackupCategory.MEMORY -> Icons.Outlined.Psychology           // brain.head.profile
@@ -1894,6 +1897,7 @@ private fun categoryIcon(cat: BackupCategory): ImageVector = when (cat) {
 /** Tint per category, mirroring iOS BackupCategoryIcon.tint(for:). */
 private fun categoryTint(cat: BackupCategory): Color = when (cat) {
     BackupCategory.CHATS -> Color(0xFF007AFF)                 // blue
+    BackupCategory.MESSAGE_SUMMARY -> Color(0xFF5E5CE6)      // indigo (inbox)
     BackupCategory.SHARED_FILES -> Color(0xFF5856D6)         // indigo
     BackupCategory.SKILLS -> Color(0xFFFF9500)              // orange
     BackupCategory.MEMORY -> Color(0xFFFF2D55)             // pink

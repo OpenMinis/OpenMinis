@@ -239,6 +239,7 @@ class BackupImporter(
                 val categoryReport = try {
                     when (category) {
                         BackupCategory.CHATS -> importChats(work, fileIndex, report0)
+                        BackupCategory.MESSAGE_SUMMARY -> importMessageSummary(work, fileIndex)
                         BackupCategory.SHARED_FILES -> importSharedFiles(work, fileIndex)
                         BackupCategory.SKILLS -> importSkills(work, fileIndex)
                         BackupCategory.MEMORY -> importMemory(work)
@@ -401,6 +402,12 @@ class BackupImporter(
                 report.unreadable += 1
                 return@readJsonl
             }
+            // [T-message-summary] A chats section must not carry the inbox —
+            // an older Android package wrote it there, and a hand-edited one
+            // could try to inject it. Its own category is the only source.
+            if (com.openminis.app.delivery.MessageSummarySession.isSummary(id)) {
+                return@readJsonl
+            }
             // Merge (§8.2): newer updatedAt wins, so an older backup never
             // silently overwrites work the user did after it was taken. A
             // locally-newer session is still a valid parent for its messages.
@@ -511,6 +518,12 @@ class BackupImporter(
                 return@readJsonl
             }
             val sessionId = message.sessionId
+            // [T-message-summary] Same rule for messages: the inbox category
+            // owns them.
+            if (com.openminis.app.delivery.MessageSummarySession.isSummary(sessionId)) {
+                report.skipped += 1
+                return@readJsonl
+            }
             // A message whose session was skipped as locally-newer still
             // belongs to a session that exists; one whose session is absent
             // entirely would violate the foreign key.
@@ -641,6 +654,82 @@ class BackupImporter(
         }.onFailure {
             AppLogger.warning(TAG, "[Restore] WAL checkpoint failed: ${it.message}")
         }
+        return report
+    }
+
+    /**
+     * [T-message-summary] Restore the read-only inbox.
+     *
+     * Only messages and their report files travel; the session row is the
+     * fixed reserved id and is recreated by `ensure`. Messages are merged by
+     * id like chats, then `sort_order` is rebuilt from `created_at` so the
+     * inbox reads in arrival order even when the package has shards or the
+     * local inbox already held reports.
+     *
+     * The whole database pass shares [SessionSummaryInbox]'s mutex with live
+     * deliveries: an append that read `MAX(sort_order)` while the restore
+     * rewrites orders would otherwise create a duplicate or a gap.
+     */
+    private suspend fun importMessageSummary(
+        root: File,
+        fileIndex: List<BackupFileIndexEntry>,
+    ): CategoryReport {
+        val report = CategoryReport(BackupCategory.MESSAGE_SUMMARY.key)
+        val dao = db.chatDao()
+        val summaryId = com.openminis.app.delivery.MessageSummarySession.ID
+        val dataDir = File(root, "data/message_summary")
+
+        com.openminis.app.delivery.SessionSummaryInbox.serialized {
+            com.openminis.app.delivery.MessageSummarySession.ensure(dao)
+            // The inbox has no workspace; drop any directory left by an older
+            // build or restore before the imported messages land.
+            com.openminis.app.delivery.MessageSummarySession.removeWorkspace(context.filesDir)
+            readJsonl(dataDir, "messages") { rec ->
+                val m = rec.obj
+                if (m == null) {
+                    report.unreadable += 1
+                    return@readJsonl
+                }
+                val parsed = BackupRecordMapper.message(m)
+                if (parsed == null || parsed.role != "user") {
+                    report.unreadable += 1
+                    return@readJsonl
+                }
+                val entity = parsed.copy(sessionId = summaryId)
+                val existed = dao.hasMessage(summaryId, entity.id)
+                dao.insertMessage(entity)
+                if (existed) report.updated += 1 else report.imported += 1
+            }
+
+            val rows = dao.loadMessages(summaryId)
+                .sortedWith(compareBy({ it.createdAt }, { it.id }))
+            rows.forEachIndexed { index, message ->
+                if (message.sortOrder != index) {
+                    dao.updateMessageSortOrder(message.id, index)
+                }
+            }
+            rows.lastOrNull()?.let { last ->
+                dao.updateLastMessage(
+                    summaryId,
+                    com.openminis.app.data.repository.ChatRepository
+                        .extractTextPreview(last.partsJson),
+                    last.createdAt,
+                )
+            }
+        }
+
+        val summariesRoot = File(context.filesDir, "minis-global/shared/summaries")
+        val files = BackupRestoreFiles.restore(
+            packageRoot = root,
+            fileIndex = fileIndex,
+            category = BackupCategory.MESSAGE_SUMMARY,
+            containmentRoot = summariesRoot,
+        ) { path ->
+            val prefix = "message_summary/summaries/"
+            if (!path.startsWith(prefix)) null
+            else File(summariesRoot, path.removePrefix(prefix))
+        }
+        applyFileResult(report, files)
         return report
     }
 
@@ -1362,6 +1451,9 @@ class BackupImporter(
         /** Sessions must land before the messages that reference them. */
         private val ORDER = listOf(
             BackupCategory.CHATS,
+            // [T-message-summary] The inbox is independent of user chats, but
+            // restoring it after CHATS keeps the session table settled first.
+            BackupCategory.MESSAGE_SUMMARY,
             BackupCategory.SHARED_FILES,
             BackupCategory.SKILLS,
             BackupCategory.MEMORY,

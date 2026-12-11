@@ -4,6 +4,7 @@ import com.openminis.app.browser.BrowserAction
 import com.openminis.app.data.model.AgentToolDefinition
 import com.openminis.app.data.model.AgentToolParam
 import com.openminis.app.data.model.SubAgentDefinition
+import com.openminis.app.delivery.SessionMessageTool
 
 /**
  * Central registry of all agent tool definitions.
@@ -68,6 +69,9 @@ object AgentTools {
         if (!isHelper && delegateEnabled) {
             add(subAgentTaskDefinition(rosterNames, maxConcurrentSubAgents, modelConcurrencyLimit))
         }
+        // Cross-session delivery is a user-facing capability: hidden helper
+        // sessions report back through the agent-callback channel instead.
+        if (!isHelper) add(SessionMessageTool.definition())
         if (userAskExposed && !isHelper) add(com.openminis.app.agent.userask.UserAskPromptText.definition())
     }
 

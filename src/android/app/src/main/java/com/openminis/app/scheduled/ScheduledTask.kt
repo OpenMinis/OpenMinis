@@ -233,15 +233,31 @@ data class ScheduledTask(
      *     a fresh session (the historical behaviour; the default every task
      *     written before this field existed deserializes to).
      *   - [NEW_SESSION_POLICY_THEN_FOLLOW_UP] ("THEN_FOLLOW_UP") — the first
-     *     fire creates a session and its id is written back onto this task;
-     *     subsequent fires append to that session ("new, then follow up").
-     *     If the follow-up session is later deleted the run falls back to
-     *     creating a new one and re-pins.
+     *     fire creates a session, then the task is rewritten as a plain
+     *     follow-up to it via [withFollowUpTarget] ("new, then follow up").
+     *     From then on the editor shows "Follow up in" with that chat already
+     *     selected; a later deletion of the chat aborts the run like any other
+     *     follow-up. A task pinned before this rewrite (legacy
+     *     `lastResultSessionId` with the policy still set) converts on its next
+     *     fire.
      */
     val newSessionPolicy: String = NEW_SESSION_POLICY_ALWAYS_NEW,
 ) {
 
     val isCalendar: Boolean get() = triggerKind == ScheduledTriggerKind.CALENDAR
+
+    /**
+     * [T-android-scheduled-new-session-policy] The state a THEN_FOLLOW_UP task
+     * moves to once its first fire has a chat: an explicit follow-up target.
+     * Written on the task itself (not just [lastResultSessionId]) so the edit
+     * screen opens on the "Follow up in" option with the target filled in,
+     * instead of still looking like a new-chat task.
+     */
+    fun withFollowUpTarget(sessionId: String): ScheduledTask = copy(
+        targetMode = ScheduledTargetMode.AppendToSession(sessionId),
+        newSessionPolicy = NEW_SESSION_POLICY_ALWAYS_NEW,
+        lastResultSessionId = sessionId,
+    )
 
     /** AFTER / INTERVAL count from [anchorMs]. */
     val usesAnchor: Boolean

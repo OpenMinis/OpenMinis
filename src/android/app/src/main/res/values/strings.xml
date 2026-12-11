@@ -1533,6 +1533,14 @@
     <string name="backup_category_env_vars">Environment Variables</string>
     <string name="backup_category_voice">Voice Corrections</string>
     <string name="backup_category_scheduled_tasks">Scheduled Tasks</string>
+    <string name="backup_category_message_summary">Message Summary</string>
+    <!-- [T-message-summary] Read-only cross-session inbox -->
+    <string name="message_summary_title">Message Summary</string>
+    <string name="message_summary_source">Source: %1$s (Session ID: %2$s)</string>
+    <string name="message_summary_unknown_source">Unknown source</string>
+    <string name="message_summary_empty">No summaries yet</string>
+    <string name="message_summary_read_aloud">Read Aloud</string>
+    <string name="message_summary_stop_reading">Stop Reading</string>
     <!-- Max Per-File Size picker -->
     <string name="backup_max_file_size">Max Per-File Size</string>
     <string name="backup_max_file_no_files">Don\'t back up files</string>
@@ -2146,6 +2154,17 @@
     <string name="chat_error_model_refused_category">Blocked by the model provider\'s usage policy (category: %1$s). Continuing or rephrasing in this chat will likely be blocked again — switch to a different model, or start a new chat.</string>
     <string name="chat_error_max_tokens_truncated">Response truncated (max tokens reached)</string>
     <string name="chat_error_dsml_tool_call_leak">The model\'s tool call came back malformed (it ended up inside its reasoning), and 2 automatic retries failed too. Tap Resume to try again.</string>
+    <!-- [T-android-no-implicit-model-fallback] A chat with no model set must fail instead of borrowing another model. -->
+    <string name="chat_error_model_unset">No model is set for this chat. Choose a model from the top bar before sending.</string>
+    <string name="chat_error_model_unavailable">Model unavailable: %1$s (%2$s). This chat will not switch models automatically; choose one from the top bar.</string>
+    <string name="chat_error_model_group_unavailable">Model unavailable: the model group \"%1$s\" has no usable model. This chat will not switch models automatically; choose one from the top bar.</string>
+    <string name="chat_error_model_group_missing">Model unavailable: the model group configured for this chat no longer exists.</string>
+    <string name="chat_error_model_removed">Model unavailable: the model configured for this chat was removed.</string>
+    <string name="chat_error_model_reason_provider_missing">its provider no longer exists</string>
+    <string name="chat_error_model_reason_provider_disabled">its provider is turned off</string>
+    <string name="chat_error_model_reason_not_signed_in">its provider is not signed in</string>
+    <string name="chat_error_model_reason_not_listed">the provider no longer lists it</string>
+
     <string name="error_empty_response_context_large">The model returned an empty response. The conversation context may be too large — try compacting or starting a new session.</string>
     <string name="error_empty_response_after_tool">The model returned no response after a tool result, even after a reminder. It may be overloaded — please retry or switch models.</string>
     <!-- [T-thinking-render-perf-android] Inline windowed-tail hint + large-content viewer entry. -->
