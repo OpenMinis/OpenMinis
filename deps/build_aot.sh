@@ -15,6 +15,8 @@
 # Usage: deps/build_aot.sh        (called by build_ish.sh)
 #   PLATFORM=iphoneos (default)     -> deps/libs/libish_aot.a
 #   PLATFORM=iphonesimulator        -> deps/libs/iphonesimulator/libish_aot.a
+#   PLATFORM=macosx                 -> deps/libs/macosx/libish_aot.a
+#                                      (called by build_ish_macos.sh)
 # The images are plain arm64 code, so the same .S files serve both; only the
 # Mach-O platform (and so the SDK / min-version flag) differs. Each platform
 # keeps its own object cache so neither one invalidates the other's.
@@ -36,7 +38,12 @@ case "$PLATFORM" in
         OUT_DIR="$SCRIPT_DIR/libs/iphonesimulator"
         MIN_FLAG="-mios-simulator-version-min=$MIN_IOS"
         ;;
-    *) echo "❌ unknown PLATFORM=$PLATFORM (iphoneos|iphonesimulator)" >&2; exit 1 ;;
+    macosx)
+        OBJ_DIR="$AOT_DIR/.build-macosx"
+        OUT_DIR="$SCRIPT_DIR/libs/macosx"
+        MIN_FLAG="-mmacosx-version-min=${MACOS_DEPLOYMENT_TARGET:-14.0}"
+        ;;
+    *) echo "❌ unknown PLATFORM=$PLATFORM (iphoneos|iphonesimulator|macosx)" >&2; exit 1 ;;
 esac
 OUT="$OUT_DIR/libish_aot.a"
 SDK="$(xcrun --sdk "$PLATFORM" --show-sdk-path)"

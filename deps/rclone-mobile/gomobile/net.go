@@ -103,6 +103,12 @@ func TsStart(authKey, hostname, stateDir string) string {
 }
 
 // TsSetAcceptRoutes accepts or ignores subnet routes that peers advertise.
+// TsSetControlURL sets the coordination server for the next TsStart
+// ("" = Tailscale's own; FEAT-261108-01).
+func TsSetControlURL(controlURL string) string {
+	return envelope("", tsnet.SetControlURL(controlURL))
+}
+
 func TsSetAcceptRoutes(on bool) string {
 	return envelope("", tsnet.SetAcceptRoutes(on))
 }

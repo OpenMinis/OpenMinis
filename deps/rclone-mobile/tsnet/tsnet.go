@@ -148,12 +148,15 @@ func Start(authKey, hostname, stateDir string) error {
 	if buildfeatures.HasLogTail && os.Getenv("TS_NO_LOGS_NO_SUPPORT") == "" {
 		os.Setenv("TS_NO_LOGS_NO_SUPPORT", "true")
 	}
+	followSystemRouting()
 	s := &ts.Server{
 		Hostname: hostname,
 		Dir:      stateDir,
 		AuthKey:  authKey,
-		Logf:     backendLogf,
-		UserLogf: backendLogf,
+		// [FEAT-261108-01] "" = Tailscale's own server, as before.
+		ControlURL: currentControlURL(),
+		Logf:       backendLogf,
+		UserLogf:   backendLogf,
 	}
 	t0 := time.Now()
 	if err := s.Start(); err != nil {

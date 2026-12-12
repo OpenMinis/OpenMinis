@@ -53,6 +53,8 @@ fail() { echo "FAILED: $*" >&2; exit 1; }
 
 step "static check (tests must not reach real storage)"
 python3 "$TOOLS/static_check.py" || fail "static check - fix the test, or justify it in $TOOLS/static-check-allowlist.tsv"
+# The app must keep iSH's AF_NETLINK stub on (see the script for why).
+python3 "$TOOLS/netlink_stub_guard.py" || fail "netlink stub guard - see $TOOLS/netlink_stub_guard.py"
 
 if [ "$XCTEST" = 1 ]; then
   MAC_ID=$(xcodebuild -project "$PROJ" -scheme MinisUnitTests -showdestinations 2>/dev/null \
