@@ -1,0 +1,20 @@
+/* Info.plist permission strings — Čeština */
+
+"NSLocationWhenInUseUsageDescription" = "Minis použije tvou polohu, když ji úloha potřebuje, například ke zjištění počasí, hledání míst v okolí nebo plánování trasy. Tvoje poloha se odesílá pouze poskytovateli AI, kterého sis pro danou konverzaci zvolil.";
+"NSLocationAlwaysAndWhenInUseUsageDescription" = "Povol aplikaci Minis používat tvou polohu, zatímco úlohy běží na pozadí, například naplánované úlohy, které potřebují tvou aktuální polohu, jako připomínka počasí. Tvoje poloha se odesílá pouze poskytovateli AI, kterého sis zvolil.";
+"NSCalendarsUsageDescription" = "Minis používá přístup ke kalendáři, aby AI agent mohl tvým jménem zjišťovat tvůj program, ověřovat, kdy máš volno, a vytvářet události.";
+"NSCalendarsFullAccessUsageDescription" = "Minis používá přístup ke kalendáři, aby AI agent mohl tvým jménem zjišťovat tvůj program, ověřovat, kdy máš volno, a vytvářet události.";
+"NSRemindersUsageDescription" = "Minis používá přístup k připomínkám, aby AI agent mohl tvým jménem vyhledávat a vytvářet připomínky.";
+"NSRemindersFullAccessUsageDescription" = "Minis používá přístup k připomínkám, aby AI agent mohl tvým jménem vyhledávat a vytvářet připomínky.";
+"NSCameraUsageDescription" = "Minis potřebuje přístup ke kameře, aby bylo možné pořizovat fotky pro konverzace s AI.";
+"NSPhotoLibraryUsageDescription" = "Minis potřebuje přístup k fotoknihovně, aby bylo možné přikládat obrázky ke konverzacím s AI.";
+"NSPhotoLibraryAddUsageDescription" = "Minis potřebuje oprávnění k ukládání videí a obrázků do tvé fotoknihovny.";
+"NSHealthShareUsageDescription" = "Minis používá přístup k HealthKitu, aby AI agent mohl tvým jménem číst tvá zdravotní data, například kroky, tepovou frekvenci, spánek a cvičení.";
+"NSHealthUpdateUsageDescription" = "Minis používá přístup k zápisu do HealthKitu, aby AI agent mohl tvým jménem zaznamenávat zdravotní data, například kroky, hmotnost a příjem vody.";
+"NSContactsUsageDescription" = "Minis používá přístup ke kontaktům, aby AI agent mohl tvým jménem vyhledávat, zobrazovat a spravovat tvé kontakty.";
+"NSAppleMusicUsageDescription" = "Minis používá přístup k mediální knihovně, aby AI agent mohl tvým jménem prohledávat tvou hudební knihovnu a ovládat přehrávání.";
+"NSMicrophoneUsageDescription" = "Minis potřebuje přístup k mikrofonu pro hlasové zadávání textu v konverzaci.";
+"NSSpeechRecognitionUsageDescription" = "Minis používá rozpoznávání řeči k převodu tvého hlasu na textové zprávy.";
+"NSHomeKitUsageDescription" = "Minis používá přístup k HomeKitu, aby AI agent mohl tvým jménem zjišťovat stav a ovládat příslušenství tvé chytré domácnosti.";
+"NSAlarmKitUsageDescription" = "Minis používá AlarmKit, aby AI agent mohl tvým jménem nastavovat budíky a časovače.";
+"NSLocalNetworkUsageDescription" = "Virtuální počítač potřebuje přístup k síti pro síťové připojení SLIRP.";

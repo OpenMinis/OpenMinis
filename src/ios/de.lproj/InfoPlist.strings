@@ -1,7 +1,7 @@
 /* Info.plist permission strings — Deutsch */
 
-"NSLocationWhenInUseUsageDescription" = "Minis verwendet Ihren Standort, um den Startort von Agent-Sitzungen in Ihrem Sitzungsverlauf aufzuzeichnen.";
-"NSLocationAlwaysAndWhenInUseUsageDescription" = "Minis verwendet den Hintergrund-Standort, um Agent-Aufgaben im Hintergrund weiterlaufen zu lassen. Standortdaten werden nur zur Aufzeichnung des Sitzungsverlaufs verwendet.";
+"NSLocationWhenInUseUsageDescription" = "Minis verwendet Ihren Standort, wenn eine Aufgabe ihn benötigt, etwa um das Wetter abzurufen, Orte in der Nähe zu finden oder eine Route zu planen. Ihr Standort wird nur an den KI-Anbieter gesendet, den Sie für diese Unterhaltung gewählt haben.";
+"NSLocationAlwaysAndWhenInUseUsageDescription" = "Erlauben Sie Minis, Ihren Standort zu verwenden, während Aufgaben im Hintergrund laufen, etwa geplante Aufgaben, die Ihren aktuellen Standort benötigen, wie eine Wettererinnerung. Ihr Standort wird nur an den von Ihnen gewählten KI-Anbieter gesendet.";
 "NSCalendarsUsageDescription" = "Minis greift auf den Kalender zu, damit der KI-Agent Ihren Terminplan einsehen, Verfügbarkeiten prüfen und Termine in Ihrem Namen erstellen kann.";
 "NSCalendarsFullAccessUsageDescription" = "Minis greift auf den Kalender zu, damit der KI-Agent Ihren Terminplan einsehen, Verfügbarkeiten prüfen und Termine in Ihrem Namen erstellen kann.";
 "NSRemindersUsageDescription" = "Minis greift auf Erinnerungen zu, damit der KI-Agent Erinnerungen in Ihrem Namen suchen und erstellen kann.";

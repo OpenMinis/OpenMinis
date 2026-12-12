@@ -1,7 +1,7 @@
 /* Info.plist permission strings — Filipino */
 
-"NSLocationWhenInUseUsageDescription" = "Ginagamit ng Minis ang iyong lokasyon para itala kung saan sinimulan ang mga agent session sa iyong session history.";
-"NSLocationAlwaysAndWhenInUseUsageDescription" = "Ginagamit ng Minis ang lokasyon sa background para makapagpatuloy ang mga agent task kahit nakasara ang app. Ginagamit lang ang datos ng lokasyon para itala ang session history.";
+"NSLocationWhenInUseUsageDescription" = "Ginagamit ng Minis ang iyong lokasyon kapag kailangan ito ng isang task, gaya ng pagtingin sa lagay ng panahon, paghahanap ng mga lugar sa malapit, o pagpaplano ng ruta. Ipinapadala lang ang iyong lokasyon sa AI provider na pinili mo para sa usapang iyon.";
+"NSLocationAlwaysAndWhenInUseUsageDescription" = "Payagan ang Minis na gamitin ang iyong lokasyon habang tumatakbo ang mga task sa background, gaya ng mga naka-iskedyul na task na nangangailangan ng kasalukuyan mong lokasyon, tulad ng paalala sa lagay ng panahon. Ipinapadala lang ang iyong lokasyon sa AI provider na pinili mo.";
 "NSCalendarsUsageDescription" = "Ina-access ng Minis ang Kalendaryo para matingnan ng AI agent ang iyong iskedyul, masuri ang bakanteng oras, at makagawa ng mga event para sa iyo.";
 "NSCalendarsFullAccessUsageDescription" = "Ina-access ng Minis ang Kalendaryo para matingnan ng AI agent ang iyong iskedyul, masuri ang bakanteng oras, at makagawa ng mga event para sa iyo.";
 "NSRemindersUsageDescription" = "Ina-access ng Minis ang Reminders para makahanap at makagawa ang AI agent ng mga paalala para sa iyo.";

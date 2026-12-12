@@ -1,7 +1,7 @@
 /* Info.plist permission strings — 简体中文 */
 
-"NSLocationWhenInUseUsageDescription" = "Minis 使用您的位置信息来记录 AI 会话的发起地点。";
-"NSLocationAlwaysAndWhenInUseUsageDescription" = "Minis 使用后台定位来保持 AI 任务在后台持续运行。位置数据仅用于记录会话连接历史。";
+"NSLocationWhenInUseUsageDescription" = "当任务需要位置时（例如查询天气、搜索附近地点或规划路线），Minis 会获取你的位置。位置信息只会发送给该对话所选的 AI 服务商。";
+"NSLocationAlwaysAndWhenInUseUsageDescription" = "允许 Minis 在任务于后台运行时使用你的位置，例如需要当前位置的定时任务（像天气提醒）。位置信息只会发送给你所选的 AI 服务商。";
 "NSCalendarsUsageDescription" = "Minis 需要访问日历，以便 AI 智能体查询您的日程、检查空闲时间并代您创建日程。";
 "NSCalendarsFullAccessUsageDescription" = "Minis 需要访问日历，以便 AI 智能体查询您的日程、检查空闲时间并代您创建日程。";
 "NSRemindersUsageDescription" = "Minis 需要访问提醒事项，以便 AI 智能体代您查询和创建提醒。";
@@ -17,4 +17,4 @@
 "NSSpeechRecognitionUsageDescription" = "Minis 使用语音识别将您的语音转换为文字消息。";
 "NSHomeKitUsageDescription" = "Minis 需要访问 HomeKit，以便 AI 智能体代您查询和控制智能家居设备。";
 "NSAlarmKitUsageDescription" = "Minis 使用闹钟功能，以便 AI 智能体代您设置闹钟和计时器。";
-"NSLocalNetworkUsageDescription" = "虚拟机需要网络访问以进行 SLIRP 网络连接";
+"NSLocalNetworkUsageDescription" = "Minis 使用本地网络访问调试服务器，并让 AI 智能体与本地网络中的服务通信。";

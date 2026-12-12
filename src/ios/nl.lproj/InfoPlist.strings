@@ -1,0 +1,20 @@
+/* Info.plist permission strings — Nederlands */
+
+"NSLocationWhenInUseUsageDescription" = "Minis gebruikt je locatie als een taak erom vraagt, bijvoorbeeld om het weer op te vragen, plekken in de buurt te vinden of een route te plannen. Je locatie wordt alleen verstuurd naar de AI-provider die je voor dat gesprek hebt gekozen.";
+"NSLocationAlwaysAndWhenInUseUsageDescription" = "Sta Minis toe je locatie te gebruiken terwijl taken op de achtergrond draaien, bijvoorbeeld geplande taken die je huidige locatie nodig hebben, zoals een weerherinnering. Je locatie wordt alleen verstuurd naar de AI-provider die je hebt gekozen.";
+"NSCalendarsUsageDescription" = "Minis gebruikt toegang tot je agenda zodat de AI-agent namens jou je planning kan opvragen, je beschikbaarheid kan controleren en activiteiten kan aanmaken.";
+"NSCalendarsFullAccessUsageDescription" = "Minis gebruikt toegang tot je agenda zodat de AI-agent namens jou je planning kan opvragen, je beschikbaarheid kan controleren en activiteiten kan aanmaken.";
+"NSRemindersUsageDescription" = "Minis gebruikt toegang tot Herinneringen zodat de AI-agent namens jou herinneringen kan opvragen en aanmaken.";
+"NSRemindersFullAccessUsageDescription" = "Minis gebruikt toegang tot Herinneringen zodat de AI-agent namens jou herinneringen kan opvragen en aanmaken.";
+"NSCameraUsageDescription" = "Minis heeft toegang tot je camera nodig om foto's te maken voor AI-gesprekken.";
+"NSPhotoLibraryUsageDescription" = "Minis heeft toegang tot je fotobibliotheek nodig om afbeeldingen aan AI-gesprekken toe te voegen.";
+"NSPhotoLibraryAddUsageDescription" = "Minis heeft toestemming nodig om video's en afbeeldingen in je fotobibliotheek te bewaren.";
+"NSHealthShareUsageDescription" = "Minis gebruikt toegang tot HealthKit zodat de AI-agent namens jou je gezondheidsgegevens kan lezen, zoals stappen, hartslag, slaap en trainingen.";
+"NSHealthUpdateUsageDescription" = "Minis gebruikt schrijftoegang tot HealthKit zodat de AI-agent namens jou gezondheidsgegevens kan vastleggen, zoals stappen, gewicht en waterinname.";
+"NSContactsUsageDescription" = "Minis gebruikt toegang tot je contacten zodat de AI-agent namens jou je contacten kan zoeken, bekijken en beheren.";
+"NSAppleMusicUsageDescription" = "Minis gebruikt toegang tot je mediabibliotheek zodat de AI-agent namens jou in je muziekbibliotheek kan zoeken en het afspelen kan regelen.";
+"NSMicrophoneUsageDescription" = "Minis heeft toegang tot je microfoon nodig voor spraakinvoer in de chat.";
+"NSSpeechRecognitionUsageDescription" = "Minis gebruikt spraakherkenning om je stem om te zetten in tekstberichten.";
+"NSHomeKitUsageDescription" = "Minis gebruikt toegang tot HomeKit zodat de AI-agent namens jou je slimme accessoires in huis kan opvragen en bedienen.";
+"NSAlarmKitUsageDescription" = "Minis gebruikt AlarmKit zodat de AI-agent namens jou wekkers en timers kan instellen.";
+"NSLocalNetworkUsageDescription" = "De VM heeft netwerktoegang nodig voor SLIRP-netwerken.";

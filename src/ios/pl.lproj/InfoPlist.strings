@@ -1,7 +1,7 @@
 /* Info.plist permission strings — Polski */
 
-"NSLocationWhenInUseUsageDescription" = "Minis używa Twojej lokalizacji, aby zapisywać w historii sesji miejsce uruchomienia sesji agenta.";
-"NSLocationAlwaysAndWhenInUseUsageDescription" = "Minis używa lokalizacji w tle, aby zadania agenta mogły działać dalej przy zamkniętej aplikacji. Dane lokalizacji służą wyłącznie do zapisywania historii sesji.";
+"NSLocationWhenInUseUsageDescription" = "Minis używa Twojej lokalizacji, gdy zadanie jej wymaga, na przykład do sprawdzenia pogody, znalezienia pobliskich miejsc lub zaplanowania trasy. Twoja lokalizacja jest wysyłana tylko do dostawcy AI wybranego przez Ciebie dla tej rozmowy.";
+"NSLocationAlwaysAndWhenInUseUsageDescription" = "Pozwól aplikacji Minis używać Twojej lokalizacji, gdy zadania działają w tle, na przykład w zaplanowanych zadaniach, które potrzebują Twojej bieżącej lokalizacji, takich jak przypomnienie o pogodzie. Twoja lokalizacja jest wysyłana tylko do wybranego przez Ciebie dostawcy AI.";
 "NSCalendarsUsageDescription" = "Minis uzyskuje dostęp do Kalendarza, aby agent AI mógł sprawdzać Twój harmonogram i dostępność oraz tworzyć wydarzenia w Twoim imieniu.";
 "NSCalendarsFullAccessUsageDescription" = "Minis uzyskuje dostęp do Kalendarza, aby agent AI mógł sprawdzać Twój harmonogram i dostępność oraz tworzyć wydarzenia w Twoim imieniu.";
 "NSRemindersUsageDescription" = "Minis uzyskuje dostęp do Przypomnień, aby agent AI mógł wyszukiwać i tworzyć przypomnienia w Twoim imieniu.";

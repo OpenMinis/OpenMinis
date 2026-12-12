@@ -1,7 +1,7 @@
 /* Info.plist permission strings — Bahasa Melayu */
 
-"NSLocationWhenInUseUsageDescription" = "Minis menggunakan lokasi anda untuk merekod tempat sesi ejen dimulakan dalam sejarah sesi anda.";
-"NSLocationAlwaysAndWhenInUseUsageDescription" = "Minis menggunakan lokasi di latar belakang supaya tugas ejen dapat terus berjalan semasa apl tidak dibuka. Data lokasi hanya digunakan untuk merekod sejarah sesi.";
+"NSLocationWhenInUseUsageDescription" = "Minis menggunakan lokasi anda apabila sesuatu tugas memerlukannya, contohnya untuk menyemak cuaca, mencari tempat berdekatan atau merancang laluan. Lokasi anda hanya dihantar kepada penyedia AI yang anda pilih untuk perbualan tersebut.";
+"NSLocationAlwaysAndWhenInUseUsageDescription" = "Benarkan Minis menggunakan lokasi anda semasa tugas berjalan di latar belakang, contohnya tugas berjadual yang memerlukan lokasi semasa anda, seperti peringatan cuaca. Lokasi anda hanya dihantar kepada penyedia AI yang anda pilih.";
 "NSCalendarsUsageDescription" = "Minis mengakses Kalendar supaya ejen AI dapat melihat jadual anda, menyemak masa lapang, dan mencipta acara bagi pihak anda.";
 "NSCalendarsFullAccessUsageDescription" = "Minis mengakses Kalendar supaya ejen AI dapat melihat jadual anda, menyemak masa lapang, dan mencipta acara bagi pihak anda.";
 "NSRemindersUsageDescription" = "Minis mengakses Peringatan supaya ejen AI dapat mencari dan mencipta peringatan bagi pihak anda.";

@@ -1,7 +1,7 @@
 /* Info.plist permission strings — Română */
 
-"NSLocationWhenInUseUsageDescription" = "Minis folosește locația ta pentru a înregistra în istoricul sesiunilor unde a fost pornită fiecare sesiune de agent.";
-"NSLocationAlwaysAndWhenInUseUsageDescription" = "Minis folosește locația în fundal pentru ca sarcinile agentului să continue când aplicația este închisă. Datele de locație sunt folosite doar pentru a înregistra istoricul sesiunilor.";
+"NSLocationWhenInUseUsageDescription" = "Minis folosește locația ta atunci când o sarcină are nevoie de ea, de exemplu pentru a verifica vremea, a găsi locuri din apropiere sau a planifica un traseu. Locația ta este trimisă doar furnizorului AI pe care l-ai ales pentru acea conversație.";
+"NSLocationAlwaysAndWhenInUseUsageDescription" = "Permite aplicației Minis să folosească locația ta în timp ce sarcinile rulează în fundal, de exemplu sarcini programate care au nevoie de locația ta curentă, cum ar fi un memento despre vreme. Locația ta este trimisă doar furnizorului AI pe care l-ai ales.";
 "NSCalendarsUsageDescription" = "Minis accesează Calendarul pentru ca agentul AI să îți poată vedea programul, verifica disponibilitatea și crea evenimente în numele tău.";
 "NSCalendarsFullAccessUsageDescription" = "Minis accesează Calendarul pentru ca agentul AI să îți poată vedea programul, verifica disponibilitatea și crea evenimente în numele tău.";
 "NSRemindersUsageDescription" = "Minis accesează Mementourile pentru ca agentul AI să poată căuta și crea mementouri în numele tău.";
