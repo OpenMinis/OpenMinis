@@ -23,7 +23,7 @@ enum UploadPolicy {
         case skills                // Skill (and SkillFile if any)
         case providers             // ProviderConfig
         case envVars               // EnvVar
-        case memory                // MemoryGlobalV2 + MemoryDailyV2
+        case memory                // MemoryGlobalV2 + MemoryDailyV2 + SoulV2
 
         /// SQLite record_type values that fall under this category.
         var recordTypes: Set<String> {
@@ -67,7 +67,12 @@ enum UploadPolicy {
                 // variable (same gap as [T-icloud-uploadpolicy-v3-gap]).
                 return ["EnvVar", "EnvVarV2", "EnvVarItem", "EnvVarStateItem"]
             case .memory:
-                return ["MemoryGlobalV2", "MemoryDailyV2"]
+                // [FIX-261107-04] SOUL.md lives in the same memory folder and
+                // matched no category: every write logged "matches NO category"
+                // and the Memory Files switch could not stop it. It now follows
+                // that switch, push and pull alike (SyncCoreHydrators gates
+                // inbound merges on the same rule). No other category changes.
+                return ["MemoryGlobalV2", "MemoryDailyV2", "SoulV2"]
             }
         }
 

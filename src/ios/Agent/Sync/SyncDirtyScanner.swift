@@ -190,12 +190,25 @@ final class SyncDirtyScanner {
 
     /// Scan provider-config.json and env-vars.json for changes not caught by event-driven markDirty
     /// (e.g. file modified by backup restore or share extension).
+    ///
+    /// [FIX-261107-25] Only while the V1 engine is the live one. Under V2 the
+    /// whole-file ProviderConfig / EnvVar records have no consumer: providers
+    /// travel as per-record ProviderInstanceV3 / ProviderModelEntryV3 /
+    /// ProviderModelGroupV3 and env vars as EnvVarItem, every v3 peer drops
+    /// the whole-file form on receipt, and T-icloud-drop-wholefile-producers
+    /// (668150aed) already stopped every other V2-side producer. This scan was
+    /// the one it missed. On a V2 device each inbound provider apply rewrites
+    /// provider-config.json (the downgrade mirror), so its mtime moved between
+    /// almost every pair of scans and the ~900 KB ProviderConfigV2 record was
+    /// re-queued every 180 s, only to fail with CloudKit "record too large"
+    /// (code 27) each time (TEST-261107-03, iPhone 11).
     private func scanConfigFiles() async {
-        let library = fm.urls(for: .libraryDirectory, in: .userDomainMask).first!
-        let files: [(path: String, recordType: String, recordId: String)] = [
-            ("MinisChat/provider-config.json", "ProviderConfig", "provider-config"),
-            ("MinisChat/env-vars.json", "EnvVar", "env-vars"),
-        ]
+        let library = AppDirectories.library
+        let files: [(path: String, recordType: String, recordId: String)] =
+            WholeFileConfigScan.isLive(
+                v2Enabled: UserDefaults.standard.bool(forKey: "cloudSync.v2.enabled"),
+                migrationStatus: UserDefaults.standard.string(forKey: "cloudSync.v2.migrationStatus"))
+            ? WholeFileConfigScan.files : []
         for file in files {
             let url = library.appendingPathComponent(file.path)
             guard fm.fileExists(atPath: url.path) else { continue }
@@ -244,6 +257,16 @@ final class SyncDirtyScanner {
 
     // MARK: - Memory Files
 
+    /// [FIX-261107-02] (INV-261107-01 RC3) Persisted mtimes of the memory
+    /// folder's files, so a change made while the app was not running (a
+    /// Handoff / backup restore, the Files app, a shell write just before the
+    /// app was killed) is still noticed by the first scan of the next run.
+    /// Before, `knownModDates` lived in memory only and every first scan just
+    /// recorded a baseline. Keyed by file name; nil until the first scan of a
+    /// build with this change has run (that first run is the one-time memory
+    /// backfill's job, see `markAllMemoryForBackfillIfNeeded`).
+    static let memoryBaselineKey = MemoryScanBaseline.key
+
     private func scanMemoryFiles() async {
         let memDir = AIChatViewModel.minisMemoryPersistentDir
         guard fm.fileExists(atPath: memDir.path),
@@ -252,56 +275,242 @@ final class SyncDirtyScanner {
                                                        options: [.skipsHiddenFiles])
         else { return }
 
-        let fmt = DateFormatter(); fmt.dateFormat = "yyyy-MM-dd"
-        let cutoff = Calendar.current.date(byAdding: .day, value: -30, to: Date()) ?? Date()
+        // [FIX-261107-04] The persisted baseline is the source of truth and is
+        // re-read on every scan: an inbound apply that left the file equal to
+        // the remote record writes its new mtime there (MemoryScanBaseline
+        // .recordInbound), and this scan must see it, or the file reads as a
+        // local edit and is pushed straight back (TEST-261107-01: 128 days).
+        let stored = MemoryScanBaseline.load()
+        let memoryBaselineExisted = stored != nil
+        for key in knownModDates.keys where key.hasPrefix("memory:") { knownModDates.removeValue(forKey: key) }
+        for (name, date) in stored ?? [:] { knownModDates["memory:\(name)"] = date }
 
+        var seen = Set<String>()
+        var changes: [String: Date?] = [:]
         for fileURL in files {
             let name = fileURL.lastPathComponent
-            guard fileURL.pathExtension == "md" else { continue }
-
+            // GLOBAL.md, SOUL.md and YYYY-MM-DD.md; anything else is not synced.
+            guard let record = MemoryFileSyncRules.record(forFileName: name) else { continue }
+            seen.insert(name)
             let modDate = (try? fileURL.resourceValues(forKeys: [.contentModificationDateKey])
                                 .contentModificationDate) ?? Date.distantPast
             let cacheKey = "memory:\(name)"
-
-            // [T-icloud-local-edit-clobber] Mirror the skills/config scans:
-            // first scan records a baseline WITHOUT marking dirty (in-app
-            // memory writes already markDirty event-driven; re-marking every
-            // file on each launch re-pushed the whole memory set every time).
-            // Only a mtime moving FORWARD marks dirty — an inbound apply
-            // backdates its mtime to the record's updatedAt, which must not
-            // count as a fresh local edit.
-            if name == "GLOBAL.md" {
-                if let known = knownModDates[cacheKey] {
-                    if modDate > known {
-                        knownModDates[cacheKey] = modDate
-                        await ChatStore.shared.markDirty(recordType: "MemoryGlobalV2",
-                                                         recordId: "memory-global")
-                        logger.info("[SyncDirtyScanner] GLOBAL.md changed, marked dirty")
-                    } else if modDate != known {
-                        // Backdated by an inbound apply — track, don't push.
-                        knownModDates[cacheKey] = modDate
-                    }
-                } else {
-                    knownModDates[cacheKey] = modDate
-                }
-            } else {
-                // Daily log: check 30-day cutoff
-                let stem = (name as NSString).deletingPathExtension
-                if let fileDate = fmt.date(from: stem), fileDate >= cutoff {
-                    if let known = knownModDates[cacheKey] {
-                        if modDate > known {
-                            knownModDates[cacheKey] = modDate
-                            await ChatStore.shared.markDirty(recordType: "MemoryDailyV2",
-                                                             recordId: stem)
-                            logger.info("[SyncDirtyScanner] \(name) changed, marked dirty")
-                        } else if modDate != known {
-                            knownModDates[cacheKey] = modDate
-                        }
-                    } else {
-                        knownModDates[cacheKey] = modDate
-                    }
-                }
+            let known = knownModDates[cacheKey]
+            // [T-icloud-local-edit-clobber] Only an mtime moving FORWARD is a
+            // local edit; an inbound apply sets it to the record's time.
+            switch MemoryFileSyncRules.scanDecision(modDate: modDate, known: known,
+                                                     baselineExisted: memoryBaselineExisted) {
+            case .markDirty:
+                knownModDates[cacheKey] = modDate
+                changes[name] = modDate
+                await ChatStore.shared.markDirty(recordType: record.type, recordId: record.id)
+                logger.info("[SyncDirtyScanner] \(name) changed\(known == nil ? " (new since last run)" : ""), marked dirty \(record.type)")
+            case .track:
+                knownModDates[cacheKey] = modDate
+                changes[name] = modDate
+            case .unchanged:
+                break
             }
+        }
+        // Files that are gone leave the baseline.
+        for key in knownModDates.keys where key.hasPrefix("memory:") && !seen.contains(String(key.dropFirst(7))) {
+            knownModDates.removeValue(forKey: key)
+            changes[String(key.dropFirst(7))] = .some(nil)
+        }
+        // Only this scan's changes are merged in, under the baseline's lock,
+        // so an inbound apply recorded meanwhile is not overwritten.
+        if !changes.isEmpty || !memoryBaselineExisted {
+            MemoryScanBaseline.apply(changes, create: true)
         }
     }
 }
+
+// BEGIN MemoryOverwriteBackup
+/// [FIX-261107-11] (INV-261107-04) A copy of SOUL.md / GLOBAL.md taken just
+/// before iCloud replaces it with different text, so a wrong overwrite can be
+/// undone: Duo's customized Soul was lost to another device's copy, and the
+/// only way back was the prompt log and a NAS backup. Kept in the app's
+/// Library (not the memory folder, so nothing syncs or reads it as memory),
+/// newest `keep` per file name.
+enum MemoryOverwriteBackup {
+    static let keep = 10
+    private static let logger = AppLogger(category: "MemoryOverwriteBackup")
+
+    static var directory: URL {
+        FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("MinisChat", isDirectory: true)
+            .appendingPathComponent("MemoryOverwriteBackups", isDirectory: true)
+    }
+
+    /// "SOUL" + date → "SOUL-20261107-142725.md". Pure, for tests.
+    static func fileName(stem: String, at date: Date) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyyMMdd-HHmmss"
+        return "\(stem)-\(f.string(from: date)).md"
+    }
+
+    /// Which of `names` (one stem's backups) to delete so `keep` remain;
+    /// the timestamped names sort by age. Pure, for tests.
+    static func namesToPrune(_ names: [String], stem: String, keep: Int = keep) -> [String] {
+        let mine = names.filter { $0.hasPrefix(stem + "-") && $0.hasSuffix(".md") }.sorted()
+        return mine.count > keep ? Array(mine.prefix(mine.count - keep)) : []
+    }
+
+    /// Writes `content` as the newest backup of `stem` ("SOUL" / "GLOBAL").
+    /// Best effort: a failure is logged and never blocks the apply.
+    static func save(stem: String, content: String, now: Date = Date()) {
+        let fm = FileManager.default
+        let dir = directory
+        do {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            let url = dir.appendingPathComponent(fileName(stem: stem, at: now))
+            try Data(content.utf8).write(to: url, options: .atomic)
+            let names = (try? fm.contentsOfDirectory(atPath: dir.path)) ?? []
+            for old in namesToPrune(names, stem: stem) {
+                try? fm.removeItem(at: dir.appendingPathComponent(old))
+            }
+            logger.info("[MemoryOverwriteBackup] saved \(url.lastPathComponent) (\(content.utf8.count) bytes) before an iCloud overwrite")
+        } catch {
+            logger.warning("[MemoryOverwriteBackup] could not save \(stem): \(error.localizedDescription)")
+        }
+    }
+}
+
+// END MemoryOverwriteBackup
+
+/// [FIX-261107-04] The dirty scanner's persisted memory mtimes (file name →
+/// mtime), shared with the inbound merge so an apply that leaves a file equal
+/// to the remote record is not taken for a local edit. Read-modify-write under
+/// one lock; UserDefaults keeps it across launches.
+enum MemoryScanBaseline {
+    static let key = "syncDirtyScanner.memoryMtimes.v1"
+    private static let lock = NSLock()
+
+    /// nil until a scanner pass has created it.
+    static func load() -> [String: Date]? {
+        lock.withLock { read() }
+    }
+
+    /// Merge `changes` (nil value = remove). With `create: false` nothing is
+    /// written while no baseline exists yet - the first scan records every file.
+    static func apply(_ changes: [String: Date?], create: Bool) {
+        lock.withLock {
+            let current = read()
+            guard let next = MemoryFileSyncRules.mergedBaseline(current, changes, create: create) else { return }
+            UserDefaults.standard.set(next.mapValues(\.timeIntervalSince1970), forKey: key)
+        }
+    }
+
+    /// An inbound merge rewrote [name] and the result equals the remote record:
+    /// its new mtime is the baseline, so the next scan does not push it back.
+    static func recordInbound(fileName name: String, mtime: Date) {
+        apply([name: mtime], create: false)
+    }
+
+    private static func read() -> [String: Date]? {
+        (UserDefaults.standard.dictionary(forKey: key) as? [String: Double])?
+            .mapValues { Date(timeIntervalSince1970: $0) }
+    }
+}
+
+// BEGIN MemoryFileSyncRules
+/// [FIX-261107-02] (INV-261107-01 RC3) Which sync record a file in
+/// /var/minis/memory is, and what the dirty scanner does with it. Pure: the
+/// standalone tests compile this block.
+enum MemoryFileSyncRules {
+    struct Record: Equatable {
+        let type: String
+        let id: String
+    }
+
+    /// GLOBAL.md → MemoryGlobalV2, SOUL.md → SoulV2, YYYY-MM-DD.md →
+    /// MemoryDailyV2 (any date: no 30-day window); anything else nil.
+    static func record(forFileName name: String) -> Record? {
+        switch name {
+        case "GLOBAL.md": return Record(type: "MemoryGlobalV2", id: "memory-global")
+        case "SOUL.md": return Record(type: "SoulV2", id: "soul")
+        default:
+            guard name.hasSuffix(".md") else { return nil }
+            let stem = String(name.dropLast(3))
+            return isDateKey(stem) ? Record(type: "MemoryDailyV2", id: stem) : nil
+        }
+    }
+
+    /// "YYYY-MM-DD" with a real month and day.
+    static func isDateKey(_ s: String) -> Bool {
+        let parts = s.split(separator: "-", omittingEmptySubsequences: false)
+        guard parts.count == 3, parts[0].count == 4, parts[1].count == 2, parts[2].count == 2,
+              parts.allSatisfy({ $0.allSatisfy(\.isASCII) && $0.allSatisfy(\.isNumber) }),
+              let m = Int(parts[1]), let d = Int(parts[2]), (1...12).contains(m), (1...31).contains(d)
+        else { return false }
+        return true
+    }
+
+    enum ScanDecision: Equatable {
+        case markDirty   // a local edit (or a file new since the last run)
+        case track       // record the mtime, push nothing
+        case unchanged
+    }
+
+    /// `known`: the file's mtime at the last scan (persisted across runs).
+    /// `baselineExisted`: a previous run has scanned the folder. Without it
+    /// (first run with persistence) unknown files are only recorded - the
+    /// one-time backfill pushes them instead.
+    /// [FIX-261107-04] `current` with `changes` merged (a nil value removes the
+    /// name). nil = write nothing: no baseline yet and `create` is false.
+    static func mergedBaseline(_ current: [String: Date]?, _ changes: [String: Date?], create: Bool) -> [String: Date]? {
+        guard current != nil || create else { return nil }
+        var out = current ?? [:]
+        for (name, value) in changes {
+            if let value { out[name] = value } else { out.removeValue(forKey: name) }
+        }
+        return out
+    }
+
+    /// [FIX-261107-04] After an inbound merge: push the file back only when it
+    /// now holds something the remote record does not (local-only entries, or
+    /// a conflict variant of a remote one) - that re-push is what makes two
+    /// devices that wrote the same day converge. A result equal to the remote
+    /// record is not pushed back.
+    static func inboundNeedsPushBack(mergedKeys: Set<String>, remoteKeys: Set<String>) -> Bool {
+        !mergedKeys.isSubset(of: remoteKeys)
+    }
+
+    static func scanDecision(modDate: Date, known: Date?, baselineExisted: Bool) -> ScanDecision {
+        guard let known else { return baselineExisted ? .markDirty : .track }
+        // [FIX-261107-04] Compare within `mtimeTolerance`. The baseline is
+        // persisted as timeIntervalSince1970 while Date counts from 2001, so a
+        // stored mtime read back can differ from the file's by tens of
+        // nanoseconds; an exact `>` then took about half of all files for
+        // local edits after every reload (iPhone 11 retest: 76 of ~140 marked
+        // dirty with no change, and again on every 180 s scan).
+        let delta = modDate.timeIntervalSince(known)
+        if delta > mtimeTolerance { return .markDirty }
+        return abs(delta) <= mtimeTolerance ? .unchanged : .track
+    }
+
+    /// Mtime differences at or below this are rounding, not edits (1 ms).
+    static let mtimeTolerance: TimeInterval = 0.001
+}
+// END MemoryFileSyncRules
+
+// BEGIN WholeFileConfigScan
+/// [FIX-261107-25] Whether the mtime scan of the whole-file config JSONs may
+/// queue their legacy records. Mirrors the predicate `ChatStore.markDirty`
+/// uses for "V1 is paused" (SyncV2Bootstrap.shouldPauseV1): V2 enabled and a
+/// migration that has not failed means V2 owns sync, and V2 never sends these
+/// records (see `scanConfigFiles`). With V2 off, or after a failed migration
+/// that left the V1 engine running, the scan works as before.
+enum WholeFileConfigScan {
+    static let files: [(path: String, recordType: String, recordId: String)] = [
+        ("MinisChat/provider-config.json", "ProviderConfig", "provider-config"),
+        ("MinisChat/env-vars.json", "EnvVar", "env-vars"),
+    ]
+
+    static func isLive(v2Enabled: Bool, migrationStatus: String?) -> Bool {
+        let v1Paused = v2Enabled && (migrationStatus ?? "pending") != "failed"
+        return !v1Paused
+    }
+}
+// END WholeFileConfigScan

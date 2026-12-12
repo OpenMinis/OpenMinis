@@ -57,7 +57,7 @@ final class SyncLogStore: ObservableObject {
     /// is buffered: on iOS 27 an NSLog from inside a once token can itself park
     /// on a notification round trip. See AppLogger.withDeferredLogging.
     private init() {
-        let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first!
+        let library = AppDirectories.library
         let logsDir = library.appendingPathComponent("Logs")
         try? FileManager.default.createDirectory(at: logsDir, withIntermediateDirectories: true)
         self.fileURL = logsDir.appendingPathComponent("sync-log.json")
@@ -365,6 +365,40 @@ final class CloudSyncEngine: ObservableObject {
         didSet { UserDefaults.standard.set(maxSyncFileSize, forKey: "cloudSync.maxSyncFileSize") }
     }
 
+    /// Default every category to on when it was never set.
+    private static func seedCategoryDefaults(_ ud: UserDefaults) {
+        for key in ["cloudSync.syncSessions", "cloudSync.syncFiles", "cloudSync.syncSkills",
+                    "cloudSync.syncProviders", "cloudSync.syncEnvironments"] where ud.object(forKey: key) == nil {
+            ud.set(true, forKey: key)
+        }
+        if ud.object(forKey: "cloudSync.maxSyncFileSize") == nil { ud.set(1_048_576, forKey: "cloudSync.maxSyncFileSize") }
+    }
+
+    /// [FIX-261019-19] Protected data opened: read the switches (and, if it
+    /// was unreadable, the engine state) that init could not. Only values
+    /// that differ are assigned; turning `isEnabled` on starts sync as a
+    /// user toggle would.
+    private func reloadSettingsAfterUnlock(state: Bool) {
+        let ud = UserDefaults.standard
+        Self.seedCategoryDefaults(ud)
+        if state, syncEngine == nil {
+            stateSerialization = ProtectedFile.decode(CKSyncEngine.State.Serialization.self, from: stateURL).value
+        }
+        if syncSessions != ud.bool(forKey: "cloudSync.syncSessions") { syncSessions = ud.bool(forKey: "cloudSync.syncSessions") }
+        if syncFiles != ud.bool(forKey: "cloudSync.syncFiles") { syncFiles = ud.bool(forKey: "cloudSync.syncFiles") }
+        if syncSkills != ud.bool(forKey: "cloudSync.syncSkills") { syncSkills = ud.bool(forKey: "cloudSync.syncSkills") }
+        if syncProviders != ud.bool(forKey: "cloudSync.syncProviders") { syncProviders = ud.bool(forKey: "cloudSync.syncProviders") }
+        if syncEnvironments != ud.bool(forKey: "cloudSync.syncEnvironments") {
+            syncEnvironments = ud.bool(forKey: "cloudSync.syncEnvironments")
+        }
+        if maxSyncFileSize != ud.integer(forKey: "cloudSync.maxSyncFileSize") {
+            maxSyncFileSize = ud.integer(forKey: "cloudSync.maxSyncFileSize")
+        }
+        let enabled = ud.bool(forKey: "cloudSync.enabled")
+        logger.info("[CloudSync] settings read again after the unlock: enabled=\(enabled) state=\(self.stateSerialization == nil ? "none" : "loaded")")
+        if isEnabled != enabled { isEnabled = enabled }
+    }
+
     /// Record types that should be synced based on current category toggles.
     var enabledRecordTypes: Set<String> {
         var types = Set<String>()
@@ -424,7 +458,7 @@ final class CloudSyncEngine: ObservableObject {
     }
 
     private init() {
-        let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first!
+        let library = AppDirectories.library
         self.stateURL = library.appendingPathComponent("MinisChat/sync_state.json")
         self.sessionCacheDir = library.appendingPathComponent("MinisChat/sync_etag_cache")
         self.globalEtagCacheURL = library.appendingPathComponent("MinisChat/sync_etag_global.plist")
@@ -432,25 +466,31 @@ final class CloudSyncEngine: ObservableObject {
         self.isEnabled = UserDefaults.standard.bool(forKey: "cloudSync.enabled")
 
         let ud = UserDefaults.standard
-        // Default all categories to true if never set
-        if ud.object(forKey: "cloudSync.syncSessions") == nil { ud.set(true, forKey: "cloudSync.syncSessions") }
-        if ud.object(forKey: "cloudSync.syncFiles") == nil { ud.set(true, forKey: "cloudSync.syncFiles") }
-
-        if ud.object(forKey: "cloudSync.syncSkills") == nil { ud.set(true, forKey: "cloudSync.syncSkills") }
-        if ud.object(forKey: "cloudSync.syncProviders") == nil { ud.set(true, forKey: "cloudSync.syncProviders") }
-        if ud.object(forKey: "cloudSync.syncEnvironments") == nil { ud.set(true, forKey: "cloudSync.syncEnvironments") }
+        // [FIX-261019-19] Before the first unlock UserDefaults reads as empty:
+        // seeding the "never set" defaults then would write them over the
+        // user's choices. Seed only once it can be read; until then the
+        // values below are provisional and read again when the gate opens.
+        let readable = ProtectedDataGate.isAvailable
+        if readable { Self.seedCategoryDefaults(ud) }
         self.syncSessions = ud.bool(forKey: "cloudSync.syncSessions")
         self.syncFiles = ud.bool(forKey: "cloudSync.syncFiles")
 
         self.syncSkills = ud.bool(forKey: "cloudSync.syncSkills")
         self.syncProviders = ud.bool(forKey: "cloudSync.syncProviders")
         self.syncEnvironments = ud.bool(forKey: "cloudSync.syncEnvironments")
-        if ud.object(forKey: "cloudSync.maxSyncFileSize") == nil { ud.set(1_048_576, forKey: "cloudSync.maxSyncFileSize") }
-        self.maxSyncFileSize = ud.integer(forKey: "cloudSync.maxSyncFileSize")
+        self.maxSyncFileSize = ud.object(forKey: "cloudSync.maxSyncFileSize") == nil
+            ? 1_048_576 : ud.integer(forKey: "cloudSync.maxSyncFileSize")
 
-        // Load persisted state
-        if let data = try? Data(contentsOf: stateURL) {
-            self.stateSerialization = try? JSONDecoder().decode(CKSyncEngine.State.Serialization.self, from: data)
+        // Load persisted state. [FIX-261019-19] An unreadable file is not "no
+        // state": starting from scratch would refetch everything and save the
+        // fresh state over it. It is read again when the gate opens.
+        let stateRead = ProtectedFile.decode(CKSyncEngine.State.Serialization.self, from: stateURL)
+        self.stateSerialization = stateRead.value
+        let stateWaiting = stateRead.isUnreadable
+        if !readable || stateWaiting {
+            ProtectedDataGate.whenAvailable("iCloud sync settings") { [weak self] in
+                self?.reloadSettingsAfterUnlock(state: stateWaiting)
+            }
         }
 
         // Migration: remove legacy disk cache (replaced by in-memory-only cache).
@@ -830,6 +870,11 @@ final class CloudSyncEngine: ObservableObject {
         //    Preserve sync_dirty_records so pending local changes still get pushed.
         await ChatStore.shared.clearRemoteReferenceTables()
         knownDevices = []
+
+        // [T-sync-config-cursor-window] The v2 config types (providers, sub
+        // agents, MCP servers, env vars, folders) poll with a cursor once
+        // anchored; Force Full Sync is their full-history reconcile.
+        ICloudSharedZoneTransport.resetConfigTypeAnchors()
 
         // 5. Restart engine, full fetch (merges remote → local)
         await start()
@@ -1270,7 +1315,7 @@ final class CloudSyncEngine: ObservableObject {
             guard parts.count == 2 else { return nil }
             let sessionId = String(parts[0])
             let relativePath = String(parts[1])
-            let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first!
+            let library = AppDirectories.library
             let fileURL = library.appendingPathComponent("MinisChat/minis/\(sessionId)/\(relativePath)")
             guard FileManager.default.fileExists(atPath: fileURL.path),
                   FileManager.default.isReadableFile(atPath: fileURL.path) else { return nil }
@@ -1354,12 +1399,14 @@ final class CloudSyncEngine: ObservableObject {
             //
             // The local on-disk `provider-config.json` is left untouched; we only
             // re-serialize a filtered copy for the wire.
-            let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first!
+            let library = AppDirectories.library
             let configURL = library.appendingPathComponent("MinisChat/provider-config.json")
             guard let rawData = try? Data(contentsOf: configURL),
                   var uploadConfig = try? JSONDecoder().decode(ProviderConfig.self, from: rawData) else {
                 return nil
             }
+            // Provider items kept on this device (MinisMac --dev-provider) never upload.
+            uploadConfig = uploadConfig.withoutLocalOnly()
             let beforeEntryCount = uploadConfig.modelEntries.count
             uploadConfig.modelEntries = uploadConfig.modelEntries.filter(\.isUserModified)
             let afterEntryCount = uploadConfig.modelEntries.count
@@ -1384,7 +1431,7 @@ final class CloudSyncEngine: ObservableObject {
 
         case "EnvVar":
             // Sync env var keys and base64-encoded values.
-            let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first!
+            let library = AppDirectories.library
             let envURL = library.appendingPathComponent("MinisChat/env-vars.json")
             guard let data = try? Data(contentsOf: envURL) else { return nil }
             let envJson = String(data: data, encoding: .utf8) ?? "[]"
@@ -1512,7 +1559,7 @@ final class CloudSyncEngine: ObservableObject {
             let sessionId = record["sessionId"] as? String ?? ""
             let relativePath = record["relativePath"] as? String ?? ""
             if let asset = record["asset"] as? CKAsset, let srcURL = asset.fileURL {
-                let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first!
+                let library = AppDirectories.library
                 let destURL = library.appendingPathComponent("MinisChat/minis/\(sessionId)/\(relativePath)")
                 let fm = FileManager.default
                 try? fm.createDirectory(at: destURL.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -1830,7 +1877,8 @@ final class CloudSyncEngine: ObservableObject {
         guard let data = configJson.data(using: .utf8),
               let config = try? JSONDecoder().decode(ProviderConfig.self, from: data) else { return "[]" }
         var secrets: [[String: Any]] = []
-        for instance in config.instances {
+        let localOnly = LocalOnlyProviders.rules
+        for instance in config.instances where localOnly.keepsInstance(instance.id) {
             if let key = ProviderKeychainHelper.loadAPIKey(instanceId: instance.id), !key.isEmpty {
                 let b64 = Data(key.utf8).base64EncodedString()
                 let savedAt = ProviderKeychainHelper.apiKeySavedAt(instanceId: instance.id)
@@ -2585,7 +2633,7 @@ final class CloudSyncEngine: ObservableObject {
             return
         }
 
-        let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first!
+        let library = AppDirectories.library
         let localURL = library.appendingPathComponent("MinisChat/env-vars.json")
         let localVars: [EnvVarEntry]
         if let data = try? Data(contentsOf: localURL),
@@ -3331,5 +3379,42 @@ extension CloudSyncEngine: CKSyncEngineDelegate {
             recordIDsToDelete: deleteIDs,
             atomicByZone: false
         )
+    }
+}
+
+// MARK: - Local-only provider items
+
+extension ProviderConfig {
+    /// This config as it may leave the device: without the provider instances
+    /// and groups `LocalOnlyProviders` keeps here, the instances' model
+    /// entries, or the per-device settings that point at them (default /
+    /// voice / vision groups, agent-loop lists, session bindings - the merge
+    /// never applies these from a peer, so clearing them in the copy changes
+    /// nothing remote). Other groups' member lists are left as they are:
+    /// changing them would read as an edit to the member merge.
+    func withoutLocalOnly(_ rules: LocalOnlyProviders.Rules = LocalOnlyProviders.rules) -> ProviderConfig {
+        guard !rules.isEmpty else { return self }
+        var config = self
+        let droppedEntries = Set(config.modelEntries.filter { !rules.keepsEntry(instanceID: $0.providerInstanceId) }
+            .flatMap { [$0.id, $0.uuid] })
+        func keepsEntry(_ id: String) -> Bool { !droppedEntries.contains(id) && rules.keepsEntry(compositeID: id) }
+        func keeps(_ source: SessionModelSource) -> Bool {
+            switch source {
+            case .directEntry(let entryID, let composite): return keepsEntry(entryID) && composite.map(keepsEntry) != false
+            case .group(let groupID, let resolved): return rules.keepsGroup(groupID) && keepsEntry(resolved)
+            }
+        }
+        config.instances.removeAll { !rules.keepsInstance($0.id) }
+        config.modelEntries.removeAll { !rules.keepsEntry(instanceID: $0.providerInstanceId) }
+        config.modelGroups.removeAll { !rules.keepsGroup($0.id) }
+        config.defaultPrimaryGroupId = rules.groupReference(config.defaultPrimaryGroupId)
+        config.defaultSubGroupId = rules.groupReference(config.defaultSubGroupId)
+        config.voiceInputGroupId = rules.groupReference(config.voiceInputGroupId)
+        config.voiceOutputGroupId = rules.groupReference(config.voiceOutputGroupId)
+        config.visionGroupId = rules.groupReference(config.visionGroupId)
+        config.agentLoopGroupIds.removeAll { !rules.keepsGroup($0) }
+        config.agentLoopModelEntryIds.removeAll { !keepsEntry($0) }
+        config.sessionBindings = config.sessionBindings.filter { _, b in keeps(b.primarySource) && b.subModelSource.map(keeps) != false }
+        return config
     }
 }

@@ -101,7 +101,10 @@ for block in registerAllBody.components(separatedBy: "h.register(").dropFirst() 
     hydratorRegs[type] = HydratorReg(
         type: type,
         hasBuilder: upToClose.contains("builder:") && !upToClose.contains("builder: nil"),
-        hasMerger: upToClose.contains("merger:") && !upToClose.contains("merger: nil"),
+        // [T-sync-apply-idempotent] `reportingMerger:` is the merger that also
+        // reports whether it wrote anything.
+        hasMerger: (upToClose.contains("merger:") && !upToClose.contains("merger: nil"))
+            || upToClose.contains("reportingMerger:"),
         builderAlwaysNil: upToClose.contains("-> PortableRecord? in nil")
     )
 }

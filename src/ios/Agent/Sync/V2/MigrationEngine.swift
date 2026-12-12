@@ -57,8 +57,7 @@ struct MigrationState: Codable {
 final class MigrationEngine {
     static let shared = MigrationEngine()
     private init() {
-        let dir = FileManager.default
-            .urls(for: .libraryDirectory, in: .userDomainMask)[0]
+        let dir = AppDirectories.library
             .appendingPathComponent("MinisChat/cloud-sync-v2", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         self.stateURL = dir.appendingPathComponent("migration-state.json")
@@ -580,6 +579,9 @@ final class MigrationEngine {
                     return
                 }
                 state.phaseFailureCount += 1
+                // [#475] A failure no retry can fix stops now with its cause
+                // shown, instead of burning the backoff attempts on it.
+                if mErr.isTerminal { state.phaseFailureCount = max(state.phaseFailureCount, maxConsecutiveFailures) }
                 state.lastError = mErr.errorDescription ?? mErr.localizedDescription
                 state.lastUpdatedAt = Date()
                 logger.error("[SyncMigration] phase=\(state.phase.rawValue) ERROR: \(state.lastError ?? "?") attempt=\(state.phaseFailureCount)/\(self.maxConsecutiveFailures)")
@@ -841,47 +843,38 @@ final class MigrationEngine {
             return
         }
 
-        // countCloudSessionsV2 now returns nil when the COUNT QUERY ITSELF
-        // failed (transient CloudKit error), as distinct from a confirmed
-        // low count. [T-ios-icloud-v1v2-migration-fails] Previously it
-        // returned 0 on error, which tripped the safeguard below and burned
-        // a failure attempt even when the v2 push had actually succeeded —
-        // a plausible "retry keeps failing" loop, since the retry re-pushes
-        // (already drained, fast) then re-hits the same flaky count and
-        // fails again. We now treat an UNKNOWN count as retryable-but-safe:
-        // throw a transient error (so we don't delete the v1 zone on
-        // incomplete info) without claiming the migration is broken.
-        let cloudCount: Int?
+        // [#475] The count's outcome decides, via CloudSessionCount.decide. Only
+        // a FULL count of at least half the local sessions deletes the v1 zone;
+        // a failed or partial count never does. [T-ios-icloud-v1v2-migration-fails]
+        // An unknown count is not a low one (the safeguard must not fail on a
+        // flaky query), and [T-icloud-v1delete-count-deadlock] a transient
+        // failure suspends without burning an attempt (five 2^n*2s retries fit
+        // inside one CloudKit throttle window — OpenMinis#154). What #475 adds:
+        // a failure that no retry can fix stops the migration with its cause
+        // instead of deferring forever.
+        let outcome: CloudSessionCount.Outcome
         if #available(iOS 17.0, *) {
-            cloudCount = await Self.countCloudSessionsV2()
+            outcome = await Self.countCloudSessionsV2()
         } else {
-            cloudCount = 0
+            outcome = .counted(0)
         }
-        guard let actualCloud = cloudCount else {
-            // [T-icloud-v1delete-count-deadlock] Deferral, NOT a failure.
-            //
-            // This throw used to be `v1FetchFailed`, which counts toward
-            // maxConsecutiveFailures. The retry backoff is 2^n*2s, so all five
-            // attempts burn in ~2 minutes — far inside a CloudKit throttle
-            // window, which runs minutes to hours. The migration therefore
-            // flipped to .failed while the only thing wrong was a transient
-            // throttle, and the user's "Retry" restarted the identical
-            // two-minute burn (OpenMinis#154: five days of exactly this).
-            //
-            // `deferredUntilNextLaunch` suspends the state machine without
-            // burning an attempt, so the next launch retries after the window
-            // has realistically passed instead of hammering through it.
-            logger.warning("[SyncMigration] phase=v1ZoneDelete: cloud session count unavailable (CK query failed — likely throttled) — suspending until next launch (localSessions=\(localSessions))")
+        switch CloudSessionCount.decide(localSessions: localSessions, outcome: outcome) {
+        case .suspend(let code, let reason):
+            logger.warning("[SyncMigration] phase=v1ZoneDelete: cloud session count unavailable — CKError \(CloudSessionCount.codeName(code)) (temporary): \(reason) — suspending, v1 zone kept (localSessions=\(localSessions))")
             throw MigrationError.deferredUntilNextLaunch(remaining: localSessions)
+        case .stop(let code, let reason):
+            logger.error("[SyncMigration] phase=v1ZoneDelete: cloud session count failed — CKError \(CloudSessionCount.codeName(code)) (not retryable): \(reason) — stopping, v1 zone kept (localSessions=\(localSessions))")
+            throw MigrationError.cloudCountFailed(code: CloudSessionCount.codeName(code), reason: reason)
+        case .safeguardTripped(let cloud, let minimum):
+            // Allow 50% slack — multi-device fan-in not yet complete is OK,
+            // but >50% missing is a strong "something went wrong" signal.
+            logger.error("[SyncMigration] phase=v1ZoneDelete safeguard tripped: localSessions=\(localSessions) cloudSessions=\(cloud) min=\(minimum); aborting delete to preserve v1 cloud copy")
+            throw MigrationError.v1FetchFailed(reason: "v2 cloud count (\(cloud)) far below local (\(localSessions)) — aborting v1 zone delete")
+        case .delete:
+            if case .counted(let cloud) = outcome {
+                logger.info("[SyncMigration] phase=v1ZoneDelete safeguard OK: localSessions=\(localSessions) cloudSessions=\(cloud)")
+            }
         }
-        // Allow 50% slack — multi-device fan-in not yet complete is OK,
-        // but >50% missing is a strong "something went wrong" signal.
-        let minimumCloud = max(0, localSessions / 2)
-        if actualCloud < minimumCloud {
-            logger.error("[SyncMigration] phase=v1ZoneDelete safeguard tripped: localSessions=\(localSessions) cloudSessions=\(actualCloud) min=\(minimumCloud); aborting delete to preserve v1 cloud copy")
-            throw MigrationError.v1FetchFailed(reason: "v2 cloud count (\(actualCloud)) far below local (\(localSessions)) — aborting v1 zone delete")
-        }
-        logger.info("[SyncMigration] phase=v1ZoneDelete safeguard OK: localSessions=\(localSessions) cloudSessions=\(actualCloud)")
 
         try await V1FetcherShim.deleteOwnZone(zoneName: myZoneName)
         logger.info("[SyncMigration] phase=v1ZoneDelete end: deleted")
@@ -892,30 +885,46 @@ final class MigrationEngine {
     /// safeguard to verify v2 push actually populated cloud before we
     /// drop the v1 zone fallback.
     ///
-    /// Returns nil when the count query ITSELF failed (transient CloudKit
-    /// error) — distinct from a confirmed 0/low count. The caller treats nil
-    /// as "unknown, defer and retry" rather than "cloud is empty, fail",
-    /// so a flaky CK query no longer false-trips the safeguard into a
-    /// permanent failure. [T-ios-icloud-v1v2-migration-fails]
+    /// A failed query is an unknown count, never a low one; whether it defers
+    /// or stops is CloudSessionCount's call. [T-ios-icloud-v1v2-migration-fails]
+    ///
+    /// [#475] The predicate names `updatedAt`, a custom field every SessionV2
+    /// carries (SyncedTypes) and that fetchRecentV2 already queries in
+    /// production. TRUEPREDICATE compiles against `recordName`, which is not
+    /// indexed there (see countOwnZone), so the old query could never succeed.
+    /// Every page is read; the old one stopped at the first.
     @available(iOS 17.0, *)
-    private static func countCloudSessionsV2() async -> Int? {
+    private static func countCloudSessionsV2() async -> CloudSessionCount.Outcome {
         let container = CKContainer(identifier: ICloudSharedZoneTransport.containerIdentifier)
+        let db = container.privateCloudDatabase
         let zoneID = CKRecordZone.ID(zoneName: ICloudSharedZoneTransport.sharedZoneName)
-        let query = CKQuery(recordType: "SessionV2", predicate: NSPredicate(value: true))
-        do {
-            let (matches, _) = try await container.privateCloudDatabase.records(
-                matching: query, inZoneWith: zoneID, desiredKeys: ["sessionId"], resultsLimit: 10_000
-            )
-            return matches.count
-        } catch let error as CKError where error.code == .zoneNotFound || error.code == .unknownItem {
-            // Zone/type genuinely absent → a real zero, not a transient
-            // failure. Return 0 so the safeguard can evaluate it.
-            logger.warning("[SyncMigration] countCloudSessionsV2: zone/type not found (treating as 0): \(error.localizedDescription)")
-            return 0
-        } catch {
-            logger.warning("[SyncMigration] countCloudSessionsV2 query failed (unknown count): \(error.localizedDescription)")
-            return nil
-        }
+        let epoch = Date(timeIntervalSince1970: 0)
+        let query = CKQuery(recordType: "SessionV2",
+                            predicate: NSPredicate(format: "updatedAt > %@", epoch as NSDate))
+        var cursor: CKQueryOperation.Cursor? = nil
+        let outcome = await CloudSessionCount.count(
+            fetchPage: { _ in
+                let resp: (matchResults: [(CKRecord.ID, Swift.Result<CKRecord, Error>)],
+                           queryCursor: CKQueryOperation.Cursor?)
+                if let cur = cursor {
+                    resp = try await db.records(continuingMatchFrom: cur, desiredKeys: [],
+                                                resultsLimit: CKQueryOperation.maximumResults)
+                } else {
+                    resp = try await db.records(matching: query, inZoneWith: zoneID, desiredKeys: [],
+                                                resultsLimit: CKQueryOperation.maximumResults)
+                }
+                cursor = resp.queryCursor
+                return CloudSessionCount.Page(count: resp.matchResults.count, hasMore: resp.queryCursor != nil)
+            },
+            describe: { error in
+                guard let ck = error as? CKError else {
+                    return (CloudSessionCount.nonCloudKitCode, error.localizedDescription)
+                }
+                return (ck.code.rawValue, ck.localizedDescription)
+            }
+        )
+        logger.info("[SyncMigration] countCloudSessionsV2: \(outcome)")
+        return outcome
     }
 
     private func phaseLock(_ s: inout MigrationState) async throws {
@@ -1077,6 +1086,157 @@ enum MigrationDrain {
 }
 // END MigrationDrainLoop
 
+// BEGIN CloudSessionCountLogic
+/// [#475] How the C4 safeguard counts SessionV2 records before v1ZoneDelete,
+/// and what each result lets the phase do. CloudKit-free so it can be tested
+/// on its own; `countCloudSessionsV2` supplies the pages and error codes.
+///
+/// The count used to be one TRUEPREDICATE query. CloudKit compiles that against
+/// `recordName`, which production does not index, so it failed every time with
+/// "Field 'recordName' is not marked queryable"; every failure was logged as
+/// "likely throttled" and deferred, and Continue re-hit it in 0.1 s. It also
+/// read only the first page, so a large history could under-count.
+enum CloudSessionCount {
+    enum Outcome: Equatable {
+        case counted(Int)
+        /// Heals on its own (rate limit, network, busy zone): defer.
+        case transient(code: Int, reason: String)
+        /// Retrying cannot help (bad query, container, permission): stop.
+        case permanent(code: Int, reason: String)
+        /// Hit the page cap: at least `atLeast` records, not a full count.
+        case incomplete(atLeast: Int, pages: Int)
+    }
+
+    enum ErrorKind: Equatable { case absent, transient, permanent }
+
+    /// What v1ZoneDelete may do with an outcome.
+    enum Decision: Equatable {
+        case delete
+        case suspend(code: Int, reason: String)
+        case stop(code: Int, reason: String)
+        case safeguardTripped(cloud: Int, minimum: Int)
+    }
+
+    struct Page: Equatable {
+        let count: Int
+        let hasMore: Bool
+    }
+
+    /// Server pages hold a few hundred records, so 500 pages is far beyond any
+    /// real history; it only guards against a cursor that never ends.
+    static let maxPages = 500
+    /// Not a CKError: cancellation, URL errors and the like.
+    static let nonCloudKitCode = -1
+
+    /// CKError.Code raw values. `unknownItem` / `zoneNotFound` mean the type or
+    /// zone does not exist, which is a real zero. Anything not known to heal is
+    /// permanent, so an unexpected error cannot loop forever as a deferral.
+    static func classify(code: Int) -> ErrorKind {
+        switch code {
+        case 11, 26:                           // unknownItem, zoneNotFound
+            return .absent
+        case 1, 3, 4, 6, 7, 20, 23, 34, 36, nonCloudKitCode:
+            // internalError, networkUnavailable, networkFailure,
+            // serviceUnavailable, requestRateLimited, operationCancelled,
+            // zoneBusy, serverResponseLost, accountTemporarilyUnavailable
+            return .transient
+        default:
+            return .permanent
+        }
+    }
+
+    static func codeName(_ code: Int) -> String {
+        switch code {
+        case nonCloudKitCode: return "nonCloudKit"
+        case 1: return "internalError"
+        case 3: return "networkUnavailable"
+        case 4: return "networkFailure"
+        case 5: return "badContainer"
+        case 6: return "serviceUnavailable"
+        case 7: return "requestRateLimited"
+        case 8: return "missingEntitlement"
+        case 9: return "notAuthenticated"
+        case 10: return "permissionFailure"
+        case 11: return "unknownItem"
+        case 12: return "invalidArguments"
+        case 15: return "serverRejectedRequest"
+        case 18: return "incompatibleVersion"
+        case 20: return "operationCancelled"
+        case 23: return "zoneBusy"
+        case 24: return "badDatabase"
+        case 26: return "zoneNotFound"
+        case 27: return "limitExceeded"
+        case 34: return "serverResponseLost"
+        case 36: return "accountTemporarilyUnavailable"
+        default: return "code\(code)"
+        }
+    }
+
+    /// Error text kept for logs and the sheet: one line, bounded.
+    static func shortReason(_ text: String) -> String {
+        let line = text.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+        return line.count > 160 ? String(line.prefix(160)) + "…" : line
+    }
+
+    /// Walk every page. `fetchPage(i)` returns page i (0 = the query itself,
+    /// later ones continue from the previous cursor).
+    static func count(maxPages: Int = maxPages,
+                      fetchPage: (Int) async throws -> Page,
+                      describe: (Error) -> (code: Int, reason: String)) async -> Outcome {
+        var total = 0
+        for index in 0..<maxPages {
+            let page: Page
+            do {
+                page = try await fetchPage(index)
+            } catch {
+                let (code, reason) = describe(error)
+                switch classify(code: code) {
+                case .absent: return .counted(0)
+                case .transient: return .transient(code: code, reason: shortReason(reason))
+                case .permanent: return .permanent(code: code, reason: shortReason(reason))
+                }
+            }
+            total += page.count
+            if !page.hasMore { return .counted(total) }
+        }
+        return .incomplete(atLeast: total, pages: maxPages)
+    }
+
+    /// The C4 safeguard, unchanged: delete only on a full count of at least
+    /// half the local sessions. Every other outcome keeps the v1 zone.
+    static func decide(localSessions: Int, outcome: Outcome) -> Decision {
+        switch outcome {
+        case .counted(let cloud):
+            let minimum = max(0, localSessions / 2)
+            return cloud < minimum ? .safeguardTripped(cloud: cloud, minimum: minimum) : .delete
+        case .transient(let code, let reason):
+            return .suspend(code: code, reason: reason)
+        case .permanent(let code, let reason):
+            return .stop(code: code, reason: reason)
+        case .incomplete(let atLeast, let pages):
+            return .stop(code: nonCloudKitCode,
+                         reason: "count stopped after \(pages) pages (\(atLeast)+ records), not a full count")
+        }
+    }
+
+    /// Why a suspension happened, for the sheet. The suspended reason is
+    /// "phase=<phase> remaining=<n>"; only Phase 3 suspends after a 30-minute
+    /// window, a v1ZoneDelete suspension is the count (or the local store)
+    /// being unavailable right now.
+    enum SuspendKind: Equatable { case noProgress, cloudCountUnconfirmed }
+    static func suspendKind(reason: String?) -> SuspendKind {
+        (reason ?? "").hasPrefix("phase=v1ZoneDelete") ? .cloudCountUnconfirmed : .noProgress
+    }
+
+    /// Prefix of `MigrationError.cloudCountFailed`'s text, so the sheet can
+    /// explain a stopped migration above the raw error.
+    static let failurePrefix = "iCloud could not count uploaded conversations"
+    static func isCountFailure(_ lastError: String?) -> Bool {
+        (lastError ?? "").hasPrefix(failurePrefix)
+    }
+}
+// END CloudSessionCountLogic
+
 // MARK: - Errors
 
 enum MigrationError: Error, LocalizedError {
@@ -1094,6 +1254,17 @@ enum MigrationError: Error, LocalizedError {
     /// should suspend the state machine and resume on next app launch.
     /// Does NOT count toward phaseFailureCount.
     case deferredUntilNextLaunch(remaining: Int)
+    /// [#475] The safeguard's cloud count failed in a way retrying cannot fix
+    /// (e.g. invalidArguments: a field is not queryable). The v1 zone is kept;
+    /// the migration stops at once with the real cause instead of deferring
+    /// forever.
+    case cloudCountFailed(code: String, reason: String)
+
+    /// Retrying the phase cannot succeed, so do not spend the backoff attempts.
+    var isTerminal: Bool {
+        if case .cloudCountFailed = self { return true }
+        return false
+    }
 
     var errorDescription: String? {
         switch self {
@@ -1108,6 +1279,10 @@ enum MigrationError: Error, LocalizedError {
         case .deferredUntilNextLaunch(let n):
             // "Deferred" is matched by runIfNeeded's legacy auto-recovery.
             return "Deferred — \(n) records still in queue, will resume automatically"
+        case .cloudCountFailed(let code, let reason):
+            // Must not contain "Deferred": runIfNeeded's legacy auto-recovery
+            // would otherwise reset this failure to pending on every launch.
+            return "\(CloudSessionCount.failurePrefix) (CKError \(code): \(reason)). The v1 iCloud data was kept."
         }
     }
 }

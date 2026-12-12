@@ -121,7 +121,7 @@ final class ICloudSharedZoneTransport: NSObject, SyncTransport {
         }
     }
     private var etagCacheURL: URL {
-        FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
+        AppDirectories.library
             .appendingPathComponent("MinisChat/cloud-sync-v2/etag-cache.plist")
     }
     /// Set to true whenever serverRecordCache mutates; cleared after
@@ -247,6 +247,13 @@ final class ICloudSharedZoneTransport: NSObject, SyncTransport {
         // inside the 24h window), and sessions arriving before their folder
         // render as ungrouped until this pull anchors.
         "FolderV2",
+        // [FIX-261107-02] (INV-261107-01 RC5) Memory: a handful of small
+        // records. GLOBAL.md / SOUL.md are last-writer-wins by file mtime, so
+        // a copy pushed late carries an old updatedAt that the 24 h poll never
+        // sees; a fresh device also needs every day, not the last 24 h. Full
+        // history until anchored, then the cursor plus a daily 7-day pull.
+        // Re-applying is harmless (union / LWW skip).
+        "SoulV2", "MemoryGlobalV2", "MemoryDailyV2",
     ]
     /// Per-type "we have completed at least one full-history pull AND the
     /// consumer was ready to apply it" flag. Until set, the type pulls full
@@ -265,6 +272,31 @@ final class ICloudSharedZoneTransport: NSObject, SyncTransport {
     private static func configTypeAnchorPendingCountKey(_ type: String) -> String {
         "cloudSync.v2.configAnchorPendingCount.\(type)"
     }
+    /// [T-sync-config-cursor-window] When the type was anchored (seconds since
+    /// 1970). Drives ConfigFetchCutoff's early 7-day overlap.
+    private static func configTypeAnchoredAtKey(_ type: String) -> String {
+        "cloudSync.v2.configAnchoredAt.\(type)"
+    }
+    /// [T-sync-config-cursor-window] Last clean 7-day "deep" pull of the type.
+    private static func configTypeDeepPullAtKey(_ type: String) -> String {
+        "cloudSync.v2.configDeepPullAt.\(type)"
+    }
+    private static func clearConfigTypeAnchor(_ type: String) {
+        UserDefaults.standard.removeObject(forKey: configTypeAnchoredKey(type))
+        UserDefaults.standard.removeObject(forKey: configTypeAnchorPendingCountKey(type))
+        UserDefaults.standard.removeObject(forKey: configTypeAnchoredAtKey(type))
+        UserDefaults.standard.removeObject(forKey: configTypeDeepPullAtKey(type))
+    }
+
+    /// [T-sync-config-cursor-window] Manual full reconcile for EVERY config
+    /// type (providers, sub agents, MCP servers, env vars, folders): forget
+    /// the anchors so the next fetchRecentV2 pulls their full history again.
+    /// The escape hatch for a record an offline peer pushed with an updatedAt
+    /// older than any automatic window. Called by Force Full Sync.
+    static func resetConfigTypeAnchors() {
+        for t in fullHistoryConfigTypes { clearConfigTypeAnchor(t) }
+        logger.info("[iCloudTrace] config anchors reset — next fetchRecentV2 pulls full history for \(fullHistoryConfigTypes.count) types")
+    }
 
     /// [T-provider-forcesync-v3] Forget the provider types' "history fully
     /// pulled" anchors (and any pending confirmation counts) so the next
@@ -276,10 +308,7 @@ final class ICloudSharedZoneTransport: NSObject, SyncTransport {
         let types = ["ProviderInstanceV3", "ProviderModelEntryV3",
                      "ProviderModelGroupV3", "ProviderThinkingRuleV3",
                      "SubAgentV3", "ProviderConfigV2"]
-        for t in types {
-            UserDefaults.standard.removeObject(forKey: configTypeAnchoredKey(t))
-            UserDefaults.standard.removeObject(forKey: configTypeAnchorPendingCountKey(t))
-        }
+        for t in types { clearConfigTypeAnchor(t) }
         logger.info("[iCloudTrace] provider config anchors reset — next fetchRecentV2 pulls full history for \(types.count) types")
     }
     /// Consecutive fetchRecentV2 runs that hit at least one CKQuery error.
@@ -365,8 +394,7 @@ final class ICloudSharedZoneTransport: NSObject, SyncTransport {
 
     override init() {
         self.container = CKContainer(identifier: Self.containerIdentifier)
-        let dir = FileManager.default
-            .urls(for: .libraryDirectory, in: .userDomainMask)[0]
+        let dir = AppDirectories.library
             .appendingPathComponent("MinisChat/cloud-sync-v2", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         self.stateURL = dir.appendingPathComponent("state-v2.bin")
@@ -484,6 +512,20 @@ final class ICloudSharedZoneTransport: NSObject, SyncTransport {
     private var etagFlushScheduled: Bool = false
     private static let etagFlushDebounce: TimeInterval = 2.0
 
+    /// Encoded system fields from the previous flush, keyed by record name and
+    /// tagged with the change tag they were encoded from. Every flush used to
+    /// re-archive all (up to 5000) records with a fresh NSKeyedArchiver each,
+    /// ~0.5-0.8 s of a full core per send/fetch completion and ~4 s CPU over a
+    /// 3-minute session (Minis-1.16-1.trace), although only a handful of
+    /// records change between flushes. The server issues a new change tag on
+    /// every modification of a record, so an unchanged tag means unchanged
+    /// system fields and the earlier bytes can be written again. Touched only
+    /// on `etagFlushQueue` (serial).
+    private final class EtagEncodeMemo: @unchecked Sendable {
+        var entries: [String: (tag: String, data: Data)] = [:]
+    }
+    private let etagEncodeMemo = EtagEncodeMemo()
+
     /// Flush dirty etag cache to disk. Coalesces multiple flush requests
     /// over a short window so back-to-back sends don't each rewrite the
     /// whole 7MB file. The actual archive + atomic write runs on a
@@ -497,21 +539,38 @@ final class ICloudSharedZoneTransport: NSObject, SyncTransport {
         let snapshot = serverRecordCache
         let url = etagCacheURL
         etagCacheDirty = false
+        let memo = etagEncodeMemo
         Task.detached { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(Self.etagFlushDebounce * 1_000_000_000))
             await MainActor.run { self?.etagFlushScheduled = false }
             Self.etagFlushQueue.async {
                 var dict: [String: Data] = [:]
+                // Rebuilt from this snapshot each time, so evicted / removed
+                // records drop out of the memo as well.
+                var nextMemo: [String: (tag: String, data: Data)] = [:]
+                var reused = 0
                 for (rid, record) in snapshot {
-                    let encoder = NSKeyedArchiver(requiringSecureCoding: true)
-                    record.encodeSystemFields(with: encoder)
-                    encoder.finishEncoding()
-                    dict[rid.recordName] = encoder.encodedData
+                    let name = rid.recordName
+                    let tag = record.recordChangeTag
+                    let data: Data
+                    if let tag, let prior = memo.entries[name], prior.tag == tag {
+                        data = prior.data
+                        reused += 1
+                    } else {
+                        let encoder = NSKeyedArchiver(requiringSecureCoding: true)
+                        record.encodeSystemFields(with: encoder)
+                        encoder.finishEncoding()
+                        data = encoder.encodedData
+                    }
+                    dict[name] = data
+                    // A record never saved has no tag; encode it every time.
+                    if let tag { nextMemo[name] = (tag, data) }
                 }
+                memo.entries = nextMemo
                 guard let plist = try? PropertyListSerialization.data(fromPropertyList: dict, format: .binary, options: 0) else { return }
                 try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try? plist.write(to: url, options: .atomic)
-                logger.info("[SyncTransport] etag cache: flushed \(dict.count) entries (\(plist.count) bytes) [bg]")
+                logger.info("[SyncTransport] etag cache: flushed \(dict.count) entries (\(plist.count) bytes, \(dict.count - reused) re-encoded) [bg]")
             }
         }
     }
@@ -658,19 +717,36 @@ final class ICloudSharedZoneTransport: NSObject, SyncTransport {
         // type that hasn't been anchored yet (fresh device / never successfully
         // applied) pulls its FULL history so months-old providers/groups are not
         // missed by the 24h floor. `cutoffFor` returns the right floor per type.
+        // [T-sync-config-cursor-window] Config types pulled with the 7-day
+        // window this run; recorded as deep-pulled if their query succeeds.
+        var deepConfigTypesThisRun: Set<String> = []
         func cutoffFor(_ type: String) -> Date {
             if Self.fullHistoryConfigTypes.contains(type) {
-                if !UserDefaults.standard.bool(forKey: Self.configTypeAnchoredKey(type)) {
-                    return .distantPast
+                let defaults = UserDefaults.standard
+                let anchored = defaults.bool(forKey: Self.configTypeAnchoredKey(type))
+                // A type anchored by an older build has no anchor time: start
+                // its early period now rather than treating it as mature.
+                if anchored, defaults.object(forKey: Self.configTypeAnchoredAtKey(type)) == nil {
+                    defaults.set(now.timeIntervalSince1970, forKey: Self.configTypeAnchoredAtKey(type))
                 }
-                // [T-provider-anchor-two-run-confirm] Anchored config types get
-                // a 7-DAY overlap instead of the high-volume types' 24h/5min
-                // window. These are low-volume (tens of instances/groups, ~1k
-                // entries at most), so the wide window costs almost nothing —
-                // and it absorbs clock skew, delayed pushes and CK indexing
-                // lag that the tight window turned into permanently-missed
-                // records.
-                return min(defaultCutoff, now.addingTimeInterval(-7 * 24 * 3600))
+                let cursorTs = defaults.object(forKey: Self.recentFetchLastKey) as? Double
+                func date(_ key: String) -> Date? {
+                    (defaults.object(forKey: key) as? Double).map { Date(timeIntervalSince1970: $0) }
+                }
+                // [T-provider-anchor-two-run-confirm] / [T-sync-config-cursor-window]
+                // Was: every anchored config type re-pulled 7 days on every
+                // 2-minute run. "Low-volume, ~1k entries at most" did not hold
+                // (field 2026-10-14: ~2,000 ProviderModelEntryV3 every run). The
+                // wide window now runs early after anchoring and once a day;
+                // in between, the cursor with a 1 h overlap.
+                let decision = ConfigFetchCutoff.decide(
+                    now: now, anchored: anchored,
+                    anchoredAt: date(Self.configTypeAnchoredAtKey(type)),
+                    lastDeepPull: date(Self.configTypeDeepPullAtKey(type)),
+                    cursor: (cursorTs ?? 0) > 0 ? Date(timeIntervalSince1970: cursorTs!) : nil,
+                    defaultCutoff: defaultCutoff)
+                if decision.deep { deepConfigTypesThisRun.insert(type) }
+                return decision.cutoff
             }
             return defaultCutoff
         }
@@ -926,6 +1002,11 @@ final class ICloudSharedZoneTransport: NSObject, SyncTransport {
         // A transient failure in an unrelated type no longer blocks provider
         // types from anchoring, so they stop re-pulling their whole history every
         // cold start.
+        // [T-sync-config-cursor-window] A clean 7-day pull restarts the
+        // once-a-day deep-pull clock for that type.
+        for type in deepConfigTypesThisRun where !typesWithError.contains(type) {
+            UserDefaults.standard.set(now.timeIntervalSince1970, forKey: Self.configTypeDeepPullAtKey(type))
+        }
         for type in Self.fullHistoryConfigTypes
         where !UserDefaults.standard.bool(forKey: Self.configTypeAnchoredKey(type)) {
             if typesWithError.contains(type) {
@@ -949,6 +1030,7 @@ final class ICloudSharedZoneTransport: NSObject, SyncTransport {
             if let prev = UserDefaults.standard.object(forKey: pendingKey) as? Int,
                prev == fetchedThisRun {
                 UserDefaults.standard.set(true, forKey: Self.configTypeAnchoredKey(type))
+                UserDefaults.standard.set(now.timeIntervalSince1970, forKey: Self.configTypeAnchoredAtKey(type))
                 UserDefaults.standard.removeObject(forKey: pendingKey)
                 logger.info("[iCloudTrace] fetchRecentV2 anchored config type \(type) (confirmed: two full-history pulls both fetched=\(fetchedThisRun))")
             } else {
@@ -1128,9 +1210,18 @@ final class ICloudSharedZoneTransport: NSObject, SyncTransport {
     }
 
     func stop() async {
+        // [FIX-261107-13] Cancel what the engine has in flight: a full-history
+        // fetch keeps paging after `syncEngine = nil` (its task holds the
+        // engine), and every page used to reach SyncCore. Seen on an iPhone
+        // 11 that turned sync off at 15:17: pages were still applied at 16:02.
+        let engine = syncEngine
         syncEngine = nil
         recentFetchTimer?.cancel()
         recentFetchTimer = nil
+        if let engine {
+            await engine.cancelOperations()
+            logger.info("[SyncTransport] stop: engine operations cancelled")
+        }
     }
 
     func observe(handler: @escaping (SyncInboundBatch) -> Void) {
@@ -1165,6 +1256,7 @@ final class ICloudSharedZoneTransport: NSObject, SyncTransport {
         for portable in batch.records {
             guard let zoneName = Self.zoneByRecordType[portable.id.type] else {
                 logger.warning("[SyncTransport] no zone mapping for type=\(portable.id.type) id=\(portable.id.id.prefix(8))")
+                Self.recordUnsendable(portable.id, reason: "no zone mapping", into: &pendingOutcomes)
                 continue
             }
             let zoneID = CKRecordZone.ID(zoneName: zoneName)
@@ -1183,6 +1275,7 @@ final class ICloudSharedZoneTransport: NSObject, SyncTransport {
             // can surface the dirty data without exposing user content.
             guard Self.isValidCKRecordName(recordName) else {
                 logger.warning("[SyncTransport] skipping invalid recordName for save: \(Self.escapeForLog(recordName)) type=\(portable.id.type)")
+                Self.recordUnsendable(portable.id, reason: "invalid record name (\(recordName.utf8.count) bytes)", into: &pendingOutcomes)
                 continue
             }
             // [T-ckrecordname-defense-in-depth] Belt AND braces, matching the
@@ -1201,6 +1294,7 @@ final class ICloudSharedZoneTransport: NSObject, SyncTransport {
             }
             guard recordIDOk, let recordID = recordIDOpt else {
                 logger.error("[SyncTransport] CKRecord.ID threw for save recordName \(Self.escapeForLog(recordName)) type=\(portable.id.type) — skipping")
+                Self.recordUnsendable(portable.id, reason: "CKRecord.ID rejected the name", into: &pendingOutcomes)
                 continue
             }
             // Reuse server record (preserves system fields + unknown fields)
@@ -1212,6 +1306,7 @@ final class ICloudSharedZoneTransport: NSObject, SyncTransport {
         for d in batch.deletes {
             guard let zoneName = Self.zoneByRecordType[d.type] else {
                 logger.warning("[SyncTransport] delete: no zone mapping for type=\(d.type) id=\(d.id.prefix(8)) — dropped")
+                Self.recordUnsendable(d, reason: "no zone mapping", into: &pendingOutcomes)
                 continue
             }
             let zoneID = CKRecordZone.ID(zoneName: zoneName)
@@ -1221,6 +1316,7 @@ final class ICloudSharedZoneTransport: NSObject, SyncTransport {
             // not be allowed to reach `CKRecord.ID(recordName:zoneID:)`.
             guard Self.isValidCKRecordName(recordName) else {
                 logger.warning("[SyncTransport] skipping invalid recordName for delete: \(Self.escapeForLog(recordName)) type=\(d.type)")
+                Self.recordUnsendable(d, reason: "invalid record name (\(recordName.utf8.count) bytes)", into: &pendingOutcomes)
                 continue
             }
             // [T-ckrecordname-defense-in-depth] Same shape as the save loop
@@ -1231,6 +1327,7 @@ final class ICloudSharedZoneTransport: NSObject, SyncTransport {
             }
             guard recordIDOk, let recordID = recordIDOpt else {
                 logger.error("[SyncTransport] CKRecord.ID threw for delete recordName \(Self.escapeForLog(recordName)) type=\(d.type) — skipping")
+                Self.recordUnsendable(d, reason: "CKRecord.ID rejected the name", into: &pendingOutcomes)
                 continue
             }
             pendingDeletes.append(recordID)
@@ -1554,8 +1651,17 @@ extension ICloudSharedZoneTransport: CKSyncEngineDelegate {
                 self?.serverRecordCache.removeAll()
             }
         case .fetchedRecordZoneChanges(let zoneChanges):
+            // [FIX-261107-13] Only the current engine's pages are applied: a
+            // stopped (or reset) engine can still deliver a page that was
+            // already on its way.
+            let from = ObjectIdentifier(syncEngine)
             Task { @MainActor [weak self] in
-                self?.handleFetchedZoneChanges(zoneChanges)
+                guard let self else { return }
+                guard Self.isCurrentEngine(from, current: self.syncEngine.map(ObjectIdentifier.init)) else {
+                    logger.info("[SyncTransport] dropped a fetched page from a stopped engine (\(zoneChanges.modifications.count) mods, \(zoneChanges.deletions.count) dels)")
+                    return
+                }
+                self.handleFetchedZoneChanges(zoneChanges)
             }
         case .sentRecordZoneChanges(let sent):
             Task { @MainActor [weak self] in
@@ -1890,6 +1996,19 @@ extension ICloudSharedZoneTransport: CKSyncEngineDelegate {
                 serverRecordCache[server.recordID] = server
                 etagCacheDirty = true
                 pendingOutcomes[failed.record.recordID.recordName] = .conflict(id, serverRecord: portable)
+                // [FIX-261107-11] (INV-261107-04) SOUL.md / GLOBAL.md are
+                // last-writer-wins by their `updatedAt` field. When the server
+                // copy is the newer one, re-sending ours would replace it with
+                // the older text while SyncCore applies the server copy here:
+                // the two would swap. Leave it to SyncCore's inbound apply;
+                // the record stays dirty, so the next send ships what the file
+                // holds by then (the server's text, or a later local edit).
+                if Self.serverWinsSingletonConflict(type: failed.record.recordType,
+                                                    local: failed.record["updatedAt"] as? Date,
+                                                    server: server["updatedAt"] as? Date) {
+                    logger.info("[iCloudTrace] conflict \(failed.record.recordType): server copy is newer - not re-sending ours")
+                    continue
+                }
                 // Re-queue with the fresh etag. CKSyncEngine consults
                 // both engine.state AND nextRecordZoneChangeBatch — only
                 // adding to engine.state without re-appending the record
@@ -2062,7 +2181,9 @@ extension ICloudSharedZoneTransport: CKSyncEngineDelegate {
         pendingV1Deletions.removeFirst(batch.count)
         v1DeleteInFlight = true
         Self.republishV1DeletePending(pendingV1Deletions.count)
-        let db = CKContainer.default().privateCloudDatabase
+        // Named, not .default(): the default container follows the bundle id,
+        // which is com.openminis.mac on the native Mac app.
+        let db = CKContainer(identifier: Self.containerIdentifier).privateCloudDatabase
         let op = CKModifyRecordsOperation(recordsToSave: nil, recordIDsToDelete: batch)
         op.savePolicy = .changedKeys
         // Per-record completion lets us classify .unknownItem (already
@@ -2145,6 +2266,42 @@ extension ICloudSharedZoneTransport: CKSyncEngineDelegate {
         UserDefaults.standard.set(count, forKey: v1DeletePendingKey)
     }
 
+    // BEGIN SingletonConflictRule
+    /// [FIX-261107-11] Memory singletons whose server copy wins a
+    /// serverRecordChanged conflict when it is the newer one (by `updatedAt`).
+    nonisolated static let lwwSingletonTypes: Set<String> = ["SoulV2", "MemoryGlobalV2"]
+
+    /// True when a conflicting save of a memory singleton must NOT be re-sent:
+    /// the server copy is strictly newer. A missing date on either side keeps
+    /// the old behaviour (re-send ours); equal dates re-send too (same edit).
+    nonisolated static func serverWinsSingletonConflict(type: String, local: Date?, server: Date?) -> Bool {
+        guard lwwSingletonTypes.contains(type), let local, let server else { return false }
+        return server > local
+    }
+    // END SingletonConflictRule
+
+    // BEGIN UnsendableOutcome
+    /// [FIX-261107-12] A record this transport will never be able to send
+    /// (its name breaks CloudKit's rules - a SessionFile path over 255 bytes -
+    /// or its type has no zone) is reported as a permanent failure, so SyncCore
+    /// clears its dirty row. It used to be skipped with no outcome: the row
+    /// stayed dirty, the next batch (oldest first) took the same rows again,
+    /// and on Duo 100 such rows from 10-31 headed every batch, so the 26k rows
+    /// behind them, a restored Soul among them, were never sent.
+    nonisolated static func recordUnsendable(_ id: SyncRecordID, reason: String,
+                                             into outcomes: inout [String: SyncOutcome]) {
+        outcomes[id.description] = .permanentFailure(id, reason: reason)
+    }
+    // END UnsendableOutcome
+
+    // BEGIN CurrentEngineRule
+    /// [FIX-261107-13] True when a fetched page comes from the engine this
+    /// transport is running now; nil `current` (stopped) never matches.
+    nonisolated static func isCurrentEngine(_ from: ObjectIdentifier, current: ObjectIdentifier?) -> Bool {
+        current == from
+    }
+    // END CurrentEngineRule
+
     nonisolated private static func isTransientCKError(_ error: CKError) -> Bool {
         switch error.code {
         case .networkUnavailable, .networkFailure, .serviceUnavailable,
@@ -2175,3 +2332,39 @@ enum SyncTransportError: Error, LocalizedError {
         }
     }
 }
+
+// BEGIN ConfigFetchCutoff
+/// [T-sync-config-cursor-window] fetchRecentV2's floor for a config type
+/// (providers, model entries/groups, sub agents, MCP servers, env vars,
+/// folders). Pure, so it can be tested without CloudKit.
+///
+/// - Not anchored yet: full history (unchanged).
+/// - Early period after anchoring (`anchorGrace`), no cursor yet, or the
+///   once-a-day deep pull due: the old 7-day overlap. It absorbs CloudKit
+///   index lag, clock skew and a peer that pushes a few days late.
+/// - Otherwise: the fetch cursor minus `overlap` (1 h). There is no 24 h
+///   floor, so a device that was offline for days still pulls everything
+///   since its cursor.
+/// A record older than all of these (a peer offline for over a week) is
+/// reached by Force Full Sync, which clears the anchors.
+enum ConfigFetchCutoff {
+    static let anchorGrace: TimeInterval = 24 * 3600
+    static let deepInterval: TimeInterval = 24 * 3600
+    static let deepWindow: TimeInterval = 7 * 24 * 3600
+    static let overlap: TimeInterval = 3600
+
+    static func decide(now: Date, anchored: Bool, anchoredAt: Date?, lastDeepPull: Date?,
+                       cursor: Date?, defaultCutoff: Date) -> (cutoff: Date, deep: Bool) {
+        guard anchored else { return (.distantPast, false) }
+        let deepCutoff = min(defaultCutoff, now.addingTimeInterval(-deepWindow))
+        guard let anchoredAt, now.timeIntervalSince(anchoredAt) >= anchorGrace,
+              let cursor else {
+            return (deepCutoff, true)
+        }
+        if let lastDeepPull, now.timeIntervalSince(lastDeepPull) < deepInterval {
+            return (cursor.addingTimeInterval(-overlap), false)
+        }
+        return (deepCutoff, true)
+    }
+}
+// END ConfigFetchCutoff
