@@ -30,6 +30,12 @@ struct MountedFoldersSettingsView: View {
     @State private var showingPicker = false
     @State private var pendingMount: PendingMount?
     @State private var errorText: String?
+    /// [T-netmount-p2] Network disks, listed after the local folders.
+    @ObservedObject private var network = NetworkMountStore.shared
+    @State private var showingNetworkEditor = false
+    @State private var networkStates: [String: String] = [:]
+    /// [FIX-261024-07] The mount whose folder is being re-selected.
+    @State private var reauthorizing: MountedFolderEntry?
 
     var body: some View {
         List {
@@ -37,7 +43,10 @@ struct MountedFoldersSettingsView: View {
                 InfoBanner()
             }
 
-            if model.entries.isEmpty {
+            // [FIX-261019-19] Not "no mounts": the lists were not readable yet.
+            if model.waitingForProtectedData || network.waitingForProtectedData {
+                ProtectedDataWaitingNotice()
+            } else if model.entries.isEmpty && network.entries.isEmpty {
                 Section {
                     VStack(spacing: 10) {
                         Image(systemName: "externaldrive.badge.plus")
@@ -53,27 +62,16 @@ struct MountedFoldersSettingsView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 24)
                 }
-            } else {
+            } else if !model.entries.isEmpty {
+                if !model.entriesNeedingReauthorization.isEmpty {
+                    ReauthorizationBanner(count: model.entriesNeedingReauthorization.count)
+                }
                 Section {
                     ForEach(model.entries) { entry in
-                        NavigationLink {
-                            MountDetailView(
-                                context: detailContext(for: entry),
-                                onDismiss: { model.refresh() }
-                            )
-                        } label: {
-                            MountedFolderRow(
-                                entry: entry,
-                                state: model.state(for: entry.id),
-                                sourceURL: model.resolvedURL(for: entry.id)
-                            )
-                        }
-                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            Button(role: .destructive) {
-                                model.remove(id: entry.id)
-                            } label: {
-                                Label("Remove", systemImage: "trash")
-                            }
+                        if model.state(for: entry.id).needsReauthorization {
+                            reauthorizationRow(entry)
+                        } else {
+                            mountRow(entry)
                         }
                     }
                 } header: {
@@ -91,19 +89,58 @@ struct MountedFoldersSettingsView: View {
                     }
                 }
             }
+            if !network.entries.isEmpty {
+                networkSection
+            }
         }
         .navigationTitle("Mount External Folders")
         .navigationBarTitleDisplayMode(.inline)
+        .onReceive(NotificationCenter.default.publisher(for: MountedFoldersManager.entriesReloaded)) { _ in
+            model.refresh()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: MountedFoldersManager.reauthorizationChanged)) { _ in
+            model.refresh()
+        }
+        .onAppear {
+            model.refresh()
+            // [T-mount-retry] GH #452: the user came to look at their mounts -
+            // give any that failed to activate another (rate-limited) try.
+            MountedFoldersManager.shared.retryFailedMounts(reason: "settings")
+        }
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
-                Button {
-                    showingPicker = true
+                // [T-netmount-p2] Two kinds of mount, each with its own limit.
+                Menu {
+                    Button {
+                        showingPicker = true
+                    } label: {
+                        Label(AppLocalized("Folder From Files"), systemImage: "folder.badge.plus")
+                    }
+                    .disabled(model.isAtCapacity || model.waitingForProtectedData || network.waitingForProtectedData)
+                    Button {
+                        showingNetworkEditor = true
+                    } label: {
+                        Label(AppLocalized("Network Disk"), systemImage: "network")
+                    }
+                    .disabled(network.entries.count >= NetworkMountStore.maxCount
+                              || model.waitingForProtectedData || network.waitingForProtectedData)
                 } label: {
                     Image(systemName: "plus")
                 }
-                .disabled(model.isAtCapacity)
+                .accessibilityLabel(Text(AppLocalized("Add Mount")))
             }
         }
+        .sheet(isPresented: $showingNetworkEditor) {
+            NavigationStack {
+                NetworkMountEditorView(existing: nil)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button(AppLocalized("Cancel")) { showingNetworkEditor = false }
+                        }
+                    }
+            }
+        }
+        .task { await refreshNetworkStates() }
         .sheet(isPresented: $showingPicker) {
             FolderPicker { url in
                 // `UIDocumentPickerViewController` fires its `didPickDocumentsAt`
@@ -159,6 +196,22 @@ struct MountedFoldersSettingsView: View {
                 }
             )
         }
+        // [FIX-261024-07] Re-select the folder of a mount whose bookmark died.
+        .sheet(item: $reauthorizing) { target in
+            FolderPicker { url in
+                mountUILogger.info("FolderPicker reauthorize '\(target.name)' url=\(url.path)")
+                // Same deferral as the add flow: let the picker finish leaving
+                // before an error alert may need to be presented.
+                DispatchQueue.main.async {
+                    reauthorizing = nil
+                    do {
+                        try model.reauthorize(id: target.id, pickedURL: url)
+                    } catch {
+                        errorText = error.localizedDescription
+                    }
+                }
+            }
+        }
         .alert(AppLocalized("Error"),
                isPresented: Binding(get: { errorText != nil },
                                     set: { if !$0 { errorText = nil } })) {
@@ -168,7 +221,99 @@ struct MountedFoldersSettingsView: View {
         }
     }
 
+    private func mountRow(_ entry: MountedFolderEntry) -> some View {
+        NavigationLink {
+            MountDetailView(
+                context: detailContext(for: entry),
+                onDismiss: { model.refresh() }
+            )
+        } label: {
+            MountedFolderRow(
+                entry: entry,
+                state: model.state(for: entry.id),
+                sourceURL: model.resolvedURL(for: entry.id)
+            )
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button(role: .destructive) {
+                model.remove(id: entry.id)
+            } label: {
+                Label("Remove", systemImage: "trash")
+            }
+        }
+    }
+
+    /// [FIX-261024-07] A mount whose bookmark no longer resolves: no detail
+    /// page to open (there is nothing to browse), just the way back in.
+    private func reauthorizationRow(_ entry: MountedFolderEntry) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            MountedFolderRow(
+                entry: entry,
+                state: model.state(for: entry.id),
+                sourceURL: nil
+            )
+            Button {
+                reauthorizing = entry
+            } label: {
+                Label(AppLocalized("Re-select Folder"), systemImage: "folder.badge.questionmark")
+                    .font(.subheadline.weight(.medium))
+            }
+            .buttonStyle(.borderless)
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button(role: .destructive) {
+                model.remove(id: entry.id)
+            } label: {
+                Label("Remove", systemImage: "trash")
+            }
+        }
+    }
+
     /// Build the MountDetailView context for an external-mount entry.
+    // MARK: - Network disks [T-netmount-p2]
+
+    private var networkSection: some View {
+        Section {
+            ForEach(network.entries) { entry in
+                NavigationLink {
+                    NetworkMountEditorView(existing: entry)
+                } label: {
+                    NetworkMountRow(entry: entry, state: networkStates[entry.id])
+                }
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    Button(role: .destructive) {
+                        network.remove(id: entry.id)
+                    } label: {
+                        Label("Remove", systemImage: "trash")
+                    }
+                }
+            }
+        } header: {
+            HStack {
+                Text(AppLocalized("Network Disks"))
+                Spacer()
+                Text("\(network.entries.count) / \(NetworkMountStore.maxCount)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(network.entries.count >= NetworkMountStore.maxCount ? .orange : .secondary)
+            }
+        } footer: {
+            Text(AppLocalized("Read-only. Connected on first use; nothing is downloaded until a file is opened."))
+        }
+    }
+
+    /// States come from the Go mount objects' snapshots: no network access.
+    @MainActor
+    private func refreshNetworkStates() async {
+        while !Task.isCancelled {
+            let list = network.entries
+            let states = await Task.detached(priority: .utility) {
+                Dictionary(uniqueKeysWithValues: list.compactMap { e in NetworkMountIO.status(e).map { (e.id, $0.state) } })
+            }.value
+            networkStates = states
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+        }
+    }
+
     private func detailContext(for entry: MountedFolderEntry) -> MountDetailContext {
         // Host URL for Browse Files goes through the fakefs symlink so the
         // breadcrumb shows /var/minis/mounts/<name>.
@@ -265,6 +410,54 @@ private struct InfoBanner: View {
     }
 }
 
+/// [FIX-261024-07] Why some mounts stopped working and what to do about it.
+private struct ReauthorizationBanner: View {
+    let count: Int
+
+    var body: some View {
+        Section {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.title3)
+                    .foregroundStyle(.red)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(count == 1
+                         ? AppLocalized("A folder needs to be selected again")
+                         : String(format: AppLocalized("%lld folders need to be selected again"), count))
+                        .font(.subheadline.weight(.semibold))
+                    Text("Access to a folder does not carry over to a new device or a restored backup. Tap Re-select Folder and pick the same folder again; its mount name and settings are kept.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.vertical, 4)
+        }
+    }
+}
+
+/// [FIX-261024-07] Red dot for the settings entry points while any mounted
+/// folder needs re-authorization. Silent otherwise; updates live.
+struct MountReauthorizationDot: View {
+    @State private var visible = false
+
+    var body: some View {
+        Circle()
+            .fill(.red)
+            .frame(width: 8, height: 8)
+            .opacity(visible ? 1 : 0)
+            .accessibilityHidden(true)
+            .onAppear { update() }
+            .onReceive(NotificationCenter.default.publisher(for: MountedFoldersManager.reauthorizationChanged)) { _ in
+                update()
+            }
+    }
+
+    private func update() {
+        visible = !MountedFoldersManager.shared.entriesNeedingReauthorization.isEmpty
+    }
+}
+
 // MARK: - Row
 
 private struct MountedFolderRow: View {
@@ -281,6 +474,11 @@ private struct MountedFolderRow: View {
                     .font(.body.weight(.medium))
                 accessBadge
                 Spacer()
+            }
+            if state.needsReauthorization {
+                Label(AppLocalized("Needs re-authorization"), systemImage: "exclamationmark.circle.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.red)
             }
             Text("/var/minis/mounts/\(entry.name)")
                 .font(.caption.monospaced())
@@ -429,6 +627,7 @@ private struct FolderPicker: UIViewControllerRepresentable {
 final class MountedFoldersViewModel: ObservableObject {
     @Published private(set) var entries: [MountedFolderEntry] = []
     @Published private(set) var states: [UUID: MountActivationState] = [:]
+    @Published private(set) var waitingForProtectedData = false
 
     var isAtCapacity: Bool {
         entries.count >= MountedFoldersManager.maxMountCount
@@ -441,10 +640,23 @@ final class MountedFoldersViewModel: ObservableObject {
     func refresh() {
         entries = MountedFoldersManager.shared.entries
         states = MountedFoldersManager.shared.activationStates
+        waitingForProtectedData = MountedFoldersManager.shared.waitingForProtectedData
     }
 
     func state(for id: UUID) -> MountActivationState {
         states[id] ?? .failed("")
+    }
+
+    var entriesNeedingReauthorization: [MountedFolderEntry] {
+        entries.filter { states[$0.id]?.needsReauthorization == true }
+    }
+
+    /// [FIX-261024-07] Point an existing mount at a newly picked folder.
+    func reauthorize(id: UUID, pickedURL: URL) throws {
+        let started = pickedURL.startAccessingSecurityScopedResource()
+        defer { if started { pickedURL.stopAccessingSecurityScopedResource() } }
+        try MountedFoldersManager.shared.reauthorize(id: id, pickedURL: pickedURL)
+        refresh()
     }
 
     /// Resolved host URL for a mount, if currently active. Exposed to row views
