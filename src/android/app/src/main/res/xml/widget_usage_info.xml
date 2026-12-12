@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-WIDGET-V1.5-ANDROID] updatePeriodMillis is 0 on purpose: the app redraws the widget when its data changes. -->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:configure="com.openminis.app.widget.WidgetConfigActivity"
+    android:description="@string/widget_usage_desc"
+    android:initialLayout="@layout/widget_usage"
+    android:minWidth="110dp"
+    android:minHeight="110dp"
+    android:previewLayout="@layout/widget_usage_preview"
+    android:resizeMode="horizontal|vertical"
+    android:targetCellWidth="2"
+    android:targetCellHeight="2"
+    android:updatePeriodMillis="0"
+    android:widgetCategory="home_screen"
+    android:widgetFeatures="reconfigurable"
+    android:minResizeWidth="110dp"
+    android:minResizeHeight="80dp"
+    tools:targetApi="s" />
