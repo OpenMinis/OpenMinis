@@ -1,0 +1,160 @@
+{
+ "specVersion": 1,
+ "_about": "Shared vectors for the #548 exporter (src/shared/envvars/import-spec.md §8). Each case gives an ordered list of {key, value, note?} and a mode (template | base64 | plain), and expects the exact file text. Lines are joined with \n and the file ends with a single trailing newline. Header is always the first line. Notes are emitted as '# <note>' directly above their KEY line. Round-trip rule: every expected file must parse back (import-spec §2-§6) to the same key/value pairs in the same order.",
+ "cases": [
+  {
+   "name": "template carries no values",
+   "mode": "template",
+   "entries": [
+    {
+     "key": "OPENAI_API_KEY",
+     "value": "sk-abcdef",
+     "note": "OpenAI"
+    },
+    {
+     "key": "GITHUB_TOKEN",
+     "value": "ghp_xxx"
+    }
+   ],
+   "expect": "# minis-env-export v1 values=none\n# OpenAI\nOPENAI_API_KEY=\nGITHUB_TOKEN=\n"
+  },
+  {
+   "name": "base64 is the default and encodes everything",
+   "mode": "base64",
+   "entries": [
+    {
+     "key": "OPENAI_API_KEY",
+     "value": "sk-abcdef"
+    },
+    {
+     "key": "PORT",
+     "value": "8080"
+    }
+   ],
+   "expect": "# minis-env-export v1 values=base64\nOPENAI_API_KEY=base64:c2stYWJjZGVm\nPORT=base64:ODA4MA==\n"
+  },
+  {
+   "name": "plain writes bare safe values",
+   "mode": "plain",
+   "entries": [
+    {
+     "key": "PORT",
+     "value": "8080"
+    },
+    {
+     "key": "BASE_URL",
+     "value": "https://api.example.com/v1"
+    }
+   ],
+   "expect": "# minis-env-export v1 values=plain\nPORT=8080\nBASE_URL=https://api.example.com/v1\n"
+  },
+  {
+   "name": "plain falls back to base64 for spaces",
+   "mode": "plain",
+   "entries": [
+    {
+     "key": "GREETING",
+     "value": "hello world"
+    },
+    {
+     "key": "PORT",
+     "value": "8080"
+    }
+   ],
+   "expect": "# minis-env-export v1 values=plain\nGREETING=base64:aGVsbG8gd29ybGQ=\nPORT=8080\n"
+  },
+  {
+   "name": "plain falls back for leading whitespace",
+   "mode": "plain",
+   "entries": [
+    {
+     "key": "PADDED",
+     "value": " x"
+    }
+   ],
+   "expect": "# minis-env-export v1 values=plain\nPADDED=base64:IHg=\n"
+  },
+  {
+   "name": "plain falls back for newlines (PEM)",
+   "mode": "plain",
+   "entries": [
+    {
+     "key": "PRIVATE_KEY",
+     "value": "-----BEGIN KEY-----\nabc\n-----END KEY-----"
+    }
+   ],
+   "expect": "# minis-env-export v1 values=plain\nPRIVATE_KEY=base64:LS0tLS1CRUdJTiBLRVktLS0tLQphYmMKLS0tLS1FTkQgS0VZLS0tLS0=\n"
+  },
+  {
+   "name": "plain falls back when the value starts with base64:",
+   "mode": "plain",
+   "entries": [
+    {
+     "key": "LITERAL",
+     "value": "base64:not-really"
+    }
+   ],
+   "expect": "# minis-env-export v1 values=plain\nLITERAL=base64:YmFzZTY0Om5vdC1yZWFsbHk=\n"
+  },
+  {
+   "name": "plain falls back for hash and quotes",
+   "mode": "plain",
+   "entries": [
+    {
+     "key": "TRICKY",
+     "value": "a#b\"c"
+    },
+    {
+     "key": "SPACED",
+     "value": "a b"
+    }
+   ],
+   "expect": "# minis-env-export v1 values=plain\nTRICKY=base64:YSNiImM=\nSPACED=base64:YSBi\n"
+  },
+  {
+   "name": "plain keeps non-ascii out of bare form",
+   "mode": "plain",
+   "entries": [
+    {
+     "key": "NAME",
+     "value": "café"
+    }
+   ],
+   "expect": "# minis-env-export v1 values=plain\nNAME=base64:Y2Fmw6k=\n"
+  },
+  {
+   "name": "empty value stays empty in plain",
+   "mode": "plain",
+   "entries": [
+    {
+     "key": "EMPTY",
+     "value": ""
+    }
+   ],
+   "expect": "# minis-env-export v1 values=plain\nEMPTY=\n"
+  },
+  {
+   "name": "notes are emitted above the key and escaped to one line",
+   "mode": "base64",
+   "entries": [
+    {
+     "key": "A",
+     "value": "1",
+     "note": "line1\nline2"
+    }
+   ],
+   "expect": "# minis-env-export v1 values=base64\n# line1 line2\nA=base64:MQ==\n"
+  },
+  {
+   "name": "keys are written as stored (already uppercase)",
+   "mode": "base64",
+   "entries": [
+    {
+     "key": "ALREADY_UPPER",
+     "value": "v"
+    }
+   ],
+   "expect": "# minis-env-export v1 values=base64\nALREADY_UPPER=base64:dg==\n"
+  }
+ ]
+}

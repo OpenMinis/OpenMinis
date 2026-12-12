@@ -111,6 +111,130 @@
    "error_code": 10005
   }
  ],
+ "xunfei_signed_url": [
+  {
+   "api_key": "keyxxxxxxxx8ee279348519exxxxxxxx",
+   "api_secret": "secretxxxxxxxx2df7900c09xxxxxxxx",
+   "host": "iat-api.xfyun.cn",
+   "path": "/v2/iat",
+   "unix": 1562744143,
+   "date": "Wed, 10 Jul 2019 07:35:43 GMT",
+   "signature": "Hp3Ty4ZkSBmL8jKyOLpQiv9Sr5nvmeYEH7WsL/ZO2Jg=",
+   "authorization": "YXBpX2tleT0ia2V5eHh4eHh4eHg4ZWUyNzkzNDg1MTlleHh4eHh4eHgiLCBhbGdvcml0aG09ImhtYWMtc2hhMjU2IiwgaGVhZGVycz0iaG9zdCBkYXRlIHJlcXVlc3QtbGluZSIsIHNpZ25hdHVyZT0iSHAzVHk0WmtTQm1MOGpLeU9McFFpdjlTcjVudm1lWUVIN1dzTC9aTzJKZz0i",
+   "query": "authorization=YXBpX2tleT0ia2V5eHh4eHh4eHg4ZWUyNzkzNDg1MTlleHh4eHh4eHgiLCBhbGdvcml0aG09ImhtYWMtc2hhMjU2IiwgaGVhZGVycz0iaG9zdCBkYXRlIHJlcXVlc3QtbGluZSIsIHNpZ25hdHVyZT0iSHAzVHk0WmtTQm1MOGpLeU9McFFpdjlTcjVudm1lWUVIN1dzTC9aTzJKZz0i&date=Wed%2C%2010%20Jul%202019%2007%3A35%3A43%20GMT&host=iat-api.xfyun.cn"
+  },
+  {
+   "api_key": "key?~>x",
+   "api_secret": "secretxxxxxxxx2df7900c09xxxxxxxx",
+   "host": "iat-api.xfyun.cn",
+   "path": "/v2/iat",
+   "unix": 1760000000,
+   "date": "Thu, 09 Oct 2025 08:53:20 GMT",
+   "signature": "VcwaR0LDaZ9eKhruHCORBnnZaTal5Tj2nIgzXVFVwH8=",
+   "authorization": "YXBpX2tleT0ia2V5P34+eCIsIGFsZ29yaXRobT0iaG1hYy1zaGEyNTYiLCBoZWFkZXJzPSJob3N0IGRhdGUgcmVxdWVzdC1saW5lIiwgc2lnbmF0dXJlPSJWY3dhUjBMRGFaOWVLaHJ1SENPUkJublphVGFsNVRqMm5JZ3pYVkZWd0g4PSI=",
+   "query": "authorization=YXBpX2tleT0ia2V5P34%2BeCIsIGFsZ29yaXRobT0iaG1hYy1zaGEyNTYiLCBoZWFkZXJzPSJob3N0IGRhdGUgcmVxdWVzdC1saW5lIiwgc2lnbmF0dXJlPSJWY3dhUjBMRGFaOWVLaHJ1SENPUkJublphVGFsNVRqMm5JZ3pYVkZWd0g4PSI%3D&date=Thu%2C%2009%20Oct%202025%2008%3A53%3A20%20GMT&host=iat-api.xfyun.cn"
+  },
+  {
+   "api_key": "k>?",
+   "api_secret": "secretxxxxxxxx2df7900c09xxxxxxxx",
+   "host": "tts-api.xfyun.cn",
+   "path": "/v2/tts",
+   "unix": 1760000000,
+   "date": "Thu, 09 Oct 2025 08:53:20 GMT",
+   "signature": "6853x617L3tq9jCHGxOiOABKh2hDAovFuA6yQoy44EY=",
+   "authorization": "YXBpX2tleT0iaz4/IiwgYWxnb3JpdGhtPSJobWFjLXNoYTI1NiIsIGhlYWRlcnM9Imhvc3QgZGF0ZSByZXF1ZXN0LWxpbmUiLCBzaWduYXR1cmU9IjY4NTN4NjE3TDN0cTlqQ0hHeE9pT0FCS2gyaERBb3ZGdUE2eVFveTQ0RVk9Ig==",
+   "query": "authorization=YXBpX2tleT0iaz4%2FIiwgYWxnb3JpdGhtPSJobWFjLXNoYTI1NiIsIGhlYWRlcnM9Imhvc3QgZGF0ZSByZXF1ZXN0LWxpbmUiLCBzaWduYXR1cmU9IjY4NTN4NjE3TDN0cTlqQ0hHeE9pT0FCS2gyaERBb3ZGdUE2eVFveTQ0RVk9Ig%3D%3D&date=Thu%2C%2009%20Oct%202025%2008%3A53%3A20%20GMT&host=tts-api.xfyun.cn"
+  }
+ ],
+ "xunfei_failure": [
+  [
+   10005,
+   "credentials"
+  ],
+  [
+   10313,
+   "credentials"
+  ],
+  [
+   11200,
+   "quota"
+  ],
+  [
+   11201,
+   "daily_limit"
+  ],
+  [
+   11202,
+   "qps_limit"
+  ],
+  [
+   11203,
+   "expired"
+  ],
+  [
+   10114,
+   "app_bug"
+  ],
+  [
+   10165,
+   "app_bug"
+  ],
+  [
+   10200,
+   "app_bug"
+  ],
+  [
+   10160,
+   "app_bug"
+  ],
+  [
+   10161,
+   "app_bug"
+  ],
+  [
+   10163,
+   "app_bug"
+  ],
+  [
+   10010,
+   "engine_license"
+  ],
+  [
+   10110,
+   "engine_license"
+  ],
+  [
+   10700,
+   "other"
+  ]
+ ],
+ "xunfei_handshake": [
+  {
+   "http": 401,
+   "message": "HMAC signature does not match",
+   "kind": "signature"
+  },
+  {
+   "http": 403,
+   "message": "HMAC signature cannot be verified, a valid date or x-date header is required for HMAC Authentication",
+   "kind": "clock"
+  },
+  {
+   "http": 403,
+   "message": "Your IP address is not allowed",
+   "kind": "ip_whitelist"
+  },
+  {
+   "http": 403,
+   "message": null,
+   "kind": "forbidden"
+  },
+  {
+   "http": 500,
+   "message": null,
+   "kind": "other"
+  }
+ ],
  "bailian_model": [
   [
    null,
@@ -201,9 +325,61 @@
    "volc.bigasr.auc_turbo"
   ],
   [
-   "volc.seedasr.auc_turbo",
-   "volc.seedasr.auc_turbo"
+   "volc.seedasr.sauc.duration",
+   "volc.seedasr.sauc.duration"
+  ],
+  [
+   " volc.seedasr.auc ",
+   "volc.seedasr.auc"
   ]
+ ],
+ "doubao_failure": [
+  {
+   "http": 403,
+   "status": "45000030",
+   "message": "[resource_id=volc.nonexistent.x] requested resource not granted",
+   "kind": "not_granted"
+  },
+  {
+   "http": 429,
+   "status": "45000292",
+   "message": "quota exceeded for types: concurrency",
+   "kind": "concurrency"
+  },
+  {
+   "http": 401,
+   "status": "45000010",
+   "message": "Invalid X-Api-Key",
+   "kind": "auth"
+  }
+ ],
+ "doubao_auth_headers": [
+  {
+   "api_key": "a1b2c3d4-0000-4000-8000-123456789abc",
+   "headers": {
+    "X-Api-Key": "a1b2c3d4-0000-4000-8000-123456789abc"
+   }
+  },
+  {
+   "api_key": "123456789;your-access-key",
+   "headers": {
+    "X-Api-App-Key": "123456789",
+    "X-Api-Access-Key": "your-access-key"
+   }
+  },
+  {
+   "api_key": " 123456789 ; your-access-key ",
+   "headers": {
+    "X-Api-App-Key": "123456789",
+    "X-Api-Access-Key": "your-access-key"
+   }
+  },
+  {
+   "api_key": "abc;",
+   "headers": {
+    "X-Api-Key": "abc;"
+   }
+  }
  ],
  "doubao_body": {
   "wav": "UklGRmZha2V3YXY=",
