@@ -281,6 +281,8 @@ import com.openminis.app.data.repository.ProviderRepository
 import com.openminis.app.ui.browser.BrowserSheet
 import com.openminis.app.ui.theme.ChatColors
 import com.openminis.app.ui.components.MinisTextButton
+import com.openminis.app.ui.components.MenuSymbols
+import com.openminis.app.ui.components.MenuItemIcon
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -302,6 +304,10 @@ internal fun ModelPickerSheet(
     /** [T-android-picker-provider-edit] Edit button on each provider section
      *  header — opens that provider instance's settings. Null hides it. */
     onEditProvider: ((instanceId: String) -> Unit)? = null,
+    /** [FEAT-261125-40] The user's recent manual picks, already resolved
+     *  against [config] (RecentModels.resolve), newest first. Empty hides the
+     *  "Recent Used" section; a tap on its rows goes to [onSelectEntry]. */
+    recentEntries: List<ModelEntry> = emptyList(),
 ) {
     val openTime = remember { System.nanoTime() }
 
@@ -315,6 +321,8 @@ internal fun ModelPickerSheet(
 
     var searchText by remember { mutableStateOf("") }
     var expandedGroupIds by remember { mutableStateOf(setOf<String>()) }
+    // [FEAT-261125-40] "Recent Used" shows RecentModels.COLLAPSED rows until expanded.
+    var recentExpanded by remember { mutableStateOf(false) }
     // Note: the non-text-output "may not work as an Agent" confirmation lives
     // in ChatScreen's callback wrappers (ee828dba), NOT here — the sheet stays
     // a dumb list and the caller owns selection policy.
@@ -487,12 +495,7 @@ internal fun ModelPickerSheet(
                         placeholder = { Text(stringResource(R.string.model_picker_search_placeholder)) },
                         label = null,
                         leadingIcon = {
-                            Icon(
-                                Icons.Default.Search,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            MenuItemIcon(MenuSymbols.Search, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         },
                         trailingIcon = {
                             if (searchText.isNotEmpty()) {
@@ -549,6 +552,8 @@ internal fun ModelPickerSheet(
                     }
                     index += if (searchText.isEmpty()) 2 else 1
                 }
+                // [FEAT-261125-40] The Recent Used card is one item before the providers.
+                if (searchText.isEmpty() && recentEntries.isNotEmpty()) index += 1
                 if (selectedGroupId != null) return@run null
                 for ((instance, entries) in allInstancesWithEntries) {
                     val collapsed = collapsedInstanceIds.contains(instance.id)
@@ -967,6 +972,100 @@ internal fun ModelPickerSheet(
                                 // card, bottom 12 separates from the next card.
                                 modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 12.dp),
                             )
+                        }
+                    }
+                }
+
+                // -- [FEAT-261125-40] Recent Used: the user's last manual picks --
+                // Below Model Groups, above the providers; hidden while
+                // searching (the search covers every model) and when empty.
+                if (searchText.isEmpty() && recentEntries.isNotEmpty()) {
+                    item(key = "recent_used") {
+                        val shown = com.openminis.app.data.RecentModels.visible(recentEntries, recentExpanded)
+                        val more = com.openminis.app.data.RecentModels.hiddenCount(recentEntries)
+                        val instanceTypes = remember(config) { config.instances.associate { it.id to it.providerType } }
+                        Column(
+                            modifier = Modifier
+                                .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 6.dp)
+                                .background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(14.dp))
+                                .clip(RoundedCornerShape(14.dp)),
+                        ) {
+                            Text(
+                                stringResource(R.string.model_picker_recent_section),
+                                // Same rank as the Model Groups / provider headers.
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 8.dp),
+                            )
+                            HorizontalDivider(
+                                modifier = Modifier.padding(start = 16.dp, end = 16.dp),
+                                thickness = 0.5.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                            )
+                            shown.forEach { entry ->
+                                // The same row as a provider section's model row.
+                                val isSelected = activeEntryId == entry.id && selectedGroupId == null
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .clickable { onSelectEntry(entry.id) }
+                                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                                        contentDescription = null,
+                                        tint = if (isSelected) Color(0xFF007AFF)
+                                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f),
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .background(providerDotColor(instanceTypes[entry.providerInstanceId]), CircleShape),
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    ProviderEntryRowText(
+                                        entry = entry,
+                                        showActiveBadge = selectedGroupId != null && activeEntryId == entry.id,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    QuickTestButton(onClick = { quickTestEntry = entry })
+                                }
+                            }
+                            if (more > 0) {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(start = 16.dp, end = 16.dp),
+                                    thickness = 0.5.dp,
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                                )
+                                // The same expand control as a provider's "Show N models".
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 40.dp)
+                                        .clickable { recentExpanded = !recentExpanded }
+                                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        if (recentExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                        tint = Color(0xFF007AFF),
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        if (recentExpanded) stringResource(R.string.model_picker_recent_show_less)
+                                        else stringResource(R.string.model_picker_recent_show_more, more),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Color(0xFF007AFF),
+                                    )
+                                }
+                            }
                         }
                     }
                 }

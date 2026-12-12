@@ -1,18 +1,13 @@
 package com.openminis.app.ui.sandbox
 
 import android.widget.Toast
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -22,7 +17,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -32,7 +26,8 @@ import com.openminis.app.R
 import com.openminis.app.sandbox.ContainerDns
 import com.openminis.app.sandbox.ContainerDns.DnsMode
 import com.openminis.app.sandbox.RootfsManager
-import com.openminis.app.ui.components.SettingsRowDivider
+import com.openminis.app.ui.settings.SettingsChoiceRow
+import com.openminis.app.ui.settings.SettingsSection
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -74,27 +69,31 @@ internal fun ContainerNetworkSection() {
         }
     }
 
-    Column {
-        Text(
-            stringResource(R.string.rootfs_dns_mode),
-            style = MaterialTheme.typography.titleSmall,
-            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp),
-        )
-        ModeRow(
-            label = stringResource(R.string.rootfs_dns_auto),
-            description = stringResource(R.string.rootfs_dns_auto_desc),
+    // [UI-261113-17] A section of its own, in the standard settings look: the
+    // two modes are choice rows (a check on the one in use, as Theme and
+    // Glass Effect), and what is in effect is the section's footer.
+    SettingsSection(
+        header = stringResource(R.string.rootfs_network_section) + " · " + stringResource(R.string.rootfs_dns_mode),
+        footer = when (val p = effective) {
+            is ContainerDns.Plan.Custom -> stringResource(R.string.rootfs_dns_effective_custom, p.servers.joinToString(", "))
+            ContainerDns.Plan.System -> stringResource(R.string.rootfs_dns_effective_system)
+        },
+    ) {
+        SettingsChoiceRow(
+            title = stringResource(R.string.rootfs_dns_auto),
+            subtitle = stringResource(R.string.rootfs_dns_auto_desc),
             selected = mode == DnsMode.AUTO,
-            onClick = { if (mode != DnsMode.AUTO) persist(DnsMode.AUTO, savedServers, toast = false) },
+            onSelect = { if (mode != DnsMode.AUTO) persist(DnsMode.AUTO, savedServers, toast = false) },
         )
-        ModeRow(
-            label = stringResource(R.string.rootfs_dns_custom),
-            description = stringResource(R.string.rootfs_dns_custom_desc),
+        SettingsChoiceRow(
+            title = stringResource(R.string.rootfs_dns_custom),
+            subtitle = stringResource(R.string.rootfs_dns_custom_desc),
             selected = mode == DnsMode.CUSTOM,
-            onClick = { if (mode != DnsMode.CUSTOM) persist(DnsMode.CUSTOM, savedServers, toast = false) },
+            onSelect = { if (mode != DnsMode.CUSTOM) persist(DnsMode.CUSTOM, savedServers, toast = false) },
+            showDivider = mode == DnsMode.CUSTOM,
         )
 
         if (mode == DnsMode.CUSTOM) {
-            SettingsRowDivider()
             Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                 OutlinedTextField(
                     value = draft,
@@ -125,31 +124,5 @@ internal fun ContainerNetworkSection() {
                 ) { Text(stringResource(R.string.rootfs_dns_save)) }
             }
         }
-
-        SettingsRowDivider()
-        Text(
-            when (val p = effective) {
-                is ContainerDns.Plan.Custom -> stringResource(R.string.rootfs_dns_effective_custom, p.servers.joinToString(", "))
-                ContainerDns.Plan.System -> stringResource(R.string.rootfs_dns_effective_system)
-            },
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-        )
     }
-}
-
-@Composable
-private fun ModeRow(label: String, description: String, selected: Boolean, onClick: () -> Unit) {
-    ListItem(
-        headlineContent = { Text(label) },
-        supportingContent = { Text(description, style = MaterialTheme.typography.bodySmall) },
-        leadingContent = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                RadioButton(selected = selected, onClick = onClick)
-            }
-        },
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
-        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-    )
 }

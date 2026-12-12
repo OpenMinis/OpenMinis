@@ -144,10 +144,18 @@ class ScheduledPillModelTest {
     // --- Wiring ----------------------------------------------------------------
 
     @Test
-    fun `mounted under the app bar in the top bar slot, cancel-all is the Stop scope`() {
+    fun `floats over the list without taking reading space, cancel-all is the Stop scope`() {
         val screen = ProductionSources.read("ui/chat/ChatScreen.kt")
-        assertTrue(screen.contains("topBar = { Column {"))
-        assertTrue(screen.contains("            ScheduledTaskPill(currentSessionId = { viewModel.currentSessionId })\n        } },"))
+        assertFalse("[UI-261101-05] not in the top bar slot", screen.contains("topBar = { Column {"))
+        // [PAR-261117-01] Mounted through TopPillRow, beside the sub agent pill.
+        val mount = screen.indexOf("TopPillRow(\n                    currentSessionId = { viewModel.currentSessionId },")
+        assertTrue(mount > screen.indexOf("LazyColumn(\n                    state = listState"))
+        // [UI-261108-12] A pure overlay: the list keeps no room for it, so it
+        // leaves no blank above the oldest message, shown or not.
+        assertFalse("no height measured for the list", screen.contains("schedPillHeightPx"))
+        assertTrue("list top padding is the bar only", screen.contains("top = 4.dp + padding.calculateTopPadding(),"))
+        assertTrue(screen.contains("modifier = Modifier.align(Alignment.TopCenter).floatingObstacle(\"scheduledPill\"),"))
+        assertTrue(ProductionSources.read("ui/chat/SubAgentPill.kt").contains("ScheduledTaskPill(currentSessionId = currentSessionId, inRow = true)"))
         val pill = ProductionSources.read("ui/chat/ScheduledTaskPill.kt")
         assertTrue(pill.contains("manager.disableAllCreatedBy(sessionId, \"user cancelled all from the timer pill\")"))
         assertTrue("ticks only while resumed", pill.contains("lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED)"))

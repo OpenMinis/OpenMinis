@@ -50,7 +50,7 @@ object DatabaseVersionGuard {
      * agree, so they cannot drift apart silently — a stale copy here would
      * either disable the guard or trip it on every launch.
      */
-    const val CODE_DB_VERSION = 14
+    const val CODE_DB_VERSION = 18
 
     /** Filename must match the one passed to `Room.databaseBuilder`. */
     private const val DB_NAME = "minis.db"
@@ -111,7 +111,18 @@ object DatabaseVersionGuard {
     fun isHandledDowngrade(onDiskVersion: Int): Boolean =
         (onDiskVersion == 12 && CODE_DB_VERSION == 11) ||
             // [T-p1-delegate-task] 13 → 12: MIGRATION_13_12 is a verified no-op.
-            (onDiskVersion == 13 && CODE_DB_VERSION == 12)
+            (onDiskVersion == 13 && CODE_DB_VERSION == 12) ||
+            // [FIX-261029-09] 15 → 14: MIGRATION_15_14 is a verified no-op.
+            (onDiskVersion == 15 && CODE_DB_VERSION == 14) ||
+            // [FEAT-261104-02] 16 -> 15: MIGRATION_16_15 is a verified no-op.
+            (onDiskVersion == 16 && CODE_DB_VERSION == 15) ||
+            // [FIX-261105-10] 17 -> 16: MIGRATION_17_16 is a verified no-op.
+            (onDiskVersion == 17 && CODE_DB_VERSION == 16) ||
+            // [FEAT-261113-06] 18 -> 17: MIGRATION_18_17 is a verified no-op.
+            (onDiskVersion == 18 && CODE_DB_VERSION == 17) ||
+            // [FIX-261115-10] 19 -> 18: MIGRATION_19_18 is a no-op. 19 was a
+            // development-only version that was removed again.
+            (onDiskVersion == 19 && CODE_DB_VERSION == 18)
 
     /** Result of the launch-time check. */
     enum class Decision {

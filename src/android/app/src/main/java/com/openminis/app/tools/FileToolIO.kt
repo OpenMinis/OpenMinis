@@ -3,7 +3,14 @@ package com.openminis.app.tools
 import com.openminis.app.logging.AppLogger
 import java.io.File
 import java.io.FileInputStream
+import java.io.IOException
 import java.io.InputStream
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
+import java.text.Normalizer
+import java.util.Locale
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.RejectedExecutionException
@@ -12,6 +19,7 @@ import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.locks.ReentrantLock
 
 /**
  * [T-port-filetool-size-guard] Shared I/O plumbing for file_read / file_write /
@@ -28,6 +36,15 @@ import java.util.concurrent.atomic.AtomicInteger
  * - [scanLines] streams a file once and keeps only the bytes the caller can
  *   actually return, so file_read on a multi-hundred-MB log no longer loads
  *   the whole file (File.readLines did).
+ * - [FIX-261124-04] Writes and edits of one file run one at a time, in
+ *   arrival order ([PathLocks]), and a file is replaced by rename instead of
+ *   being truncated and refilled ([replaceContents]). Several file_edit calls
+ *   of one turn run concurrently (ChatViewModel starts a batch's calls
+ *   together on Dispatchers.IO and each blocks on this pool); each read the
+ *   same snapshot and wrote the whole file back, so one edit survived while
+ *   all reported success, and a call that read between another's truncate
+ *   and write saw an empty file. Different files still run in parallel, and
+ *   readers take no lock.
  */
 internal object FileToolIO {
     /** Overall time allowed for one file tool's I/O (iOS FileToolIO.ioTimeout). */
@@ -97,19 +114,35 @@ internal object FileToolIO {
             if (writes) " The write may still complete; re-read the file before retrying." else ""
 
     /**
+     * [FIX-261124-04] The call timed out before it began: still waiting for an
+     * earlier write of the same file, or still resolving the path.
+     */
+    fun queuedTimedOutMessage(operation: String, timeoutMs: Long): String =
+        "$operation did not start within ${timeoutMs / 1000}s (an earlier write to the same file has not " +
+            "finished, or the file is on a mounted folder or storage provider that is not responding). " +
+            "Nothing was written."
+
+    /**
      * Run [work] off the caller's thread and wait at most [timeoutMs].
      *
      * Throws [TimedOut] on timeout (the worker is interrupted, but a read
      * blocked in the kernel keeps its pool thread until it returns) and
      * [OutOfMemory] when the work throws OutOfMemoryError. Any other exception
      * from [work] is rethrown as is.
+     *
+     * [FIX-261124-04] With [lockFile], [work] runs only while it holds that
+     * file's turn in [pathLocks]: the writes and edits of one file run one at
+     * a time, in arrival order. Waiting counts against [timeoutMs]; a call
+     * that times out while still waiting leaves the line, never runs [work],
+     * and says nothing was written.
      */
     fun <T> run(
         operation: String,
         writes: Boolean = false,
         timeoutMs: Long = IO_TIMEOUT_MS,
+        lockFile: File? = null,
         work: () -> T,
-    ): T = runOn(pool, MAX_THREADS, operation, writes, timeoutMs, work)
+    ): T = runLockedOn(pool, MAX_THREADS, operation, writes, timeoutMs, lockFile, work = work)
 
     internal fun <T> runOn(
         executor: ExecutorService,
@@ -118,14 +151,43 @@ internal object FileToolIO {
         writes: Boolean,
         timeoutMs: Long,
         work: () -> T,
+    ): T = runLockedOn(executor, max, operation, writes, timeoutMs, lockFile = null, work = work)
+
+    /** [runOn] holding [lockFile]'s turn in [locks] when it is not null. */
+    internal fun <T> runLockedOn(
+        executor: ExecutorService,
+        max: Int,
+        operation: String,
+        writes: Boolean,
+        timeoutMs: Long,
+        lockFile: File?,
+        locks: PathLocks = pathLocks,
+        work: () -> T,
     ): T {
         val stuck = abandoned(executor)
         // 0 running, 1 finished, 2 abandoned by its caller (counted in [stuck]
         // until the work finally returns).
         val state = AtomicInteger(0)
+        // [FIX-261124-04] 0 not begun (resolving the key or waiting for the
+        // file's turn), 1 began the work, 2 the caller gave up first. One CAS
+        // decides, so "nothing was written" cannot go stale.
+        val phase = AtomicInteger(0)
+        val body: () -> T = if (lockFile == null) work else {
+            {
+                // Resolved on the pool thread: realpath on a mount that stopped
+                // answering blocks here, not in the agent loop.
+                val key = lockKey(lockFile)
+                locks.withLock(
+                    key,
+                    TimeUnit.MILLISECONDS.toNanos(timeoutMs + LOCK_GRACE_MS),
+                    onTurn = { phase.compareAndSet(0, 1) },
+                    body = work,
+                )
+            }
+        }
         val task = java.util.concurrent.Callable<T> {
             try {
-                work()
+                body()
             } finally {
                 if (!state.compareAndSet(0, 1)) stuck.decrementAndGet()
             }
@@ -137,24 +199,201 @@ internal object FileToolIO {
         try {
             return future.get(timeoutMs, TimeUnit.MILLISECONDS)
         } catch (e: TimeoutException) {
+            val neverStarted = lockFile != null && phase.compareAndSet(0, 2)
             future.cancel(true)
             abandon()
-            AppLogger.warning("FileToolIO", "$operation timed out after ${timeoutMs}ms")
-            throw TimedOut(timedOutMessage(operation, timeoutMs, writes))
+            AppLogger.warning("FileToolIO", "$operation timed out after ${timeoutMs}ms${if (neverStarted) " while waiting for its file" else ""}")
+            throw TimedOut(
+                if (neverStarted) queuedTimedOutMessage(operation, timeoutMs)
+                else timedOutMessage(operation, timeoutMs, writes)
+            )
         } catch (e: ExecutionException) {
             val cause = e.cause ?: e
             if (cause is OutOfMemoryError) {
                 AppLogger.warning("FileToolIO", "$operation ran out of memory")
                 throw OutOfMemory("$operation ran out of memory.")
             }
+            if (cause is PathLocks.WaitedTooLong) throw TimedOut(queuedTimedOutMessage(operation, timeoutMs))
             throw cause
         } catch (e: InterruptedException) {
+            phase.compareAndSet(0, 2)
             future.cancel(true)
             abandon()
             Thread.currentThread().interrupt()
             throw e
         }
     }
+
+    // One writer per file [FIX-261124-04]
+
+    /**
+     * Extra wait a queued call allows itself past its caller's timeout, so
+     * the caller's timeout (which knows whether anything was written) fires
+     * first; the caller then interrupts the wait.
+     */
+    private const val LOCK_GRACE_MS = 2_000L
+
+    /**
+     * Runs the bodies of one key one at a time, in arrival order; different
+     * keys run in parallel.
+     *
+     * A fair [ReentrantLock] per key, taken and released by the pool thread
+     * that runs the body, so a body that hangs past its caller's timeout
+     * still holds the file and later writes wait their own timeout instead
+     * of writing over it. A timed tryLock on a fair lock queues in arrival
+     * order and can be interrupted: the caller's timeout or interrupt
+     * (future.cancel(true)) takes a waiter out of the line before its body
+     * runs. A body holds one key and never waits for a second, so two calls
+     * cannot wait on each other. A key is dropped with its last user.
+     */
+    internal class PathLocks {
+        /** The wait for the key ran out before the body could start. */
+        class WaitedTooLong : Exception("waited too long for the file")
+
+        private class Entry {
+            val lock = ReentrantLock(true)
+            var users = 0
+        }
+
+        private val entries = HashMap<String, Entry>()
+
+        /** Keys with a running or waiting body (tests: nothing leaks). */
+        fun activeKeyCount(): Int = synchronized(entries) { entries.size }
+
+        /** Bodies running or waiting on [key] (tests: arrival order). */
+        fun lineLength(key: String): Int = synchronized(entries) {
+            val e = entries[key] ?: return 0
+            e.lock.queueLength + if (e.lock.isLocked) 1 else 0
+        }
+
+        /**
+         * Wait at most [waitNanos] for [key], then run [body] unless [onTurn]
+         * says the caller has given up (then nothing runs). Throws
+         * [WaitedTooLong], or InterruptedException when interrupted while
+         * waiting.
+         */
+        fun <T> withLock(key: String, waitNanos: Long, onTurn: () -> Boolean = { true }, body: () -> T): T {
+            val entry = synchronized(entries) { entries.getOrPut(key) { Entry() }.also { it.users++ } }
+            try {
+                if (!entry.lock.tryLock(waitNanos, TimeUnit.NANOSECONDS)) throw WaitedTooLong()
+                try {
+                    if (!onTurn()) throw java.util.concurrent.CancellationException("the caller gave up while waiting")
+                    return body()
+                } finally {
+                    entry.lock.unlock()
+                }
+            } finally {
+                synchronized(entries) { if (--entry.users == 0) entries.remove(key) }
+            }
+        }
+    }
+
+    val pathLocks = PathLocks()
+
+    /**
+     * Run [body] holding [file]'s turn on the caller's thread, for writers
+     * that do not go through [run] (memory_write). Throws [TimedOut] when the
+     * turn does not come within [timeoutMs]; nothing ran then.
+     */
+    fun <T> withPathLock(file: File, operation: String, timeoutMs: Long = IO_TIMEOUT_MS, body: () -> T): T =
+        try {
+            pathLocks.withLock(lockKey(file), TimeUnit.MILLISECONDS.toNanos(timeoutMs), body = body)
+        } catch (e: PathLocks.WaitedTooLong) {
+            throw TimedOut(queuedTimedOutMessage(operation, timeoutMs))
+        }
+
+    /**
+     * One key per host file however its path is spelled: `./`, `..`,
+     * symlinks, and the Unicode form and letter case of the name. A file not
+     * created yet resolves through its nearest existing ancestor. Folding
+     * case also merges two names that differ only by case on a
+     * case-sensitive volume; those merely take turns. Hard links to one file
+     * are not recognised as the same file. Always a host path: callers pass
+     * the file PRootKernel resolved, never the guest path.
+     */
+    fun lockKey(file: File): String {
+        var existing: Path = file.absoluteFile.toPath()
+        val missing = ArrayDeque<String>()
+        while (true) {
+            try {
+                existing = existing.toRealPath()
+                break
+            } catch (_: IOException) {
+                val parent = existing.parent ?: break
+                existing.fileName?.let { missing.addFirst(it.toString()) }
+                existing = parent
+            }
+        }
+        var full = existing
+        for (name in missing) full = full.resolve(name)
+        return Normalizer.normalize(full.normalize().toString(), Normalizer.Form.NFC).lowercase(Locale.ROOT)
+    }
+
+    /**
+     * Replace [file]'s content with [bytes] so that a reader sees the old
+     * bytes or the new ones, never a truncated file: write a sibling
+     * temporary file and rename it over the target. A symlink is followed
+     * (the link stays a link) and the target's permission bits are kept.
+     *
+     * Written in place, as before, when a rename would change more than the
+     * content or cannot be done: the file has other hard links (they would
+     * keep the old content), it is not a regular file, it is a dangling
+     * symlink, or the temporary file cannot be created or renamed (a folder
+     * that allows no new files, a mounted folder or storage provider without
+     * rename, another file system). Only a full disk is not retried in place:
+     * that would truncate the file and then fail, where the attempt left it
+     * whole.
+     */
+    fun replaceContents(file: File, bytes: ByteArray) {
+        val path = file.absoluteFile.toPath()
+        val exists = Files.exists(path)
+        if (!exists && Files.isSymbolicLink(path)) {
+            file.writeBytes(bytes)
+            return
+        }
+        val target = if (exists) path.toRealPath() else path
+        if (exists && (!Files.isRegularFile(target) || linkCount(target) > 1)) {
+            file.writeBytes(bytes)
+            return
+        }
+        val dir = target.parent
+        if (dir == null) {
+            file.writeBytes(bytes)
+            return
+        }
+        val tmp = dir.resolve(".${target.fileName}.minis-${java.util.UUID.randomUUID().toString().take(8)}.tmp")
+        try {
+            // CREATE_NEW with default permissions, like a new file written in
+            // place; an existing file's mode is copied over below.
+            Files.newOutputStream(tmp, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE).use { it.write(bytes) }
+            if (exists) {
+                runCatching { Files.setPosixFilePermissions(tmp, Files.getPosixFilePermissions(target)) }
+            }
+            Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } catch (e: IOException) {
+            runCatching { Files.deleteIfExists(tmp) }
+            if (isNoSpace(e)) throw e
+            AppLogger.info("FileToolIO", "replace by rename failed (${e.javaClass.simpleName}); writing in place")
+            file.writeBytes(bytes)
+        }
+    }
+
+    private fun isNoSpace(e: IOException): Boolean {
+        val text = "${e.message} ${(e as? java.nio.file.FileSystemException)?.reason}"
+        return text.contains("No space left", ignoreCase = true) || text.contains("ENOSPC")
+    }
+
+    /** Hard link count, 1 when it cannot be read. */
+    private fun linkCount(path: Path): Int =
+        try {
+            (Files.getAttribute(path, "unix:nlink") as Number).toInt()
+        } catch (_: Exception) {
+            try {
+                android.system.Os.stat(path.toString()).st_nlink.toInt()
+            } catch (_: Throwable) {
+                1
+            }
+        }
 
     /** Submit, waiting up to [waitMs] for a thread unless the pool is held by hung work. */
     private fun <T> submitWaiting(

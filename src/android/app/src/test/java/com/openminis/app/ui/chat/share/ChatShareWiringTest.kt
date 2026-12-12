@@ -20,8 +20,8 @@ class ChatShareWiringTest {
         assertTrue("user menu: Copy / Retry / Edit, then Share Chat…, destructive items last", edit in 0 until share && share < delete)
 
         val bar = ProductionSources.read("ui/chat/MinisTextKitGesture.kt")
-        val tableImage = bar.indexOf("add(SelectionAction(labelCopyTableImage)")
-        val shareItem = bar.indexOf("add(SelectionAction(labelShareChat)")
+        val tableImage = bar.indexOf("add(SelectionAction(labelCopyTableImage,")
+        val shareItem = bar.indexOf("add(SelectionAction(labelShareChat,")
         assertTrue("selection bar: Share Chat… is the last item", tableImage in 0 until shareItem &&
             bar.indexOf("add(SelectionAction(", shareItem + 1) < 0)
         val toolbar = ProductionSources.read("ui/chat/MinisMarkdownTextToolbar.kt")

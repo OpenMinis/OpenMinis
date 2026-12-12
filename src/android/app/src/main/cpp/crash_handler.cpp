@@ -43,6 +43,7 @@
 #include <fcntl.h>
 #include <cstring>
 #include <cstdio>
+#include <cstdlib>
 #include <ctime>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -54,6 +55,10 @@
 
 // Plenty of headroom for "<logs_dir>/native-crash-YYYY-MM-DD_HH-MM-SS.log".
 static char g_log_dir[512] = {0};
+// [GH #426] vm.max_map_count, read once at install (the default when the
+// file is not readable, which SELinux often enforces); and whether it was read.
+static int g_max_map_count = 65530;
+static int g_max_map_count_read = 0;
 
 // Reentrancy guard. If the handler crashes itself, we want the second
 // signal to skip straight to SIG_DFL rather than recursing.
@@ -369,17 +374,73 @@ static int count_dir_entries(const char* path, int cap) {
     return n;
 }
 
-static void write_resource_counts(int fd) {
+// [FIX-261031-09, GH #483] A "kB" value from a /proc key file
+// (/proc/self/status, /proc/meminfo): the number after "<key>:" at the start
+// of a line, -1 when the file or key is missing. One read into a stack
+// buffer, no allocation, like the counters above. Both files are well under
+// the buffer size.
+static long read_proc_kb(const char* path, const char* key) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    char buf[8192];
+    ssize_t total = 0;
+    while (total < (ssize_t)sizeof(buf) - 1) {
+        ssize_t r = read(fd, buf + total, sizeof(buf) - 1 - total);
+        if (r <= 0) break;
+        total += r;
+    }
+    close(fd);
+    buf[total] = '\0';
+    const size_t klen = strlen(key);
+    for (ssize_t i = 0; i < total; i++) {
+        if ((i == 0 || buf[i - 1] == '\n') && strncmp(buf + i, key, klen) == 0 && buf[i + klen] == ':') {
+            long v = 0;
+            bool any = false;
+            for (ssize_t j = i + klen + 1; j < total && buf[j] != '\n'; j++) {
+                if (buf[j] >= '0' && buf[j] <= '9') { v = v * 10 + (buf[j] - '0'); any = true; }
+                else if (any) break;
+            }
+            return any ? v : -1;
+        }
+    }
+    return -1;
+}
+
+// [FIX-261031-09, GH #483] Process and device memory at the crash. A report
+// of "sk_out_of_memory (asked for 13600 bytes)" on a 12 GB phone could not
+// say whether memory really ran out (low MemAvailable) or the process ran
+// out of mappings with plenty free - the GH #426 case.
+static void write_memory_figures(int fd) {
+    const long rss = read_proc_kb("/proc/self/status", "VmRSS");
+    const long vsz = read_proc_kb("/proc/self/status", "VmSize");
+    const long avail = read_proc_kb("/proc/meminfo", "MemAvailable");
+    const long total = read_proc_kb("/proc/meminfo", "MemTotal");
+    const long swap = read_proc_kb("/proc/meminfo", "SwapFree");
+    char line[360];
+    int n = snprintf(line, sizeof(line),
+        "Memory at crash: rss=%ldMB vmsize=%ldMB device MemAvailable=%ldMB of MemTotal=%ldMB SwapFree=%ldMB\n"
+        "(little MemAvailable = the device was out of memory; plenty available with maps\n"
+        "near max_map_count = the process ran out of mappings, not memory)\n",
+        rss < 0 ? -1 : rss / 1024, vsz < 0 ? -1 : vsz / 1024,
+        avail < 0 ? -1 : avail / 1024, total < 0 ? -1 : total / 1024, swap < 0 ? -1 : swap / 1024);
+    if (n > 0) write(fd, line, n < (int)sizeof(line) ? n : (int)sizeof(line) - 1);
+}
+
+// Returns the maps count (-1 when unreadable) for the abort-message section.
+static int write_resource_counts(int fd) {
     const int threads = count_dir_entries("/proc/self/task", 1 << 20);
     const int fds = count_dir_entries("/proc/self/fd", 1 << 20);
-    const int maps = count_maps_lines(70000);
-    char line[256];
+    const int maps = count_maps_lines(g_max_map_count + 4500);
+    char line[320];
     int n = snprintf(line, sizeof(line),
-        "\nResources at crash: threads=%d maps=%d%s fds=%d\n"
-        "(maps near 65530 or threads in the thousands = the process ran out of\n"
+        "\nResources at crash: threads=%d maps=%d%s fds=%d max_map_count=%d%s\n"
+        "(maps near max_map_count or threads in the thousands = the process ran out of\n"
         "mappings / threads; threads per name: exitinfo-*.log \"Tombstone summary\")\n",
-        threads, maps, maps >= 70000 ? "+" : "", fds);
+        threads, maps, maps >= g_max_map_count + 4500 ? "+" : "", fds,
+        g_max_map_count, g_max_map_count_read ? "" : " (default; not readable)");
     if (n > 0) write(fd, line, n < (int)sizeof(line) ? n : (int)sizeof(line) - 1);
+    write_memory_figures(fd);
+    return maps;
 }
 
 static void crash_signal_handler(int sig, siginfo_t* info, void* ctx) {
@@ -398,19 +459,25 @@ static void crash_signal_handler(int sig, siginfo_t* info, void* ctx) {
         return;
     }
 
-    // Build the per-crash filename. time(NULL) is async-signal-safe;
-    // localtime_r is too on bionic. snprintf is documented async-safe
-    // by POSIX.
+    // Build the per-crash filename. time(NULL) is async-signal-safe.
+    // localtime_r loads the time zone on first use (file I/O and allocation,
+    // which fail in a process out of mappings, falling back to UTC), so the
+    // install step loads it ahead of time; the name and the Time line carry
+    // the offset that was actually applied either way (GH #426).
     time_t now = time(nullptr);
     struct tm tm_buf;
     localtime_r(&now, &tm_buf);
+    const long off_min = tm_buf.tm_gmtoff / 60;
+    const char off_sign = off_min < 0 ? '-' : '+';
+    const long off_abs = off_min < 0 ? -off_min : off_min;
 
     char path[640];
     snprintf(path, sizeof(path),
-        "%s/native-crash-%04d-%02d-%02d_%02d-%02d-%02d.log",
+        "%s/native-crash-%04d-%02d-%02d_%02d-%02d-%02d%c%02ld%02ld.log",
         g_log_dir,
         tm_buf.tm_year + 1900, tm_buf.tm_mon + 1, tm_buf.tm_mday,
-        tm_buf.tm_hour, tm_buf.tm_min, tm_buf.tm_sec);
+        tm_buf.tm_hour, tm_buf.tm_min, tm_buf.tm_sec,
+        off_sign, off_abs / 60, off_abs % 60);
 
     int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0) {
@@ -485,7 +552,7 @@ static void crash_signal_handler(int sig, siginfo_t* info, void* ctx) {
     if (addr_is_fault) {
         n = snprintf(buf, sizeof(buf),
             "=== Minis Native Crash ===\n"
-            "Time: %04d-%02d-%02d %02d:%02d:%02d\n"
+            "Time: %04d-%02d-%02dT%02d:%02d:%02d%c%02ld:%02ld (epoch %lld)\n"
             "Signal: %d (%s)\n"
             "si_code: %d\n"
             "Fault addr: %p\n"
@@ -495,13 +562,14 @@ static void crash_signal_handler(int sig, siginfo_t* info, void* ctx) {
             "/data/tombstones/ — adb pull or `adb bugreport`.)\n",
             tm_buf.tm_year + 1900, tm_buf.tm_mon + 1, tm_buf.tm_mday,
             tm_buf.tm_hour, tm_buf.tm_min, tm_buf.tm_sec,
+            off_sign, off_abs / 60, off_abs % 60, (long long)now,
             sig, signal_name(sig), code,
             info ? info->si_addr : nullptr,
             getpid(), tid, comm);
     } else {
         n = snprintf(buf, sizeof(buf),
             "=== Minis Native Crash ===\n"
-            "Time: %04d-%02d-%02d %02d:%02d:%02d\n"
+            "Time: %04d-%02d-%02dT%02d:%02d:%02d%c%02ld:%02ld (epoch %lld)\n"
             "Signal: %d (%s)\n"
             "si_code: %d (%s)\n"
             "Sent by: pid=%d uid=%d%s\n"
@@ -517,6 +585,7 @@ static void crash_signal_handler(int sig, siginfo_t* info, void* ctx) {
             "/data/tombstones/ — adb pull or `adb bugreport`.)\n",
             tm_buf.tm_year + 1900, tm_buf.tm_mon + 1, tm_buf.tm_mday,
             tm_buf.tm_hour, tm_buf.tm_min, tm_buf.tm_sec,
+            off_sign, off_abs / 60, off_abs % 60, (long long)now,
             sig, signal_name(sig),
             code,
             code == 0 ? "SI_USER" : (code == -1 ? "SI_QUEUE/abort()" : "SI_TKILL"),
@@ -534,7 +603,7 @@ static void crash_signal_handler(int sig, siginfo_t* info, void* ctx) {
     }
     // [GH #453] Plain syscalls only, so it goes before dlsym() and the
     // unwinder below, neither of which is async-signal-safe.
-    write_resource_counts(fd);
+    const int maps_at_crash = write_resource_counts(fd);
 
     // [OpenMinis#363] The abort message, for the signal class where it is
     // the whole answer. Written AFTER the summary for the same reason the
@@ -552,7 +621,30 @@ static void crash_signal_handler(int sig, siginfo_t* info, void* ctx) {
             while (len < 4096 && amsg[len] != '\0') len++;
             write(fd, amsg, len);
             write(fd, "\n", 1);
+            // [FIX-261031-09, GH #483] A captured message can be the symptom
+            // of the same exhaustion: Skia's "sk_out_of_memory (asked for
+            // 13600 bytes)" or an allocation failing inside ART. Name the
+            // likely cause from the count here too.
+            if (maps_at_crash > 0 && (long)maps_at_crash * 100 >= (long)g_max_map_count * 95) {
+                char vline[200];
+                int vn = snprintf(vline, sizeof(vline),
+                    "likely VMA exhaustion (maps=%d of max_map_count %d): the allocation above\n"
+                    "probably failed for want of a mapping, not of memory.\n",
+                    maps_at_crash, g_max_map_count);
+                if (vn > 0) write(fd, vline, vn < (int)sizeof(vline) ? vn : (int)sizeof(vline) - 1);
+            }
         } else {
+            // [GH #426] Scudo's "internal map failure" message never reaches
+            // __abort_message when the mapping count is exhausted (storing it
+            // needs an mmap too), so name the likely cause from the count.
+            if (maps_at_crash > 0 && (long)maps_at_crash * 100 >= (long)g_max_map_count * 95) {
+                char vline[200];
+                int vn = snprintf(vline, sizeof(vline),
+                    "\nlikely VMA exhaustion (maps=%d of max_map_count %d): the abort is\n"
+                    "probably Scudo's \"internal map failure\" or a failed allocation.\n",
+                    maps_at_crash, g_max_map_count);
+                if (vn > 0) write(fd, vline, vn < (int)sizeof(vline) ? vn : (int)sizeof(vline) - 1);
+            }
             // No message — the usual cause is a runtime that raises SIGABRT
             // without going through bionic (the Go runtime in libgojni.so
             // does exactly this). The old advice text is still the best
@@ -596,6 +688,29 @@ Java_com_openminis_app_crash_NativeCrashHandler_nativeInstall(
 
     // mkdir is fine here — we're on the JVM thread, not in a signal.
     mkdir(g_log_dir, 0755);
+
+    // [GH #426] Load the time zone now, while allocation works, so the
+    // handler's localtime_r does not have to (see crash_signal_handler).
+    tzset();
+    {
+        time_t t = time(nullptr);
+        struct tm warm;
+        localtime_r(&t, &warm);
+    }
+    // [GH #426] The mapping limit, for "likely VMA exhaustion".
+    {
+        int mfd = open("/proc/sys/vm/max_map_count", O_RDONLY | O_CLOEXEC);
+        if (mfd >= 0) {
+            char nb[32] = {0};
+            ssize_t r = read(mfd, nb, sizeof(nb) - 1);
+            close(mfd);
+            long v = r > 0 ? strtol(nb, nullptr, 10) : 0;
+            if (v > 0 && v < (1L << 30)) {
+                g_max_map_count = (int)v;
+                g_max_map_count_read = 1;
+            }
+        }
+    }
 
     // [OpenMinis#363] Hook the liblog aborter first, so a LOG_ALWAYS_FATAL
     // between here and the sigaction() calls below is still captured.

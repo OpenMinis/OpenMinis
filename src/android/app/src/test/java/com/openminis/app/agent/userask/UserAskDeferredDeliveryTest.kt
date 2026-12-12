@@ -294,7 +294,8 @@ class UserAskDeferredDeliveryTest {
         assertTrue(exec.contains("userAskAskedThisRun = true"))
         // A silent end after a deferred card is not an empty turn.
         assertTrue(vm.contains("val deferredAskShown = userAskDeferredThisRun && userAskAskedThisRun"))
-        assertTrue(vm.contains("hasText = turnHasText || deferredAskShown,"))
+        // [FIX-261125-UA] The answered-card reminder adds its own silent-end exemption.
+        assertTrue(vm.contains("hasText = turnHasText || deferredAskShown || silentAfterAnsweredNudge,"))
         // The answer: no context dialog, no composer files, queued as the user's own follow-up.
         assertTrue(vm.contains("sendMessage(text, skipContextCheck = true, headless = true, userAskAnswer = true)"))
         assertTrue(vm.contains("if (headless && !userAskAnswer) QueuedPromptOrigin.PROGRAMMATIC else QueuedPromptOrigin.USER"))

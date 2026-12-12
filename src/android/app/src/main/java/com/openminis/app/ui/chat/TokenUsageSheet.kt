@@ -67,113 +67,117 @@ fun TokenUsageSheet(
         // half-screen feel is consistent — the token-usage view holds maybe
         // a screenful of stat rows max and looked overgrown at 90%.
         heightFraction = 0.5f,
+        grouped = true,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(top = 12.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
+                .padding(bottom = 24.dp),
         ) {
             val s = stats
             val onText = stringResource(R.string.common_on)
             val offText = stringResource(R.string.common_off)
             val yesText = stringResource(R.string.common_yes)
             val noText = stringResource(R.string.common_no)
-            StatSection(title = stringResource(R.string.token_usage_section_context)) {
-                StatRow(stringResource(R.string.token_usage_context_used), formatTokens(s?.context ?: 0))
-                contextWindow?.let { StatRow(stringResource(R.string.token_usage_context_window), formatTokens(it)) }
-                maxOutput?.let { StatRow(stringResource(R.string.token_usage_max_output), formatTokens(it)) }
-            }
+            StatSection(
+                stringResource(R.string.token_usage_section_context),
+                listOfNotNull(
+                    stringResource(R.string.token_usage_context_used) to formatTokens(s?.context ?: 0),
+                    contextWindow?.let { stringResource(R.string.token_usage_context_window) to formatTokens(it) },
+                    maxOutput?.let { stringResource(R.string.token_usage_max_output) to formatTokens(it) },
+                ),
+            )
 
             thinking?.let { t ->
-                StatSection(title = stringResource(R.string.token_usage_section_thinking)) {
-                    StatRow(stringResource(R.string.token_usage_thinking_label), if (t.enabled) onText else offText)
-                    if (t.enabled) StatRow(stringResource(R.string.token_usage_thinking_level), t.level)
-                    StatRow(stringResource(R.string.token_usage_thinking_supported), if (t.supported) yesText else noText)
-                }
+                StatSection(
+                    stringResource(R.string.token_usage_section_thinking),
+                    listOfNotNull(
+                        stringResource(R.string.token_usage_thinking_label) to (if (t.enabled) onText else offText),
+                        if (t.enabled) stringResource(R.string.token_usage_thinking_level) to t.level else null,
+                        stringResource(R.string.token_usage_thinking_supported) to (if (t.supported) yesText else noText),
+                    ),
+                )
             }
 
-            StatSection(title = stringResource(R.string.token_usage_section_tokens)) {
-                val inputTotal = (s?.input ?: 0L) + (s?.cacheRead ?: 0L) + (s?.cacheWrite ?: 0L)
-                StatRow(stringResource(R.string.token_usage_input_with_cache), formatTokens(inputTotal))
-                StatRow(stringResource(R.string.token_usage_output), formatTokens(s?.output ?: 0L))
-            }
+            val inputTotal = (s?.input ?: 0L) + (s?.cacheRead ?: 0L) + (s?.cacheWrite ?: 0L)
+            StatSection(
+                stringResource(R.string.token_usage_section_tokens),
+                listOf(
+                    stringResource(R.string.token_usage_input_with_cache) to formatTokens(inputTotal),
+                    stringResource(R.string.token_usage_output) to formatTokens(s?.output ?: 0L),
+                ),
+            )
 
-            StatSection(title = stringResource(R.string.token_usage_section_cache)) {
-                StatRow(stringResource(R.string.token_usage_cache_read), formatTokens(s?.cacheRead ?: 0L))
-                StatRow(stringResource(R.string.token_usage_cache_write), formatTokens(s?.cacheWrite ?: 0L))
-                // [T-android-token-usage-cache-hit-rate] iOS parity. Hidden
-                // rather than shown as 0.0% when nothing was cached, so a
-                // provider that does no caching does not look like a cache
-                // miss — see SessionTokenStats.cacheHitRate.
-                s?.cacheHitRate?.let {
-                    StatRow(
-                        stringResource(R.string.token_usage_cache_hit_rate),
-                        String.format(java.util.Locale.US, "%.1f%%", it),
-                    )
-                }
-            }
+            // [T-android-token-usage-cache-hit-rate] iOS parity. Hidden
+            // rather than shown as 0.0% when nothing was cached, so a
+            // provider that does no caching does not look like a cache
+            // miss — see SessionTokenStats.cacheHitRate.
+            StatSection(
+                stringResource(R.string.token_usage_section_cache),
+                listOfNotNull(
+                    stringResource(R.string.token_usage_cache_read) to formatTokens(s?.cacheRead ?: 0L),
+                    stringResource(R.string.token_usage_cache_write) to formatTokens(s?.cacheWrite ?: 0L),
+                    s?.cacheHitRate?.let {
+                        stringResource(R.string.token_usage_cache_hit_rate) to String.format(java.util.Locale.US, "%.1f%%", it)
+                    },
+                ),
+            )
 
             // [T-android-token-usage-output-speed] iOS parity. Always shown,
             // with "—" until a turn has streamed measurably — the row's
             // absence would otherwise read as "this build has no speed".
-            StatSection(title = stringResource(R.string.token_usage_section_speed)) {
-                val speed = s?.outputTokensPerSecond
-                StatRow(
-                    stringResource(R.string.token_usage_output_speed),
-                    if (speed != null) String.format(java.util.Locale.US, "%.1f tok/s", speed) else "—",
-                )
-            }
+            val speed = s?.outputTokensPerSecond
+            StatSection(
+                stringResource(R.string.token_usage_section_speed),
+                listOf(
+                    stringResource(R.string.token_usage_output_speed) to
+                        (if (speed != null) String.format(java.util.Locale.US, "%.1f tok/s", speed) else "—"),
+                ),
+            )
 
-            StatSection(title = stringResource(R.string.token_usage_section_agent_loop)) {
-                StatRow(stringResource(R.string.token_usage_total_loops), (s?.loopCount ?: 0).toString())
-            }
+            StatSection(
+                stringResource(R.string.token_usage_section_agent_loop),
+                listOf(stringResource(R.string.token_usage_total_loops) to (s?.loopCount ?: 0).toString()),
+            )
         }
     }
 }
 
+/**
+ * [UI-261113-20] A settings-style card per group, on the grouped sheet colour.
+ * The rows were bare lines on the chat colour, each with a divider under it,
+ * the last one included, so the groups ran into each other.
+ */
 @Composable
-private fun StatSection(title: String, content: @Composable () -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(
-            text = title.uppercaseForDisplay(),
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(bottom = 6.dp),
-        )
-        content()
+private fun StatSection(title: String, rows: List<Pair<String, String>>) {
+    com.openminis.app.ui.settings.SettingsSection(header = title, topGap = 16.dp) {
+        rows.forEachIndexed { index, (label, value) ->
+            if (index > 0) {
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 14.dp),
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(text = label, fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurface)
+                Spacer(modifier = Modifier.width(12.dp))
+                Spacer(modifier = Modifier.weight(1f))
+                Text(
+                    text = value,
+                    fontSize = 14.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
     }
-}
-
-@Composable
-private fun StatRow(label: String, value: String) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = label,
-            fontSize = 14.sp,
-            color = MaterialTheme.colorScheme.onSurface,
-        )
-        Spacer(modifier = Modifier.width(12.dp))
-        Spacer(modifier = Modifier.weight(1f))
-        Text(
-            text = value,
-            fontSize = 14.sp,
-            fontFamily = FontFamily.Monospace,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-    HorizontalDivider(
-        thickness = 0.5.dp,
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
-    )
 }
 
 // iOS formatting: "%.1fM" >= 1M, "%.1fK" >= 1k, raw otherwise.

@@ -501,72 +501,68 @@ fun MirrorsSectionView(onNavigate: (MirrorCategory) -> Unit) {
 
     val vm = MirrorSpeedTestViewModel
 
-    ListItem(
-        headlineContent = { Text(if (vm.isTesting) stringResource(R.string.mirror_test_speed_testing) else stringResource(R.string.mirror_detect_fast_label)) },
-        leadingContent = {
-            CircleIconBadge(icon = Icons.Filled.Bolt, tint = Color(0xFFFF9500))
+    // [UI-261113-17] Standard settings rows: square icon tiles and the same
+    // inset divider as every other settings page.
+    com.openminis.app.ui.settings.SettingsRow(
+        title = if (vm.isTesting) stringResource(R.string.mirror_test_speed_testing) else stringResource(R.string.mirror_detect_fast_label),
+        icon = Icons.Filled.Bolt,
+        iconColor = Color(0xFFFF9500),
+        onClick = if (vm.isTesting) null else ({ vm.runAllTests(context) }),
+        showChevron = false,
+        below = if (vm.isTesting) {
+            {
+                LinearProgressIndicator(
+                    progress = { vm.testProgress },
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                )
+            }
+        } else {
+            null
         },
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(enabled = !vm.isTesting) { vm.runAllTests(context) },
     )
 
-    if (vm.isTesting) {
-        LinearProgressIndicator(
-            progress = { vm.testProgress },
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
+    val categories = MirrorCategory.entries
+    categories.forEachIndexed { index, category ->
+        MirrorCategoryRow(
+            category = category,
+            showDivider = index != categories.lastIndex,
+            onClick = { onNavigate(category) },
         )
-    }
-
-    for (category in MirrorCategory.entries) {
-        HorizontalDivider(modifier = Modifier.padding(start = 56.dp))
-        MirrorCategoryRow(category = category, onClick = { onNavigate(category) })
     }
 }
 
 @Composable
-private fun MirrorCategoryRow(category: MirrorCategory, onClick: () -> Unit) {
+private fun MirrorCategoryRow(category: MirrorCategory, showDivider: Boolean, onClick: () -> Unit) {
     val vm = MirrorSpeedTestViewModel
     val selected = vm.selectedMirror(category)
     val active = vm.isActive(category)
     val fastest = vm.fastestResult(category)
 
-    ListItem(
-        headlineContent = { Text(category.displayName) },
-        leadingContent = {
-            CircleIconBadge(icon = category.icon, tint = category.iconColor)
-        },
-        trailingContent = {
+    com.openminis.app.ui.settings.SettingsRow(
+        title = category.displayName,
+        icon = category.icon,
+        iconColor = category.iconColor,
+        onClick = onClick,
+        showDivider = showDivider,
+        trailing = {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                if (fastest?.latencyMs != null) {
+                    LatencyBadge(fastest.latencyMs)
+                }
                 if (active && selected != null) {
+                    if (fastest?.latencyMs != null) Spacer(Modifier.width(6.dp))
                     Text(
                         text = selected.name,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIfShort(),
                     )
-                    Spacer(Modifier.width(6.dp))
                 }
-                if (fastest?.latencyMs != null) {
-                    LatencyBadge(fastest.latencyMs)
-                    Spacer(Modifier.width(4.dp))
-                }
-                Icon(
-                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                )
             }
         },
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
     )
 }
-
-private fun Modifier.widthIfShort(): Modifier = this
 
 @Composable
 private fun CircleIconBadge(icon: ImageVector, tint: Color) {
@@ -630,15 +626,12 @@ fun MirrorCategoryDetailScreen(
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.mirror_back))
                     }
                 },
+                colors = com.openminis.app.ui.components.glassTopBarColors(),
             )
         },
     ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .verticalScroll(rememberScrollState()),
-        ) {
+        // [UI-261113-16] The page runs behind the see-through top bar.
+        com.openminis.app.ui.components.GlassBarScrollColumn(padding = padding) {
             // --- Current section ---
             Text(
                 text = stringResource(R.string.mirror_current_section),

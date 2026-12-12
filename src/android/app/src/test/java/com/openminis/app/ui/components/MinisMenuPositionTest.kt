@@ -8,6 +8,7 @@ import org.junit.Test
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
 
 /**
  * [T-android-menu-screen-margin] MinisMenu placement keeps an 8dp screen margin
@@ -114,4 +115,90 @@ class MinisMenuPositionTest {
         assertTrue("margins are 8dp", src.contains("val HORIZONTAL_MARGIN: Dp = 8.dp") && src.contains("val VERTICAL_MARGIN: Dp = 8.dp"))
         assertTrue("provider delegates to the tested function", src.contains("MinisMenuPosition.compute("))
     }
+
+    // [UI-261103-04] The chat's top-bar menu grew past most of the screen.
+    @Test
+    fun `a capped menu stops at its share of the window and never below the floor`() {
+        assertEquals(500.dp, MinisMenuPosition.maxHeight(1000.dp, 0.5f))
+        assertEquals(MinisMenuPosition.MIN_CAPPED_HEIGHT, MinisMenuPosition.maxHeight(560.dp, 0.5f))
+        // A window shorter than the floor still keeps the menu inside the margins.
+        assertEquals(284.dp, MinisMenuPosition.maxHeight(300.dp, 0.5f))
+    }
+
+    @Test
+    fun `an uncapped menu is as tall as the margins allow`() {
+        assertEquals(984.dp, MinisMenuPosition.maxHeight(1000.dp, null))
+        assertEquals(0.dp, MinisMenuPosition.maxHeight(10.dp, null))
+    }
+
+    // ── [UI-261108-05] right-click menu at a point ───────────────────────
+
+    private fun at(x: Int, y: Int, popupSize: IntSize = popup, rtl: Boolean = false): IntOffset =
+        MinisMenuPosition.computeAtPoint(IntOffset(x, y), window, popupSize, m, m, rtl)
+
+    @Test
+    fun `a point with room opens the menu right and down from it`() {
+        assertEquals(IntOffset(100, 300), at(100, 300))
+    }
+
+    @Test
+    fun `no room on the right flips the menu to the left of the point`() {
+        assertEquals(IntOffset(900 - 600, 300), at(900, 300))
+    }
+
+    @Test
+    fun `no room below flips the menu above the point`() {
+        assertEquals(IntOffset(100, 1500 - 800), at(100, 1500))
+    }
+
+    @Test
+    fun `the bottom-right corner flips both ways`() {
+        assertEquals(IntOffset(300, 700), at(900, 1500))
+    }
+
+    @Test
+    fun `right-to-left grows left first and right only when the left is short`() {
+        assertEquals(IntOffset(700 - 600, 300), at(700, 300, rtl = true))
+        assertEquals(IntOffset(100, 300), at(100, 300, rtl = true))
+    }
+
+    @Test
+    fun `a menu taller than either side takes the bigger side and stays inside the margins`() {
+        val tall = IntSize(600, 1500)
+        // Point in the lower half: above wins, clamped to the top margin.
+        assertEquals(m, at(100, 1000, tall).y)
+        // Point in the upper half: below wins, slid up to end at the bottom margin.
+        assertEquals(2000 - m - 1500, at(100, 900, tall).y)
+    }
+
+    @Test
+    fun `a menu wider than the window is centred`() {
+        assertEquals((1080 - 1200) / 2, at(500, 300, IntSize(1200, 400)).x)
+    }
+
+    // ── [UI-261108-05] a menu beside a selection span ────────────────────
+
+    private val list = IntRect(0, 300, 1080, 1800)   // the chat content area
+
+    private fun beside(x: Int, top: Int, bottom: Int, h: Int = 600): IntOffset =
+        MinisMenuPosition.computeBeside(x, top, bottom, list, IntSize(500, h), m, m)
+
+    @Test
+    fun `a selection with room below gets the menu under its last line`() {
+        assertEquals(IntOffset(100, 700), beside(100, 500, 700))
+    }
+
+    @Test
+    fun `a selection near the bottom gets the menu over its first line`() {
+        assertEquals(IntOffset(100, 1300 - 600), beside(100, 1300, 1500))
+    }
+
+    @Test
+    fun `the menu never leaves the content area`() {
+        // Neither side fits a 1400px menu: the bigger side, clamped to the area.
+        assertEquals(300 + m, beside(100, 1000, 1100, h = 1400).y)
+        // Right edge: flipped to end at the anchor.
+        assertEquals(900 - 500, beside(900, 500, 700).x)
+    }
 }
+

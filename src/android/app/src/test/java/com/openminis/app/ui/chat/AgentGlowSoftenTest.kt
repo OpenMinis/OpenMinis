@@ -117,7 +117,19 @@ class AgentGlowSoftenTest {
         val draw = src.substringAfter("val subAgentGlow = helperAccent()")
         assertTrue("band", draw.contains("val band = 32.dp.toPx()"))
         assertTrue("step", draw.contains("val step = 0.5.dp.toPx()"))
-        assertTrue("peak alpha + cubic falloff", draw.contains("0.11f * fade * fade * fade"))
+        assertTrue("peak alpha + cubic falloff", draw.contains("subAgentGlowPeak * fade * fade * fade"))
+        assertEquals(0.11f, SubAgentTileGlow.PEAK_ALPHA_DARK, 0f)
+    }
+
+    /** [UI-261119-03] The light-mode wash read as too heavy; dark is unchanged. */
+    @Test
+    fun `light mode gets a fainter glow than dark mode`() {
+        assertEquals(SubAgentTileGlow.PEAK_ALPHA_DARK, SubAgentTileGlow.peakAlpha(isDark = true), 0f)
+        assertEquals(SubAgentTileGlow.PEAK_ALPHA_LIGHT, SubAgentTileGlow.peakAlpha(isDark = false), 0f)
+        assertEquals(0.07f, SubAgentTileGlow.PEAK_ALPHA_LIGHT, 0f)
+        assertTrue(SubAgentTileGlow.PEAK_ALPHA_LIGHT < SubAgentTileGlow.PEAK_ALPHA_DARK * 0.7f)
+        assertTrue("still visible", SubAgentTileGlow.PEAK_ALPHA_LIGHT > 0.04f)
+        assertTrue(src.contains("SubAgentTileGlow.peakAlpha(ChatColors.isDark)"))
     }
 
     @Test

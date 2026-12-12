@@ -15,6 +15,7 @@ import com.openminis.app.network.NetworkHub
 import com.openminis.app.network.NetworkRoute
 import com.openminis.app.network.NetworkScope
 import com.openminis.app.network.ProxyServer
+import com.openminis.app.network.TailscaleControlServer
 import com.openminis.app.network.TailscaleNode
 import com.openminis.app.network.TailscalePeer
 import com.openminis.app.network.TailscaleStatus
@@ -29,6 +30,7 @@ import com.openminis.app.network.TailscaleStatus
  *   network.routes.<scope>            shell / browser / mcp / backup, + default
  *   network.tailscale.enabled|hostname|acceptRoutes|exitNode|exitNodeDNS|exitNodeFailClosed
  *   network.tailscale.loggedIn        false = Sign Out
+ *   network.tailscale.controlURL      "" = Tailscale; https self-hosted (Headscale)
  *   network.tailscale.authKey         write-only: Log In with Auth Key
  *   network.tailscale.signOutAndClear write true: Sign Out and Clear
  *   network.tailscale.status          read-only: state, login link, devices
@@ -199,11 +201,47 @@ internal object NetworkConfigFields {
                 }
             },
         ),
+        // [FEAT-261108-01] OpenMinis/OpenMinis#508: self-hosted control server.
+        ClosureField(
+            path = "network.tailscale.controlURL",
+            displayName = "Control Server",
+            description = "Coordination server the built-in Tailscale node logs in to. Empty (default) = Tailscale's own server. " +
+                "Set an https URL of a self-hosted server such as Headscale (e.g. https://headscale.example.com) to join its tailnet. " +
+                "Changing it signs out and deletes this device's Tailscale identity; log in again afterwards with " +
+                "network.tailscale.authKey (a pre-auth key from that server) or the login link in network.tailscale.status.",
+            valueSchema = ConfigSchema.Str(maxLength = 512),
+            risk = ConfigRisk.DESTRUCTIVE,
+            revertable = true,
+            readable = ConfigReadable(ConfigValueFormatter.Text(empty = "Tailscale (default)")),
+            reader = { ConfigValue.Str(NetworkHub.settings.value.controlURL) },
+            writer = { v ->
+                try {
+                    NetworkHub.setControlServer((v as ConfigValue.Str).value)
+                } catch (e: NetworkHub.ControlServerException) {
+                    throw ConfigError.InvalidValue(e.message ?: "invalid control server URL")
+                }
+            },
+            normalizer = { v ->
+                if (v !is ConfigValue.Str) v
+                else when (val r = TailscaleControlServer.normalize(v.value)) {
+                    is TailscaleControlServer.Result.Ok -> ConfigValue.Str(r.value)
+                    is TailscaleControlServer.Result.Refused -> ConfigValue.Str(v.value.trim())
+                }
+            },
+            validator = { v ->
+                val r = TailscaleControlServer.normalize((v as? ConfigValue.Str)?.value.orEmpty())
+                if (r is TailscaleControlServer.Result.Refused) {
+                    throw ConfigError.InvalidValue(NetworkHub.ControlServerException(r.problem).message.orEmpty())
+                }
+            },
+        ),
         ClosureField(
             path = "network.tailscale.authKey",
             displayName = "Tailscale auth key",
             description = "Write-only. Log In with Auth Key: write a tskey-auth-… key (or a `\$\$ENV_VAR` reference) to add " +
-                "this device to the tailnet. Used once and not stored; turns Tailscale on if it is off. Cannot be read back.",
+                "this device to the tailnet. With a self-hosted control server (network.tailscale.controlURL) write a pre-auth " +
+                "key from it instead (Headscale: headscale preauthkeys create). Used once and not stored; turns Tailscale on if " +
+                "it is off. Cannot be read back.",
             valueSchema = ConfigSchema.Str(maxLength = 1000),
             risk = ConfigRisk.SENSITIVE,
             revertable = false,
@@ -211,7 +249,11 @@ internal object NetworkConfigFields {
             reader = { throw ConfigError.PermissionDenied("Tailscale auth keys are used once and never stored or exposed") },
             writer = { v ->
                 val key = resolveEnvReference(envVars, (v as ConfigValue.Str).value.trim(), "network.tailscale.authKey")
-                if (!key.startsWith("tskey-")) throw ConfigError.InvalidValue("A Tailscale auth key starts with tskey-")
+                // [FEAT-261108-01] A self-hosted server's pre-auth key has its own form (Headscale: hex or hskey-auth-…).
+                if (NetworkHub.settings.value.controlURL.isEmpty() && !key.startsWith("tskey-")) {
+                    throw ConfigError.InvalidValue("A Tailscale auth key starts with tskey-")
+                }
+                if (key.isEmpty()) throw ConfigError.InvalidValue("The auth key is empty")
                 if (NetworkHub.settings.value.forceDirect) {
                     throw ConfigError.InvalidValue("Network routing is off; set network.routingEnabled true first")
                 }

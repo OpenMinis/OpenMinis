@@ -60,6 +60,12 @@ class MountedFoldersStore(private val context: Context) {
          * UI / coordinator should treat such entries as inactive.
          */
         var resolvedHostPath: String? = null,
+        /**
+         * [FEAT-261121-06] Ask before the assistant's shell deletes or
+         * replaces a file in this folder (iOS MountedFolder.confirmDestructive).
+         * On for every mount, including those saved before the field existed.
+         */
+        var confirmDestructive: Boolean = true,
     ) {
         /** Final effective writable = OS-level `isWritable` AND user intent. */
         val effectiveWritable: Boolean get() = isWritable && userAllowWrite
@@ -83,6 +89,18 @@ class MountedFoldersStore(private val context: Context) {
      * one-shot and the next `shell_execute` is what carries the new mounts.
      */
     var onChange: (() -> Unit)? = null
+
+    /**
+     * [PAR-261028-06] Mounts whose folder no longer resolves to a directory on
+     * this device - typically after a backup was restored on a new phone, or
+     * the folder was moved or deleted. The shell silently skipped them
+     * (applyMountedFoldersSnapshot drops an unresolvable entry) and nothing
+     * told the user. Not persisted: re-checked by [refreshWritability] on each
+     * foreground return and when the mounts page opens. Port of iOS
+     * FIX-261024-07's needsReauthorization state.
+     */
+    private val _needsReauthIds = MutableStateFlow<Set<String>>(emptySet())
+    val needsReauthIds: StateFlow<Set<String>> = _needsReauthIds.asStateFlow()
 
     init {
         loadFromDisk()
@@ -186,6 +204,7 @@ class MountedFoldersStore(private val context: Context) {
             }
         }
         _entries.value = after
+        _needsReauthIds.value = _needsReauthIds.value - id
         saveToDisk(after)
         onChange?.invoke()
         true
@@ -219,6 +238,25 @@ class MountedFoldersStore(private val context: Context) {
         changed
     }
 
+    /** [FEAT-261121-06] Whether deletes in this folder are asked about. */
+    suspend fun setConfirmDestructive(id: String, confirm: Boolean): Boolean = mutex.withLock {
+        var changed = false
+        _entries.value = _entries.value.map { e ->
+            if (e.id == id && e.confirmDestructive != confirm) {
+                changed = true
+                e.copy(confirmDestructive = confirm)
+            } else e
+        }
+        if (changed) {
+            saveToDisk(_entries.value)
+            // Not onChange: that restarts every shell for a new bind set, and
+            // the binds have not changed. Running shells learn of it from the
+            // guard itself.
+            com.openminis.app.fileguard.FileGuardWiring.refresh()
+        }
+        changed
+    }
+
     /**
      * Re-probe OS-level writability against the actual host path. Called
      * on foreground resume so changes (user revoked permission, removed
@@ -228,6 +266,11 @@ class MountedFoldersStore(private val context: Context) {
      */
     suspend fun refreshWritability() = mutex.withLock {
         val before = _entries.value
+        // [PAR-261028-06] Same resolver add() uses: authority, volume, and an
+        // existing directory.
+        _needsReauthIds.value = before
+            .filter { resolvePosixPath(Uri.parse(it.treeUri), context) == null }
+            .mapTo(HashSet()) { it.id }
         val after = before.map { e ->
             val probed = e.resolvedHostPath?.let { probeWritable(it) } ?: false
             if (probed != e.isWritable) e.copy(isWritable = probed) else e
@@ -237,6 +280,40 @@ class MountedFoldersStore(private val context: Context) {
             saveToDisk(after)
             onChange?.invoke()
         }
+    }
+
+    /**
+     * [PAR-261028-06] Point an existing mount at a newly picked folder, keeping
+     * its id, name and "allow writes" choice; only the tree URI, source and
+     * host path are replaced, then writability is probed again. The caller has
+     * already taken the persistable grant on [treeUri]. Returns null when the
+     * pick does not resolve to an on-device folder.
+     */
+    suspend fun reauthorize(id: String, treeUri: Uri): Entry? = mutex.withLock {
+        val old = _entries.value.firstOrNull { it.id == id } ?: return@withLock null
+        val host = resolvePosixPath(treeUri, context) ?: return@withLock null
+        val updated = old.copy(
+            treeUri = treeUri.toString(),
+            sourceDisplayName = DocumentsContract.getTreeDocumentId(treeUri)
+                .substringAfterLast(':', treeUri.lastPathSegment.orEmpty())
+                .ifEmpty { old.name },
+            resolvedHostPath = host,
+            isWritable = probeWritable(host),
+        )
+        if (old.treeUri != updated.treeUri) {
+            runCatching {
+                context.contentResolver.releasePersistableUriPermission(
+                    Uri.parse(old.treeUri),
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+            }
+        }
+        _entries.value = _entries.value.map { if (it.id == id) updated else it }
+        _needsReauthIds.value = _needsReauthIds.value - id
+        saveToDisk(_entries.value)
+        onChange?.invoke()
+        AppLogger.info(TAG, "reauthorize: name=${old.name} host=$host writable=${updated.isWritable}")
+        updated
     }
 
     /**

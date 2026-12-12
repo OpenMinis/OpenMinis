@@ -125,8 +125,23 @@ internal fun ChatViewModel.addAttachment(attachment: InputAttachment) {
     _attachments.value = _attachments.value + attachment
 }
 
+/** [FEAT-261112-07] Ask the chat page to focus the composer (see [AddToChatInput]). */
+internal fun ChatViewModel.requestComposerFocus() {
+    _composerFocusRequested.value = true
+}
+
+internal fun ChatViewModel.ackComposerFocus() {
+    _composerFocusRequested.value = false
+}
+
 internal fun ChatViewModel.removeAttachment(id: String) {
+    val removed = _attachments.value.filter { it.id == id }
     _attachments.value = _attachments.value.filter { it.id != id }
+    // [FIX-261121-09] The user took the chip out: a shared file waiting in
+    // the inbox for it has no other owner. Only this explicit removal
+    // releases a file - clearAttachments() also runs when the attachments
+    // have just moved into a send or a queued prompt.
+    com.openminis.app.share.ShareInbox.release(removed.map { it.uri }, context.filesDir, context.cacheDir)
 }
 
 internal fun ChatViewModel.clearAttachments() {

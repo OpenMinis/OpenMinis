@@ -44,6 +44,30 @@ class UserAskCardRulesTest {
         assertTrue("no fixed height: a CJK line must be free to grow", !chip.contains(".height("))
     }
 
+    @Test fun `option rows have their own line height, not the chat body's 24sp line`() {
+        // [UI-261114-05] A 13.5sp description on the inherited 24sp line made a
+        // card with a few described options far taller than the iOS card.
+        assertEquals(1.3f, UserAskTypography.OPTION_LINE_RATIO, 0.001f)
+        for (scale in listOf(0.5f, 0.85f, 1f, 1.3f, 2f)) {
+            val t = UserAskTypography.forScale(scale)
+            assertEquals(t.optionTitle * 1.3f, t.optionTitleLineHeight, 0.001f)
+            assertEquals(t.optionDetail * 1.3f, t.optionDetailLineHeight, 0.001f)
+        }
+        val t = UserAskTypography.forScale(1f)
+        assertTrue("title line is below the inherited 24sp", t.optionTitleLineHeight < 24f)
+        assertTrue("description line is below the inherited 24sp", t.optionDetailLineHeight < 24f)
+        val body = ProductionSources.read("ui/chat/UserAskCard.kt")
+            .substringAfter("private fun OptionsBody(").substringBefore("private fun ConfirmBody(")
+        assertEquals("every option title names its line height", 3,
+            Regex("fontSize = t\\.optionTitle\\.tsp, lineHeight = t\\.optionTitleLineHeight\\.tsp,").findAll(body).count())
+        assertTrue(body.contains("fontSize = t.optionDetail.tsp, lineHeight = t.optionDetailLineHeight.tsp,"))
+        // The tap target and the row padding stay what iOS uses (44 and 7).
+        val row = ProductionSources.read("ui/chat/UserAskCard.kt")
+            .substringAfter("private fun ChoiceRow(").substringBefore("private fun SecondaryRow(")
+        assertTrue(row.contains(".heightIn(min = UserAskTypography.MIN_TAP_HEIGHT)"))
+        assertTrue(row.contains(".padding(vertical = 7.dp)"))
+    }
+
     @Test fun `pending header - i of N and the countdown are pinned right, the title ellipsizes in its own group`() {
         // [T-user-ask-header-right-align] Tablet, landscape: a title with
         // weight(1f, fill = false) and a weight(1f) Spacer split the spare width

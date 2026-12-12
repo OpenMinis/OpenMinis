@@ -228,15 +228,23 @@ class ContextTrimPlannerTest {
 
     @Test
     fun `shortening never makes an argument or a result longer`() {
-        val history = listOf(user("跑命令", "u0")) + (0 until 6).flatMap { iteration(it, result = 320, arg = "x".repeat(250)) }
-        val its = ContextTrimPlanner.iterations(history)
-        val applied = ContextTrimPlanner.apply(history, ContextTrimPlanner.State(skeletonBefore = its[3].key), FakeOffloader())!!
-        for (i in 0 until 3) {
-            assertEquals("a 250-char argument is shorter than the notice: kept", "x".repeat(250), uses(applied)[i].input.getString("content"))
-            assertFalse(uses(applied)[i].isOffloadedArgument)
-            assertTrue(results(applied)[i].content.length <= 320)
+        // [FIX-261125-37] Per call now (argument + result): a shortened argument
+        // moves a ~130-char note into its result.
+        val callSize = { u: AgentContentPart.ToolUse, r: AgentContentPart.ToolResult -> u.input.toString().length + r.content.length }
+        for (len in listOf(140, 250)) {
+            val history = listOf(user("跑命令", "u0")) + (0 until 6).flatMap { iteration(it, result = 320, arg = "x".repeat(len)) }
+            val its = ContextTrimPlanner.iterations(history)
+            val applied = ContextTrimPlanner.apply(history, ContextTrimPlanner.State(skeletonBefore = its[3].key), FakeOffloader())!!
+            for (i in 0 until 3) {
+                assertTrue("$len: the call never grows", callSize(uses(applied)[i], results(applied)[i]) <= callSize(uses(history)[i], results(history)[i]))
+            }
+            assertTrue(ContextSizeMeter.estimateTokens(applied) <= ContextSizeMeter.estimateTokens(history))
         }
-        assertTrue(ContextSizeMeter.estimateTokens(applied) <= ContextSizeMeter.estimateTokens(history))
+        // 140 chars is under the skeleton limit: kept as it is.
+        val short = listOf(user("跑命令", "u0")) + (0 until 6).flatMap { iteration(it, result = 320, arg = "x".repeat(140)) }
+        val kept = ContextTrimPlanner.apply(short, ContextTrimPlanner.State(skeletonBefore = ContextTrimPlanner.iterations(short)[3].key), FakeOffloader())!!
+        assertEquals("x".repeat(140), uses(kept)[0].input.getString("content"))
+        assertFalse(uses(kept)[0].isOffloadedArgument)
     }
 
     @Test
@@ -258,10 +266,12 @@ class ContextTrimPlannerTest {
         val applied = ContextTrimPlanner.apply(history, ContextTrimPlanner.State(shrinkBefore = its[3].key), off)!!
         val res = results(applied)
         for (i in 0 until 3) {
-            assertTrue("result $i stubbed", res[i].content.startsWith(ContextOffload.OFFLOADED_PREFIX))
+            assertTrue("result $i stubbed", ContextOffload.withoutArgumentNote(res[i].content).startsWith(ContextOffload.OFFLOADED_PREFIX))
             assertTrue(res[i].content.contains("/var/minis/offloads/tools/file_write_call_$i.txt"))
             val arg = uses(applied)[i]
-            assertTrue("argument $i is a placeholder the write tools refuse", ContextOffload.isOffloadPlaceholder(arg.input.getString("content")))
+            // [FIX-261125-37] The neutral value, its note (with the saved path) on the result.
+            assertEquals("argument $i is the neutral value", ContextOffload.TRIMMED_ARGUMENT_VALUE, arg.input.getString("content"))
+            assertTrue(res[i].content.startsWith("[Context note: this call's `content` (3000 chars), original saved at /var/minis/offloads/tools/args-file_write_call_$i.txt"))
             assertTrue(arg.isOffloadedArgument)
         }
         for (i in 3 until 6) {

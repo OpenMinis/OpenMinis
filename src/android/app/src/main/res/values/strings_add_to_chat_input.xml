@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- [FEAT-261112-07] "Add to Chat Input" in a preview: the file goes back into the composer. -->
+    <string name="add_to_chat_input">Add to Chat Input</string>
+    <string name="add_to_chat_input_short">Add to Chat</string>
+    <string name="add_to_chat_input_already">Already in the input</string>
+    <string name="add_to_chat_input_missing">This file no longer exists</string>
+    <string name="add_to_chat_input_failed">Couldn\'t add this file to the input</string>
+    <string name="add_to_chat_input_added">Added to the chat input</string>
+</resources>

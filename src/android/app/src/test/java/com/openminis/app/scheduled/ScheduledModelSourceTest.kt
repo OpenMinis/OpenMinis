@@ -23,7 +23,12 @@ class ScheduledModelSourceTest {
     private val flash = ScheduledModelSource.EntryRef("inst-key/flash", "flash", visible = true)
     private val hidden = ScheduledModelSource.EntryRef("inst-key/old", "old", visible = false)
     private val entries = listOf(oauth, apiKey, flash, hidden)
-    private val groups = listOf(ScheduledModelSource.GroupRef("g1"), ScheduledModelSource.GroupRef("g-empty"))
+    private val groups = listOf(
+        ScheduledModelSource.GroupRef("g1", "Light Models"),
+        ScheduledModelSource.GroupRef("g-empty", "Heavy"),
+        ScheduledModelSource.GroupRef("g-twin-a", "Twin"),
+        ScheduledModelSource.GroupRef("g-twin-b", "twin"),
+    )
 
     private fun resolve(raw: String) = ScheduledModelSource.resolve(raw, entries, groups)
 
@@ -85,6 +90,42 @@ class ScheduledModelSourceTest {
         assertEquals("group:g1", r.display)
     }
 
+    /** [FEAT-261125-42] */
+    @Test
+    fun `a group is named by its name in any letter case, bare or after the group prefix`() {
+        for (raw in listOf("Light Models", "light models", "LIGHT MODELS", "  Light Models ", "group:Light Models", "group:light models", "g1", "group:g1")) {
+            val r = resolve(raw)
+            val o = JSONObject(r.bindingJson)
+            assertEquals(raw, "group", o.getString("type"))
+            assertEquals(raw, "g1", o.getString("groupId"))
+            assertEquals(raw, "g1", r.groupId)
+            assertEquals(raw, "Light Models", r.groupName)
+            assertNull(raw, r.entryId)
+            assertNull("the group picks the model", r.modelId)
+            assertEquals("group:g1", r.display)
+        }
+        assertEquals("inst-key/flash", resolve("flash").entryId)
+        assertNull(resolve("flash").groupId)
+    }
+
+    /** [FEAT-261125-42] */
+    @Test
+    fun `a name two groups share is refused and lists both ids, and part of a name matches nothing`() {
+        assertRejected("Twin", "2 model groups", "group:g-twin-a", "group:g-twin-b")
+        assertRejected("group:TWIN", "group:g-twin-a", "group:g-twin-b")
+        assertEquals("an id still picks one of them", "g-twin-b", resolve("group:g-twin-b").groupId)
+        assertRejected("Light", "not a model entry")
+        assertRejected("group:Light", "no model group", "minis-config get groups")
+    }
+
+    /** [FEAT-261125-42] An entry id wins over a group of the same name, as before group names were read. */
+    @Test
+    fun `an entry id is read before a group name`() {
+        val named = groups + ScheduledModelSource.GroupRef("g-clash", "inst-key/flash")
+        assertEquals("inst-key/flash", ScheduledModelSource.resolve("inst-key/flash", entries, named).entryId)
+        assertEquals("g-clash", ScheduledModelSource.resolve("group:inst-key/flash", entries, named).groupId)
+    }
+
     @Test
     fun `unknown ids are refused with a pointer to minis-config`() {
         assertRejected("entry:nope/x", "nope/x", "minis-config get models")
@@ -127,7 +168,7 @@ class ScheduledModelSourceTest {
         assertFalse("modelId must not be the raw --model value", src.contains("modelId = args.get(\"model\", \"m\")"))
         assertTrue(src.contains("ScheduledModelSource.resolve("))
         assertTrue("--model is refused for follow-up/rerun", src.contains("--model only applies to --target new"))
-        assertTrue("help names the accepted forms", src.contains("--model entry:<id>|group:<id>|<modelId>"))
+        assertTrue("help names the accepted forms", src.contains("--model entry:<id>|group:<id or name>|<group name>|<modelId>"))
         val runner = ProductionSources.read("scheduled/ScheduledAgentRunner.kt")
         assertTrue("legacy tasks heal at fire time", runner.contains("ScheduledModelSource.healLegacy("))
     }

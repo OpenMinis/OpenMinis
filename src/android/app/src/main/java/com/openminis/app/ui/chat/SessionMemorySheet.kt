@@ -114,6 +114,7 @@ fun SessionMemorySheet(
     StandardChatSheet(
         title = title,
         onDismiss = onDismiss,
+        grouped = true,
         leadingAction = if (mode != MemorySheetMode.List) {
             {
                 IconButton(onClick = {

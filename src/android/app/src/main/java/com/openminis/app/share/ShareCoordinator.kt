@@ -115,6 +115,23 @@ object ShareCoordinator {
     }
 
     /**
+     * [PAR-261101-19] Files dropped on a group card, already staged in the
+     * shared directory: buffered for the new draft [sessionId], the path a
+     * share takes, so the chat picks them up as it opens. A share still waiting
+     * in the buffer keeps its items and comes along, as a second share merges.
+     */
+    @Synchronized
+    fun bufferForDraft(sessionId: String, attachmentNames: List<String>) {
+        val now = System.currentTimeMillis()
+        val added = attachmentNames.map { PendingShare.Item(PendingShare.Item.Kind.ATTACHMENT, it) }
+        val existing = buffer?.takeIf { now - it.bufferedAtMs <= BUFFER_TTL_MS }?.share?.items.orEmpty()
+        val share = PendingShare(existing + added, now)
+        buffer = Buffered(share, now, targetSessionId = sessionId)
+        _bufferVersion.value = _bufferVersion.value + 1
+        logBufferState("dropped", share, now, bufferedAtMs = now)
+    }
+
+    /**
      * [XSessionDiag] Dump the buffer's contents with per-item digests.
      *
      * Truncates each value to [DIAG_VALUE_PREVIEW] chars: a share can carry a

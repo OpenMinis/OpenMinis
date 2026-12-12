@@ -93,7 +93,7 @@ class Review0923SubAgentQueueInvariantsTest {
     @Test
     fun `a resumed sub agent run is finished when the child goes idle`() {
         val b = body("resumeInterruptedChild")
-        assertTrue("sanity: this is the resume path", b.contains("resumeNotice()"))
+        assertTrue("sanity: this is the resume path", b.contains("SubAgentResume.firstMessage(plan, ask)"))
         val waitsForIdle = b.contains("isStreaming.first { !it }") ||
             b.contains("startBackgroundHelper(") ||
             b.contains("setCompletionHook(")

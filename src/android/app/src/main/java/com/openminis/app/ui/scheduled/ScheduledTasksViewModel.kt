@@ -86,6 +86,14 @@ class ScheduledTasksViewModel(private val appContext: Context) : ViewModel() {
         }
     }
 
+    /** [FEAT-261126-02] One chat's title, for a target preselected by id
+     *  (it may be older than the [listSessions] window). Null when
+     *  the chat no longer exists. */
+    suspend fun sessionTitle(sessionId: String): String? = withContext(Dispatchers.IO) {
+        if (!ready()) return@withContext null
+        app.chatRepository.getSession(sessionId)?.let { it.title?.ifBlank { null } ?: "Untitled" }
+    }
+
     suspend fun listUserMessages(sessionId: String): List<MessageOption> = withContext(Dispatchers.IO) {
         if (!ready()) return@withContext emptyList()
         app.chatRepository.loadMessages(sessionId)

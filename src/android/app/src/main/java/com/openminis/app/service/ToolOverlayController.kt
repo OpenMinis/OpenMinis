@@ -492,7 +492,7 @@ class ToolOverlayController(private val context: Context) {
             orientation = LinearLayout.HORIZONTAL
             // [T-fa-locale] This window lives outside any Activity, so
             // LocaleWrap.forceLtr does not reach it; keep it unmirrored in
-            // right-to-left languages (Persian) like the rest of the app.
+            // right-to-left languages (Persian, Arabic) like the rest of the app.
             layoutDirection = View.LAYOUT_DIRECTION_LTR
             // Right padding is larger than the symmetric 6dp baseline so
             // the trailing X close button clears the pill's rounded corner.

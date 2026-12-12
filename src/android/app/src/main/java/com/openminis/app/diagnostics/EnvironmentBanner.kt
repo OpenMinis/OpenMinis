@@ -61,6 +61,15 @@ object EnvironmentBanner {
                     "cpuCores=${rt.availableProcessors()}",
             )
             AppLogger.info(TAG, "[Env] memory ${MemorySnapshot.capture().toLogString()}")
+            // [FIX-261030-09] HarmonyOS version and the PRoot sandbox mode: the
+            // two facts an ENOSYS report from a HongMeng kernel turns on.
+            AppLogger.info(
+                TAG,
+                "[Env] " + com.openminis.app.sandbox.ProotCompatMode.diagnosticsLines(context).joinToString(" | "),
+            )
+            // [FIX-261030-14] Whether proot's seccomp filter was installed.
+            com.openminis.app.sandbox.ProotSeccompDiag.init(context)
+            AppLogger.info(TAG, "[Env] " + com.openminis.app.sandbox.ProotSeccompDiag.current.bannerLine())
         } catch (t: Throwable) {
             // Diagnostics must never take down a launch.
             AppLogger.warning(TAG, "[Env] banner failed: ${t.javaClass.simpleName}: ${t.message}")

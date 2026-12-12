@@ -119,7 +119,8 @@ class ExhaustedCompactionAbsenceTest {
         assertTrue(branch.contains("[T-compact-last-resort-removed]"))
         assertTrue(branch.contains("val trail = (fallbackReasons + skipped).joinToString(\"\\n\")"))
         assertTrue(branch.contains("throw com.openminis.app.data.model.LLMError.ProviderError(\"\$trail\\n\$finalDesc\")"))
-        assertTrue(branch.contains("throw actual"))
+        // [FIX-261029-08] The unwrapped error, with a 429's cause when it has one.
+        assertTrue(branch.contains("throw finalError"))
         for (forbidden in listOf("awaitCompaction(", "compact(", "compactBefore(", "agentHistory.clear", "agentHistory.removeAt", "_compactSummary")) {
             assertFalse("exhausted branch must not $forbidden", branch.contains(forbidden))
         }

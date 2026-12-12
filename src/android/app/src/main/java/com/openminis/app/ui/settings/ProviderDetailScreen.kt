@@ -65,7 +65,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import com.openminis.app.ui.components.SecretKeyboardOptions
 import com.openminis.app.data.model.ProviderType
 import com.openminis.app.data.repository.ProviderRepository
 import com.openminis.app.logging.AppLogger
@@ -80,6 +82,8 @@ import com.openminis.app.ui.components.MinisSmallOutlinedButton
 import com.openminis.app.ui.components.MinisSmallTextButton
 import com.openminis.app.ui.components.MinisTextButton
 import com.openminis.app.ui.components.SectionTextField
+import com.openminis.app.ui.components.MenuSymbols
+import com.openminis.app.ui.components.MenuItemIcon
 
 private const val TAG = "ProviderDetail"
 
@@ -577,7 +581,12 @@ fun ProviderDetailScreen(
         // (mirrors iOS ProviderInstanceDetailView's Voice Service link with a
         // "Hidden" badge).
         if (providerRepository.hasVoiceModels(instance.id)) {
-            SettingsSection(header = null) {
+            // [PAR-261111-03] Custom voices are added on that page.
+            val offersCustomVoice = com.openminis.app.provider.voice.VoiceProviderFactory.customVoiceVendor(instance) != null
+            SettingsSection(
+                header = null,
+                footer = if (offersCustomVoice) stringResource(R.string.custom_voice_detail_footer) else null,
+            ) {
                 SettingsRow(
                     title = stringResource(R.string.voice_services_section),
                     onClick = { onVoiceServiceClick(instance.id) },
@@ -614,7 +623,7 @@ fun ProviderDetailScreen(
                         error == null -> stringResource(R.string.provider_refresh_result_ok, o.total, o.added)
                         // [FIX-261025-18] Nothing from the provider, but the
                         // built-in models it lacked were added.
-                        o.source == com.openminis.app.data.repository.ProviderRepository.ModelRefreshSource.KEPT && o.added > 0 ->
+                        o.source == com.openminis.app.data.repository.ProviderRepository.ModelRefreshSource.BUILT_IN ->
                             stringResource(R.string.provider_refresh_result_builtin, error, o.added)
                         o.source == com.openminis.app.data.repository.ProviderRepository.ModelRefreshSource.KEPT ->
                             stringResource(R.string.provider_refresh_result_kept, error)
@@ -655,6 +664,27 @@ fun ProviderDetailScreen(
                 },
                 showDivider = entries.isNotEmpty() || true,
             )
+
+            // Say what happened to models the provider dropped. Own text block,
+            // not the row subtitle, which stops at 3 lines.
+            refreshOutcome?.let { o ->
+                val notes = listOfNotNull(
+                    o.removed.takeIf { it > 0 }?.let {
+                        pluralStringResource(R.plurals.provider_refresh_result_removed, it, it)
+                    },
+                    // [FIX-261103-01] A partial answer removes nothing; say so, or
+                    // the models left over look like a bug.
+                    stringResource(R.string.provider_refresh_result_incomplete).takeIf { o.listIncomplete },
+                )
+                if (notes.isNotEmpty()) {
+                    Text(
+                        notes.joinToString("\n"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                }
+            }
 
             // One row for both lists, so a hidden row behaves exactly like a
             // visible one apart from its dimming and menu label.
@@ -755,11 +785,8 @@ fun ProviderDetailScreen(
                                 )
                             },
                             leadingIcon = {
-                                Icon(
-                                    if (entry.isHidden) Icons.Filled.Visibility
-                                    else Icons.Filled.VisibilityOff,
-                                    contentDescription = null,
-                                )
+                                MenuItemIcon(if (entry.isHidden) MenuSymbols.Visibility
+                                    else MenuSymbols.VisibilityOff)
                             },
                             onClick = {
                                 menuEntryId = null
@@ -783,11 +810,7 @@ fun ProviderDetailScreen(
                                 )
                             },
                             leadingIcon = {
-                                Icon(
-                                    Icons.Filled.Delete,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.error,
-                                )
+                                MenuItemIcon(MenuSymbols.Delete, tint = MaterialTheme.colorScheme.error)
                             },
                             onClick = {
                                 menuEntryId = null
@@ -1212,6 +1235,7 @@ private fun ApiKeyCredentialBlock(
             value = editValue,
             onValueChange = onEditValueChange,
             singleLine = true,
+            keyboardOptions = SecretKeyboardOptions,
             visualTransformation = if (keyVisible) {
                 VisualTransformation.None
             } else {

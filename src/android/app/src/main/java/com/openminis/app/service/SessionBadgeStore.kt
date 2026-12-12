@@ -228,7 +228,7 @@ object SessionBadgeStore {
      * Only touches [PAUSED]; other queued states are left intact. Mirrors iOS
      * SessionBadgeStore.reconcileInterruptedSessions.
      */
-    fun reconcileInterruptedSessions(interruptedIds: Set<String>) {
+    fun reconcileInterruptedSessions(interruptedIds: Set<String>, tailAt: Map<String, Long> = emptyMap()) {
         mutate { current ->
             val next = current.toMutableMap()
             // Add PAUSED for interrupted sessions that don't have it yet.
@@ -242,8 +242,10 @@ object SessionBadgeStore {
                     // original push never happened/persisted) — the best
                     // available approximation of the entry time. Mirrors iOS
                     // reconcileInterruptedSessions.
+                    // [PAR-261101-05] The tail row's own time when known: a
+                    // months-old unanswered turn must not read as just paused.
                     if (stamps[sid]?.get(SessionBadgeState.PAUSED) == null) {
-                        putStamp(sid, SessionBadgeState.PAUSED, System.currentTimeMillis())
+                        putStamp(sid, SessionBadgeState.PAUSED, tailAt[sid] ?: System.currentTimeMillis())
                     }
                 }
             }

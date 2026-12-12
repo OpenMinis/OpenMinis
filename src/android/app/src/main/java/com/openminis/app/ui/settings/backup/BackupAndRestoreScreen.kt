@@ -1298,6 +1298,12 @@ private fun RestoreReport(
                 stringResource(R.string.backup_report_missing_from_package, name, issue.count)
             RestoreIssueKind.UNREADABLE ->
                 stringResource(R.string.backup_report_unreadable, name, issue.count)
+            RestoreIssueKind.REJECTED_PATHS ->
+                stringResource(R.string.backup_report_rejected_paths, name, issue.count)
+            RestoreIssueKind.WRITE_FAILED ->
+                stringResource(R.string.backup_report_write_failed, name, issue.count)
+            RestoreIssueKind.INDEX_LINES ->
+                stringResource(R.string.backup_report_index_lines, issue.count)
             RestoreIssueKind.SIZE_SKIPPED ->
                 stringResource(R.string.backup_report_size_skipped, name, issue.count)
             RestoreIssueKind.NOT_DOWNLOADED ->

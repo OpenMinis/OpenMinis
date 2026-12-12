@@ -33,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
@@ -60,6 +61,12 @@ fun MinisMenu(
     offset: DpOffset = DpOffset(0.dp, 0.dp),
     scrollState: ScrollState = rememberScrollState(),
     properties: PopupProperties = PopupProperties(focusable = true),
+    /**
+     * [UI-261103-04] Cap the menu at this share of the window's height (see
+     * [MinisMenuPosition.maxHeight]) and scroll the rest. Null: as tall as the
+     * window allows, for menus that should show every row at once.
+     */
+    heightFraction: Float? = null,
     // [T-android-menu-launcher-shadow] 20dp (was 14) — moved toward the Pixel
     // Launcher shortcut popup's plumper corner language the user asked us to
     // mirror (the launcher itself sits near 28dp, but that reads bloated on a
@@ -85,13 +92,15 @@ fun MinisMenu(
     // off in a straight line at the window rectangle — the "shadow looks
     // odd / runs past the right edge" user report (Telegram, Android).
     // Material3's DropdownMenu stays inside the reserve the same way
-    // (Surface shadowElevation ≈ 3dp). 6dp keeps a little more lift than
-    // that while still fitting.
+    // (Surface shadowElevation ≈ 3dp).
+    // [UI-261103-04] 3dp, as Material's own: the 6dp halo read as heavy beside
+    // the thin-line menu glyphs, an iOS menu barely has one, and the light
+    // mode hairline and dark mode border below already bound the card.
     //
     // A launcher-size halo would need transparent padding around the
     // content at least as wide as the shadow's spread, with that padding
     // subtracted again in the position provider — deliberately not done.
-    shadowElevation: Dp = 6.dp,
+    shadowElevation: Dp = 3.dp,
     // Light mode also gets a hairline: the popup's edge needs a subtle line
     // of its own to stay crisply bounded on light surfaces.
     border: BorderStroke? = if (ChatColors.isDark) {
@@ -117,7 +126,15 @@ fun MinisMenu(
     // it to this Popup lets us control duration/origin uniformly. Popup unmounts
     // immediately on expanded=false, so this is an enter-only animation — the
     // dismiss is instant, matching the prior alignEnd behaviour.
-    if (!expanded) return
+    //
+    // [UI-261102-02] A glass menu stays until its exit has played.
+    val glass = LocalMinisMenuGlass.current
+    val shown = remember { MutableTransitionState(false) }
+    shown.targetState = expanded
+    if (!expanded && (!glass || (shown.isIdle && !shown.currentState))) return
+    val view = LocalView.current
+    val windowBackdrop = LocalWindowBackdrop.current?.takeIf { glass && it.view === view }
+    val snapshot = rememberWindowSnapshot(windowBackdrop)
     val density = LocalDensity.current
     val offsetXPx = with(density) { offset.x.roundToPx() }
     val offsetYPx = with(density) { offset.y.roundToPx() }
@@ -145,12 +162,12 @@ fun MinisMenu(
         // margins so a long menu still fits inside the margins and scrolls
         // (its Column is verticalScroll) instead of being pushed off-screen.
         BoxWithConstraints {
-            val maxMenuHeight = (maxHeight - MinisMenuPosition.VERTICAL_MARGIN * 2).coerceAtLeast(0.dp)
+            val maxMenuHeight = MinisMenuPosition.maxHeight(maxHeight, heightFraction)
             // iOS 26-style enter: scale up from the anchor corner + fade, 200ms.
             // Seeded false then flipped true on first composition so the enter
             // animation runs as the Popup mounts. transformOrigin is the anchor
             // corner: top-right for alignEnd (right-anchored), top-left otherwise.
-            val visibleState = remember { MutableTransitionState(false).apply { targetState = true } }
+            val visibleState = if (glass) shown else remember { MutableTransitionState(false).apply { targetState = true } }
             val origin = if (alignEnd) {
                 androidx.compose.ui.graphics.TransformOrigin(1f, 0f)
             } else {
@@ -160,7 +177,7 @@ fun MinisMenu(
                 visibleState = visibleState,
                 enter = scaleIn(
                     animationSpec = tween(200),
-                    initialScale = 0.85f,
+                    initialScale = if (glass) MinisMenuPosition.GLASS_ENTER_SCALE else 0.85f,
                     transformOrigin = origin,
                 ) + fadeIn(animationSpec = tween(200)),
                 exit = scaleOut(animationSpec = tween(120)) + fadeOut(animationSpec = tween(120)),
@@ -189,10 +206,22 @@ fun MinisMenu(
                     // Mirrors DropdownMenu's content layout: a vertically-scrollable
                     // Column inside the surface (scrollState preserved from the old
                     // DropdownMenu branch so long menus still scroll).
-                    Column(
-                        modifier = Modifier.verticalScroll(scrollState),
-                        content = content,
-                    )
+                    if (glass) {
+                        GlassPressStyle {
+                            Column(
+                                modifier = Modifier
+                                    .glassPanelBackdrop(snapshot, windowBackdrop, containerColor)
+                                    .glassPanelLight(shape)
+                                    .verticalScroll(scrollState),
+                                content = content,
+                            )
+                        }
+                    } else {
+                        Column(
+                            modifier = Modifier.verticalScroll(scrollState),
+                            content = content,
+                        )
+                    }
                 }
             }
         }
@@ -228,6 +257,23 @@ internal object MinisMenuPosition {
      */
     val VERTICAL_MARGIN: Dp = 8.dp
 
+    /** [UI-261103-04] A capped menu is never shorter than this, if the window has the room. */
+    val MIN_CAPPED_HEIGHT: Dp = 320.dp
+
+    /**
+     * The menu's height limit in a window [window] tall: inside both vertical
+     * margins, and with a [fraction], also no more than that share of the
+     * window, but not under [MIN_CAPPED_HEIGHT].
+     */
+    fun maxHeight(window: Dp, fraction: Float?): Dp {
+        val fit = (window - VERTICAL_MARGIN * 2).coerceAtLeast(0.dp)
+        if (fraction == null) return fit
+        return minOf(fit, maxOf(window * fraction, MIN_CAPPED_HEIGHT))
+    }
+
+    /** Less of a pop than the plain menu's: glass settles into place. */
+    const val GLASS_ENTER_SCALE = 0.92f
+
     /** AndroidPopup's `maxSupportedElevation`: the shadow room a Popup window reserves. */
     val MAX_POPUP_SHADOW_ELEVATION: Dp = 8.dp
 
@@ -253,6 +299,77 @@ internal object MinisMenuPosition {
         return IntOffset(x, clampOrCenter(y, popupSize.height, windowSize.height, marginY))
     }
 
+    /**
+     * [UI-261108-05] A menu opened at a POINT (a right-click), as iOS places
+     * its pointer context menu: a corner of the menu on the point, growing
+     * right and down; left instead when it does not fit to the right
+     * ([rtl]: left first), up instead when it does not fit below. When
+     * neither side fits, the side with more room wins and the clamp keeps it
+     * inside the margins.
+     */
+    fun computeAtPoint(
+        point: IntOffset,
+        windowSize: IntSize,
+        popupSize: IntSize,
+        marginX: Int,
+        marginY: Int,
+        rtl: Boolean = false,
+    ): IntOffset = computeBeside(
+        x = point.x,
+        top = point.y,
+        bottom = point.y,
+        bounds = IntRect(0, 0, windowSize.width, windowSize.height),
+        popupSize = popupSize,
+        marginX = marginX,
+        marginY = marginY,
+        rtl = rtl,
+    )
+
+    /**
+     * [UI-261108-05] The general form of [computeAtPoint]: a menu beside a
+     * vertical span [top]..[bottom] (a text selection; a point when the two
+     * are equal), its left (or, flipped, right) edge on [x], kept inside
+     * [bounds] less the margins. Below the span first, as iOS opens a context
+     * menu under its source, above when it does not fit below.
+     */
+    fun computeBeside(
+        x: Int,
+        top: Int,
+        bottom: Int,
+        bounds: IntRect,
+        popupSize: IntSize,
+        marginX: Int,
+        marginY: Int,
+        rtl: Boolean = false,
+    ): IntOffset {
+        val right = x
+        val left = x - popupSize.width
+        val fitsRight = right + popupSize.width <= bounds.right - marginX
+        val fitsLeft = left >= bounds.left + marginX
+        val px = when {
+            rtl && fitsLeft -> left
+            !rtl && fitsRight -> right
+            fitsRight -> right
+            fitsLeft -> left
+            x - bounds.left >= bounds.right - x -> left
+            else -> right
+        }
+        val below = bottom
+        val above = top - popupSize.height
+        val fitsBelow = below + popupSize.height <= bounds.bottom - marginY
+        val fitsAbove = above >= bounds.top + marginY
+        val py = when {
+            fitsBelow -> below
+            fitsAbove -> above
+            top - bounds.top >= bounds.bottom - bottom -> above
+            else -> below
+        }
+        return IntOffset(
+            bounds.left + clampOrCenter(px - bounds.left, popupSize.width, bounds.width, marginX),
+            bounds.top + clampOrCenter(py - bounds.top, popupSize.height, bounds.height, marginY),
+        )
+    }
+
     /** [value] clamped into [margin, window - margin - size]; centred when [size] does not fit. */
     internal fun clampOrCenter(value: Int, size: Int, window: Int, margin: Int): Int {
         val max = window - margin - size
@@ -271,10 +388,12 @@ internal object MinisMenuPosition {
 @Composable
 fun MinisMenuDivider(modifier: Modifier = Modifier) {
     val tint = if (ChatColors.isDark) Color.White else Color.Black
+    // [UI-261102-02] A hairline on glass: the rim already gives the panel its weight.
+    val glass = LocalMinisMenuGlass.current
     HorizontalDivider(
         modifier = modifier.padding(horizontal = 14.dp, vertical = 4.dp),
-        thickness = 1.dp,
-        color = tint.copy(alpha = 0.12f),
+        thickness = if (glass) 0.5.dp else 1.dp,
+        color = tint.copy(alpha = if (!glass) 0.12f else if (ChatColors.isDark) 0.18f else 0.14f),
     )
 }
 

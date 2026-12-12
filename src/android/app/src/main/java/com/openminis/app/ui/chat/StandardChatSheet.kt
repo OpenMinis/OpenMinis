@@ -19,6 +19,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.Text
@@ -66,6 +67,10 @@ fun StandardChatSheet(
     leadingAction: (@Composable () -> Unit)? = null,
     heightFraction: Float = 0.9f,
     onBack: (() -> Boolean)? = null,
+    // [UI-261113-20] A sheet whose body is settings-style cards sits on the
+    // settings page colour. On the chat colour the cards (the same white in
+    // the light theme) had no visible edge at all.
+    grouped: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -76,7 +81,7 @@ fun StandardChatSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = ChatColors.background,
+        containerColor = if (grouped) MaterialTheme.colorScheme.background else ChatColors.background,
         dragHandle = { CompactDragHandle() },
         properties = ModalBottomSheetProperties(shouldDismissOnBackPress = onBack == null),
     ) {

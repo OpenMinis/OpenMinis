@@ -105,3 +105,68 @@ internal object BrowserActionGuard {
         }
     }
 }
+
+/**
+ * [FIX-261114-23] What `navigate` does when its 30 s wait runs out (iOS
+ * BrowserNavigationTimeoutRule, f7a897891).
+ *
+ * The wait used to just end: a navigation that never reached the server kept
+ * loading under whatever the agent did next. Stopping every late navigation
+ * would be wrong too - a page that has committed is only slow to finish
+ * (images, scripts), and stopping it removes what a screenshot or a read a
+ * moment later would have shown. So: stop only a navigation that has not
+ * committed.
+ */
+internal object BrowserNavigationTimeoutRule {
+    enum class Outcome {
+        /** Not committed: loading was stopped. */
+        STOPPED,
+
+        /** Committed: left loading. */
+        LEFT_LOADING,
+    }
+
+    fun onTimeout(committed: Boolean): Outcome = if (committed) Outcome.LEFT_LOADING else Outcome.STOPPED
+
+    /** The line the navigate result adds, so the model knows what it is looking at. */
+    fun note(outcome: Outcome, seconds: Long): String = when (outcome) {
+        Outcome.STOPPED ->
+            "Timed out: true (no response after ${seconds}s; loading was stopped and the tab shows what it showed before. Check the URL or the network, then navigate again.)"
+        Outcome.LEFT_LOADING ->
+            "Timed out: true (the page opened but was still loading after ${seconds}s; it was left loading, so some images or scripts may be missing for now.)"
+    }
+}
+
+/**
+ * [FIX-261114-24] What `set_viewport` does to ONE tab (iOS ViewportApplyRule,
+ * f7a897891).
+ *
+ * It used to lay out and reload every tab at once, outside the per-tab lock.
+ * A full-page screenshot running on a tab stretches that tab's WebView and
+ * puts the old size back afterwards, so a set_viewport landing in between
+ * either had its layout stretched over or was undone by the restore; and the
+ * reload replaced the wait of a navigate still in flight on that tab.
+ */
+internal object ViewportApplyRule {
+    enum class Step {
+        /** Already at this size: no layout, no reload. */
+        SKIP,
+
+        /** An action is running on the tab: it takes the size before its next action. */
+        DEFER,
+
+        /** Free: lay out and reload now, holding the tab's lock. */
+        APPLY,
+    }
+
+    fun step(current: Pair<Int, Int>?, target: Pair<Int, Int>, busy: Boolean): Step = when {
+        current == target -> Step.SKIP
+        busy -> Step.DEFER
+        else -> Step.APPLY
+    }
+
+    /** Appended to the set_viewport result when some tabs were busy. */
+    fun deferredNote(deferred: Int): String =
+        if (deferred <= 0) "" else "; $deferred busy tab${if (deferred == 1) "" else "s"} will take it before the next action there"
+}
+

@@ -33,14 +33,28 @@ class HeadlessAttachmentsTest {
         assertFalse(PromptAttachments.clearsComposer(ownsComposer = false))
     }
 
-    private val send by lazy { vm.substringAfter("    private fun sendMessage(").substringBefore("\n    }\n\n") }
+    // [FIX-261130-04] PERF-261122-01 (b833880db) moved the compaction hold out
+    // of sendMessage into holdSendForContext, so the send path is both bodies.
+    private val sendBody by lazy { vm.substringAfter("    private fun sendMessage(").substringBefore("\n    }\n\n") }
+    private val holdBody by lazy { vm.substringAfter("    private fun holdSendForContext(").substringBefore("\n    }\n\n") }
+    private val send by lazy { sendBody + holdBody }
+
+    /** The user-only branch where the context check runs after the send is shown. */
+    private val deferredBranch by lazy {
+        sendBody.substringAfter("            if (deferContextCheck) {").substringBefore("holdSendForContext(action, text, prefill, headless = false")
+    }
 
     @Test fun `idle path - the files sent and the composer clear follow the rule`() {
         assertTrue(send.contains("val promptAttachments = PromptAttachments.of(ownsComposer = !headless, own = headlessAttachments, composer = _attachments.value)"))
         assertTrue(send.contains("val currentAttachments = promptAttachments\n        if (PromptAttachments.clearsComposer(ownsComposer = !headless)) clearAttachments()"))
         assertTrue("the empty-prompt check counts the prompt's own files", send.contains("if (trimmed.isBlank() && promptAttachments.isEmpty()) return SubmitOutcome.Rejected(\"empty_prompt\")"))
-        // No other composer read or clear on the way.
-        assertEquals(1, send.split("_attachments.value").size - 1)
+        // No other composer read or clear on the way for a headless prompt.
+        // The two further reads put the user's files back when the deferred
+        // check holds the send; that branch runs only for the user's own send.
+        assertTrue(sendBody.contains("val deferContextCheck = !skipContextCheck && !headless && _editingMessageId.value == null"))
+        assertTrue(deferredBranch.contains("if (_attachments.value.isEmpty()) _attachments.value = currentAttachments"))
+        assertEquals(3, send.split("_attachments.value").size - 1)
+        assertEquals(2, deferredBranch.split("_attachments.value").size - 1)
         assertEquals(1, send.split("clearAttachments()").size - 1)
         // The draft text: only the user's own send clears it.
         assertTrue(send.contains("if (!headless) _inputText.value = \"\""))
@@ -55,7 +69,7 @@ class HeadlessAttachmentsTest {
     }
 
     @Test fun `compaction path - a parked headless prompt keeps its own files and never the composer's`() {
-        assertTrue(send.contains("pendingSendHeadless = headless\n                    pendingSendAttachments = if (headless) headlessAttachments else emptyList()"))
+        assertTrue(holdBody.contains("pendingSendHeadless = headless\n                pendingSendAttachments = if (headless) headlessAttachments else emptyList()"))
         for (fn in listOf("fun compactAndSendPending(", "fun sendPendingWithoutCompacting(")) {
             val body = vm.substringAfter(fn).substringBefore("\n    }\n")
             assertTrue(fn, body.contains("val ownFiles = pendingSendAttachments"))
@@ -71,7 +85,7 @@ class HeadlessAttachmentsTest {
         // and the steer nudge, resume notice, child prompt and progress report directly.
         assertTrue(vm.contains("sendMessage(text, skipContextCheck = false, headless = true, prefill = prefill, headlessAttachments = attachments)"))
         assertTrue(vm.contains("submitPrompt(com.openminis.app.agent.jobs.HelperRunner.STEER_NUDGE_PROMPT)"))
-        assertTrue(vm.contains("childVm.submitPrompt(hr.resumeNotice())"))
+        assertTrue(vm.contains("childVm.submitPrompt(first)"))
         assertTrue(vm.contains("childVm.submitPrompt(hr.childPrompt(args))"))
         assertTrue(vm.contains("val outcome = submitPrompt(text)"))
         // The deferred answer.
@@ -97,8 +111,10 @@ class HeadlessAttachmentsTest {
         // composer's edit mode and truncate the chat from the message being
         // edited, sending its own text in the edit's place.
         assertTrue(send.contains("val editingId = if (headless) null else _editingMessageId.value"))
-        // One read (behind the check) and the clear that follows it - no other path.
-        assertEquals(2, send.split("_editingMessageId.value").size - 1)
+        // One read (behind the check) and the clear that follows it, plus the
+        // deferred-check gate, which reads it only after `!headless &&`.
+        assertEquals(3, send.split("_editingMessageId.value").size - 1)
+        assertTrue(sendBody.contains("!headless && _editingMessageId.value == null"))
         assertTrue(send.contains("if (editingId != null) {\n                truncateBeforeEdit(editingId)"))
     }
 }

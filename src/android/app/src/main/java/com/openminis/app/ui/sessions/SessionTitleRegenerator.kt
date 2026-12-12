@@ -2,11 +2,13 @@ package com.openminis.app.ui.sessions
 
 import android.content.Context
 import android.util.Log
+import com.openminis.app.data.SessionCategoryCatalog
 import com.openminis.app.data.model.LLMMessage
 import com.openminis.app.data.model.ThinkingLevel
 import com.openminis.app.data.repository.ChatRepository
 import com.openminis.app.data.repository.ProviderRepository
 import com.openminis.app.logging.AppLogger
+import com.openminis.app.ui.chat.TitlePrompt
 import org.json.JSONObject
 
 /**
@@ -73,17 +75,10 @@ class SessionTitleRegenerator(
                 val lastUserText = if (hasMultipleUserTurns) userMessages.lastOrNull()?.let { extractText(it.partsJson) }?.take(200) ?: "" else ""
                 val lastAssistantText = if (hasMultipleUserTurns) assistantTexts.lastOrNull()?.take(200) ?: "" else ""
 
-                val prompt = buildString {
-                    append("Based on the following conversation, generate a short title (max 6 words) that captures the topic. ")
-                    append("Also pick a task category from: code, writing, research, analysis, creative, chat, math, translation, health, finance, travel, education, design, productivity, support, other.\n\n")
-                    append("You MUST respond with valid JSON only. Example:\n")
-                    append("{\"title\": \"Debug Login Page Issue\", \"category\": \"code\"}\n\n")
-                    append("User: $userText\n")
-                    if (firstAssistantText.isNotEmpty()) append("Assistant: $firstAssistantText\n")
-                    if (lastUserText.isNotEmpty()) append("User: $lastUserText\n")
-                    if (lastAssistantText.isNotEmpty()) append("Assistant: $lastAssistantText\n")
-                    append(com.openminis.app.ui.chat.titleLanguageDirective())
-                }
+                val prompt = buildPrompt(
+                    groupName = chatRepository.sessionGroupName(id),
+                    userText, firstAssistantText, lastUserText, lastAssistantText,
+                )
 
                 // [T-titlegen-group-order] Candidates in iOS order (title sub
                 // group → the session's own model/group → default primary
@@ -126,7 +121,7 @@ class SessionTitleRegenerator(
                         temperature = null,
                         thinkingLevel = ThinkingLevel.OFF,
                     )
-                    val (title, category) = parseTitleResponse(response.text)
+                    val (title, category) = parseTitleAndCategory(response.text)
                     if (title.isEmpty()) {
                         // T334: an empty result is a failure of THIS candidate
                         // (often budget exhaustion on a reasoning model) — log
@@ -259,22 +254,148 @@ class SessionTitleRegenerator(
         }
     }
 
-    private fun parseTitleResponse(text: String): Pair<String, String?> {
-        val cleaned = text.trim()
-            .removePrefix("```json").removePrefix("```")
-            .removeSuffix("```").trim()
-        try {
-            val json = JSONObject(cleaned)
-            val title = json.optString("title", "").trim()
-            val category = json.optString("category", "").trim().ifEmpty { null }
-            if (title.isNotEmpty()) return title to category
-        } catch (_: Exception) {}
-        val titleMatch = Regex("\"title\"\\s*:\\s*\"([^\"]+)\"").find(cleaned)
-        val catMatch = Regex("\"category\"\\s*:\\s*\"([^\"]+)\"").find(cleaned)
-        if (titleMatch != null) {
-            return titleMatch.groupValues[1].trim() to catMatch?.groupValues?.getOrNull(1)?.trim()
-        }
-        val firstLine = cleaned.lines().firstOrNull()?.trim() ?: ""
-        return firstLine.take(50) to null
+    /**
+     * [FEAT-261113-06] The user prompt: the shared head (what to produce, the
+     * categories), the JSON example, then the conversation - led by the
+     * "Group:" line when the session is filed in a group.
+     */
+    private fun buildPrompt(
+        groupName: String?,
+        userText: String,
+        firstAssistantText: String,
+        lastUserText: String,
+        lastAssistantText: String,
+    ): String = buildString {
+        append(TitlePrompt.HEAD)
+        append("You MUST respond with valid JSON only. Example:\n")
+        append("{\"title\": \"Debug Login Page Issue\", \"category\": \"code\"}\n\n")
+        append(SessionCategoryCatalog.groupLine(groupName))
+        append("User: $userText\n")
+        if (firstAssistantText.isNotEmpty()) append("Assistant: $firstAssistantText\n")
+        if (lastUserText.isNotEmpty()) append("User: $lastUserText\n")
+        if (lastAssistantText.isNotEmpty()) append("Assistant: $lastAssistantText\n")
+        append(com.openminis.app.ui.chat.titleLanguageDirective())
     }
+
+    // ── [FEAT-261113-06] Icon-only re-classification ────────────────────
+
+    /**
+     * "Regenerate Icon" and `minis-sessions-cli update --icon-auto`: the
+     * icon alone, from the stored conversation. The title is not touched and
+     * no group is suggested. An icon the user picked (or a rule set) is kept
+     * before any model call - see [SessionIconReclassifier].
+     *
+     * @throws IllegalStateException when no title model gave an answer.
+     */
+    suspend fun reclassifyIcon(id: String, origin: String): IconAutoOutcome =
+        SessionIconReclassifier(chatRepository) { session -> classify(session, origin) }.run(id)
+
+    /**
+     * Ask the title model for [session]'s category. Null when there is no
+     * conversation to read, or the model answered without a category.
+     */
+    private suspend fun classify(session: com.openminis.app.data.db.ChatSessionEntity, origin: String): String? {
+        val id = session.id
+        val messages = chatRepository.loadMessages(id)
+        val userMessages = messages.filter { it.role == "user" }
+        val userText = userMessages.firstOrNull()?.let { extractText(it.partsJson) }?.take(200)
+            ?.takeIf { it.isNotBlank() } ?: return null
+        val assistantTexts = messages.filter { it.role == "assistant" }
+            .map { extractText(it.partsJson) }
+            .filter { it.isNotBlank() }
+        val more = userMessages.size > 1
+        val prompt = buildPrompt(
+            groupName = chatRepository.sessionGroupName(id),
+            userText = userText,
+            firstAssistantText = assistantTexts.firstOrNull()?.take(200) ?: "",
+            lastUserText = if (more) userMessages.lastOrNull()?.let { extractText(it.partsJson) }?.take(200) ?: "" else "",
+            lastAssistantText = if (more) assistantTexts.lastOrNull()?.take(200) ?: "" else "",
+        )
+        val candidates = com.openminis.app.ui.chat.TitleCandidates.forSession(
+            providerRepository,
+            sessionId = id,
+            primary = com.openminis.app.ui.chat.TitleCandidates.PrimarySource.parse(session.modelBinding),
+            sessionModelId = session.modelId,
+        )
+        // A candidate that answers without a usable category is passed over
+        // for the next one, as on iOS; that is "no answer", not a failure.
+        var answered = false
+        val answer = com.openminis.app.ui.chat.TitleCandidates.walk(candidates, origin = origin) { entry ->
+            val provider = com.openminis.app.ui.chat.TitleCandidates.providerFor(
+                providerRepository, context, entry, sessionId = id,
+            ) ?: return@walk null
+            AppLogger.info("TitleGen", "dispatch origin=$origin session=${id.take(8)} model=${entry.model.id} icon-only")
+            val response = provider.sendMessage(
+                messages = listOf(LLMMessage(role = LLMMessage.Role.USER, content = prompt)),
+                systemPrompt = com.openminis.app.ui.chat.TITLE_GEN_SYSTEM_PROMPT,
+                maxTokens = if (entry.model.supportsReasoning == true) 2048 else 100,
+                temperature = null,
+                thinkingLevel = ThinkingLevel.OFF,
+            )
+            val (title, category) = parseTitleAndCategory(response.text)
+            if (category == null && title.isNotEmpty()) answered = true
+            category
+        }
+        if (answer == null && !answered) throw IllegalStateException("No title model gave an answer.")
+        AppLogger.info("TitleGen", "outcome=icon origin=$origin session=${id.take(8)} category='${answer.orEmpty()}'")
+        return answer
+    }
+}
+
+/** [FEAT-261113-06] How an icon-only re-classification ended; [wire] is the CLI's `icon_auto`. */
+enum class IconAutoOutcome(val wire: String) {
+    CHANGED("changed"),
+
+    /** The model's answer is the icon already in place. */
+    UNCHANGED("unchanged"),
+
+    /** A user's choice or a rule stands: no model call was made. */
+    KEPT("kept_manual"),
+
+    /** No conversation to read, or no usable answer. */
+    NO_ANSWER("no_answer"),
+}
+
+/**
+ * [FEAT-261113-06] The rules around one icon-only re-classification, apart
+ * from the model call ([classify]) so they can be tested: a sub agent's
+ * session and an icon the user picked are kept WITHOUT calling the model, an
+ * answer outside the catalog is no answer, and the write itself refuses a
+ * manual icon once more (the user may have picked one while the model ran).
+ */
+class SessionIconReclassifier(
+    private val chatRepository: ChatRepository,
+    private val classify: suspend (com.openminis.app.data.db.ChatSessionEntity) -> String?,
+) {
+    suspend fun run(id: String): IconAutoOutcome {
+        val session = chatRepository.getSession(id) ?: return IconAutoOutcome.NO_ANSWER
+        if (session.isChild || !com.openminis.app.data.CategorySource.automaticMayReplace(session.categorySource)) {
+            return IconAutoOutcome.KEPT
+        }
+        val category = SessionCategoryCatalog.normalized(classify(session)) ?: return IconAutoOutcome.NO_ANSWER
+        return if (chatRepository.updateSessionCategoryAuto(id, category)) IconAutoOutcome.CHANGED else IconAutoOutcome.UNCHANGED
+    }
+}
+
+/**
+ * The title model's answer as (title, category). The category is a catalog
+ * key or null: [FEAT-261113-06] an answer outside the list is no icon.
+ */
+internal fun parseTitleAndCategory(text: String): Pair<String, String?> {
+    val cleaned = text.trim()
+        .removePrefix("```json").removePrefix("```")
+        .removeSuffix("```").trim()
+    try {
+        val json = JSONObject(cleaned)
+        val title = json.optString("title", "").trim()
+        val category = SessionCategoryCatalog.normalized(json.optString("category", ""))
+        if (title.isNotEmpty()) return title to category
+    } catch (_: Exception) {}
+    val titleMatch = Regex("\"title\"\\s*:\\s*\"([^\"]+)\"").find(cleaned)
+    val catMatch = Regex("\"category\"\\s*:\\s*\"([^\"]+)\"").find(cleaned)
+    if (titleMatch != null) {
+        return titleMatch.groupValues[1].trim() to SessionCategoryCatalog.normalized(catMatch?.groupValues?.getOrNull(1))
+    }
+    val firstLine = cleaned.lines().firstOrNull()?.trim() ?: ""
+    return firstLine.take(50) to null
 }

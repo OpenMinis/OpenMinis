@@ -292,6 +292,42 @@ object UserAskDeferred {
 
     /** Only a real answer starts a turn; a dismissed, replaced or timed-out card just closes. */
     fun sendsAnswer(ask: PendingAsk): Boolean = ask.deferred && ask.state == UserAskState.ANSWERED
+
+    /**
+     * [FIX-261125-UA] Note on a deferred card's filled-in result once the user
+     * answered. Without it the rewritten result is byte-for-byte a synchronous
+     * answer, and the history then reads "answers in the result -> the model
+     * said the card was sent and stopped", a pattern models copied after a
+     * later synchronous card (iOS session 2F90102C).
+     */
+    const val FILLED_ANSWERED_NOTE =
+        "Deferred card: it was shown and the turn ended correctly at that point. The user answered later; " +
+            "the answers arrived as the user's next message."
+
+    /** [FIX-261125-UA] The same note for a deferred card closed without an answer (no message is sent). */
+    const val FILLED_CLOSED_NOTE =
+        "Deferred card: it was shown and the turn ended correctly at that point. It was closed later " +
+            "without an answer, and no message was sent."
+
+    /** [FIX-261125-UA] The note for [filledResult]. */
+    fun filledNote(sendsAnswer: Boolean): String = if (sendsAnswer) FILLED_ANSWERED_NOTE else FILLED_CLOSED_NOTE
+
+    /**
+     * [FIX-261125-UA] What a resolved deferred card writes over its stored
+     * `deferred` result: [resultJson] with `"deferred":true` and a note in
+     * front. `results` is kept byte for byte, so the card and every parser
+     * (which read only `results`) see the same answers. Already-filled or
+     * unparseable input comes back unchanged.
+     */
+    fun filledResult(resultJson: String, sendsAnswer: Boolean): String {
+        val obj = runCatching { JSONObject(resultJson) }.getOrNull() ?: return resultJson
+        if (obj.optBoolean("deferred", false)) return resultJson
+        val body = resultJson.trim()
+        if (!body.startsWith("{")) return resultJson
+        val rest = body.substring(1).trimStart()
+        val head = "{\"deferred\":true,\"note\":${JSONObject.quote(filledNote(sendsAnswer))}"
+        return if (rest.startsWith("}")) "$head$rest" else "$head,$rest"
+    }
 }
 
 /**

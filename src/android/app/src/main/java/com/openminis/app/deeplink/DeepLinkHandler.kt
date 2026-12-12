@@ -11,6 +11,7 @@ import com.openminis.app.ui.navigation.Routes
  *   minis://views/alarm                        → open alarm list
  *   minis://open_terminal?init_command=...      → open terminal with command
  *   minis://session/<id>                        → open specific session
+ *   minis://sessions/<id>                       → the same (what iOS and minis-sessions-cli print)
  *   minis://settings                            → Settings home
  *   minis://settings/providers                  → Provider list
  *   minis://settings/providers/<instanceId>     → Provider detail
@@ -18,6 +19,7 @@ import com.openminis.app.ui.navigation.Routes
  *   minis://settings/model-groups/<groupId>     → Model Group detail
  *   minis://settings/usage                      → Token usage
  *   minis://settings/skills                     → Skills management
+ *   minis://settings/mcp-servers[/<name>]       -> MCP Integrations
  *   minis://settings/memory                     → Memory management
  *   minis://settings/storage                    → Storage management
  *   minis://settings/mount-external             → Mount External Folders list
@@ -121,7 +123,11 @@ object DeepLinkHandler {
                 else -> DeepLinkAction.Unknown
             }
             "settings" -> parseSettingsPath(uri)
-            "session" -> {
+            // [FIX-261126-03] `sessions` too: iOS and minis-sessions-cli write
+            // minis://sessions/<id>. Unknown here, a link tapped in a reply fell
+            // through ChatLinkResolver to the file lookup and the id was shown
+            // as a missing file.
+            "session", "sessions" -> {
                 // minis://session/<sessionId>                → OpenSession
                 // minis://session/<sessionId>/<resource-path> → OpenHtmlPreview
                 val segments = path.removePrefix("/")
@@ -175,6 +181,13 @@ object DeepLinkHandler {
             "usage", "usage-stats", "usage_stats" ->
                 DeepLinkAction.OpenSettingsScreen(Routes.USAGE_STATS)
             "skills" -> DeepLinkAction.OpenSettingsScreen(Routes.SKILLS)
+            // [FEAT-261129-01] (OpenMinis#629) Settings > MCP Integrations, the
+            // path the system prompt names. `mcp-servers/<name>` lands on the
+            // same list: the screen has no per-server route yet.
+            "mcp-servers", "mcp_servers", "mcp" -> DeepLinkAction.OpenSettingsScreen(Routes.MCP)
+            // [PAR-261116-01] Settings > Soul, as on iOS; the user's picture in a chat leads here.
+            "soul" -> DeepLinkAction.OpenSettingsScreen(Routes.SOUL)
+            "system-permissions" -> DeepLinkAction.OpenSettingsScreen(Routes.SYSTEM_PERMISSIONS)
             "memory" -> DeepLinkAction.OpenSettingsScreen(Routes.MEMORY)
             // [T-p2-agent-settings] Settings › Agents; scheduled tasks list.
             "agents" -> DeepLinkAction.OpenSettingsScreen(Routes.AGENTS)
@@ -196,6 +209,15 @@ object DeepLinkHandler {
             "appearance" -> DeepLinkAction.OpenSettingsScreen(Routes.APPEARANCE)
             "background" -> DeepLinkAction.OpenSettingsScreen(Routes.BACKGROUND)
             "about" -> DeepLinkAction.OpenSettingsScreen(Routes.ABOUT)
+            // [FEAT-261115-03] minis://settings/ext/<id>: a section another module
+            // registered (com.openminis.app.ext.SettingsExtensions). An id nobody
+            // registered - every id, in this repository - opens the Settings home.
+            "ext" ->
+                if (arg != null && com.openminis.app.ext.SettingsExtensions.find(arg) != null) {
+                    DeepLinkAction.OpenSettingsScreen(Routes.settingsExtension(arg))
+                } else {
+                    DeepLinkAction.OpenSettingsScreen(Routes.SETTINGS)
+                }
             "network" -> DeepLinkAction.OpenSettingsScreen(Routes.NETWORK)
             // [FEAT-261021-04] Same paths and aliases as iOS DeepLinkRouter.
             "tailscale" -> DeepLinkAction.OpenSettingsScreen(Routes.NETWORK_TAILSCALE)

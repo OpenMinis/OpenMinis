@@ -106,11 +106,17 @@ internal fun StorageManagementScreen(
     onBack: () -> Unit,
     onRootfsClick: () -> Unit,
     onSessionClick: (sessionId: String) -> Unit = {},
+    // [FEAT-261121-07] Opens the page that lists what is in the Trash.
+    onTrashClick: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val state by vm.state.collectAsState()
+    // [FEAT-261121-07] What the Trash holds: its own row, only while it holds something.
+    var trashRevision by remember { mutableStateOf(0) }
+    val trashBytes = com.openminis.app.ui.fileguard.rememberTrashBytes(trashRevision)
     val result by vm.result.collectAsState()
     var showClearLogsDialog by remember { mutableStateOf(false) }
+    var showClearTempDialog by remember { mutableStateOf(false) }
     // [T-storage-orphan-cleanup] Bytes the preview found removable; non-null = confirm.
     var orphanConfirmBytes by remember { mutableStateOf<Long?>(null) }
     val orphanResult by vm.orphanResult.collectAsState()
@@ -199,36 +205,53 @@ internal fun StorageManagementScreen(
                     StorageOverviewRow(
                         color = Color(0xFF8E8E93),
                         label = stringResource(R.string.storage_overview_shell),
-                        value = Formatter.formatFileSize(context, state.shellSize),
+                        value = StorageOverviewValue.text(state.isLoading) { Formatter.formatFileSize(context, state.shellSize) },
                         onClick = {
                             vm.onRootfsOpened()
                             onRootfsClick()
                         },
                         showDivider = true,
                     )
+                    // [PAR-261028-05] The guest's /tmp, taken out of the Shell
+                    // Container figure so the rows still add up.
+                    StorageOverviewRow(
+                        color = Color(0xFFAEAEB2),
+                        label = stringResource(R.string.storage_overview_shell_temp),
+                        value = StorageOverviewValue.text(state.isLoading) { Formatter.formatFileSize(context, state.shellTempSize) },
+                        showDivider = true,
+                    )
                     StorageOverviewRow(
                         color = Color(0xFF007AFF),
                         label = stringResource(R.string.storage_overview_database),
-                        value = Formatter.formatFileSize(context, state.dbSize),
+                        value = StorageOverviewValue.text(state.isLoading) { Formatter.formatFileSize(context, state.dbSize) },
                         showDivider = true,
                     )
                     StorageOverviewRow(
                         color = Color(0xFF5856D6),
                         label = stringResource(R.string.storage_overview_sessions),
-                        value = Formatter.formatFileSize(context, state.totalSessionSize),
+                        value = StorageOverviewValue.text(state.isLoading) { Formatter.formatFileSize(context, state.totalSessionSize) },
                         showDivider = true,
                     )
                     StorageOverviewRow(
                         color = Color(0xFFFF9500),
                         label = stringResource(R.string.storage_overview_logs_caches),
-                        value = Formatter.formatFileSize(context, state.logsCachesSize),
-                        showDivider = state.orphanBytes > 0,
+                        value = StorageOverviewValue.text(state.isLoading) { Formatter.formatFileSize(context, state.logsCachesSize) },
+                        showDivider = state.orphanBytes > 0 || trashBytes > 0,
                     )
                     if (state.orphanBytes > 0) {
                         StorageOverviewRow(
                             color = Color(0xFFFF3B30),
                             label = stringResource(R.string.storage_overview_orphaned),
                             value = Formatter.formatFileSize(context, state.orphanBytes),
+                            showDivider = trashBytes > 0,
+                        )
+                    }
+                    if (trashBytes > 0) {
+                        StorageOverviewRow(
+                            color = Color(0xFF8E8E93),
+                            label = stringResource(R.string.file_trash_header),
+                            value = Formatter.formatFileSize(context, trashBytes),
+                            onClick = onTrashClick,
                             showDivider = false,
                         )
                     }
@@ -295,6 +318,46 @@ internal fun StorageManagementScreen(
                     }
                 }
 
+            }
+            item(key = "temp") {
+                // [PAR-261028-05] Under Clear Logs & Caches, as on iOS.
+                SettingsSection(footer = stringResource(R.string.storage_clear_temp_footer)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = !state.isClearingTemp) { showClearTempDialog = true }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (state.isClearingTemp) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                stringResource(R.string.storage_clearing_status),
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        } else {
+                            Text(
+                                stringResource(R.string.storage_clear_temp_button),
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+            }
+            item(key = "delete-protection") {
+                // [FEAT-261121-06] Which folders the shell asks before deleting in.
+                com.openminis.app.ui.fileguard.FileGuardSettingsSection()
+            }
+            item(key = "file-trash") {
+                // [FEAT-261121-07] Where an allowed delete goes instead, when on.
+                com.openminis.app.ui.fileguard.FileTrashSettingsSection(
+                    onOpenTrash = onTrashClick,
+                    onChanged = { trashRevision++ },
+                )
             }
             item(key = "sessions-header") {
                 SettingsSection(header = stringResource(R.string.storage_section_sessions)) {
@@ -410,6 +473,40 @@ internal fun StorageManagementScreen(
         )
     }
 
+    if (showClearTempDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearTempDialog = false },
+            title = { Text(stringResource(R.string.storage_clear_temp_confirm_title)) },
+            text = { Text(stringResource(R.string.storage_clear_temp_confirm_message)) },
+            confirmButton = {
+                MinisTextButton(onClick = {
+                    showClearTempDialog = false
+                    vm.clearTemporaryFiles()
+                }) { Text(stringResource(R.string.storage_clear_temp_button)) }
+            },
+            dismissButton = {
+                MinisTextButton(onClick = { showClearTempDialog = false }) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+            },
+        )
+    }
+    val tempResult by vm.tempResult.collectAsState()
+    tempResult?.let { r ->
+        val lines = buildList {
+            if (r.freedBytes > 0) add(stringResource(R.string.storage_clear_temp_freed, Formatter.formatFileSize(context, r.freedBytes)))
+            if (r.keptCount > 0) add(pluralStringResource(R.plurals.storage_clear_temp_kept, r.keptCount, r.keptCount))
+            if (r.failedCount > 0) add(pluralStringResource(R.plurals.storage_clear_temp_failed, r.failedCount, r.failedCount))
+        }
+        AlertDialog(
+            onDismissRequest = { vm.consumeTempResult() },
+            title = { Text(stringResource(R.string.storage_clear_temp_done)) },
+            text = if (lines.isEmpty()) null else ({ Text(lines.joinToString("\n")) }),
+            confirmButton = {
+                MinisTextButton(onClick = { vm.consumeTempResult() }) { Text(stringResource(R.string.ok)) }
+            },
+        )
+    }
     if (showClearLogsDialog) {
         AlertDialog(
             onDismissRequest = { showClearLogsDialog = false },
@@ -662,7 +759,7 @@ fun SessionStorageDetailScreen(
         SettingsSection(header = stringResource(R.string.storage_section_media)) {
             if (mediaSize > 0) {
                 SettingsValueRow(
-                    title = "Media",
+                    title = stringResource(R.string.storage_media_row),
                     value = Formatter.formatFileSize(context, mediaSize),
                     showDivider = false,
                 )
@@ -721,7 +818,7 @@ fun SessionStorageDetailScreen(
             onDismissRequest = { showClearDialog = false },
             title = { Text(stringResource(R.string.storage_clear_confirm_title)) },
             text = {
-                Text("This will delete ${Formatter.formatFileSize(context, totalSize)} of files. This action cannot be undone.")
+                Text(stringResource(R.string.storage_clear_confirm_text, Formatter.formatFileSize(context, totalSize)))
             },
             confirmButton = {
                 MinisTextButton(onClick = {
@@ -759,7 +856,7 @@ fun SessionStorageDetailScreen(
                     }
                 }) {
                     Text(
-                        "Clear ${Formatter.formatFileSize(context, totalSize)}",
+                        stringResource(R.string.storage_clear_confirm_button, Formatter.formatFileSize(context, totalSize)),
                         color = MaterialTheme.colorScheme.error,
                     )
                 }
@@ -865,4 +962,23 @@ internal object LogsAndCachesCleaner {
         com.openminis.app.logging.AppLogger.clearLogs()
         clearCaches(context.cacheDir)
     }
+}
+
+/**
+ * [FIX-261121-08] What an overview row shows for its size.
+ *
+ * The first measurement of a visit publishes every figure at once, when the
+ * whole scan is done (the rootfs walk, the database, the logs and every
+ * session's folders). Until then the state holds its initial zeros, and the
+ * rows used to print them: "0 B" for the Shell Container, the database and
+ * the rest, for as long as the scan ran - 35 s on a Pixel 4a with 2,667
+ * sessions and a 14.6 GB rootfs - with the only progress indicator further
+ * down, in the conversations section, off screen. It read as "nothing is
+ * stored" or as a broken page. While loading, the rows now show a placeholder
+ * instead of a number that is not a measurement.
+ */
+internal object StorageOverviewValue {
+    const val LOADING = "\u2026"
+
+    inline fun text(isLoading: Boolean, measured: () -> String): String = if (isLoading) LOADING else measured()
 }

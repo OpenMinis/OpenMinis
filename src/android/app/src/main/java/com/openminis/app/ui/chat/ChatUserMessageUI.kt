@@ -182,8 +182,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.focus.focusRequester
@@ -275,8 +280,13 @@ import com.openminis.app.data.repository.ProviderRepository
 import com.openminis.app.ui.browser.BrowserSheet
 import com.openminis.app.ui.theme.ChatColors
 import com.openminis.app.ui.components.MinisTextButton
+import com.openminis.app.ui.components.MenuSymbols
+import com.openminis.app.ui.components.MenuItemIcon
 
 // ─── User Message (right-aligned, iOS: tertiarySystemFill bubble, 18dp radius) ─
+
+/** [UI-261101-06] Reply text to user bubble, whichever way the reply ended. */
+private const val REPLY_GAP_ABOVE_BUBBLE_DP = 16f
 
 @Composable
 @OptIn(ExperimentalFoundationApi::class)
@@ -284,10 +294,10 @@ internal fun UserMessageBubble(
     message: ChatMessage,
     // [T-android-candidate-bubble-gap] When true, this bubble directly
     // follows another user bubble (no AssistantHeader between them), so add
-    // extra top padding to keep the two visually separated. Default false
-    // preserves the original 4dp symmetric spacing for the normal
-    // user→assistant→user cadence.
+    // extra top padding to keep the two visually separated.
     precededByUser: Boolean = false,
+    // [UI-261101-06] The blank left by the reply text above: see the layout below.
+    replyBlankDp: Float = 0f,
     onCopy: () -> Unit = {},
     onRetry: (() -> Unit)? = {},
     onEdit: (() -> Unit)? = null,
@@ -314,23 +324,43 @@ internal fun UserMessageBubble(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
-            // [T-android-user-assistant-spacing-16] 14dp top when stacked on
-            // another user bubble (User→User, left intentionally larger to
-            // separate distinct user messages — unchanged). When preceded by an
-            // ASSISTANT turn, 10dp so the Assistant→User boundary reads ~16dp
-            // together with the assistant trailing-block bottom + LazyColumn
-            // spacedBy(2). Bottom stays 4dp: the User→Assistant boundary is
-            // user.bottom(4) + spacedBy(2) + AssistantHeader.top(10) = 16.
-            .padding(top = if (precededByUser) 14.dp else 10.dp, bottom = 4.dp),
+            // [UI-261101-06] Measured on a Pixel 6 the gaps were 29dp above the
+            // bubble and 22dp below it. Below is about 13dp now; above is 16dp
+            // whichever way the reply ended.
+            // Above, the blank depends on how the reply ended (a paragraph
+            // leaves 12.5dp, a list 20.5dp), so this row moves by the difference
+            // from 16dp: it reports a different height and places itself to
+            // match. Only above text: a tool pill or a card has no such blank.
+            // Below, the
+            // gap is spacedBy(2) + AssistantHeader.top(5.2).
+            .layout { measurable, constraints ->
+                val pull = if (replyBlankDp > 0f) (replyBlankDp - REPLY_GAP_ABOVE_BUBBLE_DP).dp.roundToPx() else 0
+                val placeable = measurable.measure(constraints)
+                layout(placeable.width, (placeable.height - pull).coerceAtLeast(0)) {
+                    placeable.place(0, -pull)
+                }
+            }
+            .padding(top = if (precededByUser) 9.dp else 2.dp),
     ) {
         // Cap the bubble at 80% of the LazyColumn's available width (mirrors iOS
         // proportional sizing; prevents single-line messages from spanning the
         // full row and losing their "trailing bubble" shape).
         val bubbleMaxWidth = this.maxWidth * 0.8f
+        // [PAR-261116-01] The user's own picture, when one is set (Settings >
+        // Soul > You, or minis-config soul.userIcon). It takes a slot at the
+        // trailing edge and the leading inset gives up the same width, so the
+        // bubble is as wide as without it. Never sent to the model.
+        val userProfile = com.openminis.app.agent.SoulStore.cachedMetadata.collectAsState().value.user
+        // [PAR-261116-02] Not on a queued message (iOS FEAT-261115-05b): it has
+        // not been sent, and its dashed bubble already carries a withdraw button.
+        val userIcon = if (isQueued) "" else userProfile.shownValue(com.openminis.app.agent.SoulUserProfile.KEY_ICON)
+        var showAvatarCard by remember { mutableStateOf(false) }
+        // Top of the text bubble inside the row, read in the placement phase.
+        val textTopPx = remember { androidx.compose.runtime.mutableIntStateOf(0) }
     Row(
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Spacer(modifier = Modifier.weight(1f).widthIn(min = 60.dp))
+        Spacer(modifier = Modifier.weight(1f).widthIn(min = if (userIcon.isEmpty()) 60.dp else 60.dp - UserAvatarMetrics.SLOT))
         Box(
             modifier = Modifier
                 .widthIn(max = bubbleMaxWidth)
@@ -369,6 +399,7 @@ internal fun UserMessageBubble(
                 if (hasAttachments) {
                     UserAttachmentList(
                         imageUris = message.imageUris,
+                        imageOriginalUris = message.imageOriginalUris,
                         allFileNames = message.attachmentNames,
                         nonImageUris = message.attachmentUris,
                         onPreviewFile = onPreviewFile,
@@ -384,6 +415,9 @@ internal fun UserMessageBubble(
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = if (userIcon.isEmpty()) Modifier else Modifier.onPlaced {
+                            textTopPx.intValue = it.positionInParent().y.toInt()
+                        },
                     ) {
                         val textColor = if (isQueued) secondaryTextColor else MaterialTheme.colorScheme.onSurface
                         val bubbleBg = if (isQueued) Color.Transparent else userBubbleColor
@@ -438,7 +472,14 @@ internal fun UserMessageBubble(
                                     // [T-in-chat-search] matches painted in place
                                     text = com.openminis.app.ui.chat.search.rememberChatSearchHighlighted(message.content, com.openminis.app.ui.chat.search.ChatSearchUnits.BODY),
                                     color = textColor,
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 16.5.sp),
+                                    // [FEAT-261105-14] Each paragraph keeps its content
+                                    // direction (theme) and now aligns to its own start:
+                                    // Arabic/Persian lines sit right inside the bubble.
+                                    // The bubble itself stays on the right.
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontSize = 16.5.sp,
+                                        textAlign = androidx.compose.ui.text.style.TextAlign.Start,
+                                    ),
                                     modifier = bubbleModifier
                                         .background(bubbleBg, shape)
                                         .clip(shape)
@@ -499,7 +540,7 @@ internal fun UserMessageBubble(
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.chat_longpress_copy)) },
                     onClick = { showMenu = false; onCopy() },
-                    leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    leadingIcon = { MenuItemIcon(MenuSymbols.ContentCopy) },
                 )
                 // T119: while the model is generating, hide every action that
                 // would mutate the in-flight turn. Retry truncates history and
@@ -509,7 +550,7 @@ internal fun UserMessageBubble(
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.chat_longpress_retry)) },
                         onClick = { showMenu = false; onRetry() },
-                        leadingIcon = { Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                        leadingIcon = { MenuItemIcon(MenuSymbols.Refresh) },
                     )
                 }
                 // T187: Edit replaces the original turn with edited text. Same
@@ -518,7 +559,7 @@ internal fun UserMessageBubble(
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.chat_longpress_edit)) },
                         onClick = { showMenu = false; onEdit() },
-                        leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                        leadingIcon = { MenuItemIcon(MenuSymbols.Edit) },
                     )
                 }
                 // [T-in-chat-search] Beside the reading actions (iOS user menu).
@@ -526,7 +567,7 @@ internal fun UserMessageBubble(
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.chat_search_in_chat)) },
                         onClick = { showMenu = false; onSearchInChat() },
-                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                        leadingIcon = { MenuItemIcon(MenuSymbols.Search) },
                     )
                 }
                 // [T-multi-select-share] Copy / Retry / Edit, a divider, then Share
@@ -537,7 +578,7 @@ internal fun UserMessageBubble(
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.chat_share_share_chat)) },
                         onClick = { showMenu = false; onShareChat() },
-                        leadingIcon = { Icon(Icons.Outlined.IosShare, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                        leadingIcon = { MenuItemIcon(MenuSymbols.IosShare) },
                     )
                     if (onDeleteFromHere != null || onCompactAbove != null) MinisMenuDivider()
                 }
@@ -557,12 +598,7 @@ internal fun UserMessageBubble(
                         },
                         onClick = { showMenu = false; onDeleteFromHere() },
                         leadingIcon = {
-                            Icon(
-                                Icons.Default.Delete,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(18.dp),
-                            )
+                            MenuItemIcon(MenuSymbols.Delete, tint = MaterialTheme.colorScheme.error)
                         },
                     )
                 }
@@ -584,18 +620,71 @@ internal fun UserMessageBubble(
                         },
                         onClick = { showMenu = false; onCompactAbove() },
                         leadingIcon = {
-                            Icon(
-                                Icons.Default.Compress,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(18.dp),
-                            )
+                            MenuItemIcon(MenuSymbols.Compress, tint = MaterialTheme.colorScheme.error)
                         },
                     )
                 }
             }
         }
+        if (userIcon.isNotEmpty()) {
+            // Centred on the first line of text, whatever the bubble's height
+            // and whatever sits above it (attachment tiles); at the top of
+            // the row for a message without text. 8 dp is the bubble's own
+            // vertical padding.
+            val hasText = message.content.isNotBlank()
+            val lineHeight = MaterialTheme.typography.bodyMedium.lineHeight
+            val density = LocalDensity.current
+            val firstLineCentre = with(density) { if (lineHeight.isSp) lineHeight.toDp() else 22.dp } / 2 + 8.dp
+            val avatarContext = LocalContext.current
+            val avatarLabel = stringResource(R.string.soul_user_your_picture)
+            Box(
+                modifier = Modifier
+                    .padding(start = UserAvatarMetrics.GAP)
+                    .offset {
+                        if (!hasText) return@offset androidx.compose.ui.unit.IntOffset.Zero
+                        val y = textTopPx.intValue + (firstLineCentre - UserAvatarMetrics.SIZE / 2).roundToPx()
+                        androidx.compose.ui.unit.IntOffset(0, y.coerceAtLeast(0))
+                    }
+                    .size(UserAvatarMetrics.SIZE)
+                    .clip(CircleShape)
+                    // A tap opens the page that edits it (iOS FIX-261115-01); a
+                    // long press shows who this is (PAR-261116-02).
+                    .combinedClickable(
+                        onClickLabel = stringResource(R.string.soul_user_edit_in_settings),
+                        onLongClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            showAvatarCard = true
+                        },
+                        onClick = { openUserProfileSettings(avatarContext) },
+                    )
+                    .semantics { contentDescription = avatarLabel },
+            ) {
+                UserAvatarGlyph(icon = userIcon, size = UserAvatarMetrics.SIZE)
+            }
+            if (showAvatarCard) {
+                UserAvatarCard(
+                    icon = userIcon,
+                    displayName = userProfile.shownValue(com.openminis.app.agent.SoulUserProfile.KEY_NAME),
+                    call = userProfile.shownValue(com.openminis.app.agent.SoulUserProfile.KEY_CALL),
+                    onEdit = { showAvatarCard = false; openUserProfileSettings(avatarContext) },
+                    onDismiss = { showAvatarCard = false },
+                )
+            }
+        }
     }
+    }
+}
+
+/** [PAR-261116-01] Settings > Soul, where the user's picture and names are edited. */
+internal fun openUserProfileSettings(context: android.content.Context) {
+    runCatching {
+        context.startActivity(
+            android.content.Intent(
+                android.content.Intent.ACTION_VIEW,
+                android.net.Uri.parse(UserAvatarMetrics.SETTINGS_LINK),
+            ).setPackage(context.packageName)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
     }
 }
 
@@ -614,6 +703,8 @@ internal fun UserAttachmentList(
     allFileNames: List<String>,
     nonImageUris: List<Uri> = emptyList(),
     onPreviewFile: (Uri, String) -> Unit = { _, _ -> },
+    /** [FIX-261121-11] Parallel to [imageUris]: the original, when the tile is the model's smaller copy. */
+    imageOriginalUris: List<Uri?> = emptyList(),
 ) {
     var previewImageIndex by remember { mutableStateOf<Int?>(null) }
 
@@ -648,6 +739,7 @@ internal fun UserAttachmentList(
                 fileName = name,
                 searchIndex = idx,
                 tileSize = tileSize,
+                missing = rememberAttachmentFileMissing(uri),
                 onClick = {
                     // T150: route into FilePreviewScreen when we have a stable
                     // host URI for this attachment (set via mediaRef on send
@@ -665,13 +757,23 @@ internal fun UserAttachmentList(
         // capsule + Copy/Share/Save chrome as composer chip / markdown
         // taps. attachmentNames[0..imageCount-1] are the image filenames
         // in display order so they line up 1:1 with imageUris.
-        com.openminis.app.ui.components.ImageGalleryViewer(
-            items = imageUris.mapIndexed { i, uri ->
+        // [FIX-261121-11] Full screen opens the original. When it is gone
+        // (removed or renamed from the shell) the smaller copy the model was
+        // sent is shown instead, and the caption says so.
+        val originalMissing = androidx.compose.ui.res.stringResource(com.openminis.app.R.string.attachment_image_original_missing)
+        val items = remember(imageUris, imageOriginalUris, allFileNames, startIdx) {
+            imageUris.mapIndexed { i, uri ->
+                val shown = AttachmentImageSource.fullScreen(uri, imageOriginalUris.getOrNull(i))
+                val name = allFileNames.getOrNull(i)
                 com.openminis.app.ui.components.ImageGalleryItem(
-                    model = uri,
-                    caption = allFileNames.getOrNull(i),
+                    model = shown.uri,
+                    caption = name,
+                    notice = if (shown.degraded) originalMissing else null,
                 )
-            },
+            }
+        }
+        com.openminis.app.ui.components.ImageGalleryViewer(
+            items = items,
             startIndex = startIdx,
             onDismiss = { previewImageIndex = null },
         )
@@ -684,8 +786,11 @@ private fun FileAttachmentTile(
     /** [T-in-chat-search] Index among the file tiles (unit field att:<i>). */
     searchIndex: Int = -1,
     tileSize: androidx.compose.ui.unit.Dp,
+    /** [FIX-261121-07] The file behind the card is gone: drawn faded, the name struck through. */
+    missing: Boolean = false,
     onClick: () -> Unit,
 ) {
+    val missingLabel = androidx.compose.ui.res.stringResource(com.openminis.app.R.string.attachment_file_missing)
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
@@ -694,6 +799,13 @@ private fun FileAttachmentTile(
             .clip(RoundedCornerShape(8.dp))
             .background(ChatColors.secondaryBg)
             .clickable(onClick = onClick)
+            .then(
+                if (missing) {
+                    Modifier
+                        .semantics { stateDescription = missingLabel }
+                        .alpha(AttachmentFileState.MISSING_ALPHA)
+                } else Modifier,
+            )
             .padding(horizontal = 4.dp, vertical = 6.dp),
     ) {
         Icon(
@@ -713,8 +825,62 @@ private fun FileAttachmentTile(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            textDecoration = if (missing) TextDecoration.LineThrough else null,
         )
     }
+}
+
+/**
+ * [FIX-261121-07] Whether the file behind a file card is gone.
+ *
+ * A file attached since the one-copy change lives only in the session's
+ * uploads folder, which the assistant's shell can delete from or rename in;
+ * there is no second copy to fall back on. The card then stays in the bubble,
+ * faded and struck through, and a tap says the file no longer exists - it
+ * neither disappears nor opens an empty preview.
+ */
+internal object AttachmentFileState {
+    const val MISSING_ALPHA = 0.45f
+
+    /** Only a `file://` uri can be checked: a queued bubble still holds the picker's `content://` uri. */
+    fun isMissing(uri: Uri?): Boolean {
+        if (uri == null || uri.scheme != "file") return false
+        val path = uri.path ?: return false
+        return !java.io.File(path).exists()
+    }
+}
+
+/**
+ * [FIX-261121-11] Which file an image attachment opens. An image stored once
+ * has a tile made from the smaller copy the model was sent and an original in
+ * the uploads folder; full screen and edit want the original, and fall back
+ * to the copy when the original is gone. An older image has no separate
+ * original: its tile is the original.
+ */
+internal object AttachmentImageSource {
+    class Shown(val uri: Uri, val degraded: Boolean)
+
+    fun fullScreen(tile: Uri, original: Uri?): Shown {
+        if (original == null) return Shown(tile, degraded = false)
+        if (!AttachmentFileState.isMissing(original)) return Shown(original, degraded = false)
+        return Shown(tile, degraded = true)
+    }
+}
+
+@Composable
+private fun rememberAttachmentFileMissing(uri: Uri?): Boolean {
+    // Checked again each time the screen is resumed: the file can go while
+    // the chat is open (a shell command) and the card must follow.
+    val owner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    var missing by remember(uri) { mutableStateOf(AttachmentFileState.isMissing(uri)) }
+    androidx.compose.runtime.DisposableEffect(owner, uri) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) missing = AttachmentFileState.isMissing(uri)
+        }
+        owner.lifecycle.addObserver(observer)
+        onDispose { owner.lifecycle.removeObserver(observer) }
+    }
+    return missing
 }
 
 /** Map a filename extension to a Material icon. Mirrors iOS fileIconName(for:). */

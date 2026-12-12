@@ -113,6 +113,10 @@ internal object BubbleRowLocator {
      */
     fun isVisibleUserRow(partsJson: String): Boolean = try {
         val arr = org.json.JSONArray(partsJson)
+        // [FIX-261121-10] A file without a mediaRef part still draws a card
+        // (from the inventory text), so a message that is only such a file
+        // is a bubble.
+        com.openminis.app.data.repository.AttachedFilesInventory.uploadedFiles(arr).isNotEmpty() ||
         (0 until arr.length()).any { i ->
             val o = arr.getJSONObject(i)
             when (o.optString("type")) {

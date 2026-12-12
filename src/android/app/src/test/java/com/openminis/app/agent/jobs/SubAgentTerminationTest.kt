@@ -254,17 +254,22 @@ class SubAgentTerminationTest {
         assertEquals("wait mode (normal + cancel) is inline", 2, Regex("Delivery\\.INLINE").findAll(vm).count())
         assertEquals("begin on a fresh run and a resume", 2, Regex("SubAgentTerminationStore\\.shared\\.begin\\(").findAll(vm).count())
         assertEquals("background and resume hooks start pending", 2, Regex("Delivery\\.PENDING").findAll(vm).count())
-        assertTrue(vm.contains("finalStatus = hr.reportedStatus(finalStatus, facts.lastText, termination)"))
+        assertTrue(vm.contains("finalStatus = hr.reportedStatus(finalStatus, deliverable, termination)"))
         assertEquals("all three payloads carry it", 3, Regex("termination = termination,").findAll(vm).count())
     }
 
     @Test fun `source - the dispatcher records every delivery outcome`() {
         val app = ProductionSources.read("MinisApp.kt")
         val d = app.substringAfter("AgentJobRegistry.followUpDispatcher = {").substringBefore("AgentCallbackLabels.install")
-        assertTrue(d.contains("\"Running\" -> terminations.setDeliveryForJob(jobId, com.openminis.app.agent.jobs.SubAgentTermination.Delivery.DELIVERED)"))
-        assertTrue(d.contains("\"Queued\" -> terminations.setDeliveryForJob(jobId, com.openminis.app.agent.jobs.SubAgentTermination.Delivery.QUEUED"))
-        assertTrue(d.contains("\"parent session no longer exists\""))
-        assertEquals(3, Regex("Delivery\\.FAILED").findAll(d).count())
+        // [PAR-261101-03] The outcomes moved into FollowUpDelivery; the app
+        // gives it the port that records them.
+        assertTrue(d.contains("com.openminis.app.agent.jobs.FollowUpDelivery(object"))
+        assertTrue(d.contains("terminations.setDeliveryForJob(jobId, delivery, detail)"))
+        assertTrue(d.contains("SubAgentTermination.Delivery.FAILED, it.message ?: \"delivery threw\""))
+        val delivery = ProductionSources.read("agent/jobs/FollowUpRetry.kt")
+        assertTrue(delivery.contains("\"Running\" -> return port.record(SubAgentTermination.Delivery.DELIVERED)"))
+        assertTrue(delivery.contains("\"Queued\" -> return port.record(SubAgentTermination.Delivery.QUEUED"))
+        assertTrue(delivery.contains("\"parent session no longer exists\""))
         assertTrue(app.contains("SubAgentTerminationStore.install(filesDir)"))
     }
 
@@ -369,8 +374,87 @@ class SubAgentTerminationTest {
 
     @Test fun `source - status is a sessions-cli subcommand`() {
         val h = ProductionSources.read("sandbox/offload/SessionsOffloadHandler.kt")
-        assertTrue(h.contains("\"status\" -> cmdStatus(args)"))
+        assertTrue(h.contains("\"status\" -> cmdStatus(args, caller)"))
         assertTrue(h.contains("  status    Get current status of a session"))
         assertTrue(h.contains(".resolved(sessionId, isLive = running || hasLiveJob(sessionId))"))
+    }
+
+    // ── [PAR-261111-04] stalls and the way on (iOS cc7bae0a8, Windows 47d9d7a73) ──
+
+    private fun stalled(count: Int, err: String?) = SubAgentTerminationRules.classify(
+        SubAgentRunEnd("completed", errorText = err, hasFinalAnswer = false, stallCount = count, stallSeconds = 120),
+    )
+
+    @Test fun `stalls are reported as stalled, unless a different error came later`() {
+        val (r, d) = stalled(3, null)
+        assertEquals(Reason.STALLED, r)
+        assertEquals("the model's stream stalled 3 times (no data for 120 s, so the request was cut off) and the retries ran out", d)
+        val stallText = "No response from the server for 120 seconds — the stream stalled mid-generation"
+        assertEquals(Reason.STALLED, stalled(1, stallText).first)
+        assertTrue(stalled(1, stallText).second!!.contains("stalled once"))
+        assertEquals(Reason.MODEL_ERROR, stalled(2, "401 key rejected").first)
+        assertEquals("the model returned no text", stalled(0, null).second)
+        assertEquals("stalled", Reason.STALLED.wire)
+        assertEquals(Reason.STALLED, Reason.fromWire("stalled"))
+        assertTrue(SubAgentTerminationRules.isStallError("No response from the server 600 seconds after the request — it had not started answering"))
+        assertEquals(120, SubAgentTerminationRules.stallSecondsOf(stallText))
+        assertEquals(600, SubAgentTerminationRules.stallSecondsOf("No response from the server 600 seconds after"))
+        assertEquals(null, SubAgentTerminationRules.stallSecondsOf("timeout"))
+        // The watchdog's own texts are the ones recognised.
+        val watch = ProductionSources.read("provider/openai/StreamSilenceWatch.kt")
+        assertEquals(2, watch.split("\"No response from the server ").size - 1)
+    }
+
+    @Test fun `every ending without an answer names its way on - resume where the same child can go on`() {
+        fun advice(reason: Reason, spent: Int) =
+            SubAgentTerminationRules.nextStepAdvice(termination(emptyList(), "", null).copy(reason = reason, sessionId = "C", spentMinutes = spent))
+        assertTrue(advice(Reason.STALLED, 10).contains("keep every tool call small"))
+        assertTrue(advice(Reason.STALLED, 10).contains("action=\"resume\", child_session_id=\"C\""))
+        assertTrue(advice(Reason.STALLED, 10).contains("up to 50 left of its 60 min total"))
+        assertTrue(advice(Reason.MODEL_ERROR, 0).contains("another model_choice"))
+        assertTrue(advice(Reason.TOOL_ERROR, 0).contains("how to fix or avoid that call"))
+        assertTrue(advice(Reason.INTERRUPTED, 0).contains("closed or killed"))
+        assertTrue(advice(Reason.CANCELLED, 0).contains("stopped on purpose"))
+        assertTrue(advice(Reason.TIMEOUT, 0).contains("timed out and can be continued"))
+        assertTrue(advice(Reason.STALLED, 60).contains("cannot be resumed"))
+        for (r in listOf(Reason.STALLED, Reason.MODEL_ERROR, Reason.TOOL_ERROR, Reason.INTERRUPTED)) {
+            val note = SubAgentTerminationRules.noAnswerNote(termination(emptyList(), "", null).copy(reason = r, sessionId = "C"))
+            assertTrue(note, note.contains("action=\"resume\""))
+            assertFalse(note, note.contains("Re-delegate with a narrower task"))
+            assertTrue(note, note.endsWith(")"))
+        }
+        // The progress digest follows the note for any ending, not only a time cut.
+        val t = termination(emptyList(), "", null).copy(reason = Reason.STALLED, sessionId = "C", partialOutputAvailable = true)
+        val text = SubAgentTerminationRules.helperResultText(SubAgentTerminationRules.PROGRESS_REPORT_HEADER + "\n- step", t)
+        assertTrue(text, text.startsWith(SubAgentTerminationRules.NO_ANSWER_NOTE_PREFIX + " - termination_reason=stalled"))
+        assertTrue(text, text.contains("Its progress up to that point follows below."))
+        assertTrue(text, text.endsWith("\n" + SubAgentTerminationRules.PROGRESS_REPORT_HEADER + "\n- step"))
+    }
+
+    @Test fun `the stall notice is iOS's, word for word`() {
+        assertEquals(
+            "[Note from the app: your last request was cut off because the model sent nothing for a long time, and it is being sent again. This usually happens while a very large tool input is being written, such as a whole file or a long script in one call. Keep every tool call small: write a large file in parts of about 4 KB (file_write with append=true), or generate it with a short script, then carry on.]",
+            SubAgentTerminationRules.STALL_RETRY_NOTICE,
+        )
+    }
+
+    @Test fun `source - a sub agent counts its stalls, the first re-send carries the notice, the record gets the count`() {
+        val vm = ProductionSources.read("ui/chat/ChatViewModel.kt")
+        val R = "com.openminis.app.agent.jobs.SubAgentTerminationRules"
+        // The agent loop's request catch (the one with the 5xx / retry ladder after it).
+        val catch = vm.substringAfter("// [PAR-261111-04] Every failed request of a sub agent passes").take(900)
+        assertTrue("in the loop's catch, before the retry ladder",
+            vm.indexOf("// [PAR-261111-04] Every failed request of a sub agent passes") in
+                vm.indexOf("                    val actual = unwrapFlowException(e)") until vm.indexOf("val isTransient = actual is com.openminis.app.data.model.LLMError.NetworkError"))
+        assertTrue(catch.contains("if ($R.isStallError(failText)) {"))
+        assertTrue(catch.contains("helperStallCount += 1"))
+        assertTrue(catch.contains("if (!helperStallNoticeSent) helperStallNoticePending = true"))
+        assertTrue(vm.contains("return QueuedCallbackReminder.inject(requestMessages, $R.STALL_RETRY_NOTICE)"))
+        assertTrue("on the outgoing copy, before the request goes out",
+            vm.indexOf("requestMessages = withStallRetryNotice(requestMessages)") in
+                vm.indexOf("var requestMessages = requestContext.messages") until vm.indexOf("currentProvider.streamMessage(\n                            requestMessages,"))
+        assertTrue(vm.contains("stallCount = childVm.helperStallCount, stallSeconds = childVm.helperStallSeconds,"))
+        assertTrue("a resume counts its own stalls", vm.contains("childVm.helperStallCount = 0"))
+        assertTrue(ProductionSources.read("agent/jobs/HelperRunner.kt").contains("stallCount = stallCount, stallSeconds = stallSeconds,"))
     }
 }

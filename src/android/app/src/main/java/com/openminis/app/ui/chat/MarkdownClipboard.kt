@@ -3,6 +3,7 @@ package com.openminis.app.ui.chat
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import com.openminis.app.util.replaceEach
 
 /**
  * Clipboard helpers that mirror the iOS chat-message context menu actions
@@ -228,7 +229,7 @@ object MarkdownClipboard {
         // Pull code spans out first so their contents aren't re-escaped/processed.
         val codePlaceholder = " CODE "
         val codes = mutableListOf<String>()
-        var work = Regex("`([^`]+)`").replace(s) { m ->
+        var work = Regex("`([^`]+)`").replaceEach(s) { m ->
             codes.add(m.groupValues[1])
             "$codePlaceholder${codes.size - 1}$codePlaceholder"
         }
@@ -238,11 +239,11 @@ object MarkdownClipboard {
         work = com.openminis.app.ui.markdown.InlineHtmlTags.protectForHtml(work, htmlTags, HTML_TAG_MARK)
         work = escapeHtml(work)
         // Images: ![alt](url)
-        work = Regex("!\\[([^\\]]*)\\]\\(([^)]+)\\)").replace(work) { m ->
+        work = Regex("!\\[([^\\]]*)\\]\\(([^)]+)\\)").replaceEach(work) { m ->
             "<img alt=\"${m.groupValues[1]}\" src=\"${m.groupValues[2]}\"/>"
         }
         // Links: [text](url)
-        work = Regex("\\[([^\\]]+)\\]\\(([^)]+)\\)").replace(work) { m ->
+        work = Regex("\\[([^\\]]+)\\]\\(([^)]+)\\)").replaceEach(work) { m ->
             "<a href=\"${m.groupValues[2]}\">${m.groupValues[1]}</a>"
         }
         // Bold ***x*** / ___x___
@@ -257,11 +258,11 @@ object MarkdownClipboard {
         // Strikethrough ~~x~~
         work = Regex("~~(.+?)~~").replace(work, "<del>$1</del>")
         // Restore code spans (and HTML-escape their inside)
-        work = Regex("$codePlaceholder(\\d+)$codePlaceholder").replace(work) { m ->
+        work = Regex("$codePlaceholder(\\d+)$codePlaceholder").replaceEach(work) { m ->
             "<code>${escapeHtml(codes[m.groupValues[1].toInt()])}</code>"
         }
         if (htmlTags.isNotEmpty()) {
-            work = Regex("$HTML_TAG_MARK(\\d+)$HTML_TAG_MARK").replace(work) { m -> htmlTags[m.groupValues[1].toInt()] }
+            work = Regex("$HTML_TAG_MARK(\\d+)$HTML_TAG_MARK").replaceEach(work) { m -> htmlTags[m.groupValues[1].toInt()] }
         }
         return work
     }

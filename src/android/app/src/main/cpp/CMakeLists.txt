@@ -18,6 +18,10 @@ target_include_directories(jieba_jni PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/cppjieba/include
 )
 
+# [FEAT-261121-07] renameat2(RENAME_NOREPLACE) for the Trash's restore: a
+# rename that never replaces. No dependencies.
+add_library(minis_fsops SHARED fsops.c)
+
 find_library(log-lib log)
 target_link_libraries(pty_bridge ${log-lib})
 target_link_libraries(minis_crash_handler ${log-lib})

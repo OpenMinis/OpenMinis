@@ -216,7 +216,9 @@ class ScheduledCardSublineTest {
         val runner = ProductionSources.read("scheduled/ScheduledAgentRunner.kt")
         assertTrue(runner.contains("val marked = ScheduledTaskMarker.forFire("))
         assertTrue(runner.contains("scheduledFire = scheduledFire,"))
-        assertEquals(2, runner.split("firedAt = firedAt, scheduledFire = scheduledFire)").size - 1)
+        // [FEAT-261111-05] One dispatch, in runAndRecord, which both paths call.
+        assertEquals(1, runner.split("firedAt = firedAt, scheduledFire = scheduledFire)").size - 1)
+        assertEquals(2, runner.split("runAndRecord(app, task, sessionId, firedAt, scheduledFire)").size - 1)
     }
 
     @Test

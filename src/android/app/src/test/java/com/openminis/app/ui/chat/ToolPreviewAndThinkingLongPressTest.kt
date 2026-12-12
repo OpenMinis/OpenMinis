@@ -30,7 +30,7 @@ class ToolPreviewAndThinkingLongPressTest {
     @Test
     fun `the thumbnail menu is at the mount site, not inside the recursive tile`() {
         val thumb = bar.substringAfter("private fun ToolPreviewThumbnail(").substringBefore("internal fun FloatingToolStatusBar(")
-        assertTrue(!thumb.contains("DropdownMenu("))
+        assertTrue(!thumb.contains("MinisMenu("))
         assertTrue("the long-press reaches an inner sub agent tile", thumb.contains("onLongClick = onLongClick,"))
     }
 

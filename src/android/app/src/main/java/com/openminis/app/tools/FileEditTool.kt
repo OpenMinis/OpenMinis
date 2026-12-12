@@ -4,8 +4,8 @@ import android.content.Context
 import com.openminis.app.data.ContextOffload
 import com.openminis.app.data.model.AgentToolDefinition
 import com.openminis.app.data.model.AgentToolParam
-import com.openminis.app.logging.AppLogger
 import com.openminis.app.sandbox.PRootKernel
+import com.openminis.app.ui.chat.ToolTitleReminder
 import org.json.JSONObject
 
 object FileEditTool {
@@ -32,7 +32,7 @@ object FileEditTool {
             val oldString = args.optString("old_string", "")
             val newString = args.optString("new_string", "")
             val replaceAll = args.optBoolean("replace_all", false)
-            val toolTitle = args.optString("tool_title", NAME)
+            val toolTitle = ToolTitleReminder.titleOf(args) ?: NAME
 
             if (path.isBlank()) {
                 return ToolExecutionResult("Error: 'path' is required", false, toolTitle = toolTitle)
@@ -45,13 +45,17 @@ object FileEditTool {
             // Only the REPLACEMENT text is checked: a placeholder in
             // `old_string` is just a search that will not match, which the
             // "old_string not found" path below already reports clearly.
-            if (ContextOffload.isOffloadPlaceholder(newString)) {
-                AppLogger.warning(
-                    "FileEdit",
-                    "REFUSED offload-placeholder edit path=$path bytes=${newString.length}",
-                )
+            // [FIX-261125-37] The shared refusal (logged there), same text as
+            // the dispatch gate's.
+            ContextOffload.placeholderRefusal("file_edit", "new_string", newString, "the file at $path")?.let {
+                return ToolExecutionResult(it, false, toolTitle = toolTitle)
+            }
+
+            // [FEAT-261103-02] The Minis manual ships with the app and is
+            // replaced on update: refuse before touching disk, with a hint.
+            if (com.openminis.app.sandbox.MinisManual.isManualPath(path)) {
                 return ToolExecutionResult(
-                    ContextOffload.placeholderWriteRefusal("new_string", path),
+                    com.openminis.app.sandbox.MinisManual.readOnlyError(path),
                     false, toolTitle = toolTitle,
                 )
             }
@@ -73,24 +77,38 @@ object FileEditTool {
                 return ToolExecutionResult("Error: File not found: $path", false, toolTitle = toolTitle)
             }
 
-            // [T-port-filetool-size-guard] Read, replace and write back off
-            // the caller's thread with a timeout; an OutOfMemoryError becomes
-            // a tool error instead of killing the app.
-            try {
-                FileToolIO.run("Editing $path", writes = true) {
-                    edit(file, path, oldString, newString, replaceAll, toolTitle)
-                }
-            } catch (e: FileToolIO.TimedOut) {
-                ToolExecutionResult("Error: ${e.message}", false, toolTitle = toolTitle, timedOut = true)
-            } catch (e: FileToolIO.OutOfMemory) {
-                ToolExecutionResult(
-                    "Error: ${e.message} Use the shell (e.g. sed or a script) for large files.",
-                    false, toolTitle = toolTitle,
-                )
-            }
+            runEdit(file, path, oldString, newString, replaceAll, toolTitle)
         } catch (e: Exception) {
             ToolExecutionResult("Error editing file: ${e.message}", false)
         }
+    }
+
+    /**
+     * [T-port-filetool-size-guard] Read, replace and write back off the
+     * caller's thread with a timeout; an OutOfMemoryError becomes a tool
+     * error instead of killing the app. [file] is the resolved host file.
+     */
+    internal fun runEdit(
+        file: java.io.File,
+        path: String,
+        oldString: String,
+        newString: String,
+        replaceAll: Boolean,
+        toolTitle: String,
+        timeoutMs: Long = FileToolIO.IO_TIMEOUT_MS,
+    ): ToolExecutionResult = try {
+        // [FIX-261124-04] One edit or write of this file at a time, so each
+        // edit reads the result of the one before it.
+        FileToolIO.run("Editing $path", writes = true, timeoutMs = timeoutMs, lockFile = file) {
+            edit(file, path, oldString, newString, replaceAll, toolTitle)
+        }
+    } catch (e: FileToolIO.TimedOut) {
+        ToolExecutionResult("Error: ${e.message}", false, toolTitle = toolTitle, timedOut = true)
+    } catch (e: FileToolIO.OutOfMemory) {
+        ToolExecutionResult(
+            "Error: ${e.message} Use the shell (e.g. sed or a script) for large files.",
+            false, toolTitle = toolTitle,
+        )
     }
 
     /**
@@ -148,7 +166,9 @@ object FileEditTool {
             content.replaceFirst(oldString, newString)
         }
 
-        file.writeText(newContent)
+        // [FIX-261124-04] Replaced by rename: a reader (file_read, or an edit
+        // of another file through a symlink) never sees it half written.
+        FileToolIO.replaceContents(file, newContent.toByteArray(Charsets.UTF_8))
         val replacements = if (replaceAll) count else 1
         return ToolExecutionResult(
             "Edited $path ($replacements replacement(s), ${newContent.length} bytes)",

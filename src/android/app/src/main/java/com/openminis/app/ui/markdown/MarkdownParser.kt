@@ -1,5 +1,7 @@
 package com.openminis.app.ui.markdown
 
+import com.openminis.app.util.matchList
+
 /**
  * Lightweight markdown parser that converts raw markdown text into a list of block nodes.
  * Supports: headings, code blocks (fenced), blockquotes, bullet/numbered/task lists,
@@ -813,8 +815,14 @@ object MarkdownParser {
      * Currency-skip heuristic: $5 / $10.99 should stay as plain text. Treat
      * the `$ … $` content as math only if it has a math-ish character
      * (`\\^_{}` / common big-symbol unicode) or is longer than 2 chars (so
-     * `x+y` qualifies but bare digits like `5` do not). Mirrors iOS.
+     * `x+y` qualifies but bare digits like `5` do not). Mirrors iOS. A span that
+     * is only a number with an optional variable (`$2$`, `$0.5$`, `$2x$`) is math.
      */
+    private val NUMBER_WITH_VARIABLE = Regex("""[0-9]+(\.[0-9]+)?[A-Za-z]*""")
+
+    /** `2`, `0.5`, `2x`: mirrors iOS MinisMarkdownParser.isNumberWithVariable. */
+    internal fun isNumberWithVariable(content: String) = NUMBER_WITH_VARIABLE.matches(content)
+
     private fun looksLikeMath(content: String): Boolean {
         if (content.isEmpty()) return false
         // T208 Layer B: previous heuristic rejected single-letter math like
@@ -829,8 +837,8 @@ object MarkdownParser {
         for (c in content) {
             if (c in mathChars) return true
         }
-        // Currency heuristic: `$5`, `$5.99`, `$1,000` look numeric. Skip.
-        if (content[0].isDigit()) return false
+        // Currency heuristic: `$5和$10`, `$1,000,$2,000` look numeric. Skip.
+        if (content[0].isDigit()) return isNumberWithVariable(content)
         // Whitespace at either edge usually means a stray dollar, not math.
         if (content.first().isWhitespace() || content.last().isWhitespace()) return false
         // Short ASCII identifier-ish content (`$c$`, `$x$`, `$pi$`) up to
@@ -913,7 +921,7 @@ object MarkdownParser {
         val buf = StringBuilder()
         val regex = mathPlaceholderRegex
         var lastEnd = 0
-        for (match in regex.findAll(content)) {
+        for (match in regex.matchList(content)) {
             val full = match.value
             val span = map[full] ?: continue
             // Append text before this placeholder.

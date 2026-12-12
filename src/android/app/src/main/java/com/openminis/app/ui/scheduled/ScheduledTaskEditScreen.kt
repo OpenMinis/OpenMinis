@@ -84,7 +84,9 @@ import java.util.Locale
  * override, time (compact input), repeat, and an optional start/end date
  * window.
  */
-private enum class TargetKind { NEW, FOLLOW_UP, RERUN, AGENT }
+// [FEAT-261126-02] Public now (the home list's Schedule submenu names it);
+// the editor keeps its short local name.
+private typealias TargetKind = ScheduledTargetKind
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -92,6 +94,10 @@ fun ScheduledTaskEditScreen(
     taskId: String?,
     onBack: () -> Unit,
     onOpenSession: (sessionId: String) -> Unit,
+    // [FEAT-261126-02] Prefill from the home list's Schedule submenu. Used only
+    // for a new task (taskId == null); an existing task keeps what it stored.
+    initialTargetKind: ScheduledTargetKind = ScheduledTargetKind.NEW,
+    initialSessionId: String? = null,
 ) {
     val context = LocalContext.current
     val vm: ScheduledTasksViewModel = androidx.lifecycle.viewmodel.compose.viewModel(
@@ -140,9 +146,28 @@ fun ScheduledTaskEditScreen(
     // Its trigger is shown read-only and carried through a save unchanged;
     // without this, buildTask would rebuild it as a calendar task at 09:00.
     var fixedTriggerTask by remember { mutableStateOf<ScheduledTask?>(null) }
+    // [FEAT-261126-02] Re-run opened from a chat that has no user message.
+    var rerunNoMessages by remember { mutableStateOf(false) }
 
     LaunchedEffect(taskId) {
-        if (taskId == null) { loaded = true; return@LaunchedEffect }
+        if (taskId == null) {
+            ScheduledTaskPrefill.resolve(taskId, initialTargetKind, initialSessionId)?.let { p ->
+                targetKind = p.kind
+                targetSessionId = p.sessionId
+                val sid = p.sessionId ?: return@let
+                // A chat deleted meanwhile is not preselected: the user picks one.
+                val title = vm.sessionTitle(sid) ?: run { targetSessionId = null; return@let }
+                targetSessionTitle = title
+                if (p.kind == TargetKind.RERUN) {
+                    val pick = ScheduledTaskPrefill.defaultRerunMessage(vm.listUserMessages(sid))
+                    targetMessageId = pick?.id
+                    targetMessagePreview = pick?.preview
+                    rerunNoMessages = pick == null
+                }
+            }
+            loaded = true
+            return@LaunchedEffect
+        }
         val existing = vm.get(taskId) ?: run { onBack(); return@LaunchedEffect }
         label = existing.label
         prompt = existing.prompt
@@ -281,13 +306,16 @@ fun ScheduledTaskEditScreen(
                 targetKind = it
                 if (it == TargetKind.NEW) { targetSessionId = null; targetSessionTitle = null }
                 if (it != TargetKind.RERUN) { targetMessageId = null; targetMessagePreview = null }
+                rerunNoMessages = false
             },
             targetSessionTitle = targetSessionTitle,
             onPickSession = { id, title ->
                 targetSessionId = id; targetSessionTitle = title
                 targetMessageId = null; targetMessagePreview = null
+                rerunNoMessages = false
             },
             targetMessagePreview = targetMessagePreview,
+            rerunNoMessages = rerunNoMessages,
             onPickMessage = { id, preview -> targetMessageId = id; targetMessagePreview = preview },
             targetSessionId = targetSessionId,
             modelBindingForPreselect = modelBinding,
@@ -391,6 +419,7 @@ private fun EditFormBody(
     targetKind: TargetKind, onTargetKindChange: (TargetKind) -> Unit,
     targetSessionTitle: String?, onPickSession: (String, String) -> Unit,
     targetMessagePreview: String?, onPickMessage: (String, String) -> Unit,
+    rerunNoMessages: Boolean = false,
     targetSessionId: String?,
     modelBindingForPreselect: String?,
     modelDisplay: String?, onPickModel: (binding: String?, display: String?) -> Unit,
@@ -471,6 +500,16 @@ private fun EditFormBody(
                     enabled = targetSessionId != null,
                     onClick = { if (targetSessionId != null) showMessagePicker = true },
                 )
+                // [FEAT-261126-02] Opened from a chat with nothing to re-run:
+                // say so (Save stays off until a message is picked).
+                if (rerunNoMessages && targetMessagePreview == null) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        stringResource(R.string.scheduled_task_no_messages_in_session),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
             }
         }
 

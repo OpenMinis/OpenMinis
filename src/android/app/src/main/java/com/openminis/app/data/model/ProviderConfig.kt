@@ -339,11 +339,17 @@ data class ProviderInstance(
      * `ProviderInstance.allowsEmptyAPIKey`; Android has no `openAIResponses`
      * type — the `useResponsesAPI` flag rides on `.openAI`, so the type gate
      * is just {openAI, anthropic}.
+     *
+     * [PAR-261111-03] Never for a hosted vendor's own host (OpenCode, DeepSeek,
+     * a voice vendor ...; [ProviderEndpointTraits.requiresApiKey]): an empty
+     * key there only shows up as a 401. Such an instance saved earlier reads
+     * "No API key" and is not configured, so routing skips it.
      */
     val allowsEmptyAPIKey: Boolean
         get() = credentialType == ProviderCredential.apiKey &&
             !customBaseURL.isNullOrBlank() &&
-            (providerType == ProviderType.openAI || providerType == ProviderType.anthropic)
+            (providerType == ProviderType.openAI || providerType == ProviderType.anthropic) &&
+            !ProviderEndpointTraits.requiresApiKey(customBaseURL)
 
     /**
      * [T-android-image-endpoint-mode] Whether the "Image Generation" endpoint
@@ -462,38 +468,8 @@ data class ModelEntry(
      *  `ModelEntry.userModifiedAt` is a `Date?` decoded with `.iso8601`. */
     @Serializable(with = com.openminis.app.backup.Iso8601MillisNullableSerializer::class)
     val userModifiedAt: Long? = null,
-    /**
-     * [T-android-model-absence-grace] When the provider's /v1/models first
-     * stopped listing this model, or null while it is still being reported.
-     * Mirrors iOS `ModelEntry.absentSince`.
-     *
-     * Exists because "this refresh did not list the model" and "this model is
-     * gone" are different facts, and [ProviderRepository.replaceEntries] used
-     * to treat them as one: a catalog entry missing from a single response was
-     * deleted outright, taking its [overrides] with it. Relay/aggregator
-     * endpoints drop a model from the list transiently — upstream quota, a
-     * backend rotation, a partial outage — and list it again minutes later.
-     *
-     * While set, the entry is kept and shown as unavailable rather than
-     * deleted; it is only really removed once the absence outlives
-     * [ProviderRepository.MODEL_ABSENCE_GRACE_MS]. A model that comes back is
-     * cleared to null and is indistinguishable from one that never left,
-     * overrides included.
-     *
-     * DELIBERATELY excluded from [isUserModified]: absence is a per-device
-     * observation (each device refreshes on its own schedule against possibly
-     * different upstream state), not user intent, so it must not make an
-     * otherwise-untouched entry look user-modified. Same ISO-8601 wire shape as
-     * [userModifiedAt] so the field round-trips with iOS rather than becoming a
-     * platform-only dialect.
-     */
-    @Serializable(with = com.openminis.app.backup.Iso8601MillisNullableSerializer::class)
-    val absentSince: Long? = null,
 ) {
     val id: String get() = uuid
-
-    /** True while the provider is not currently listing this model. */
-    val isUnavailableFromProvider: Boolean get() = absentSince != null
 
     /**
      * Effective model as seen by the rest of the app: baseModel with overrides
@@ -521,8 +497,19 @@ data class ModelEntry(
      * modality fallback pending — so the allocation is still skipped for the
      * genuinely-unchanged case (every already-catalogued model, every provider
      * outside the default table).
+     *
+     * [FIX-261127-01] The result then gets the effort tiers the in-memory
+     * models.dev registry declares now ([withCurrentEffortTiers]), at read
+     * time only: baseModel is never rewritten, so storage, backups and sync
+     * payloads are unchanged. The override rebuild is a data-class copy(), so
+     * the stored effort fields already survive it (the iOS memberwise rebuild
+     * dropped them, which 0c0ef1798 also had to fix).
      */
     val model: LLMModel
+        get() = withCurrentEffortTiers(overriddenModel)
+
+    /** The stored model with the user's overrides and the modality fallback applied. */
+    private val overriddenModel: LLMModel
         get() {
             val effIn = baseModel.effectiveInputModalities
             val effOut = baseModel.effectiveOutputModalities
@@ -540,7 +527,17 @@ data class ModelEntry(
                 displayName = overrides.displayName ?: baseModel.displayName,
                 maxOutputTokens = overrides.maxOutputTokens ?: baseModel.maxOutputTokens,
                 contextWindow = overrides.contextWindow ?: baseModel.contextWindow,
-                supportsReasoning = overrides.supportsReasoning ?: baseModel.supportsReasoning,
+                // [FIX-261126-02] A ceiling above Off says the model reasons:
+                // without this a model the catalog calls non-reasoning would get
+                // the level and still send no thinking parameters (the
+                // providers' supportsReasoning gates). An explicit reasoning
+                // override still wins. Port of iOS 8cc76bb25.
+                supportsReasoning = overrides.supportsReasoning
+                    ?: if (baseModel.supportsReasoning == false && overrides.maxThinkingLevel?.isEnabled == true) true
+                    else baseModel.supportsReasoning,
+                // [FIX-261126-02] The user's thinking ceiling travels with the
+                // model the provider is built from, so the request clamp sees it.
+                thinkingCeilingOverride = overrides.maxThinkingLevel,
                 // [T-android-modality-normalize-override] (GH#305) Normalize the
                 // OVERRIDE too, not just the fallback.
                 //
@@ -572,6 +569,36 @@ data class ModelEntry(
     /** True when this entry carries user intent beyond API-reported defaults. */
     val isUserModified: Boolean
         get() = isCustom || isHidden || !overrides.isEmpty
+
+    companion object {
+        /**
+         * [FIX-261127-01] Port of iOS 0c0ef1798 (FIX-261122-04, OpenMinis#604).
+         * Overlay the effort tiers the models.dev registry declares now
+         * (ModelsDevApi.currentEffortDeclaration) on the stored ones, which
+         * date from the last model-list fetch. Only what the catalog actually
+         * declares is overlaid; when it is silent or not loaded yet, the
+         * stored tiers stand.
+         *
+         * GitHub Copilot is skipped: its tiers come from Copilot's own
+         * /models answer (ProviderRepository stamps provider "GitHub Copilot"),
+         * which is the authority for that endpoint, not models.dev.
+         *
+         * iOS also overlays effortDeclarationIsAuthoritative; Android's
+         * LLMModel has no such field (nothing here gates on it), so the
+         * declaration's authority is not carried.
+         *
+         * Returns [model] itself when nothing changes, so the common case
+         * allocates nothing.
+         */
+        fun withCurrentEffortTiers(model: LLMModel): LLMModel {
+            if (model.provider == "GitHub Copilot") return model
+            val current = com.openminis.app.provider.ModelsDevApi.currentEffortDeclaration(model) ?: return model
+            val values = current.values ?: model.reasoningEffortValues
+            val noTiers = if (current.declaresNoTiers) true else model.declaresNoEffortTiers
+            if (values == model.reasoningEffortValues && noTiers == model.declaresNoEffortTiers) return model
+            return model.copy(reasoningEffortValues = values, declaresNoEffortTiers = noTiers)
+        }
+    }
 }
 
 @Serializable

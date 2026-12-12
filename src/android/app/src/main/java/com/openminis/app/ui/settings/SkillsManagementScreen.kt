@@ -49,6 +49,10 @@ import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.ChatBubble
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.animation.animateContentSize
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
@@ -90,6 +94,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.res.stringResource
+import com.openminis.app.data.repository.SkillPromptText
 import com.openminis.app.data.repository.SkillRepository
 import com.openminis.app.ui.markdown.MarkdownText
 import kotlinx.coroutines.Dispatchers
@@ -99,6 +104,9 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import com.openminis.app.i18n.uppercaseForDisplay
+import com.openminis.app.ui.components.MenuSymbols
+import com.openminis.app.ui.components.MenuItemIcon
+import com.openminis.app.ui.components.MenuItemIconSize
 
 /**
  * Inline state for the three update actions on [SkillDetailScreen]
@@ -180,8 +188,8 @@ fun SkillsManagementScreen(
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.filebrowser_sort_name)) },
                         leadingIcon = {
-                            if (!sortByModified) Icon(Icons.Filled.Check, contentDescription = null)
-                            else Spacer(modifier = Modifier.size(24.dp))
+                            if (!sortByModified) MenuItemIcon(MenuSymbols.Check)
+                            else Spacer(modifier = Modifier.size(MenuItemIconSize))
                         },
                         onClick = {
                             sortByModified = false
@@ -192,8 +200,8 @@ fun SkillsManagementScreen(
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.filebrowser_sort_modified)) },
                         leadingIcon = {
-                            if (sortByModified) Icon(Icons.Filled.Check, contentDescription = null)
-                            else Spacer(modifier = Modifier.size(24.dp))
+                            if (sortByModified) MenuItemIcon(MenuSymbols.Check)
+                            else Spacer(modifier = Modifier.size(MenuItemIconSize))
                         },
                         onClick = {
                             sortByModified = true
@@ -210,10 +218,7 @@ fun SkillsManagementScreen(
                             ))
                         },
                         leadingIcon = {
-                            Icon(
-                                if (sortAscending) Icons.Filled.ArrowUpward else Icons.Filled.ArrowDownward,
-                                contentDescription = null,
-                            )
+                            MenuItemIcon(if (sortAscending) MenuSymbols.ArrowUpward else MenuSymbols.ArrowDownward)
                         },
                         onClick = {
                             sortAscending = !sortAscending
@@ -240,6 +245,23 @@ fun SkillsManagementScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
                     .padding(top = 12.dp),
+            )
+        }
+
+        // [FEAT-261123-03] (OpenMinis/OpenMinis#606) One neutral note above
+        // the skills, shown whenever one is installed, instead of an orange
+        // "Description n/300" on each long skill. Tap the title to fold it;
+        // the choice is kept. iOS SkillPromptLimitsNote (e38f1eaa3).
+        if (skills.isNotEmpty()) {
+            var limitsNoteExpanded by remember {
+                mutableStateOf(sortPrefs.getBoolean(PROMPT_LIMITS_NOTE_EXPANDED_KEY, true))
+            }
+            SkillPromptLimitsNote(
+                expanded = limitsNoteExpanded,
+                onToggle = {
+                    limitsNoteExpanded = !limitsNoteExpanded
+                    sortPrefs.edit().putBoolean(PROMPT_LIMITS_NOTE_EXPANDED_KEY, limitsNoteExpanded).apply()
+                },
             )
         }
 
@@ -330,7 +352,7 @@ fun SkillsManagementScreen(
                         ) {
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.skill_copy_source_url)) },
-                                leadingIcon = { Icon(Icons.Filled.ContentCopy, contentDescription = null) },
+                                leadingIcon = { MenuItemIcon(MenuSymbols.ContentCopy) },
                                 onClick = {
                                     menuExpanded = false
                                     SkillSourceUrl.copy(context, sourceUrl)
@@ -395,13 +417,13 @@ fun SkillsManagementScreen(
         val skill = skills.find { it.id == deleteSkillId }
         AlertDialog(
             onDismissRequest = { deleteSkillId = null },
-            title = { Text("Delete ${skill?.name ?: "skill"}?") },
+            title = { Text(stringResource(R.string.skill_delete_confirm_title, skill?.name ?: "skill")) },
             text = { Text(stringResource(R.string.skill_delete_confirm_text)) },
             confirmButton = {
                 MinisTextButton(onClick = {
                     deleteSkillId?.let { skillRepository.delete(it) }
                     deleteSkillId = null
-                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                }) { Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
                 MinisTextButton(onClick = { deleteSkillId = null }) { Text(stringResource(R.string.common_cancel)) }
@@ -718,15 +740,12 @@ fun SkillDetailScreen(
                         )
                     }
                 },
+                colors = com.openminis.app.ui.components.glassTopBarColors(),
             )
         },
     ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .verticalScroll(rememberScrollState()),
-        ) {
+        // [UI-261113-16] The page runs behind the see-through top bar.
+        com.openminis.app.ui.components.GlassBarScrollColumn(padding = padding) {
             // ── Meta Section ──
             DetailSection {
                 // Name (tap pencil → edit dialog, T155)
@@ -758,7 +777,7 @@ fun SkillDetailScreen(
                 DetailRow {
                     Text(stringResource(R.string.skill_detail_label_modified), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.width(120.dp))
                     Spacer(Modifier.weight(1f))
-                    Text(relativeTime(skill.updatedAt), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(relativeTime(context, skill.updatedAt), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 DetailDivider()
 
@@ -777,6 +796,21 @@ fun SkillDetailScreen(
                     Text(stringResource(R.string.skill_detail_label_source), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.width(120.dp))
                     Spacer(Modifier.weight(1f))
                     Text(sourceLabel, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+
+                // [PAR-261111-04] What the model is told besides the name.
+                if (skill.triggers.isNotEmpty()) {
+                    DetailDivider()
+                    DetailRow {
+                        Text(stringResource(R.string.skill_detail_label_triggers), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.width(120.dp))
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            skill.triggers.joinToString(", "),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                        )
+                    }
                 }
             }
 
@@ -805,7 +839,7 @@ fun SkillDetailScreen(
                         SettingsActionIcon(Icons.Default.Refresh, SettingsIconBlue)
                         Spacer(Modifier.width(14.dp))
                         Text(stringResource(R.string.skill_detail_update_url), color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
-                        Text(relativeTime(skill.updatedAt), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(relativeTime(context, skill.updatedAt), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     DetailDivider()
                 }
@@ -870,7 +904,7 @@ fun SkillDetailScreen(
             val preview = previewLines.joinToString("\n") + if (hasMore) "\n…" else ""
 
             if (preview.isNotEmpty()) {
-                DetailSection(header = "Description") {
+                DetailSection(header = stringResource(R.string.skill_detail_section_description)) {
                     Column(modifier = Modifier.padding(14.dp)) {
                         MarkdownText(
                             markdown = preview,
@@ -889,7 +923,7 @@ fun SkillDetailScreen(
                 skillRepository.listSkillFiles(skill.id)
                     .ifEmpty { listOf("SKILL.md") }
             }
-            DetailSection(header = "Files") {
+            DetailSection(header = stringResource(R.string.skill_detail_section_files)) {
                 skillFiles.forEachIndexed { index, relativePath ->
                     if (index > 0) DetailDivider()
                     DetailRow(clickable = true, onClick = { onFileClick(skill.id, relativePath) }) {
@@ -931,7 +965,7 @@ fun SkillDetailScreen(
     if (showDeleteDialog) {
         AlertDialog(
             onDismissRequest = { showDeleteDialog = false },
-            title = { Text("Delete ${skill.name}?") },
+            title = { Text(stringResource(R.string.skill_delete_confirm_title, skill.name)) },
             text = { Text(stringResource(R.string.skill_delete_confirm_text)) },
             confirmButton = {
                 MinisTextButton(onClick = {
@@ -939,7 +973,7 @@ fun SkillDetailScreen(
                     skillRepository.delete(skill.id)
                     showDeleteDialog = false
                     onBack()
-                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                }) { Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
                 MinisTextButton(onClick = { showDeleteDialog = false }) { Text(stringResource(R.string.common_cancel)) }
@@ -977,6 +1011,73 @@ fun SkillDetailScreen(
                 MinisTextButton(onClick = { showEditNameDialog = false }) { Text(stringResource(R.string.common_cancel)) }
             },
         )
+    }
+}
+
+/** "skills_prefs" key of [SkillPromptLimitsNote]'s folded state (iOS skillsList.promptLimitsNoteExpanded). */
+private const val PROMPT_LIMITS_NOTE_EXPANDED_KEY = "prompt_limits_note_expanded"
+
+/** The note's words; render tests pass them in (they cannot read app resources). */
+internal data class SkillPromptLimitsNoteLabels(val title: String, val body: String)
+
+@Composable
+internal fun skillPromptLimitsNoteLabels() = SkillPromptLimitsNoteLabels(
+    title = stringResource(R.string.skill_prompt_limits_note_title),
+    // Both numbers come from the limits, so the text follows them.
+    body = stringResource(
+        R.string.skill_prompt_limits_note_body,
+        SkillPromptText.DESCRIPTION_LIMIT,
+        SkillPromptText.TRIGGERS_LIMIT,
+    ),
+)
+
+/**
+ * [FEAT-261123-03] (OpenMinis/OpenMinis#606) How much of a skill reaches the
+ * model ([SkillPromptText] limits), said once at the top of the skill list:
+ * an info icon and a title in the secondary colour - never the orange
+ * warning look - with the explanation under it while [expanded]. Tapping the
+ * title calls [onToggle]. iOS SkillPromptLimitsNote (e38f1eaa3).
+ */
+@Composable
+internal fun SkillPromptLimitsNote(
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    labels: SkillPromptLimitsNoteLabels = skillPromptLimitsNoteLabels(),
+) {
+    val secondary = MaterialTheme.colorScheme.onSurfaceVariant
+    SettingsSection(topGap = 16.dp) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onToggle)
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .animateContentSize(),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Outlined.Info, contentDescription = null, tint = secondary, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    labels.title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = secondary,
+                    modifier = Modifier.weight(1f),
+                )
+                Icon(
+                    if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = null,
+                    tint = secondary,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            if (expanded) {
+                Text(
+                    labels.body,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = secondary,
+                    modifier = Modifier.padding(start = 26.dp, top = 6.dp),
+                )
+            }
+        }
     }
 }
 
@@ -1151,18 +1252,21 @@ private fun stripMarkdown(text: String): String {
         .take(120)
 }
 
-/** Format millis as relative time string (matching iOS). */
-private fun relativeTime(millis: Long): String {
+/**
+ * Format millis as relative time string (matching iOS).
+ * [PAR-261111-04] Through the translated time_* strings: English literals
+ * here showed an English time on a Chinese detail page. A day or more
+ * shows the date; there is no translated string for a number of days.
+ */
+private fun relativeTime(context: android.content.Context, millis: Long): String {
     val now = System.currentTimeMillis()
     val diff = now - millis
     val minutes = diff / 60_000
     val hours = diff / 3_600_000
-    val days = diff / 86_400_000
     return when {
-        minutes < 1 -> "just now"
-        minutes < 60 -> "$minutes min ago"
-        hours < 24 -> "$hours hr ago"
-        days < 30 -> "$days days ago"
+        minutes < 1 -> context.getString(R.string.time_just_now)
+        minutes < 60 -> context.getString(R.string.time_minutes_ago, minutes.toInt())
+        hours < 24 -> context.getString(R.string.time_hours_ago, hours.toInt())
         else -> SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date(millis))
     }
 }

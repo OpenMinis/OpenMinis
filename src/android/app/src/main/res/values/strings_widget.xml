@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-WIDGET-V1-ANDROID] Home-screen widgets. -->
+<resources>
+    <string name="widget_chats_name">Chats</string>
+    <string name="widget_chats_desc">Your recent chats, one tap away</string>
+    <string name="widget_quick_name">Quick Actions</string>
+    <string name="widget_empty">No chats yet. Tap + to start.</string>
+    <string name="widget_updated_ago">Updated %1$s</string>
+    <string name="widget_voice">Voice</string>
+    <string name="widget_camera">Camera</string>
+    <string name="widget_hide_content_title">Hide Chat Content in Widgets</string>
+    <string name="widget_hide_content_footer">Home screen widgets show chat titles only, without message previews.</string>
+    <!-- [FEAT-WIDGET-V1.5-ANDROID] Usage & Balance widget. -->
+    <string name="widget_usage_name">Usage &amp; Balance</string>
+    <string name="widget_usage_desc">Token usage, or a provider’s balance</string>
+    <string name="widget_usage_all_providers">All Providers</string>
+    <string name="widget_usage_no_balance">No balance data yet</string>
+    <string name="widget_usage_no_balance_hint">Only providers whose balance Minis has already loaded can be chosen. Open a provider in Minis to load its balance. The widget never goes online by itself.</string>
+    <string name="widget_usage_items">Items to Show</string>
+    <string name="widget_usage_items_hint">The first item you turn on is the large figure and the others are listed with it. With none turned on, the widget chooses.</string>
+    <!-- [FEAT-WIDGET-V2-ANDROID] Chats widget: content types and scope. -->
+    <string name="widget_unfinished">Unfinished</string>
+    <string name="widget_all_chats">All Chats</string>
+    <string name="widget_unfinished_empty">Nothing is waiting for you</string>
+    <string name="widget_pinned_empty">No pinned chats</string>
+    <!-- [FEAT-WIDGET-USAGE-POLISH-ANDROID] After the change figure on the usage widget. -->
+    <string name="widget_usage_vs_previous">vs previous period</string>
+</resources>

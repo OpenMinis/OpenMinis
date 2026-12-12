@@ -28,8 +28,16 @@ class ChatRepository(internal val dao: ChatDao) {
         // [T-p1-delegate-task] Non-null makes this a hidden child session.
         parentSessionId: String? = null,
         parentToolUseId: String? = null,
+        // [FEAT-261113-06] An icon to start with and who chose it (a copy
+        // keeps its original's). Ignored for a child session.
+        category: String? = null,
+        categorySource: String? = null,
     ): ChatSessionEntity {
         val now = System.currentTimeMillis()
+        // [FEAT-261113-06] A sub agent's session is `agent` by rule: decided
+        // by the parent link alone, not by the title and with no model call.
+        val isChild = parentSessionId != null
+        val icon = if (isChild) com.openminis.app.data.SessionCategoryCatalog.AGENT else category?.takeIf { it.isNotEmpty() }
         val session = ChatSessionEntity(
             id = UUID.randomUUID().toString(),
             title = title,
@@ -39,12 +47,23 @@ class ChatRepository(internal val dao: ChatDao) {
             createdAt = now,
             updatedAt = now,
             memoryEnabled = if (memoryEnabled) 1 else 0,
+            category = icon,
+            categorySource = when {
+                isChild -> com.openminis.app.data.CategorySource.RULE
+                icon == null -> null
+                // "rule" belongs to a child; a home-list copy of one is not.
+                else -> com.openminis.app.data.CategorySource.normalized(categorySource)
+                    .takeIf { it != com.openminis.app.data.CategorySource.RULE }
+            },
         )
         dao.insertSession(session)
         return session
     }
 
     suspend fun getSession(id: String): ChatSessionEntity? = dao.getSession(id)
+
+    /** [FEAT-261124-05] Every session id (only read when `files --id` names no session). */
+    suspend fun allSessionIds(): List<String> = dao.allSessionIds()
 
     /** All persisted token_usage JSON strings for a session (one per LLM call). */
     suspend fun sessionTokenUsages(sessionId: String): List<String> = dao.tokenUsages(sessionId)
@@ -54,48 +73,22 @@ class ChatRepository(internal val dao: ChatDao) {
      * left interrupted, derived purely from the persisted message tail — so the
      * PAUSED badge survives a hard process death (where the lifecycle-callback
      * push never runs). Lightweight: one query for the last message per session,
-     * then the SAME interrupted-tail predicate as ChatViewModel.loadSession's
-     * detection (kept in sync intentionally). Mirrors iOS
-     * ChatStore.interruptedSessionIds.
+     * then the SAME interrupted-tail rule as ChatViewModel.loadSession's
+     * detection ([com.openminis.app.agent.InterruptedTailDetector]). Mirrors iOS
+     * ChatStore.interruptedSessionIds. Returns id -> the tail row's time.
      */
-    suspend fun interruptedSessionIds(): Set<String> {
+    suspend fun interruptedSessions(): Map<String, Long> {
         val tails = runCatching { dao.lastMessageTailPerSession() }.getOrElse { emptyList() }
-        val result = HashSet<String>()
+        val result = HashMap<String, Long>()
         for (row in tails) {
-            if (isInterruptedTail(row.role, row.partsJson)) result.add(row.sessionId)
+            // [PAR-261101-05] The same rule as the open chat's Resume.
+            if (com.openminis.app.agent.InterruptedTailDetector.classifyStored(row.role, row.partsJson) !=
+                com.openminis.app.agent.InterruptedTailShape.NONE
+            ) {
+                result[row.sessionId] = row.createdAt
+            }
         }
         return result
-    }
-
-    /**
-     * [T-android-session-paused-badge-hardkill] The interrupted-tail predicate
-     * over a raw `parts_json` string, matching ChatViewModel.loadSession's
-     * AgentContentPart-based logic:
-     *   - role USER + ALL parts are tool_result (tools ran, next model call never
-     *     fired), OR the single synthetic "Continue" reminder text part, OR
-     *   - role ASSISTANT + any tool_use part (model asked for tools that never ran)
-     * Part type discriminator is the JSON "type" field — the @SerialName values
-     * from [com.openminis.app.data.model.ContentPart]: "toolUse" / "toolResult"
-     * / "text" (camelCase, NOT snake_case); text payload is the "value" field.
-     */
-    private fun isInterruptedTail(role: String, partsJson: String): Boolean {
-        val arr = runCatching { org.json.JSONArray(partsJson) }.getOrNull() ?: return false
-        val types = ArrayList<String>(arr.length())
-        for (i in 0 until arr.length()) {
-            arr.optJSONObject(i)?.let { types.add(it.optString("type")) }
-        }
-        return when (role.uppercase()) {
-            "USER" -> {
-                val allToolResults = types.isNotEmpty() && types.all { it == "toolResult" }
-                val isContinueReminder = arr.length() == 1 &&
-                    arr.optJSONObject(0)?.takeIf { it.optString("type") == "text" }
-                        ?.optString("value")
-                        ?.contains("The user stopped the previous response") == true
-                allToolResults || isContinueReminder
-            }
-            "ASSISTANT" -> types.any { it == "toolUse" }
-            else -> false
-        }
     }
 
     /**
@@ -110,14 +103,44 @@ class ChatRepository(internal val dao: ChatDao) {
         dao.updateSessionTitle(id, title, System.currentTimeMillis())
     }
 
+    /**
+     * The AUTOMATIC title (title generation, Regenerate Title): a null
+     * [category] keeps the icon, and an icon the user picked or a rule set
+     * is never replaced. The user's own edits go through [saveSessionTitleAndIcon].
+     */
     suspend fun updateSessionTitleAndCategory(id: String, title: String, category: String?) {
         dao.updateSessionTitleAndCategory(id, title, category, System.currentTimeMillis())
     }
 
-    /** [T-sessions-cli-update] Set the icon (category); null = the default icon. */
-    suspend fun updateSessionCategory(id: String, category: String?) {
-        dao.updateSessionCategory(id, category, System.currentTimeMillis())
+    /**
+     * [FEAT-261113-06] The USER's save (edit sheet, `--title` / `--icon`):
+     * the icon as given, null or "" = the default icon. A changed icon is
+     * recorded as the user's choice; the default icon hands the session
+     * back to automatic.
+     */
+    suspend fun saveSessionTitleAndIcon(id: String, title: String, category: String?) {
+        dao.saveSessionTitleAndIcon(id, title, category?.takeIf { it.isNotEmpty() }, System.currentTimeMillis())
     }
+
+    /** [FEAT-261113-06] The user's choice of icon alone; null = the default icon. */
+    suspend fun saveSessionIcon(id: String, category: String?) {
+        dao.saveSessionIcon(id, category?.takeIf { it.isNotEmpty() }, System.currentTimeMillis())
+    }
+
+    /**
+     * [FEAT-261113-06] Icon-only re-classification: true when the icon
+     * changed. Nothing is written for a manual or rule icon, or the same one.
+     */
+    suspend fun updateSessionCategoryAuto(id: String, category: String): Boolean =
+        dao.updateSessionCategoryAuto(id, category) > 0
+
+    /** [FEAT-261113-06] Icons of the latest home-list sessions, newest first. */
+    suspend fun recentSessionCategories(): List<String?> =
+        dao.recentSessionCategories(com.openminis.app.data.SessionCategoryCatalog.RECENT_WINDOW)
+
+    /** [FEAT-261113-06] The name of the group [id] is filed in, for the title model's "Group:" line. */
+    suspend fun sessionGroupName(id: String): String? =
+        dao.getSession(id)?.folderId?.let { getFolder(it)?.name }
 
     suspend fun updateSessionModel(sessionId: String, modelId: String) {
         dao.updateSessionModel(sessionId, modelId)
@@ -177,6 +200,7 @@ class ChatRepository(internal val dao: ChatDao) {
         name: String,
         description: String? = null,
         origin: String = FolderEntity.ORIGIN_MANUAL,
+        autoAssign: Boolean = false,
     ): FolderEntity {
         val now = System.currentTimeMillis()
         val folder = FolderEntity(
@@ -186,6 +210,7 @@ class ChatRepository(internal val dao: ChatDao) {
             description = description?.trim()?.take(FolderEntity.DESC_MAX_CHARS)?.ifBlank { null },
             createdAt = now,
             updatedAt = now,
+            autoAssign = autoAssign,
         )
         dao.insertFolder(folder)
         return folder
@@ -209,6 +234,20 @@ class ChatRepository(internal val dao: ChatDao) {
             description = description?.trim()?.take(FolderEntity.DESC_MAX_CHARS),
             updatedAt = System.currentTimeMillis(),
         )
+    }
+
+    /**
+     * DEPRECATED [FEAT-261108-18]: no UI calls this any more (auto-grouping is
+     * global); kept for compatibility with stored values.
+     *
+     * [FEAT-261104-02] Turn auto-assign on or off for a group. A no-op when the
+     * value does not change, so saving an untouched edit dialog does not
+     * re-stamp the group.
+     */
+    suspend fun setFolderAutoAssign(id: String, autoAssign: Boolean) {
+        val current = dao.getFolder(id) ?: return
+        if (current.isAutoAssign == autoAssign) return
+        dao.setFolderAutoAssign(id, autoAssign, System.currentTimeMillis())
     }
 
     /** @return the new pinned state. Bumps `updated_at` so the edit is stamped. */
@@ -252,10 +291,26 @@ class ChatRepository(internal val dao: ChatDao) {
      * Writes only `folder_id`, never `updated_at` — filing is organizational
      * and must not re-sort the session list.
      */
-    suspend fun setFolderForSessions(folderId: String?, sessionIds: List<String>) {
+    suspend fun setFolderForSessions(
+        folderId: String?,
+        sessionIds: List<String>,
+        // [FEAT-261104-02] Every caller of this is a deliberate move (picker,
+        // "New Chat in Group", CLI), so it records manual; auto-grouping goes
+        // through setFolderIfUnfiled. Ignored (stored NULL) when ungrouping.
+        source: String = ChatSessionEntity.FOLDER_SOURCE_MANUAL,
+    ) {
         if (sessionIds.isEmpty()) return
-        for (sid in sessionIds) dao.setSessionFolder(sid, folderId)
+        for (sid in sessionIds) dao.setSessionFolder(sid, folderId, source)
     }
+
+    /**
+     * [FEAT-261104-02] "Remove" on an auto-filed chat: back to ungrouped, but
+     * only while it is still auto-filed in [folderId].
+     *
+     * @return true if this call moved it.
+     */
+    suspend fun removeAutoFiled(sessionId: String, folderId: String): Boolean =
+        dao.clearAutoFiledFolder(sessionId, folderId) > 0
 
     /**
      * File a session only if it is still ungrouped. The condition is part of the
@@ -265,7 +320,8 @@ class ChatRepository(internal val dao: ChatDao) {
      * @return true if this call actually filed the session.
      */
     suspend fun setFolderIfUnfiled(folderId: String, sessionId: String): Boolean =
-        dao.setSessionFolderIfUnfiled(sessionId, folderId) > 0
+        // [FEAT-261104-02] The only automatic filing path, so it records "auto".
+        dao.setSessionFolderIfUnfiled(sessionId, folderId, ChatSessionEntity.FOLDER_SOURCE_AUTO) > 0
 
     /**
      * Name → group, case- and whitespace-insensitive. Duplicate-tolerant by
@@ -561,6 +617,9 @@ class ChatRepository(internal val dao: ChatDao) {
      * snapshot exists to fix, only scoped to one row instead of the whole
      * session.
      */
+    /** [FIX-261029-22] See [ChatDao.lastSentTime]. */
+    suspend fun lastSentTime(sessionId: String): String? = dao.lastSentTime(sessionId)
+
     suspend fun appendMessage(
         sessionId: String,
         role: String,
@@ -568,6 +627,8 @@ class ChatRepository(internal val dao: ChatDao) {
         tokenUsage: String? = null,
         reasoningContent: String? = null,
         modelSnapshot: ModelAttributionSnapshot? = null,
+        // [FIX-261029-09] A user prompt's send time (MessageEntity.sentTime).
+        sentTime: String? = null,
     ): MessageEntity {
         val sortOrder = dao.nextSortOrder(sessionId)
         val now = System.currentTimeMillis()
@@ -595,6 +656,7 @@ class ChatRepository(internal val dao: ChatDao) {
             modelDisplayName = modelSnapshot?.displayName,
             providerType = modelSnapshot?.providerTypeRaw,
             providerInstanceId = modelSnapshot?.providerInstanceId,
+            sentTime = sentTime,
         )
         dao.insertMessage(message)
         // [T-android-preview-flicker-toolresult] Only overwrite the preview
@@ -889,7 +951,7 @@ class ChatRepository(internal val dao: ChatDao) {
         return try {
             val arr = org.json.JSONArray(partsJson)
             val texts = mutableListOf<String>()
-            var hasMedia = false
+            var mediaLabel: String? = null
             val toolUses = mutableListOf<org.json.JSONObject>()
             val toolResults = mutableListOf<org.json.JSONObject>()
             for (i in 0 until arr.length()) {
@@ -899,20 +961,19 @@ class ChatRepository(internal val dao: ChatDao) {
                         val v = o.optString("value", "")
                         if (v.isNotBlank()) texts.add(stripSystemReminders(v))
                     }
-                    "mediaRef" -> hasMedia = true
+                    // [FIX-261111-06] Labelled by the first attachment's type.
+                    "mediaRef" -> if (mediaLabel == null) mediaLabel = MediaPreviewLabel.of(o.optJSONObject("value"))
                     "toolUse" -> o.optJSONObject("value")?.let { toolUses.add(it) }
                     "toolResult" -> o.optJSONObject("value")?.let { toolResults.add(it) }
                 }
             }
             if (texts.isNotEmpty()) return texts.joinToString("\n")
-            if (hasMedia) return "[Image]"
+            mediaLabel?.let { return it }
             if (toolUses.isNotEmpty()) {
                 return toolUses.joinToString(", ") { tu ->
                     val title = tu.optString("name", "tool")
                     val inp = tu.optString("input", "")
-                    val toolTitle = try {
-                        org.json.JSONObject(inp).optString("tool_title", "")
-                    } catch (_: Exception) { "" }
+                    val toolTitle = com.openminis.app.ui.chat.ToolTitleReminder.titleOf(inp) ?: ""
                     if (toolTitle.isNotBlank()) toolTitle.take(100) else title
                 }
             }
@@ -1019,27 +1080,14 @@ class ChatRepository(internal val dao: ChatDao) {
         internal fun isEmptyAssistantCarrier(role: String, partsJson: String): Boolean =
             role == "assistant" && partsJson.trim() == ERROR_CARRIER_PARTS_JSON
 
-        private fun cleanPreview(raw: String): String {
-            // [T-preview-scheduled-tag-leak] Every internal envelope out, not
-            // only the reminders (InternalTags): an attached-file listing and
-            // the attachment captions used to show in the list as raw text.
-            // [T-md-inline-html] <br> → space, whitelisted style tags out, before
-            // the regexes below and code-aware (code keeps its `<br>`).
-            return com.openminis.app.ui.markdown.InlineHtmlTags.stripForPreview(InternalTags.stripForPreview(raw))
-                .replace(Regex("[\r\n]+"), " ")      // newlines → space
-                .replace(Regex("#{1,6}\\s"), "")      // headings: ## Title → Title
-                .replace(Regex("\\*{1,3}|_{1,3}"), "")// bold/italic markers
-                .replace(Regex("~~"), "")              // strikethrough
-                .replace(Regex("`{1,3}"), "")          // inline/fenced code markers
-                .replace(Regex("^\\s*[-*+]\\s", RegexOption.MULTILINE), "") // list bullets
-                .replace(Regex("^\\s*\\d+\\.\\s", RegexOption.MULTILINE), "") // ordered list
-                .replace(Regex("^>\\s?", RegexOption.MULTILINE), "")       // blockquote
-                .replace(Regex("\\[([^]]+)]\\([^)]+\\)"), "$1") // [text](url) → text
-                .replace(Regex("!\\[([^]]*)]\\([^)]+\\)"), "$1") // ![alt](url) → alt
-                .replace(Regex("\\s{2,}"), " ")        // collapse whitespace
-                .trim()
-                .take(100)
-        }
+        // [T-preview-scheduled-tag-leak] Every internal envelope out, not only
+        // the reminders (InternalTags): an attached-file listing and the
+        // attachment captions used to show in the list as raw text.
+        // [T-md-inline-html] <br> → space, whitelisted style tags out, before
+        // the markdown markers and code-aware (code keeps its `<br>`).
+        // [PERF-261107-01] PreviewText cleans only a head of a long reply,
+        // with constant patterns and reused Matchers, for the same result.
+        private fun cleanPreview(raw: String): String = PreviewText.clean(raw)
 
         /**
          * Build a short preview string for a `toolUse` value block. Used by the
@@ -1082,7 +1130,7 @@ class ChatRepository(internal val dao: ChatDao) {
             // 1. tool_title — checked both on the outer `description` field and
             //    inside `input` (the model writes it into args; we mirror what
             //    iOS does and accept either location).
-            val title = str("tool_title") ?: description.takeIf { it.isNotEmpty() }
+            val title = str("tool_title") ?: str("title") ?: description.takeIf { it.isNotEmpty() }
             if (title != null) return cap(cleanPreview(title))
 
             // 2. per-tool key argument
@@ -1122,7 +1170,7 @@ class ChatRepository(internal val dao: ChatDao) {
         internal fun extractTextPreview(partsJson: String): String? {
             try {
                 val array = org.json.JSONArray(partsJson)
-                var hasMedia = false
+                var mediaLabel: String? = null
                 // T-android-session-last-message-tool-call: also track the most
                 // recent tool_use so a mid-tool-call assistant turn (no text yet)
                 // renders as a short tool summary instead of falling through to
@@ -1154,13 +1202,20 @@ class ChatRepository(internal val dao: ChatDao) {
                             return cleaned
                         }
                     } else if (type == "mediaRef") {
-                        hasMedia = true
+                        // [FIX-261111-06] "[Image]" / "[Video]" / "[Audio]" /
+                        // "[File] name" by the first attachment's type.
+                        if (mediaLabel == null) mediaLabel = MediaPreviewLabel.of(obj.optJSONObject("value"))
                     } else if (type == "toolUse") {
                         val v = obj.optJSONObject("value")
                         if (v != null) lastToolUse = v
                     }
                 }
-                if (hasMedia) return "[Image]"
+                mediaLabel?.let { return it }
+                // [FIX-261121-10] A file attached since the one-copy change
+                // has no mediaRef part; a message that is only such a file
+                // previews as "[File] name" from its <user-attached-files>
+                // text, as it did when the part existed.
+                AttachedFilesInventory.uploadedFiles(array).firstOrNull()?.let { return MediaPreviewLabel.ofName(it.name) }
                 if (lastToolUse != null) return summarizeToolUse(lastToolUse)
             } catch (_: Exception) {
                 if (partsJson.isNotBlank()) return cleanPreview(partsJson)

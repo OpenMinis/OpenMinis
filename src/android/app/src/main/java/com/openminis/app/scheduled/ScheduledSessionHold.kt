@@ -194,6 +194,48 @@ object ScheduledSessionHold {
             leadOf = { it.leadMs },
         ) { i, now -> heldNow(i.tasks, i.runningIds, i.jobs, now, i.leadMs) }.distinctUntilChanged()
 
+    /**
+     * [FIX-261108-12] The chats scheduled tasks keep active for the user's
+     * eyes, with NO countdown window: iOS `sessionsKeptActiveBySchedule`
+     * exactly, which feeds iOS `busySessions` and so its list spinner and
+     * Stop button for the whole wait.
+     *
+     * [observe] applies Settings > Background's countdown lead
+     * (FIX-261025-03) because it drives the foreground service, the ongoing
+     * notification and the Live Updates chip - things the owner asked to see
+     * only shortly before a run. That lead was also gating the "processing"
+     * set the home list reads, so a chat waiting on its own follow-up showed
+     * no spinner until the last minute before the run. This flow keeps the
+     * lead out of what the list, the composer's Stop and `isRunning` read.
+     *
+     * No [windowed] re-emission needed: without a lead the result only moves
+     * when the tasks, the runs in flight or the jobs move.
+     */
+    fun observeWaiting(context: Context): Flow<Set<String>> =
+        combine(
+            ScheduledTaskStore(context.applicationContext).observe(),
+            _runningRuns,
+            AgentJobRegistry.jobs,
+        ) { tasks, running, jobs ->
+            heldNow(tasks, running.keys, jobs, System.currentTimeMillis())
+        }.distinctUntilChanged()
+
+    /**
+     * [FIX-261124-06] The chats a scheduled fire is being run for right now:
+     * [runHold] of every task in [runningTaskIds]. Lets the list tell "its
+     * scheduled task is running" (spinner) from "only waiting" (clock badge);
+     * [heldNow] mixes the two. Not used by keep-alive.
+     */
+    fun observeFiring(context: Context): Flow<Set<String>> =
+        combine(
+            ScheduledTaskStore(context.applicationContext).observe(),
+            _runningRuns,
+        ) { tasks, running -> firingSessions(tasks, running.keys) }.distinctUntilChanged()
+
+    /** [FIX-261124-06] What [observeFiring] emits, pure for tests. */
+    fun firingSessions(tasks: List<ScheduledTask>, runningIds: Set<String>): Set<String> =
+        tasks.filter { it.id in runningIds }.mapNotNull(::runHold).toSet()
+
     /** [FIX-261025-03] One emission of the observed inputs. */
     internal data class Inputs(
         val tasks: List<ScheduledTask>,
@@ -217,6 +259,42 @@ object ScheduledSessionHold {
     ): Set<String> =
         heldSessions(tasks, now, { upstreamUnfinished(it, tasks, runningIds, jobs, now) }, leadMs) +
             tasks.filter { it.id in runningIds }.mapNotNull(::runHold)
+
+    /**
+     * [FIX-261125-04] The chats whose list row shows the scheduled clock: a
+     * scheduled task of theirs still has a fire PLANNED, whether the chat is
+     * working right now or not (iOS cb12eb381, `sessionsWithPlannedSchedule`).
+     * [heldSessions] without the runs in flight, so the last fire of a task the
+     * alarm already disabled (ONCE, AFTER, an INTERVAL's last of --count)
+     * counts for nothing; and a one-shot whose only run has started is left
+     * out even before that write lands ([hasPlannedFire]). A loop or calendar
+     * task being fired keeps its clock: its next fire is planned. Not read by
+     * keep-alive or by [processingSessions][com.openminis.app.service.SessionActivityTracker.processingSessions].
+     */
+    fun plannedNow(
+        tasks: List<ScheduledTask>,
+        runningIds: Set<String>,
+        jobs: Map<String, AgentJob>,
+        now: Long,
+    ): Set<String> =
+        heldSessions(
+            tasks.filter { hasPlannedFire(it, runningIds) }, now,
+            { upstreamUnfinished(it, tasks, runningIds, jobs, now) },
+        )
+
+    /** [FIX-261125-04] False for a one-shot whose only run is in flight: nothing comes after it. */
+    fun hasPlannedFire(task: ScheduledTask, runningIds: Set<String>): Boolean =
+        !(task.isOneShot && task.id in runningIds)
+
+    /** [FIX-261125-04] [plannedNow] of the stored tasks; feeds the list's clock badge only. */
+    fun observePlanned(context: Context): Flow<Set<String>> =
+        combine(
+            ScheduledTaskStore(context.applicationContext).observe(),
+            _runningRuns,
+            AgentJobRegistry.jobs,
+        ) { tasks, running, jobs ->
+            plannedNow(tasks, running.keys, jobs, System.currentTimeMillis())
+        }.distinctUntilChanged()
 
     /**
      * The chat a task keeps active while one of its fires is being run, enabled

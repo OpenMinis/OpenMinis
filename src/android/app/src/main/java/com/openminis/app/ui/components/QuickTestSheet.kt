@@ -136,7 +136,12 @@ internal fun applicableKinds(entry: ModelEntry): List<QuickTestKind> {
     if ("audio" in inputs) kinds.add(QuickTestKind.TRANSCRIPTION)
     // outputModalities null/empty ⇒ text-out (documented convention), so text
     // is applicable whenever the list is empty OR explicitly contains text.
-    if (outputs.isEmpty() || "text" in outputs) kinds.add(QuickTestKind.TEXT)
+    // [FIX-261114-38] A dedicated recognition model declares no output, which
+    // reads as "text out" here, but it is not a chat model: the text test sent
+    // it to chat completions and showed a failure next to a passing
+    // transcription (DeepSeek ASR: 400 "the supported model names are ...").
+    val recognitionOnly = com.openminis.app.sandbox.offload.ModelUseSpeechRoute.isDedicatedRecognition(model)
+    if (!recognitionOnly && (outputs.isEmpty() || "text" in outputs)) kinds.add(QuickTestKind.TEXT)
     if (kinds.isEmpty()) kinds.add(QuickTestKind.TEXT)
     return kinds.take(3)
 }

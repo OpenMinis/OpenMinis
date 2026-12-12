@@ -6,6 +6,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import com.openminis.app.util.matchList
 
 /**
  * Manages the memory directory (`minis-global/memory/`).
@@ -21,6 +22,7 @@ class MemoryRepository(private val memoryDir: File) {
     companion object {
         private const val TAG = "MemoryRepository"
         private const val GLOBAL_FILE = "GLOBAL.md"
+        private const val SOUL_FILE = "SOUL.md"
         private const val MAX_INJECT_LINES = 200
         // memory_get full-dump (no keywords): cap at 500 lines — matches iOS
         // `maxTotalLines = 500` in AIChatViewModel+MemoryTools.swift.
@@ -76,11 +78,15 @@ class MemoryRepository(private val memoryDir: File) {
         val timestamp = timeFmt.format(Date())
         val entry = "<!-- $timestamp -->\n$content\n\n"
 
-        val existing = if (file.exists()) file.readText() else ""
-        val newContent = entry + existing
-
         return try {
-            file.writeText(newContent)
+            // [FIX-261124-04] Read and rewrite under the file's turn (shared
+            // with file_write / file_edit of /var/minis/memory), replaced by
+            // rename: two memory_write calls of one turn used to read the
+            // same log and the second write dropped the first entry.
+            com.openminis.app.tools.FileToolIO.withPathLock(file, "Writing memory") {
+                val existing = if (file.exists()) file.readText() else ""
+                com.openminis.app.tools.FileToolIO.replaceContents(file, (entry + existing).toByteArray(Charsets.UTF_8))
+            }
             Log.i(TAG, "Memory written to $fileName (${content.length} chars)")
             "Memory saved to $fileName (${content.length} chars)"
         } catch (e: Exception) {
@@ -397,13 +403,26 @@ class MemoryRepository(private val memoryDir: File) {
         File(memoryDir, GLOBAL_FILE).writeText(content)
     }
 
+    /**
+     * A memory file as text, for showing and editing.
+     *
+     * [PAR-261116-02] SOUL.md comes without the user's profile lines and
+     * [saveFile] puts them back (see [com.openminis.app.agent.SoulRawEdit]).
+     * Every caller is an editor or a viewer; what the agent and the prompt
+     * use is read by SoulStore, not here.
+     */
     fun readFile(name: String): String {
         val file = File(memoryDir, name)
-        return if (file.exists()) try { file.readText() } catch (_: Exception) { "" } else ""
+        val text = if (file.exists()) try { file.readText() } catch (_: Exception) { "" } else ""
+        return if (name == SOUL_FILE) com.openminis.app.agent.SoulRawEdit.hidden(text) else text
     }
 
     fun saveFile(name: String, content: String) {
-        File(memoryDir, name).writeText(content)
+        val file = File(memoryDir, name)
+        if (name != SOUL_FILE) { file.writeText(content); return }
+        // The profile as it is on disk now, not as it was when the editor opened.
+        val onDisk = if (file.exists()) try { file.readText() } catch (_: Exception) { "" } else ""
+        file.writeText(com.openminis.app.agent.SoulRawEdit.restored(content, onDisk))
     }
 
     fun deleteFile(name: String): Boolean {
@@ -453,7 +472,7 @@ class MemoryRepository(private val memoryDir: File) {
             if (!file.exists()) continue
             val content = try { file.readText() } catch (_: Exception) { continue }
 
-            val matches = markerRegex.findAll(content).toList()
+            val matches = markerRegex.matchList(content)
             if (matches.isEmpty()) continue
 
             for ((i, match) in matches.withIndex()) {
@@ -492,7 +511,7 @@ class MemoryRepository(private val memoryDir: File) {
             if (!file.exists()) continue
             val content = try { file.readText() } catch (_: Exception) { continue }
 
-            val matches = markerRegex.findAll(content).toList()
+            val matches = markerRegex.matchList(content)
             if (matches.isEmpty()) continue
 
             for ((i, match) in matches.withIndex()) {

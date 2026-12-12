@@ -91,4 +91,23 @@ class RetryBadgeTest {
             for (k in keys) assertTrue("$dir lacks $k", text.contains("name=\"$k\""))
         }
     }
+
+    /**
+     * [PAR-261111-04] iOS 14fac1dd3 (FIX-261106-07) / Windows 182d8e00a: the
+     * badge's "/max" is the ladder that is running. The 429 retry is a single
+     * attempt (its RetryLog record already says maxAttempts = 1), but the
+     * badge read the fixed transient ladder and showed "1/3".
+     */
+    @Test
+    fun `the badge max follows the running ladder - the 429 retry is 1 of 1`() {
+        assertFalse("not a fixed getter any more", vm.contains("val autoRetryMax: Int get() = AUTO_RETRY_DELAYS_SEC.size"))
+        assertTrue(vm.contains("val autoRetryMax: StateFlow<Int> = _autoRetryMax.asStateFlow()"))
+        val ladder = vm.substringAfter("_autoRetryAttempt.value = retryAttempt").substringBefore("_retryLog.value = RetryLog.append(")
+        assertTrue("the transient ladder sets its own size", ladder.contains("_autoRetryMax.value = AUTO_RETRY_DELAYS_SEC.size"))
+        val limited = vm.substringAfter("_autoRetryAttempt.value = 1").substringBefore("_retryLog.value = RetryLog.append(")
+        assertTrue("the 429 retry is one attempt", limited.contains("_autoRetryMax.value = 1"))
+        val screen = ProductionSources.read("ui/chat/ChatScreen.kt")
+        assertTrue(screen.contains("val retryMax by viewModel.autoRetryMax.collectAsState()"))
+        assertTrue(screen.contains("retryMax = retryMax,"))
+    }
 }

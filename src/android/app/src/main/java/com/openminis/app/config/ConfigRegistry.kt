@@ -46,15 +46,32 @@ class ConfigRegistry internal constructor() {
      */
     fun resolveField(path: String): ConfigField? {
         fields[path]?.let { return it }
-        val (base, id, leaf) = splitCollectionPath(path) ?: return null
-        val coll = collections[base] ?: return null
-        // [T-config-path-dotted-id] OpenMinis#390. Match by LEAF, not by the
-        // whole path. The collection builds its canonical path from its own
-        // spelling of the id (the pre-#390 `~d`-escaped model id, or an alias),
-        // which the caller's spelling need not equal — whole-path comparison
-        // would turn a correctly split path back into `unknown_path`. Leaves
-        // are unique within one child.
-        return coll.fields(forId = id).firstOrNull { leafOf(it.path) == leaf }
+        splitCollectionPath(path)?.let { (base, id, leaf) ->
+            val coll = collections[base] ?: return null
+            // [T-config-path-dotted-id] OpenMinis#390. Match by LEAF, not by the
+            // whole path. The collection builds its canonical path from its own
+            // spelling of the id (the pre-#390 `~d`-escaped model id, or an alias),
+            // which the caller's spelling need not equal - whole-path comparison
+            // would turn a correctly split path back into `unknown_path`. Leaves
+            // are unique within one child.
+            coll.fields(forId = id).firstOrNull { leafOf(it.path) == leaf }?.let { return it }
+        }
+        // [FEAT-261129-01] `<base>.<id>` names a whole entry; a collection
+        // that offers an entry read answers it (e.g. `get mcp.<id>`).
+        val dot = path.indexOf('.')
+        if (dot <= 0 || dot == path.length - 1) return null
+        return collections[path.substring(0, dot)]?.entryField(path.substring(dot + 1))
+    }
+
+    /**
+     * [FEAT-261129-01] The `not_found` reason for a path under a collection
+     * whose entry does not exist, when that collection reports it so (see
+     * [ConfigCollection.missingEntryReason]); null otherwise.
+     */
+    fun missingEntryReason(path: String): String? {
+        val dot = path.indexOf('.')
+        if (dot <= 0 || dot == path.length - 1) return null
+        return collections[path.substring(0, dot)]?.missingEntryReason(path.substring(dot + 1))
     }
 
     /**
@@ -199,6 +216,12 @@ class ConfigRegistry internal constructor() {
          */
         @Volatile private var INSTANCE: ConfigRegistry? = null
 
+        /** [FEAT-261129-01] Test seam; null clears it. */
+        @androidx.annotation.VisibleForTesting
+        internal fun setInstanceForTest(r: ConfigRegistry?) {
+            INSTANCE = r
+        }
+
         fun get(): ConfigRegistry =
             INSTANCE ?: error("ConfigRegistry not initialized; call init() from Application.onCreate")
 
@@ -207,6 +230,8 @@ class ConfigRegistry internal constructor() {
             providerRepository: ProviderRepository,
             envVarRepository: EnvVarRepository,
             chatRepository: ChatRepository,
+            // [FEAT-261129-01] Backs the `mcp` topic; null leaves it out.
+            mcpRepository: com.openminis.app.data.repository.MCPRepository? = null,
         ): ConfigRegistry {
             INSTANCE?.let { return it }
             synchronized(this) {
@@ -215,6 +240,7 @@ class ConfigRegistry internal constructor() {
                 if (r.initialized.compareAndSet(false, true)) {
                     ConfigBuiltins.registerInto(
                         r, context, providerRepository, envVarRepository, chatRepository,
+                        mcpRepo = mcpRepository,
                     )
                     // [T-config-readable] Off the main thread: init runs in
                     // Application.onCreate, and expanding a collection child

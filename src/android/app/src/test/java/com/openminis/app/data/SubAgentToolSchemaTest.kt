@@ -69,10 +69,11 @@ class SubAgentToolSchemaTest {
     }
 
     @Test
-    fun `the five actions are advertised`() {
+    fun `the six actions are advertised`() {
+        // [FEAT-261028-04] extend joined the five.
         val action = subAgentTool()!!.parameters["action"]!!
         assertEquals(
-            listOf("delegate", "status", "steer", "cancel", "resume"),
+            listOf("delegate", "status", "steer", "cancel", "resume", "extend"),
             action.enumValues,
         )
     }
@@ -103,7 +104,7 @@ class SubAgentToolSchemaTest {
             listOf(
                 "tool_title", "action", "task", "agent", "model_choice", "context",
                 "max_minutes", "wait", "progress_report", "job_id", "message",
-                "child_session_id",
+                "minutes", "child_session_id",
             ),
             subAgentTool()!!.propertyOrdering,
         )

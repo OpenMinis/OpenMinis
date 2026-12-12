@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [PAR-261111-03] How to get a voice vendor's key: the keyGuide texts of src/shared/provider-templates/ProviderTemplates.json (iOS 1d8b2801b, FEAT-261105-16). VoiceKeyGuideTest checks them against that file. -->
+<resources>
+    <string name="voice_key_get_api_key">Get an API Key</string>
+    <string name="voice_key_guide_elevenlabs">Sign up at elevenlabs.io and create a key under Settings → API keys.</string>
+    <string name="voice_key_guide_fishaudio">Sign up at fish.audio and create a key under API.</string>
+    <string name="voice_key_guide_deepgram">Sign up at console.deepgram.com and create a key under API Keys.</string>
+    <string name="voice_key_guide_azure_tts">Create an Azure Speech resource, then copy its key and region.</string>
+    <string name="voice_key_guide_minimax">Sign up on the MiniMax platform and create an interface key. Use the site that matches your account.</string>
+    <string name="voice_key_guide_alibaba">Open Model Studio (Bailian), activate the service, then create an API key.</string>
+    <string name="voice_key_guide_doubao">Open Volcano Ark, activate the models you need, then create an API key.</string>
+    <string name="voice_key_guide_xunfei">Sign up at console.xfyun.cn, create an app, then copy APPID, APIKey and APISecret.</string>
+    <string name="voice_key_guide_mimo">Sign up on the Xiaomi MiMo platform and create an API key.</string>
+    <string name="voice_key_guide_deepseek">Sign up at platform.deepseek.com, top up, then create a key under API keys.</string>
+</resources>

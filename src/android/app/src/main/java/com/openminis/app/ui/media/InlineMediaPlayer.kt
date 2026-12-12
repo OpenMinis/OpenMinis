@@ -508,6 +508,18 @@ private fun FullscreenVideoContent(file: File, onDismiss: () -> Unit) {
                     maxLines = 1,
                     modifier = Modifier.weight(1f),
                 )
+                // [FEAT-261112-07] The video goes back into the chat's composer.
+                com.openminis.app.ui.chat.AddToChatInput.action(context, file) {
+                    try { videoView?.pause() } catch (_: Throwable) {}
+                    onDismiss()
+                }?.let { addToChat ->
+                    CircleControlButton(
+                        icon = com.openminis.app.ui.components.MenuSymbols.AttachFileAdd,
+                        contentDescription = androidx.compose.ui.res.stringResource(com.openminis.app.R.string.add_to_chat_input),
+                        onClick = addToChat,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                }
                 CircleControlButton(
                     icon = Icons.Default.Share,
                     contentDescription = "Share",

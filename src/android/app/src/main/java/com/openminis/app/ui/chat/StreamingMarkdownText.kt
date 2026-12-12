@@ -6,7 +6,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.res.stringResource
 import com.openminis.app.R
 import android.graphics.Bitmap
-import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.net.Uri
 import androidx.compose.foundation.Image
@@ -105,6 +104,7 @@ import coil.compose.SubcomposeAsyncImageContent
 import coil.request.ImageRequest
 import com.openminis.app.ui.DisplayBitmapLimits.limitDisplaySize
 import com.openminis.app.sandbox.PRootKernel
+import com.openminis.app.ui.markdown.MarkdownParser
 import com.openminis.app.ui.theme.ChatColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -119,6 +119,8 @@ import java.io.File
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.LineHeightStyle
+import com.openminis.app.util.ReusedRegex
+import com.openminis.app.util.matchList
 
 // ─── MinisTextKit hook ────────────────────────────────────────────────────────
 // Each markdown fragment renders inside a [MarkdownBlock] / [RenderBlock]
@@ -273,11 +275,53 @@ val LocalMarkdownSessionId = compositionLocalOf<String?> { null }
 private val BaseFontSizeDefault = 16.sp
 private val BaseLineHeightDefault = 24.sp
 
+/**
+ * [UI-261103-03] How the reply's text is set on a tablet. On a large pad (a
+ * MatePad at 1297x865dp) the phone's 16sp on a 24sp line looked big and
+ * crowded: lines close together, paragraphs barely apart. There the text is a
+ * little smaller and the lines and blocks further apart. A phone, held either
+ * way, keeps the phone setting.
+ */
+internal data class MarkdownPadLayout(
+    /** On the body size, after the in-app font setting. */
+    val fontFactor: Float,
+    /** On the line height, after [fontFactor]. */
+    val lineFactor: Float,
+    /** On the space after a paragraph and around a heading. */
+    val gapFactor: Float,
+    /**
+     * Below each list item. Separate from [gapFactor]: MdText trims the
+     * leading above a block's first line and below its last, so a one-line
+     * item gains nothing from the taller line and this is all that parts them.
+     */
+    val listItemGap: androidx.compose.ui.unit.Dp,
+) {
+    companion object {
+        val PHONE = MarkdownPadLayout(1f, 1f, 1f, 2.dp)
+
+        /** 15sp on a 27sp line (1.8, the phone's is 1.5); paragraphs 1.75x apart, list items 6dp. */
+        val PAD = MarkdownPadLayout(fontFactor = 0.94f, lineFactor = 1.2f, gapFactor = 1.75f, listItemGap = 6.dp)
+    }
+}
+
+/**
+ * Pad: the window is at least 840dp wide and 480dp tall, the rule that keeps
+ * the chat list beside the chat (ChatSplitScaffold.shouldUseTwoPane). A phone
+ * on its side is wide but short and stays a phone.
+ */
+internal fun markdownPadLayout(widthDp: Int, heightDp: Int): MarkdownPadLayout =
+    if (widthDp >= 840 && heightDp >= 480) MarkdownPadLayout.PAD else MarkdownPadLayout.PHONE
+
+private val PadLayout: MarkdownPadLayout
+    @Composable get() = androidx.compose.ui.platform.LocalConfiguration.current.let {
+        markdownPadLayout(it.screenWidthDp, it.screenHeightDp)
+    }
+
 private val BaseFontSize: TextUnit
-    @Composable get() = BaseFontSizeDefault * LocalMarkdownFontScale.current
+    @Composable get() = BaseFontSizeDefault * (LocalMarkdownFontScale.current * PadLayout.fontFactor)
 
 private val BaseLineHeight: TextUnit
-    @Composable get() = BaseLineHeightDefault * LocalMarkdownFontScale.current
+    @Composable get() = BaseLineHeightDefault * (LocalMarkdownFontScale.current * PadLayout.fontFactor * PadLayout.lineFactor)
 
 private val InlineCodeCornerRadius = 6.dp
 
@@ -331,6 +375,18 @@ private fun inlineCodeBand(
 }
 
 /** Text composable that draws rounded-rect backgrounds for inline code spans. */
+/**
+ * [FEAT-261105-14] The direction a Markdown block's own text gives it
+ * (first strong character, code skipped - see ContentDirection), falling
+ * back to the app language's when it has none yet. Recomputed only when the
+ * raw text changes; a streaming block keeps the direction its first letter set.
+ */
+@Composable
+private fun rememberContentDirection(raw: String): androidx.compose.ui.unit.LayoutDirection {
+    val appRtl = com.openminis.app.i18n.appLanguageIsRtl()
+    return remember(raw, appRtl) { com.openminis.app.i18n.ContentDirection.resolve(raw, appRtl) }
+}
+
 @Composable
 private fun MdText(
     text: AnnotatedString,
@@ -348,6 +404,13 @@ private fun MdText(
      */
     isAtomicSelectionUnit: Boolean = false,
     textAlign: TextAlign? = null,
+    /**
+     * [FEAT-261105-14] The block's own direction (ContentDirection): the
+     * paragraph is laid out in it and aligned to its start - right for an
+     * Arabic/Persian paragraph, left for any other. Null keeps the theme's
+     * per-line content direction and left alignment (tables, media labels).
+     */
+    direction: androidx.compose.ui.unit.LayoutDirection? = null,
 ) {
     // [T-in-chat-search] This Text's matches, painted on the string it draws
     // (spans only: the text, and so selection / fade offsets, are unchanged).
@@ -545,6 +608,25 @@ private fun MdText(
             onDispose { bandRegistry.removeText(bandRow.messageId, node) }
         }
     }
+    // [PAR-261101-20] The list's newest row tells the tool preview where its
+    // text ends, read on the tuck's own schedule rather than on every layout.
+    val previewTuck = LocalPreviewTuck.current
+    // [FIX-261116-11] Where this text stands in the tail row, for the row's own measurement.
+    val tuckNode: PreviewTuckState.TextNode? = if (previewTuck != null && LocalPreviewTuckTail.current) {
+        val node = remember(previewTuck) {
+            PreviewTuckState.TextNode(
+                coords = { layoutCoordinatesHolder[0] },
+                layout = { layoutResultHolder[0] },
+            )
+        }
+        // Enrolled when measured (tailProbe): an effect would run after the row's first measurement.
+        androidx.compose.runtime.DisposableEffect(previewTuck) {
+            onDispose { previewTuck.texts -= node }
+        }
+        node
+    } else {
+        null
+    }
     // [T-android-usage-capsule-blank-tap-margin] A selection can come from two
     // places: MinisTextKit (selectionController) or the chat's Compose
     // SelectionContainer, whose only visible trace here is its text toolbar
@@ -644,7 +726,7 @@ private fun MdText(
         maxLines = maxLines,
         overflow = overflow,
         inlineContent = inlineContent,
-        textAlign = textAlign,
+        textAlign = textAlign ?: if (direction != null) TextAlign.Start else null,
         // [T-android-md-lineheight-trim] Spend `lineHeight` BETWEEN lines only,
         // not above the first or below the last.
         //
@@ -671,6 +753,11 @@ private fun MdText(
                     alignment = LineHeightStyle.Alignment.Center,
                     trim = LineHeightStyle.Trim.Both,
                 ),
+                textDirection = when (direction) {
+                    null -> androidx.compose.ui.text.style.TextDirection.Unspecified
+                    androidx.compose.ui.unit.LayoutDirection.Rtl -> androidx.compose.ui.text.style.TextDirection.Rtl
+                    androidx.compose.ui.unit.LayoutDirection.Ltr -> androidx.compose.ui.text.style.TextDirection.Ltr
+                },
             ),
         ),
         onTextLayout = { result ->
@@ -683,10 +770,18 @@ private fun MdText(
             ) {
                 layoutGen++
             }
+            if (tuckNode != null) previewTuck?.textLaidOut()
         },
         modifier = modifier
             .then(fadeMaskModifier)
             .then(tapModifier)
+            .then(
+                if (tuckNode != null && previewTuck != null) {
+                    Modifier.tailProbe(tuckNode.probe) { if (tuckNode !in previewTuck.texts) previewTuck.texts += tuckNode }
+                } else {
+                    Modifier
+                },
+            )
             .onGloballyPositioned { layoutCoordinatesHolder[0] = it }
             .drawBehind {
                 // MinisTextKit selection highlight (drawn UNDER the glyphs).
@@ -871,9 +966,12 @@ private fun StreamingMarkdownTextBody(
     // [T-android-md-parse-incremental] Per-composable parse state, so an
     // append-only stream re-parses only its newly-arrived tail.
     val parseState = remember { IncrementalParseState() }
-    LaunchedEffect(displayContent) {
+    // [FIX-261114-19] Keyed on isStreaming too: when the stream ends with the
+    // same text, the parse runs once more without the streaming-only reading
+    // (a `$$` formula left open goes back to text).
+    LaunchedEffect(displayContent, isStreaming) {
         val computed = withContext(Dispatchers.Default) {
-            parseMarkdownIncremental(displayContent, parseState).also {
+            parseMarkdownIncremental(displayContent, parseState, streaming = isStreaming).also {
                 MarkdownParseCaches.prewarm(it, mdColors)
             }
         }
@@ -944,6 +1042,9 @@ fun MarkdownDocument(
     modifier: Modifier = Modifier,
     contentPadding: androidx.compose.foundation.layout.PaddingValues =
         androidx.compose.foundation.layout.PaddingValues(0.dp),
+    /** [FEAT-261111-08] The list state, so a floating preview can restore its position. */
+    state: androidx.compose.foundation.lazy.LazyListState =
+        androidx.compose.foundation.lazy.rememberLazyListState(),
 ) {
     // [T-android-inline-parse-offmain] Theme snapshot for off-main prewarm —
     // the doc viewer benefits the same way: per-block inline scans become
@@ -965,6 +1066,7 @@ fun MarkdownDocument(
     }
     androidx.compose.foundation.lazy.LazyColumn(
         modifier = modifier,
+        state = state,
         contentPadding = contentPadding,
     ) {
         // Composite key: index disambiguates blocks with identical raw
@@ -1339,7 +1441,9 @@ private fun MarkdownBlockBody(
         // incremental optimization shrinks.
         val parseStartNs = System.nanoTime()
         val computed = withContext(Dispatchers.Default) {
-            parseMarkdownIncremental(displayContent, parseState).also {
+            // [FIX-261114-19] This branch only runs for a fragment that is
+            // still streaming (the frozen path returned above).
+            parseMarkdownIncremental(displayContent, parseState, streaming = true).also {
                 // [T-android-streaming-incremental-inline] Prewarm the frozen
                 // blocks (all but the last) normally. The last block is the
                 // growing live tail: when it's a Paragraph, warm it
@@ -1379,8 +1483,16 @@ private fun MarkdownBlockBody(
                 liveDepositKey[0]?.let { prev ->
                     if (prev != displayContent) MarkdownParseCaches.removeBlocks(prev)
                 }
-                MarkdownParseCaches.putBlocks(displayContent, it)
-                liveDepositKey[0] = displayContent
+                // [FIX-261114-19] A formula shown only because the stream is
+                // still running must not become the frozen render of this
+                // text: if the stream ends here, the frozen parse decides
+                // (an unclosed `$$` is text).
+                if (parseState.liveOpenDisplayMath) {
+                    liveDepositKey[0] = null
+                } else {
+                    MarkdownParseCaches.putBlocks(displayContent, it)
+                    liveDepositKey[0] = displayContent
+                }
             }
         }
         coroutineContext.ensureActive()
@@ -1522,6 +1634,78 @@ internal fun fencedCodeContent(fenceLine: String, contentLines: List<String>): S
 private fun parseMarkdownBlocksBlocking(content: String): List<MdBlock> =
     kotlinx.coroutines.runBlocking { parseMarkdownBlocks(content) }
 
+/** [PAR-261112-02] Paragraphs ("P:raw") and display formulas ("M:latex") of [content], in order; other blocks by class name. */
+@androidx.annotation.VisibleForTesting
+internal fun markdownBlockKindsForTest(content: String): List<String> = parseMarkdownBlocksBlocking(content).map {
+    when (it) {
+        is MdBlock.Paragraph -> "P:" + it.raw
+        is MdBlock.MathDisplay -> "M:" + it.latex
+        else -> it::class.simpleName.orEmpty()
+    }
+}
+
+/**
+ * [FIX-261114-14] As [markdownBlockKindsForTest], with the inside of quotes
+ * and list items: "BlockQuote[P:a, M:x]", "UnorderedList[P:a, M:x | P:b]"
+ * (items separated by " | "; an item that was not split is "P:" + its text).
+ */
+@androidx.annotation.VisibleForTesting
+internal fun markdownBlockTreeForTest(content: String): List<String> =
+    parseMarkdownBlocksBlocking(content).map(::blockTreeKind)
+
+private fun blockTreeKind(b: MdBlock): String = when (b) {
+    is MdBlock.Paragraph -> "P:" + b.raw
+    is MdBlock.MathDisplay -> "M:" + b.latex
+    is MdBlock.BlockQuote -> "BlockQuote[" + b.innerBlocks.joinToString(", ", transform = ::blockTreeKind) + "]"
+    is MdBlock.UnorderedList -> "UnorderedList[" + b.items.joinToString(" | ", transform = ::itemTreeKind) + "]"
+    is MdBlock.OrderedList -> "OrderedList[" + b.items.joinToString(" | ", transform = ::itemTreeKind) + "]"
+    else -> b::class.simpleName.orEmpty()
+}
+
+private fun itemTreeKind(item: ListItem): String =
+    if (item.children.isEmpty()) "P:" + item.text else item.children.joinToString(", ", transform = ::blockTreeKind)
+
+/**
+ * [FIX-261114-14] Replay [full] as a stream growing by [step] characters per
+ * tick through the incremental parser, as a reply still streaming; the block
+ * kinds ([markdownBlockTreeForTest]'s notation) shown after every tick.
+ */
+@androidx.annotation.VisibleForTesting
+internal fun markdownStreamKindsForTest(full: String, step: Int, endStream: Boolean = false): List<List<String>> =
+    kotlinx.coroutines.runBlocking {
+        val state = IncrementalParseState()
+        val ticks = mutableListOf<List<String>>()
+        var k = step.coerceAtLeast(1)
+        while (true) {
+            ticks.add(
+                parseMarkdownIncremental(full.substring(0, k.coerceAtMost(full.length)), state, streaming = true)
+                    .map(::blockTreeKind),
+            )
+            if (k >= full.length) break
+            k += step.coerceAtLeast(1)
+        }
+        // [FIX-261114-19] The stream ended: the same text, parsed as a finished reply.
+        if (endStream) ticks.add(parseMarkdownIncremental(full, state, streaming = false).map(::blockTreeKind))
+        ticks
+    }
+
+/** [FIX-261114-19] `open` of every top-level display formula of [content], in order. */
+@androidx.annotation.VisibleForTesting
+internal fun markdownOpenMathFlagsForTest(content: String, streaming: Boolean): List<Boolean> =
+    kotlinx.coroutines.runBlocking {
+        parseMarkdownIncremental(content, IncrementalParseState(), streaming = streaming)
+            .filterIsInstance<MdBlock.MathDisplay>().map { it.open }
+    }
+
+/** [FIX-261114-19] Whether a streaming parse of [content] shows a `$$` formula that is still open. */
+@androidx.annotation.VisibleForTesting
+internal fun markdownStreamHasOpenMathForTest(content: String): Boolean =
+    kotlinx.coroutines.runBlocking {
+        val state = IncrementalParseState()
+        parseMarkdownIncremental(content, state, streaming = true)
+        state.liveOpenDisplayMath
+    }
+
 // ─── [T-in-chat-search] Searchable texts of a fragment ──────────────────────
 
 /**
@@ -1640,7 +1824,12 @@ private sealed class MdBlock(val raw: String) {
     class Video(raw: String, val alt: String, val url: String) : MdBlock(raw)
     class Audio(raw: String, val alt: String, val url: String) : MdBlock(raw)
     /** T155: display-mode LaTeX rendered via KaTeX (`$$…$$` or `\[…\]`). */
-    class MathDisplay(raw: String, val latex: String) : MdBlock(raw)
+    /**
+     * [FIX-261114-19] [open]: the formula is still being streamed - the text
+     * ends inside it. It is then typeset from OpenLatex.completed(latex), and
+     * the renderer keeps the last good picture while the next one is made.
+     */
+    class MathDisplay(raw: String, val latex: String, val open: Boolean = false) : MdBlock(raw)
 }
 
 private val nativeVideoExts = setOf("mp4", "mov", "m4v", "avi", "mkv", "webm")
@@ -1673,17 +1862,78 @@ private val inlineMediaRegex = Regex("""!\[([^\]\n]*)]\(([^)\s]+)\)""")
 // (>5 s waited for input). Hoisting to file-level vals compiles each pattern
 // exactly once, at class init, so the streaming hot path is allocation-free
 // for these matches.
-private val thematicBreakRegex = Regex("^[-*_]{3,}\\s*$")
-private val standaloneImageLineRegex = Regex("^!\\[.*]\\(.*\\)\\s*$")
-private val imageMatchRegex = Regex("^!\\[(.*)\\]\\((.*)\\)")
-private val tableSeparatorRegex = Regex("^\\|?[\\s\\-:|]+\\|?$")
-private val taskListItemRegex = Regex("^[-*+]\\s+\\[[ xX]\\]\\s+.*")
-private val taskListPrefixRegex = Regex("^[-*+]\\s+\\[[ xX]\\]\\s+")
-private val bulletListItemRegex = Regex("^[-*+]\\s+.*")
-private val bulletListPrefixRegex = Regex("^[-*+]\\s+")
-private val numberedListItemRegex = Regex("^\\d+[.)\\s]+.*")
-private val numberedListStartRegex = Regex("^(\\d+)")
-private val numberedListPrefixRegex = Regex("^\\d+[.)\\s]+")
+//
+// [FIX-261104-06] Hoisting fixed the compile cost but not the Matcher cost:
+// every `matches` / `find` / `replaceFirst` still built a new Matcher, whose
+// native ICU state and input copy live until a GC. Several per line, on every
+// line and every streaming tick, ran a long session or a long stream out of
+// memory mappings on Android 16/17 (GH #426, #518). So each pattern now reuses
+// one Matcher per thread ([ReusedRegex]), and the line predicates below first
+// check a character the pattern cannot match without, so ordinary prose lines
+// never reach the regex engine at all.
+private val thematicBreakRegex = ReusedRegex("^[-*_]{3,}\\s*$")
+private val standaloneImageLineRegex = ReusedRegex("^!\\[.*]\\(.*\\)\\s*$")
+private val imageMatchRegex = ReusedRegex("^!\\[(.*)\\]\\((.*)\\)")
+private val tableSeparatorRegex = ReusedRegex("^\\|?[\\s\\-:|]+\\|?$")
+private val taskListItemRegex = ReusedRegex("^[-*+]\\s+\\[[ xX]\\]\\s+.*")
+private val taskListPrefixRegex = ReusedRegex("^[-*+]\\s+\\[[ xX]\\]\\s+")
+private val bulletListItemRegex = ReusedRegex("^[-*+]\\s+.*")
+private val bulletListPrefixRegex = ReusedRegex("^[-*+]\\s+")
+// [FIX-261114-11] An ordered item is a number, then `.` or `)`. Whitespace
+// alone is not a marker (it made "3 apples" item 3), and neither is a decimal
+// point ("3.14 is pi"). "1.text" with no space stays an item: replies in
+// Chinese are often written that way.
+private val numberedListItemRegex = ReusedRegex("^\\d+[.)](?!\\d)[.)\\s]*.*")
+private val numberedListStartRegex = ReusedRegex("^(\\d+)")
+private val numberedListPrefixRegex = ReusedRegex("^\\d+[.)](?!\\d)[.)\\s]*")
+
+// Line predicates: the first-character test is a necessary condition of the
+// pattern (it is anchored at `^` and its first element is that class), so the
+// result is always the regex's own.
+// `\d` is any Unicode decimal digit in ICU (Android); Char.isDigit() covers it.
+/**
+ * [FIX-261120-01] A heading line: `#` signs followed by a space, or a lone `#`.
+ *
+ * One test for the heading branch of [parseMarkdownBlocks] and for the point
+ * where its paragraph branch stops. They used to differ: a paragraph stopped
+ * at ANY line starting with `#`, while the heading branch took only the ones
+ * with a space. A line such as `#tag`, `#1`, `##` or `#!/bin/sh` therefore
+ * belonged to neither - the paragraph branch stopped on it without having
+ * consumed anything and the parser read the same line again, for ever, on a
+ * path that cannot be cancelled (runBlocking). Each time the message was shown
+ * one more pool thread was lost to it: threads at 100% CPU, non-stop garbage
+ * collection and a hot phone until the app was killed (OpenMinis/OpenMinis#588).
+ * Such a line is ordinary paragraph text.
+ */
+internal fun isHeadingLine(trimmed: String): Boolean =
+    trimmed.startsWith("#") &&
+        (trimmed.length == 1 || trimmed[trimmed.indexOfFirst { it != '#' }.coerceAtLeast(0)] == ' ')
+
+internal fun isThematicBreakLine(t: String): Boolean =
+    t.isNotEmpty() && (t[0] == '-' || t[0] == '*' || t[0] == '_') && thematicBreakRegex.matches(t)
+
+internal fun isStandaloneImageLine(t: String): Boolean =
+    t.startsWith("![") && standaloneImageLineRegex.matches(t)
+
+/**
+ * [t] is already trimmed. The class `[\s\-:|]` holds the first character, and
+ * every `\s` character (ICU: tab, CR, LF, FF, Unicode spaces; JVM: also VT) is
+ * either <= U+0020 or above U+007F.
+ */
+internal fun isTableSeparatorLine(t: String): Boolean {
+    if (t.isEmpty()) return false
+    val c = t[0]
+    if (!(c == '|' || c == '-' || c == ':' || c <= ' ' || c.code > 0x7F)) return false
+    return tableSeparatorRegex.matches(t)
+}
+
+private fun startsWithListMarker(t: String): Boolean =
+    t.isNotEmpty() && (t[0] == '-' || t[0] == '*' || t[0] == '+')
+
+internal fun isTaskListItemLine(t: String): Boolean = startsWithListMarker(t) && taskListItemRegex.matches(t)
+internal fun isBulletListItemLine(t: String): Boolean = startsWithListMarker(t) && bulletListItemRegex.matches(t)
+internal fun isNumberedListItemLine(t: String): Boolean =
+    t.isNotEmpty() && t[0].isDigit() && numberedListItemRegex.matches(t)
 
 /**
  * A blockquote line must be `>` followed by a space, a tab, or end of line.
@@ -1709,7 +1959,10 @@ private fun isBlockquoteLine(trimmed: String): Boolean {
  * `[alt]` link — no preview card, no tap-to-play.
  */
 private fun splitParagraphOnInlineMedia(text: String): List<MdBlock> {
-    val matches = inlineMediaRegex.findAll(text).toList()
+    // [FIX-261104-06] No `![` means no match: skip the Matcher. Otherwise one
+    // Matcher for the whole scan (findAll makes one per match).
+    if (!text.contains("![")) return listOf(MdBlock.Paragraph(text))
+    val matches = inlineMediaRegex.matchList(text)
     if (matches.isEmpty()) return listOf(MdBlock.Paragraph(text))
 
     // Pre-check: only split when at least one match is a media (video/audio)
@@ -1758,9 +2011,25 @@ private fun splitParagraphOnInlineMedia(text: String): List<MdBlock> {
  *
  * Short inline math (`$x$`, `$x_i$`, `$f(x)=5$`) stays inline so prose
  * still flows naturally.
+ *
+ * [PAR-261111-04] The length counts what is drawn: a `\href{target}{text}`
+ * draws only its text, so the target is left out. A short linked formula
+ * was promoted to a centred block in the middle of its sentence because its
+ * URL pushed it past 30 characters. `\url` draws its argument and counts.
  */
-private fun looksLikeWideMath(latex: String): Boolean {
-    if (latex.length > 30) return true
+/** `\href{target}` including the braces; the link text that follows is kept. */
+private val HREF_TARGET = Regex("""\\href\s*\{[^{}]*\}""")
+
+/**
+ * [PAR-261111-04] [latex] without what KaTeX does not draw: the target of a
+ * `\href{target}{text}`. What the inline width rules measure, so a long URL
+ * neither promotes a short linked formula to a block nor widens its slot.
+ */
+internal fun drawnMathText(latex: String): String =
+    if (latex.contains("\\href")) latex.replace(HREF_TARGET, "") else latex
+
+internal fun looksLikeWideMath(latex: String): Boolean {
+    if (drawnMathText(latex).length > 30) return true
     if (latex.contains("\\begin{")) return true        // bmatrix, pmatrix, aligned, cases…
     if (latex.contains("\\\\")) return true            // explicit LaTeX line break / matrix row sep
     if (latex.contains("\\frac")) return true          // fractions render two-line
@@ -1806,6 +2075,55 @@ private fun splitParagraphOnWideMath(text: String): List<MdBlock> {
                 }
                 i = end + 2; continue
             }
+        }
+        // [FIX-261114-14] `\[ ... \]` inside paragraph or list-item text is a
+        // display formula: one that follows a sentence on the next line (in a
+        // list item the lines are already folded into the item's text), or
+        // sits in the sentence. Spanning lines from a line start it is taken
+        // as written; otherwise the body must look like a formula, so
+        // escaped brackets in prose stay prose. Text after `\]` is kept.
+        if (c == '\\' && i + 1 < text.length && text[i + 1] == '[') {
+            val end = text.indexOf("\\]", i + 2)
+            if (end != -1) {
+                val body = text.substring(i + 2, end)
+                val block = body.contains('\n') && isAtLineStart(text, i)
+                if (body.isNotBlank() && (block || looksLikeBracketMath(body))) {
+                    spans.add(Span(i, end + 2, body.trim()))
+                    i = end + 2; continue
+                }
+            }
+            i += 2; continue
+        }
+        // [PAR-261112-02] `$$ … $$` inside a sentence, closed on the same
+        // line, is display math (iOS MinisMarkdownParser accepts a single-line
+        // `$$…$$` anywhere). The block parser only sees `$$` at a line start,
+        // so here the formula showed as its source. Inline code is skipped so
+        // "`$$x$$`" stays code.
+        if (c == '`') {
+            val close = findInlineCodeClose(text, i + 1)
+            if (close != -1) { i = close + 1; continue }
+        }
+        if (c == '$' && i + 1 < text.length && text[i + 1] == '$') {
+            val lineEnd = text.indexOf('\n', i + 2).let { if (it == -1) text.length else it }
+            val end = text.indexOf("$$", i + 2)
+            if (end != -1 && end < lineEnd && text.substring(i + 2, end).isNotBlank()) {
+                spans.add(Span(i, end + 2, text.substring(i + 2, end).trim()))
+                i = end + 2; continue
+            }
+            // [FIX-261114-14] A `$$` block spanning lines inside a list item
+            // (top-level ones are taken by the block parser): the opener
+            // starts a line, and the closer is alone on its line or the body
+            // looks like a formula - the rule of findDisplayMathClose.
+            if (end != -1 && isAtLineStart(text, i)) {
+                val body = text.substring(i + 2, end)
+                val closerLineEnd = text.indexOf('\n', end).let { if (it == -1) text.length else it }
+                val closerAlone = isAtLineStart(text, end) && text.substring(end + 2, closerLineEnd).isBlank()
+                if (body.isNotBlank() && (closerAlone || looksLikeBracketMath(body))) {
+                    spans.add(Span(i, end + 2, body.trim()))
+                    i = end + 2; continue
+                }
+            }
+            i += 2; continue
         }
         if (c == '$' && i + 1 < text.length && text[i + 1] != '$' && text[i + 1] != ' ') {
             val end = findInlineMathClose(text, i + 1)
@@ -1878,12 +2196,12 @@ private fun splitListItemBody(text: String): List<MdBlock> {
     while (i < lines.size) {
         val line = lines[i]
         if (line.contains('|') && i + 1 < lines.size &&
-            lines[i + 1].trim().matches(tableSeparatorRegex)
+            isTableSeparatorLine(lines[i + 1].trim())
         ) {
             flushProse()
             val tableLines = mutableListOf<String>()
             while (i < lines.size && (lines[i].contains('|') ||
-                    lines[i].trim().matches(tableSeparatorRegex))) {
+                    isTableSeparatorLine(lines[i].trim()))) {
                 tableLines.add(lines[i])
                 i++
             }
@@ -1906,6 +2224,68 @@ private fun TaskItem.withWideMathSplit(): TaskItem {
 }
 
 // ─── Block parser ───────────────────────────────────────────────────────────
+
+/**
+ * [FIX-261114-14] Whether line [i], met INSIDE a paragraph, opens a multi-line
+ * display formula (`$$` or `\[` at the line start, closed on a later line).
+ *
+ * Models write "Given\n\[\n...\n\]" with no blank line after the sentence.
+ * The paragraph loop did not stop there, so the formula's lines became
+ * paragraph text and the prose escape rule ate `\[`, `\,` and `\\`.
+ *
+ * Conservative on purpose, because here the opener follows prose:
+ *  - `$$` needs the closer [findDisplayMathClose] accepts (none: it is text,
+ *    except in a streaming tail that ends inside the formula, see [LiveTail]);
+ *  - `\[` needs a `\]` before the next blank line or fence, so a stray
+ *    opener never takes the following paragraphs with it. One exception: the
+ *    text ENDS inside the formula (no blank line after the opener). That is a
+ *    reply still being written, and the `\[` branch already shows an open
+ *    formula as a formula - without this the rows would show as prose and
+ *    jump to a formula when `\]` arrives.
+ * An opener that also closes on its own line is left to
+ * [splitParagraphOnWideMath], which keeps any text after the closer.
+ */
+private fun opensMultiLineDisplayMath(lines: List<String>, i: Int, liveTail: Boolean): Boolean {
+    val t = lines[i].trimStart()
+    if (t.startsWith("$$")) {
+        if (t.indexOf("$$", 2) >= 0) return false
+        // [FIX-261114-19] While streaming, also a formula the text ends in.
+        return findDisplayMathClose(lines, i + 1) != null ||
+            (liveTail && displayMathRunsToEnd(lines, i + 1))
+    }
+    if (!t.startsWith("\\[")) return false
+    if (t.indexOf("\\]", 2) >= 0) return false
+    var j = i + 1
+    while (j < lines.size) {
+        val l = lines[j]
+        val lt = l.trimStart()
+        // The empty last "line" is only the text ending in a newline, not a
+        // paragraph break.
+        if (lt.isEmpty()) return j == lines.lastIndex
+        if (lt.startsWith("```") || lt.startsWith("~~~")) return false
+        if (l.contains("\\]")) return true
+        j++
+    }
+    return true
+}
+
+/** [FIX-261114-14] Only blanks sit between the start of the line and [index]. */
+private fun isAtLineStart(text: String, index: Int): Boolean {
+    var k = index - 1
+    while (k >= 0 && text[k] != '\n') {
+        if (text[k] != ' ' && text[k] != '\t') return false
+        k--
+    }
+    return true
+}
+
+/**
+ * [FIX-261114-14] A `\[ ... \]` body that is a formula and not CommonMark's
+ * escaped brackets ("see \[1\]", "\[TODO\]"): it carries a LaTeX command,
+ * a script, a group or an equation.
+ */
+private fun looksLikeBracketMath(body: String): Boolean =
+    body.any { it == '\\' || it == '^' || it == '_' || it == '{' || it == '}' || it == '=' }
 
 /**
  * [T-android-latex-code-mask] Find the line index that closes a multi-line
@@ -2003,6 +2383,12 @@ private val markdownParseGate = Semaphore(1)
  * newly-arrived tail.
  */
 private class IncrementalParseState {
+    /**
+     * [FIX-261114-19] The last parse showed a `$$` formula that is still open
+     * (see [LiveTail]). Such a result is valid only while the stream runs, so
+     * it must not be cached for the frozen render.
+     */
+    @Volatile var liveOpenDisplayMath: Boolean = false
     var prefixLength: Int = 0
     var prefixBlocks: List<MdBlock> = emptyList()
     /**
@@ -2049,6 +2435,39 @@ internal fun debugParseBlockRaws(content: String): List<String> =
  * [T-android-list-nested-table] Test hook: each block's type, with a list's
  * item children in brackets, e.g. `OrderedList[Paragraph,Table]`.
  */
+/**
+ * [FEAT-261105-14] The text whose first strong character sets a block's
+ * direction, or null for blocks that are always left-to-right (code, tables,
+ * display math, rules, media). Lists and task lists use their items' text so
+ * the "- [x]" marker's Latin x does not count.
+ */
+private fun MdBlock.directionSource(): String = when (this) {
+    is MdBlock.Paragraph -> raw
+    is MdBlock.Heading -> text
+    is MdBlock.BlockQuote -> raw
+    is MdBlock.UnorderedList -> items.joinToString("\n") { it.text }
+    is MdBlock.OrderedList -> items.joinToString("\n") { it.text }
+    is MdBlock.TaskList -> items.joinToString("\n") { it.text }
+    else -> ""
+}
+
+private fun MdBlock.alwaysLtr(): Boolean =
+    this is MdBlock.CodeBlock || this is MdBlock.Table || this is MdBlock.MathDisplay
+
+/** [FEAT-261105-14] Test hook: "Kind:Ltr|Rtl|Fixed" for each block of [content]. */
+internal fun debugBlockDirections(content: String, appRtl: Boolean): List<String> =
+    parseMarkdownBlocksBlocking(content).map { b ->
+        val kind = b::class.simpleName ?: "?"
+        val dir = when {
+            b.alwaysLtr() -> "Fixed"
+            b is MdBlock.Paragraph || b is MdBlock.Heading || b is MdBlock.BlockQuote ||
+                b is MdBlock.UnorderedList || b is MdBlock.OrderedList || b is MdBlock.TaskList ->
+                com.openminis.app.i18n.ContentDirection.resolve(b.directionSource(), appRtl).name
+            else -> "None"
+        }
+        "$kind:$dir"
+    }
+
 internal fun debugParseBlockShapes(content: String): List<String> =
     kotlinx.coroutines.runBlocking {
         parseMarkdownBlocks(content).map { b ->
@@ -2069,6 +2488,26 @@ internal fun debugParseIncrementalRaws(chunks: List<String>): List<String> =
         var last: List<MdBlock> = emptyList()
         for (c in chunks) last = parseMarkdownIncremental(c, state)
         last.map { it.raw }
+    }
+
+/**
+ * [FIX-261104-06] Debug hook: replay a stream the way StreamingMarkdownText
+ * does - [full] grows by [step] characters per tick and every tick goes
+ * through [parseMarkdownIncremental] - and also run the frozen-history parse
+ * of the final text [frozenPasses] times. Returns the final block count.
+ */
+internal fun debugReplayStreamParse(full: String, step: Int, frozenPasses: Int): Int =
+    kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.Default) {
+        val state = IncrementalParseState()
+        var n = 0
+        var k = step.coerceAtLeast(1)
+        while (true) {
+            n = parseMarkdownIncremental(full.substring(0, k.coerceAtMost(full.length)), state).size
+            if (k >= full.length) break
+            k += step.coerceAtLeast(1)
+        }
+        repeat(frozenPasses) { n = parseMarkdownBlocks(full).size }
+        n
     }
 
 internal fun stableParsePrefixEnd(content: String, searchFrom: Int): Int {
@@ -2162,8 +2601,7 @@ internal fun isSealedBoundary(content: String, end: Int): Boolean {
 private fun isListContinuationLine(line: String): Boolean {
     if (line.isEmpty()) return false
     if (line[0] == ' ' || line[0] == '\t') return true
-    return line.matches(bulletListItemRegex) || line.matches(numberedListItemRegex) ||
-        line.matches(taskListItemRegex)
+    return isBulletListItemLine(line) || isNumberedListItemLine(line) || isTaskListItemLine(line)
 }
 
 /**
@@ -2181,6 +2619,9 @@ private fun isListContinuationLine(line: String): Boolean {
 private suspend fun parseMarkdownIncremental(
     content: String,
     state: IncrementalParseState,
+    // [FIX-261114-19] True while the reply is still being written: the live
+    // tail may then show a `$$` formula that has not closed yet.
+    streaming: Boolean = false,
 ): List<MdBlock> = markdownParseGate.withPermit {
     // Growth must be append-only for the cached prefix to remain valid. Any
     // other edit (retry, edit-message, a shorter re-render) resets the state.
@@ -2202,11 +2643,15 @@ private suspend fun parseMarkdownIncremental(
     } else {
         emptyList()
     }
+    // The sealed part is parsed once and kept, so it never gets the
+    // streaming-only reading; only the tail that is re-parsed every tick does.
+    val live = if (streaming) LiveTail() else null
     val liveTail = if (sealedEnd < content.length) {
-        parseMarkdownBlocks(content.substring(sealedEnd))
+        parseMarkdownBlocks(content.substring(sealedEnd), live)
     } else {
         emptyList()
     }
+    state.liveOpenDisplayMath = live?.openDisplayMath == true
 
     if (sealedEnd > head) {
         state.prefixBlocks = state.prefixBlocks + sealedTail
@@ -2216,7 +2661,44 @@ private suspend fun parseMarkdownIncremental(
     state.prefixBlocks + liveTail
 }
 
-private suspend fun parseMarkdownBlocks(content: String): List<MdBlock> {
+/**
+ * [FIX-261114-19] Passed to [parseMarkdownBlocks] for the tail of a reply that
+ * is still streaming. With it, a `$$` formula whose closing `$$` has not
+ * arrived yet is shown as a formula when the text ENDS inside it - no blank
+ * line and no fence between the opener and the end. Without it (history, a
+ * finished reply, a sealed prefix) an unclosed `$$` is plain text, as before:
+ * the formula never closed, so it was not one.
+ *
+ * Before, the rows of a `$$` block showed as prose until the closing `$$`
+ * arrived and then jumped to a formula. A `\[` block never did that - its
+ * branch has always shown an open formula.
+ */
+private class LiveTail {
+    /** Set when the parse used the open-formula reading. */
+    var openDisplayMath = false
+}
+
+/**
+ * [FIX-261114-19] Whether the text ends inside a `$$` formula opened on the
+ * line before [from]: every line to the end is a formula row. A blank line is
+ * a paragraph break and a fence starts code (issue #117: an unclosed `$$`
+ * must never reach into a later fence), so neither is a formula row; nor is a
+ * line with a `$$` that [findDisplayMathClose] already refused as the closer.
+ */
+private fun displayMathRunsToEnd(lines: List<String>, from: Int): Boolean {
+    var j = from
+    while (j < lines.size) {
+        val t = lines[j].trimStart()
+        // The empty last "line" is only the text ending in a newline.
+        if (t.isEmpty()) return j == lines.lastIndex
+        if (t.startsWith("```") || t.startsWith("~~~")) return false
+        if (lines[j].contains("$$")) return false
+        j++
+    }
+    return true
+}
+
+private suspend fun parseMarkdownBlocks(content: String, live: LiveTail? = null): List<MdBlock> {
     val blocks = mutableListOf<MdBlock>()
     val lines = content.lines()
     var i = 0
@@ -2255,7 +2737,16 @@ private suspend fun parseMarkdownBlocks(content: String): List<MdBlock> {
                     // was fixed in MarkdownParser (521b2dc7), but THIS is the
                     // renderer the chat transcript actually uses.
                     val closeIdx = findDisplayMathClose(lines, i + 1)
-                    if (closeIdx == null) {
+                    if (closeIdx == null && live != null && displayMathRunsToEnd(lines, i + 1)) {
+                        // [FIX-261114-19] Still being written: every row so
+                        // far is the formula. Not cached for the frozen
+                        // render - see LiveTail.
+                        live.openDisplayMath = true
+                        val rows = lines.subList(i + 1, lines.size)
+                        val latex = (listOf(rest) + rows).joinToString("\n").trim()
+                        blocks.add(MdBlock.MathDisplay((listOf(line) + rows).joinToString("\n"), latex, open = true))
+                        i = lines.size
+                    } else if (closeIdx == null) {
                         // No plausible closer — emit the `$$` as ordinary text
                         // and let the following lines parse normally.
                         blocks.add(MdBlock.Paragraph(line))
@@ -2298,6 +2789,7 @@ private suspend fun parseMarkdownBlocks(content: String): List<MdBlock> {
                     val mathLines = mutableListOf<String>()
                     if (rest.isNotEmpty()) mathLines.add(rest)
                     i++
+                    var closed = false
                     while (i < lines.size) {
                         rawLines.add(lines[i])
                         val close = lines[i].indexOf("\\]")
@@ -2305,12 +2797,21 @@ private suspend fun parseMarkdownBlocks(content: String): List<MdBlock> {
                             val pre = lines[i].substring(0, close)
                             if (pre.isNotEmpty()) mathLines.add(pre)
                             i++
+                            closed = true
                             break
                         }
                         mathLines.add(lines[i])
                         i++
                     }
-                    blocks.add(MdBlock.MathDisplay(rawLines.joinToString("\n"), mathLines.joinToString("\n").trim()))
+                    // [FIX-261114-19] No `\]` yet in a streaming tail: still
+                    // being written, so it is typeset from its completed form.
+                    blocks.add(
+                        MdBlock.MathDisplay(
+                            rawLines.joinToString("\n"),
+                            mathLines.joinToString("\n").trim(),
+                            open = !closed && live != null,
+                        ),
+                    )
                 }
             }
             // Fenced code block
@@ -2329,7 +2830,7 @@ private suspend fun parseMarkdownBlocks(content: String): List<MdBlock> {
             }
 
             // Heading
-            trimmed.startsWith("#") && (trimmed.length == 1 || trimmed[trimmed.indexOfFirst { it != '#' }.coerceAtLeast(0)] == ' ') -> {
+            isHeadingLine(trimmed) -> {
                 val level = trimmed.takeWhile { it == '#' }.length.coerceAtMost(6)
                 val text = trimmed.drop(level).trimStart()
                 blocks.add(MdBlock.Heading(line, level, text))
@@ -2337,17 +2838,17 @@ private suspend fun parseMarkdownBlocks(content: String): List<MdBlock> {
             }
 
             // Horizontal rule
-            trimmed.matches(thematicBreakRegex) -> {
+            isThematicBreakLine(trimmed) -> {
                 blocks.add(MdBlock.HorizontalRule(line))
                 i++
             }
 
             // Image / Video / Audio: ![alt](url) on its own line — routed by file extension.
-            trimmed.matches(standaloneImageLineRegex) -> {
-                val match = imageMatchRegex.find(trimmed)
+            isStandaloneImageLine(trimmed) -> {
+                val match = imageMatchRegex.findGroups(trimmed)
                 if (match != null) {
-                    val alt = match.groupValues[1]
-                    val url = match.groupValues[2]
+                    val alt = match[1]
+                    val url = match[2]
                     val blk = mediaBlockFrom(line, alt, url)
                     android.util.Log.d("MdStream", "media match: alt=\"$alt\" url=$url -> ${blk::class.simpleName}")
                     blocks.add(blk)
@@ -2357,10 +2858,10 @@ private suspend fun parseMarkdownBlocks(content: String): List<MdBlock> {
 
             // Table (line contains | and next line is separator)
             trimmed.contains('|') && i + 1 < lines.size &&
-                lines[i + 1].trim().matches(tableSeparatorRegex) -> {
+                isTableSeparatorLine(lines[i + 1].trim()) -> {
                 val tableLines = mutableListOf<String>()
                 while (i < lines.size && (lines[i].contains('|') ||
-                        lines[i].trim().matches(tableSeparatorRegex))) {
+                        isTableSeparatorLine(lines[i].trim()))) {
                     tableLines.add(lines[i])
                     i++
                 }
@@ -2381,19 +2882,21 @@ private suspend fun parseMarkdownBlocks(content: String): List<MdBlock> {
                     innerLines.add(lines[i].trimStart().removePrefix(">").removePrefix(" "))
                     i++
                 }
-                val innerBlocks = parseMarkdownBlocks(innerLines.joinToString("\n"))
+                // [FIX-261114-19] A quote that runs to the end of the text is
+                // still being written, so its own tail is live too.
+                val innerBlocks = parseMarkdownBlocks(innerLines.joinToString("\n"), live.takeIf { i >= lines.size })
                 blocks.add(MdBlock.BlockQuote(rawLines.joinToString("\n"), innerBlocks))
             }
 
             // Task list: - [x] or - [ ]
-            trimmed.matches(taskListItemRegex) -> {
+            isTaskListItemLine(trimmed) -> {
                 val items = mutableListOf<TaskItem>()
                 val rawLines = mutableListOf<String>()
-                while (i < lines.size && lines[i].trimStart().matches(taskListItemRegex)) {
+                while (i < lines.size && isTaskListItemLine(lines[i].trimStart())) {
                     rawLines.add(lines[i])
                     val t = lines[i].trimStart()
                     val checked = t.contains("[x]", ignoreCase = true)
-                    val text = t.replaceFirst(taskListPrefixRegex, "")
+                    val text = taskListPrefixRegex.removeFirst(t)
                     items.add(TaskItem(checked, text))
                     i++
                 }
@@ -2401,7 +2904,7 @@ private suspend fun parseMarkdownBlocks(content: String): List<MdBlock> {
             }
 
             // Unordered list
-            trimmed.matches(bulletListItemRegex) -> {
+            isBulletListItemLine(trimmed) -> {
                 val items = mutableListOf<ListItem>()
                 val rawLines = mutableListOf<String>()
                 val baseIndent = line.length - trimmed.length
@@ -2410,7 +2913,7 @@ private suspend fun parseMarkdownBlocks(content: String): List<MdBlock> {
                     val t = l.trimStart()
                     val indent = l.length - t.length
                     if (t.isEmpty()) { i++; continue }
-                    if (!t.matches(bulletListItemRegex) && indent <= baseIndent) break
+                    if (!isBulletListItemLine(t) && indent <= baseIndent) break
                     if (indent > baseIndent) {
                         // Continuation or nested — append to last item
                         if (items.isNotEmpty()) {
@@ -2419,7 +2922,7 @@ private suspend fun parseMarkdownBlocks(content: String): List<MdBlock> {
                         }
                     } else {
                         rawLines.add(l)
-                        items.add(ListItem(t.replaceFirst(bulletListPrefixRegex, "")))
+                        items.add(ListItem(bulletListPrefixRegex.removeFirst(t)))
                     }
                     i++
                 }
@@ -2427,18 +2930,18 @@ private suspend fun parseMarkdownBlocks(content: String): List<MdBlock> {
             }
 
             // Ordered list
-            trimmed.matches(numberedListItemRegex) -> {
+            isNumberedListItemLine(trimmed) -> {
                 val items = mutableListOf<ListItem>()
                 val rawLines = mutableListOf<String>()
-                val startMatch = numberedListStartRegex.find(trimmed)
-                val startNum = startMatch?.groupValues?.get(1)?.toIntOrNull() ?: 1
+                val startMatch = numberedListStartRegex.findGroups(trimmed)
+                val startNum = startMatch?.get(1)?.toIntOrNull() ?: 1
                 val baseIndent = line.length - trimmed.length
                 while (i < lines.size) {
                     val l = lines[i]
                     val t = l.trimStart()
                     val indent = l.length - t.length
                     if (t.isEmpty()) { i++; continue }
-                    if (!t.matches(numberedListItemRegex) && indent <= baseIndent) break
+                    if (!isNumberedListItemLine(t) && indent <= baseIndent) break
                     if (indent > baseIndent) {
                         if (items.isNotEmpty()) {
                             val last = items.last()
@@ -2446,7 +2949,7 @@ private suspend fun parseMarkdownBlocks(content: String): List<MdBlock> {
                         }
                     } else {
                         rawLines.add(l)
-                        items.add(ListItem(t.replaceFirst(numberedListPrefixRegex, "")))
+                        items.add(ListItem(numberedListPrefixRegex.removeFirst(t)))
                     }
                     i++
                 }
@@ -2462,14 +2965,28 @@ private suspend fun parseMarkdownBlocks(content: String): List<MdBlock> {
                 while (i < lines.size) {
                     val l = lines[i]
                     val t = l.trimStart()
-                    if (t.isEmpty() || t.startsWith("#") || t.startsWith("```") ||
-                        isBlockquoteLine(t) || t.matches(thematicBreakRegex) ||
-                        t.matches(bulletListItemRegex) || t.matches(numberedListItemRegex) ||
-                        t.matches(standaloneImageLineRegex) ||
+                    // [FIX-261120-01] isHeadingLine, the heading branch's own
+                    // test, not "any line with a leading hash": see there.
+                    if (t.isEmpty() || isHeadingLine(t) || t.startsWith("```") ||
+                        isBlockquoteLine(t) || isThematicBreakLine(t) ||
+                        isBulletListItemLine(t) || isNumberedListItemLine(t) ||
+                        isStandaloneImageLine(t) ||
                         (t.contains('|') && i + 1 < lines.size &&
-                            lines[i + 1].trim().matches(tableSeparatorRegex))
+                            isTableSeparatorLine(lines[i + 1].trim())) ||
+                        // [FIX-261114-14] A display formula opening the next
+                        // line ends the sentence before it; the `$$` / `\[`
+                        // branches above then take the formula.
+                        opensMultiLineDisplayMath(lines, i, live != null)
                     ) break
                     paraLines.add(l)
+                    i++
+                }
+                // [FIX-261120-01] Every pass of the outer loop must consume a
+                // line. A line that ends a paragraph here but that no branch
+                // above took would otherwise be read again for ever; it is
+                // paragraph text.
+                if (paraLines.isEmpty()) {
+                    paraLines.add(lines[i])
                     i++
                 }
                 val text = paraLines.joinToString("\n")
@@ -2533,7 +3050,7 @@ internal fun parseTable(lines: List<String>): ParsedTable {
     var alignments: List<MdTableAlign> = emptyList()
     for (line in lines) {
         val trimmed = line.trim()
-        if (trimmed.matches(tableSeparatorRegex)) {
+        if (isTableSeparatorLine(trimmed)) {
             // Only the separator right under the header defines alignment; a stray
             // separator-looking row further down is skipped as before.
             if (alignments.isEmpty() && headers.isNotEmpty() && rows.isEmpty()) {
@@ -2575,7 +3092,8 @@ private fun RenderBlock(block: MdBlock) {
                 // BlankTapGeometry's clearance decides a tap there (it used to
                 // hit nothing - or the usage row's stretched touch target). The
                 // text still lays out from the start edge; only the box widens.
-                modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp * PadLayout.gapFactor),
+                direction = rememberContentDirection(block.directionSource()),
                 inlineContent = rememberKatexInlineContent(
                     BaseFontSize,
                     if (liveIncremental) MarkdownParseCaches.mathLatexIncremental(block.raw)
@@ -2600,12 +3118,16 @@ private fun RenderBlock(block: MdBlock) {
                 lineHeight = size * 1.3f,
                 color = colors.text,
                 // Full width, as for a paragraph (blank-tap clearance).
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp * PadLayout.gapFactor, bottom = 4.dp * PadLayout.gapFactor),
+                direction = rememberContentDirection(block.directionSource()),
                 inlineContent = rememberKatexInlineContent(size, MarkdownParseCaches.mathLatex(block.text)),
             )
         }
 
         is MdBlock.CodeBlock -> {
+            // [FEAT-261105-14] Code never mirrors: text, scroll and copy row stay LTR
+            // even inside an RTL list or quote.
+            com.openminis.app.i18n.KeepLtr {
             // [T-in-chat-search] Phase 1: a code block holding the current
             // match is outlined as a whole.
             val codeSearchCurrent = com.openminis.app.ui.chat.search.chatSearchFieldIsCurrent(
@@ -2692,6 +3214,7 @@ private fun RenderBlock(block: MdBlock) {
                     }
                 }
             }
+            }
         }
 
         is MdBlock.BlockQuote -> {
@@ -2701,15 +3224,23 @@ private fun RenderBlock(block: MdBlock) {
             // directly behind a single Column so layout never queries
             // intrinsics.
             val barColor = Color(0xFFFF9500)
+            // [FEAT-261105-14] An Arabic/Persian quote is laid out RTL: its
+            // indent comes from the right and the bar is drawn on that edge.
+            com.openminis.app.i18n.ProvideContentDirection(rememberContentDirection(block.directionSource())) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(bottom = 8.dp)
                     .drawBehind {
+                        val barWidth = 3.dp.toPx()
                         drawRect(
                             color = barColor,
-                            topLeft = Offset.Zero,
-                            size = Size(3.dp.toPx(), size.height),
+                            topLeft = if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Rtl) {
+                                Offset(size.width - barWidth, 0f)
+                            } else {
+                                Offset.Zero
+                            },
+                            size = Size(barWidth, size.height),
                         )
                     }
                     .padding(start = 15.dp),
@@ -2719,24 +3250,33 @@ private fun RenderBlock(block: MdBlock) {
                     WithSearchPath(quotePath?.let { "$it/q/b$k" }) { RenderBlock(inner) }
                 }
             }
+            }
         }
 
         is MdBlock.UnorderedList -> {
+            // [FEAT-261105-14] The list takes the direction of its items' text:
+            // an Arabic/Persian list puts its bullets on the right.
+            com.openminis.app.i18n.ProvideContentDirection(rememberContentDirection(block.directionSource())) {
             Column(modifier = Modifier.padding(bottom = 8.dp)) {
                 val listPath = LocalChatSearchPath.current
                 block.items.forEachIndexed { j, item ->
-                    Row(modifier = Modifier.padding(start = 8.dp, bottom = 2.dp)) {
+                    Row(modifier = Modifier.padding(start = 8.dp, bottom = PadLayout.listItemGap)) {
                         Text("•  ", fontSize = BaseFontSize * 1.3f, color = colors.text)
                         WithSearchPath(listPath?.let { "$it/$j" }) { RenderListItemBody(item, colors, Modifier.weight(1f)) }
                     }
                 }
             }
+            }
         }
 
         is MdBlock.OrderedList -> {
+            // [FEAT-261105-14] As for bullets. In an RTL list the marker
+            // "1.  " is an RTL paragraph too, so it reads ".1" from the right -
+            // the Arabic convention.
+            com.openminis.app.i18n.ProvideContentDirection(rememberContentDirection(block.directionSource())) {
             Column(modifier = Modifier.padding(bottom = 8.dp)) {
                 block.items.forEachIndexed { index, item ->
-                    Row(modifier = Modifier.padding(start = 8.dp, bottom = 2.dp)) {
+                    Row(modifier = Modifier.padding(start = 8.dp, bottom = PadLayout.listItemGap)) {
                         Text(
                             "${block.startNum + index}.  ",
                             fontSize = BaseFontSize,
@@ -2748,9 +3288,13 @@ private fun RenderBlock(block: MdBlock) {
                     }
                 }
             }
+            }
         }
 
         is MdBlock.TaskList -> {
+            // [FEAT-261105-14] Direction from the items' text, not the raw
+            // "- [x]" markers (the x is a Latin letter).
+            com.openminis.app.i18n.ProvideContentDirection(rememberContentDirection(block.directionSource())) {
             Column(modifier = Modifier.padding(bottom = 8.dp)) {
                 val taskPath = LocalChatSearchPath.current
                 block.items.forEachIndexed { j, item ->
@@ -2781,6 +3325,7 @@ private fun RenderBlock(block: MdBlock) {
                         }
                     }
                 }
+            }
             }
         }
 
@@ -2894,12 +3439,14 @@ private fun RenderBlock(block: MdBlock) {
             RenderMdAudio(block)
         }
 
+        // [FEAT-261105-14] Tables and display math stay left-to-right even
+        // inside an RTL list or quote: column order and formulas never mirror.
         is MdBlock.Table -> {
-            RenderSearchableTable(block)
+            com.openminis.app.i18n.KeepLtr { RenderSearchableTable(block) }
         }
 
         is MdBlock.MathDisplay -> {
-            RenderMathDisplay(block.latex)
+            com.openminis.app.i18n.KeepLtr { RenderMathDisplay(block.latex, block.open) }
         }
     }
 }
@@ -3078,6 +3625,7 @@ private fun RenderListItemBody(
             lineHeight = BaseLineHeight,
             color = textColor,
             modifier = modifier,
+            direction = rememberContentDirection(text),
             inlineContent = rememberKatexInlineContent(BaseFontSize, MarkdownParseCaches.mathLatex(text)),
         )
         return
@@ -3087,13 +3635,14 @@ private fun RenderListItemBody(
         for ((k, child) in children.withIndex()) {
             WithSearchPath(itemPath?.let { "$it/$k" }) {
             when (child) {
-                is MdBlock.MathDisplay -> RenderMathDisplay(child.latex)
-                is MdBlock.Table -> RenderSearchableTable(child)
+                is MdBlock.MathDisplay -> com.openminis.app.i18n.KeepLtr { RenderMathDisplay(child.latex, child.open) }
+                is MdBlock.Table -> com.openminis.app.i18n.KeepLtr { RenderSearchableTable(child) }
                 else -> MdText(
                     text = MarkdownParseCaches.inline(child.raw, colors),
                     fontSize = BaseFontSize,
                     lineHeight = BaseLineHeight,
                     color = textColor,
+                    direction = rememberContentDirection(child.raw),
                     inlineContent = rememberKatexInlineContent(BaseFontSize, MarkdownParseCaches.mathLatex(child.raw)),
                 )
             }
@@ -3114,7 +3663,14 @@ private fun RenderListItemBody(
  * or scrolling back-and-forth never re-renders the same formula twice.
  */
 @Composable
-private fun RenderMathDisplay(latex: String) {
+private fun RenderMathDisplay(source: String, open: Boolean = false) {
+    // [FIX-261114-19] A formula still being streamed is not valid LaTeX yet;
+    // typeset what is complete of it (OpenLatex). Blank = nothing complete.
+    val latex = if (open) remember(source) { OpenLatex.completed(source) } else source
+    // The last picture that rendered. While the formula grows, each tick's
+    // text needs a new render; until it is ready (or when a tick's text does
+    // not typeset) the previous picture stays, instead of the source text.
+    val lastGood = remember { arrayOfNulls<List<KatexRenderResult>>(1) }
     val context = LocalContext.current
     val isDark = ChatColors.isDark
     // T208-5: render at sp.value (CSS px = dp) so glyph height matches the
@@ -3154,6 +3710,10 @@ private fun RenderMathDisplay(latex: String) {
                 isDark = isDark,
                 fontSizePx = fontSizeCssPx,
             )
+            if (latex.isBlank()) {
+                value = emptyList()
+                return@produceState
+            }
             val full = render(latex)
             if (full == null || full.bitmap.width <= maxWidthPx || maxWidthPx <= 0) {
                 value = full?.let { listOf(it) } ?: emptyList()
@@ -3173,7 +3733,13 @@ private fun RenderMathDisplay(latex: String) {
             value = if (rendered.all { it != null }) rendered.filterNotNull() else listOf(full)
         }
 
-        val rendered = rows
+        if (!rows.isNullOrEmpty()) lastGood[0] = rows
+        // rows == null: this text is still rendering. Empty: it did not typeset.
+        val rendered = when {
+            !rows.isNullOrEmpty() -> rows
+            rows == null || open -> lastGood[0]
+            else -> null
+        }
         if (!rendered.isNullOrEmpty()) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -3193,6 +3759,10 @@ private fun RenderMathDisplay(latex: String) {
                     )
                 }
             }
+        } else if (open) {
+            // [FIX-261114-19] Nothing complete to show yet: keep the line,
+            // not the source (it becomes a formula a moment later).
+            Spacer(Modifier.height((fontSizeCssPx * 1.5f).dp))
         } else {
             // Fallback: raw latex in monospace inside a faint surface.
             Text(
@@ -3371,26 +3941,28 @@ private fun RenderMdVideo(block: MdBlock.Video) {
     val thumbnail by produceState<Bitmap?>(initialValue = null, key1 = file?.absolutePath) {
         val f = file ?: run { value = null; return@produceState }
         value = withContext(Dispatchers.IO) {
-            val retriever = MediaMetadataRetriever()
-            try {
-                retriever.setDataSource(f.absolutePath)
-                val bmp = retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                android.util.Log.d("MdStream", "video thumbnail ${f.name} -> ${bmp?.width}x${bmp?.height}")
-                bmp
-            } catch (t: Throwable) {
-                android.util.Log.w("MdStream", "video thumbnail failed: ${t.message}")
-                null
-            } finally {
-                try { retriever.release() } catch (_: Throwable) {}
-            }
+            // [FIX-261121-02] Card-sized frame, a few at a time: see VideoThumbnails.
+            val bmp = com.openminis.app.ui.VideoThumbnails.firstFrame(f.absolutePath)
+            android.util.Log.d("MdStream", "video thumbnail ${f.name} -> ${bmp?.width}x${bmp?.height}")
+            bmp
         }
     }
 
     if (showPlayer && file != null) {
-        com.openminis.app.ui.media.MinisFullscreenVideoPlayer(
-            file = file,
-            onDismiss = { showPlayer = false },
-        )
+        // [FEAT-261111-08] Floatable on a shared player inside a chat.
+        val chatSession = sessionId
+        if (chatSession != null) {
+            com.openminis.app.ui.floating.ChatVideoPreview(
+                file = file,
+                sessionId = chatSession,
+                onDismiss = { showPlayer = false },
+            )
+        } else {
+            com.openminis.app.ui.media.MinisFullscreenVideoPlayer(
+                file = file,
+                onDismiss = { showPlayer = false },
+            )
+        }
     }
 
     Column(
@@ -3417,7 +3989,12 @@ private fun RenderMdVideo(block: MdBlock.Video) {
                     bitmap = thumb.asImageBitmap(),
                     contentDescription = block.alt.ifEmpty { filename },
                     contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxWidth(),
+                    // [FIX-261121-02] The frame is card-sized now (480 px), smaller than
+                    // the card on most screens: the ratio makes it fill the width as the
+                    // full-size frame did, not sit at its own pixel size in the middle.
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(thumb.width.toFloat() / thumb.height.coerceAtLeast(1)),
                 )
             }
             Icon(
@@ -4458,9 +5035,11 @@ private fun parseInline(text: String, colors: MdColors): AnnotatedString {
                         i = end + 2
                     } else { append(text[i]); i++ }
                 }
-                // Escape: \* \_ \` etc.
+                // Escape: \* \_ \` etc. [PAR-261112-02] Only ASCII punctuation
+                // can be escaped (CommonMark): "\tag", "\alpha" and "C:\Users"
+                // keep their backslash.
                 text[i] == '\\' && i + 1 < text.length -> {
-                    append(text[i + 1]); i += 2
+                    if (isEscapablePunctuation(text[i + 1])) { append(text[i + 1]); i += 2 } else { append(text[i]); i++ }
                 }
                 // Image: ![alt](url) — render as [alt] link
                 text.startsWith("![", i) -> {
@@ -4696,7 +5275,9 @@ private fun AnnotatedString.Builder.appendRecursive(text: String, colors: MdColo
                     } else { append(text[i]); i++ }
                 } else { append(text[i]); i++ }
             }
-            text[i] == '\\' && i + 1 < text.length -> { append(text[i + 1]); i += 2 }
+            text[i] == '\\' && i + 1 < text.length -> {
+                if (isEscapablePunctuation(text[i + 1])) { append(text[i + 1]); i += 2 } else { append(text[i]); i++ }
+            }
             text.startsWith("```", i) -> { append("```"); i += 3 }
             text[i] == '`' -> {
                 val end = findInlineCodeClose(text, i + 1)
@@ -4809,7 +5390,10 @@ internal fun katexInlineTagFor(latex: String): String = KATEX_INLINE_TAG_PREFIX 
  * under-sized slot triggers shrink/clip.
  */
 internal fun estimateInlineMathSize(latex: String, fontSize: TextUnit): Pair<TextUnit, TextUnit> {
+    // [PAR-261111-04] Count what is drawn; a link target is not.
+    val drawn = drawnMathText(latex)
     val visibleCharCount = run {
+        val latex = drawn
         var c = 0
         var i = 0
         while (i < latex.length) {
@@ -4900,6 +5484,9 @@ internal fun collectInlineMathLatex(text: String): List<String> {
  * never pair a stray `$` with the next dollar that arrives later, and
  * skip `\$` (escaped) and `$$` (which would be display math).
  */
+/** [PAR-261112-02] What a backslash can escape in prose: ASCII punctuation, as CommonMark. */
+private fun isEscapablePunctuation(c: Char): Boolean = c in "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"
+
 private fun findInlineMathClose(text: String, from: Int): Int {
     var k = from
     while (k < text.length) {
@@ -4937,7 +5524,8 @@ private fun looksLikeMath(latex: String): Boolean {
     // that made single-variable inline math leak as literal `$…$`. Currency
     // (`$5`, `$1,000`) is filtered by the leading-digit guard, and `$$`/space
     // openers never reach here (gated by the caller).
-    if (latex[0].isDigit()) return false            // currency: `$5`, `$10.99`
+    // Currency (`$5和$10`), unless the span is only a number: `$2$`, `$2x$`.
+    if (latex[0].isDigit()) return MarkdownParser.isNumberWithVariable(latex)
     if (latex.first().isWhitespace() || latex.last().isWhitespace()) return false
     if (latex.length <= 30 && latex.all { it.isLetterOrDigit() }) return true
     return latex.length > 2
@@ -4974,7 +5562,11 @@ private fun isTablePipeArtifact(content: String): Boolean {
  * which made the empty space beside a line-ending word (or link) count as text.
  */
 internal fun lineInkBoxes(result: TextLayoutResult): List<androidx.compose.ui.geometry.Rect> =
-    (0 until result.lineCount).map { i ->
+    (0 until result.lineCount).map { lineInkBox(result, it) }
+
+/** One line of [lineInkBoxes]. */
+internal fun lineInkBox(result: TextLayoutResult, i: Int): androidx.compose.ui.geometry.Rect =
+    run {
         val ink = visibleRange(result, i, result.getLineStart(i), result.getLineEnd(i))
         val top = result.getLineTop(i)
         val bottom = result.getLineBottom(i)

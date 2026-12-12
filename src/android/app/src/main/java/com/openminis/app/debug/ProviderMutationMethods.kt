@@ -449,6 +449,9 @@ internal object ProviderMutationMethods {
             outcome?.let {
                 put("source", it.source.name)
                 it.vendorError?.let { e -> put("vendorError", e) }
+                put("removed", it.removed)
+                // [FIX-261103-01] A partial answer removes nothing.
+                put("listIncomplete", it.listIncomplete)
             }
         }
     }

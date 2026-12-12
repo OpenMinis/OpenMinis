@@ -390,6 +390,9 @@ object JankDiag {
         windowHadStreaming = false
         if (displayReportPending) { displayReportPending = false; reportDisplay("changed x$displayChanges"); displayChanges = 0 }
         if (windows % HEARTBEAT_EVERY == 0) {
+            // [FEAT-261120-01] The CPU guard rides this tick, foreground or
+            // not: the loop it is there for kept running in the background.
+            CpuGuard.onTick(app)
             val res = resources()
             if (resumed.get() > 0) heartbeat(log, res)
             // In the background the frame / GC fields mean little, but GH #453's

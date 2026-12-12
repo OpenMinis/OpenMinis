@@ -1,5 +1,6 @@
 package com.openminis.app.diagnostics
 
+import com.openminis.app.util.countMatches
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -19,6 +20,19 @@ import java.util.concurrent.atomic.AtomicReference
 /** Below this length a message never drives a render hang, so skip the summary. */
 const val CONTENT_DIAG_MIN_CHARS = 5_000
 
+/**
+ * Only this many leading characters are scanned for structure (GH #426). The
+ * marker counts used to scan the whole body with Kotlin's findAll, which makes
+ * one Matcher - and one native copy of the whole body - per match: opening a
+ * session with 20 long math-heavy replies held 577 MB of copies (INV-261028-01
+ * repro.md). The first 32K characters still show what shape a message has; the
+ * log line says how much was scanned.
+ */
+const val CONTENT_DIAG_SCAN_CHARS = 32_000
+
+/** ChatScreen's cold-open summary covers at most this many large messages, newest first. */
+const val CONTENT_DIAG_COLD_OPEN_MAX = 20
+
 object ContentDiag {
 
     data class Summary(
@@ -28,6 +42,8 @@ object ContentDiag {
         val tableCount: Int,
         val codeBlockCount: Int,
         val mathCount: Int,
+        /** Characters the counts above (except chars and lines) were taken from. */
+        val scannedChars: Int = chars,
     ) {
         val hasTable: Boolean get() = tableCount > 0
         val hasCodeBlock: Boolean get() = codeBlockCount > 0
@@ -38,7 +54,7 @@ object ContentDiag {
             "chars=$chars lines=$lines paragraphs=$paragraphs " +
                 "hasTable=$hasTable tableCount=$tableCount " +
                 "hasCodeBlock=$hasCodeBlock codeBlockCount=$codeBlockCount " +
-                "hasMath=$hasMath mathCount=$mathCount"
+                "hasMath=$hasMath mathCount=$mathCount scanned=$scannedChars"
     }
 
     // Fenced code block opener/closer (``` or ~~~), start-of-line.
@@ -52,6 +68,7 @@ object ContentDiag {
     // Inline math: \(…\) or single-$…$ (rough — single-$ is only counted when it
     // is NOT part of a $$ run, to avoid double-counting display math).
     private val INLINE_MATH_PAREN = Regex("""\\\(""")
+    private val PARAGRAPH_BREAK = Regex("\\n\\s*\\n")
 
     /**
      * Compute the structural summary. O(n) over the text with a handful of
@@ -61,17 +78,20 @@ object ContentDiag {
     fun summarize(text: String): Summary {
         if (text.isEmpty()) return Summary(0, 0, 0, 0, 0, 0)
         val lines = text.count { it == '\n' } + 1
+        // [#426] Bounded input, one Matcher per count (RegexScan): never a native
+        // copy of the body per match.
+        val scan = if (text.length > CONTENT_DIAG_SCAN_CHARS) text.substring(0, CONTENT_DIAG_SCAN_CHARS) else text
         // Paragraphs: runs separated by one-or-more blank lines.
-        val paragraphs = text.split(Regex("\\n\\s*\\n"))
+        val paragraphs = scan.split(PARAGRAPH_BREAK)
             .count { it.isNotBlank() }
             .coerceAtLeast(1)
         // Fenced code blocks = fence markers / 2 (round up an unclosed trailing fence).
-        val fenceMarkers = FENCE.findAll(text).count()
+        val fenceMarkers = FENCE.countMatches(scan)
         val codeBlockCount = (fenceMarkers + 1) / 2
-        val tableCount = TABLE_SEP.findAll(text).count()
-        val displayDollar = DISPLAY_MATH_DOLLAR.findAll(text).count() / 2
-        val displayBracket = DISPLAY_MATH_BRACKET.findAll(text).count()
-        val inlineParen = INLINE_MATH_PAREN.findAll(text).count()
+        val tableCount = TABLE_SEP.countMatches(scan)
+        val displayDollar = DISPLAY_MATH_DOLLAR.countMatches(scan) / 2
+        val displayBracket = DISPLAY_MATH_BRACKET.countMatches(scan)
+        val inlineParen = INLINE_MATH_PAREN.countMatches(scan)
         val mathCount = displayDollar + displayBracket + inlineParen
         return Summary(
             chars = text.length,
@@ -80,6 +100,7 @@ object ContentDiag {
             tableCount = tableCount,
             codeBlockCount = codeBlockCount,
             mathCount = mathCount,
+            scannedChars = scan.length,
         )
     }
 

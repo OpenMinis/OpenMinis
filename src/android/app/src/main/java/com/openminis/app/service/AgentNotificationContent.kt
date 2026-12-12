@@ -257,6 +257,23 @@ internal fun overlayWaitFor(
     wait?.takeIf { capsuleSessionId == null || it.sessionId == capsuleSessionId }
 
 /**
+ * [FIX-261104-11] (#533) The chat a tap on the floating capsule opens: the
+ * session of the task slot the capsule is SHOWING, so the tap goes where the
+ * title and the "1 of 2" point.
+ *
+ * It used to be the tracker's currentSessionId, a single value that whichever
+ * session wrote last owns. With a task running in chat A and the user in chat
+ * B, that is usually B, so the capsule showed A and tapping it reopened B.
+ * [waitSessionId] (the scheduled wait on screen) and then currentSessionId are
+ * fallbacks for a capsule with no slot.
+ */
+internal fun overlayTapTarget(
+    slotSessionId: String?,
+    currentSessionId: String?,
+    waitSessionId: String? = null,
+): String? = slotSessionId ?: waitSessionId ?: currentSessionId
+
+/**
  * [T-port-sched-overlay-waiting] A wall-clock instant on the elapsedRealtime
  * clock, which is what the capsule's Chronometer counts in.
  */

@@ -254,6 +254,9 @@ class ScheduledTaskManager(private val context: Context) {
         // to be stamped at completion, which could be minutes later and could
         // not be matched to the fire's envelope (which carries the start).
         firedAt: Long = System.currentTimeMillis(),
+        // [FEAT-261111-05] Why the fire failed (short), for `result`.
+        error: String? = null,
+        finishedAt: Long = System.currentTimeMillis(),
     ) {
         val now = firedAt
         // [T-android-scheduled-tasks-run-records] Prepend a run record
@@ -270,8 +273,18 @@ class ScheduledTaskManager(private val context: Context) {
                 lastResultSessionId = sessionId,
                 runHistory = (listOf(run) + t.runHistory).take(ScheduledTask.MAX_RUN_HISTORY),
                 fireCount = t.firesSoFar + 1,
+                lastRun = finishedLastRun(t.lastRun, firedAt, sessionId, ok, error, finishedAt),
             )
         }
+    }
+
+    /**
+     * [FEAT-261111-05] A fire has started: its session is resolved and its
+     * prompt is about to be sent. `minis-scheduled result` reports it as
+     * running until [markFired] completes the same record.
+     */
+    fun markStarted(taskId: String, sessionId: String, firedAt: Long) {
+        store.update(taskId) { t -> t.copy(lastRun = ScheduledLastRun(startedAt = firedAt, sessionId = sessionId)) }
     }
 
     private fun registerAlarm(task: ScheduledTask) {
@@ -465,7 +478,32 @@ class ScheduledTaskManager(private val context: Context) {
                 // [T-scheduled-active-session-android] The editor does not know
                 // which chat created the task; an edit must not forget it.
                 creatorSessionId = incoming.creatorSessionId ?: prev.creatorSessionId,
+                // [FEAT-261111-05] Nor which fire ran last.
+                lastRun = incoming.lastRun ?: prev.lastRun,
             )
+
+        /**
+         * [FEAT-261111-05] The lastRun after the fire that started at
+         * [firedAt] ended. A newer fire that has already started keeps its
+         * record: "the most recent fire" is that one, still running.
+         */
+        internal fun finishedLastRun(
+            current: ScheduledLastRun?,
+            firedAt: Long,
+            sessionId: String?,
+            ok: Boolean,
+            error: String?,
+            finishedAt: Long,
+        ): ScheduledLastRun? {
+            if (current != null && current.startedAt > firedAt) return current
+            return ScheduledLastRun(
+                startedAt = firedAt,
+                sessionId = sessionId ?: current?.sessionId,
+                status = if (ok) ScheduledLastRun.DONE else ScheduledLastRun.FAILED,
+                finishedAt = finishedAt,
+                error = if (ok) null else (error ?: "error"),
+            )
+        }
         const val ACTION_FIRE = "com.openminis.app.scheduled.FIRE"
         const val EXTRA_TASK_ID = "task_id"
         const val EXTRA_TRIGGER_AT = "trigger_at"

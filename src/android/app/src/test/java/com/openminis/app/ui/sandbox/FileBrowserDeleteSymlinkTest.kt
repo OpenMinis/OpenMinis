@@ -213,9 +213,9 @@ class FileBrowserDeleteSymlinkTest {
         // The fixed binds are the ones PRootKernel registers and SessionMounts mounts.
         val kernel = ProductionSources.read("sandbox/PRootKernel.kt")
         assertTrue(kernel.contains("cmd.add(\"/dev\")") && kernel.contains("cmd.add(\"/proc\")") && kernel.contains("cmd.add(\"/sys\")"))
-        assertTrue(kernel.contains("listOf(\"memory\", \"skills\", \"shared\", \"mcp-servers\")"))
+        assertTrue(kernel.contains("SessionMounts.GLOBAL_SUBDIRS.forEach"))
         assertEquals(
-            listOf("memory", "skills", "shared", "mcp-servers"),
+            listOf("memory", "skills", "shared", "mcp-servers", "docs"),
             com.openminis.app.sandbox.SessionMounts.GLOBAL_SUBDIRS,
         )
     }

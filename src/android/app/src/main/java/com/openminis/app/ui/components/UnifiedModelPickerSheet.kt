@@ -247,12 +247,7 @@ fun UnifiedModelPickerSheet(
                         placeholder = { Text(stringResource(R.string.model_picker_search_placeholder)) },
                         label = null,
                         leadingIcon = {
-                            Icon(
-                                Icons.Default.Search,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            MenuItemIcon(MenuSymbols.Search, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         },
                         trailingIcon = {
                             if (searchText.isNotEmpty()) {
@@ -340,9 +335,7 @@ fun UnifiedModelPickerSheet(
                                 // pinning a member look like leaving the group,
                                 // even though the group is still what's bound
                                 // and still what the override falls back to.
-                                val groupSelected =
-                                    selectedId == null ||
-                                        boundGroup.memberEntryIds.contains(selectedId)
+                                val groupSelected = PickerGroupTick.selected(selectedId, boundGroup.memberEntryIds)
                                 Icon(
                                     if (groupSelected) Icons.Default.CheckCircle
                                     else Icons.Default.RadioButtonUnchecked,
@@ -884,4 +877,19 @@ private fun systemEntrySubtitle(entry: ModelEntry): String = when (entry.model.i
     SystemVoiceIds.SYSTEM_ASR_ONLINE -> stringResource(R.string.voice_system_online_subtitle)
     SystemVoiceIds.SYSTEM_ASR_OFFLINE -> stringResource(R.string.voice_system_offline_subtitle)
     else -> ""
+}
+
+/**
+ * [PAR-261116-02] Whether a picker ticks its bound group. The same rule as
+ * iOS `VoiceGroupTapRule.selectedGroup` (FIX-261115-01); Android has had it
+ * since 07c0e4865 and this only gives it a name and a test.
+ *
+ * The group is ticked while nothing overrides it, and while the override is
+ * one of its own members: expanding the group and tapping a member is a
+ * choice inside the group, not leaving it. An override that is not a member
+ * (a model picked from a provider section) unticks it.
+ */
+internal object PickerGroupTick {
+    fun selected(selectedId: String?, memberEntryIds: List<String>): Boolean =
+        selectedId == null || selectedId in memberEntryIds
 }

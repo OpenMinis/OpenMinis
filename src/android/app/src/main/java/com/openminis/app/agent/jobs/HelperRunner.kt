@@ -38,6 +38,8 @@ data class HelperConfig(
      * to the child's system prompt. Empty = nothing appended.
      */
     val agentInstructions: String = "",
+    /** [FEAT-261028-04] The run's wall-clock budget, stated in the child's system prompt. */
+    val budgetMinutes: Int = HelperRunner.DEFAULT_MINUTES,
 )
 
 data class DelegateTaskArgs(
@@ -120,10 +122,10 @@ object HelperRunner {
     const val MAX_MINUTES = 60
 
     /** Extra seconds a helper gets after its budget expires to answer the wrap-up prompt. */
-    const val WRAP_UP_GRACE_MS = 90_000L
+    const val WRAP_UP_GRACE_MS = SubAgentBudgetClock.WRAP_UP_GRACE_MS
     /** Seconds a running tool gets to return on its own after the budget expires
      *  before it is interrupted so the wrap-up turn can start. */
-    const val WRAP_UP_TOOL_PATIENCE_MS = 20_000L
+    const val WRAP_UP_TOOL_PATIENCE_MS = SubAgentBudgetClock.WRAP_UP_TOOL_PATIENCE_MS
 
     const val PROGRESS_INTERVAL_FREQUENT_MS = 15_000L
     const val PROGRESS_INTERVAL_MODERATE_MS = 60_000L
@@ -216,7 +218,7 @@ object HelperRunner {
 
     fun parseArgs(argsJson: String): DelegateTaskArgs {
         val o = runCatching { JSONObject(argsJson) }.getOrElse { JSONObject() }
-        val title = o.optString("tool_title", "").trim()
+        val title = com.openminis.app.ui.chat.ToolTitleReminder.titleOf(o)?.trim() ?: ""
         val task = o.optString("task", "").trim()
         val tierRaw = o.optString("model_tier", "primary").trim().lowercase()
         // [T-sub-agents-v1] `agent` replaces the old model_tier as the way the
@@ -309,6 +311,54 @@ object HelperRunner {
             "Stop investigating now and spend what is left on finishing: if the task asked you to write a file or produce an artifact, do it in the next round, then write your final answer. " +
             "Remember the final message must contain the complete deliverable itself, not a pointer to it."
 
+    /**
+     * [FEAT-261028-04] The child's own time warning, sent with the parent's
+     * `expiring` callback. Tools still work; the point is to put what it has on
+     * record before a wrap-up turn may take them away. Byte-identical to iOS.
+     */
+    fun budgetWarningNotice(timeLeftMs: Long): String =
+        "[Time check: about ${SubAgentBudgetClock.clock(timeLeftMs)} of your time budget left. The delegating agent may extend it. " +
+            "Until it does, write down the findings and partial results you have so far, so nothing is lost if the wrap-up turn comes next, then carry on.]"
+
+    /** [FEAT-261028-04] Told to the child when the parent extends a run that was not wrapping up yet. */
+    fun budgetExtendedNotice(added: Int, total: Int): String =
+        "[Time budget extended by $added min by the delegating agent (now $total min in total). Carry on with the task.]"
+
+    /**
+     * [FEAT-261028-04] Delivered as a steer when the extension comes after the
+     * wrap-up was asked for: it reaches the child even when the tool-less
+     * wrap-up turn has already answered, and keeps its loop going.
+     */
+    fun budgetRevivedNotice(added: Int, total: Int): String =
+        "Your time budget was extended by $added min (now $total min in total). If you were asked to wrap up, that is taken back: your tools are available again. " +
+            "Continue the task from where you stopped, then finish with the complete deliverable."
+
+    /** [FEAT-261028-04] What the parent can do about an `expiring` callback. */
+    fun expiringOptions(jobId: String, extendableMinutes: Int): String {
+        val lines = mutableListOf<String>()
+        if (extendableMinutes > 0) {
+            lines += "Extend: call subagent_task with action=\"extend\", job_id=\"$jobId\" and minutes (1-$extendableMinutes) if the work so far shows it is worth more time."
+        } else {
+            lines += "It cannot be extended any further (the total budget is capped at ${SubAgentBudgetClock.MAX_TOTAL_MINUTES} min and ${SubAgentBudgetClock.MAX_EXTENSIONS} extensions)."
+        }
+        lines += "Let it finish: do nothing. When the time is up it gets one turn without tools to write its deliverable. A model request from before the deadline that is still thinking, with no text yet, is stopped about ${SubAgentBudgetClock.WRAP_UP_TOOL_PATIENCE_MS / 1000} s after the deadline and the app hands in the progress so far for it; a request already writing, and the wrap-up turn, have at most ${SubAgentBudgetClock.WRAP_UP_GRACE_MS / 1000} s. The result arrives as a finished callback."
+        if (extendableMinutes > 0) {
+            lines += "Not sure whether it is worth the time and tokens? Ask the user with user_ask (e.g. extend by N min / let it wrap up), then extend or leave it according to the answer. An extension still works during the wrap-up grace."
+        }
+        // [FIX-261102-14]
+        lines += "Too late is not lost: once it is cut off, extend is refused, but its progress comes back on time and action=resume with its child_session_id continues it."
+        lines += "Reply briefly or not at all; do not re-delegate or poll because of this message."
+        return lines.joinToString("\n")
+    }
+
+    /** [FEAT-261028-04] What the parent can do about an interrupted run. Byte-identical to iOS. */
+    fun interruptedOptions(childSessionId: String, budgetMinutes: Int): String = listOf(
+        "Resume: call subagent_task with action=\"resume\" and child_session_id=\"$childSessionId\". It continues from its transcript on its original budget ($budgetMinutes min, counted afresh). Browser tabs and shell processes it had open are gone, and a command that was running when the app closed may have run only partly - check before repeating anything with side effects.",
+        "Leave it: do nothing. Its transcript and any files it wrote stay, and its card keeps a Resume button for the user.",
+        "Not sure it is still needed or worth the time? Ask the user with user_ask (resume / leave it).",
+        "Do not delegate the same task again while this one can be resumed.",
+    ).joinToString("\n")
+
     /** What the parent reads when the child really ended without any text. */
     fun emptyResultNote(status: String): String =
         "(the agent ended with status $status before writing a final answer; there is no deliverable — re-delegate with a narrower task or a larger budget rather than reading its transcript)"
@@ -320,7 +370,7 @@ object HelperRunner {
         "You are running as a helper (sub-agent) inside an app called Minis, on an Android device with a fully functional Linux shell (Alpine Linux, aarch64). This is the calling environment, not your identity — keep your own model identity unchanged.\n" +
             "A parent agent delegated ONE focused task to you: \"${cfg.title}\". You cannot see the parent conversation and it cannot see yours; everything you need is in the task text. Work the task to completion using your tools, then finish with a single clear final answer — that final message is returned verbatim to the parent agent as the result, and it is the ONLY thing the parent receives. So the final message must contain the complete deliverable itself: the full report, document, list, code or answer the task asked for, in full — never a summary of what you did, a pointer to a file you wrote, or \"see above\". If you produced a file, paste its full content into the final message as well. Do not ask the parent or the user questions; make reasonable assumptions and state them. Do not restate the task or add meta-commentary. Do not create scheduled tasks or delegate further.\n" +
             browserSharingSection(browserEnabled) +
-            "You have at most ${cfg.maxTurns} tool rounds; on the last one tools are withdrawn and you are asked to write the deliverable from what you have, so start writing before you run out. If the task genuinely exceeds what you can do at your capability level, end your final message with a line `[ESCALATE] <one-line reason>` so the parent can rerun it on a stronger model.\n\n" +
+            "You have at most ${cfg.maxTurns} tool rounds; on the last one tools are withdrawn and you are asked to write the deliverable from what you have, so start writing before you run out. Your wall-clock budget is ${cfg.budgetMinutes} minutes, and the delegating agent may extend it; shortly before it runs out you get a time notice — when you do, write down your findings so far before carrying on. If the task genuinely exceeds what you can do at your capability level, end your final message with a line `[ESCALATE] <one-line reason>` so the parent can rerun it on a stronger model.\n\n" +
             subAgentInstructionsSection(cfg.agentInstructions)
 
     /**
@@ -497,6 +547,11 @@ object HelperRunner {
         closingAttempted: Boolean,
         delivery: SubAgentTermination.Delivery,
         nowMs: Long = System.currentTimeMillis(),
+        /** [PAR-261111-04] The run's stream stalls and their silence (see SubAgentRunEnd). */
+        stallCount: Int = 0,
+        stallSeconds: Int = 120,
+        /** [FIX-261119-03] The run's last reply was cut off at the output token limit. */
+        outputTruncated: Boolean = false,
     ): SubAgentTermination {
         val hasFinal = SubAgentTerminationRules.isFinalAnswer(resultText) &&
             SubAgentTerminationRules.endsWithFinalTurn(SubAgentTerminationRules.shapesOf(history))
@@ -507,6 +562,8 @@ object HelperRunner {
             SubAgentRunEnd(
                 loopStatus = loop, budgetExpired = budgetExpired, errorText = errorText,
                 hasFinalAnswer = hasFinal, lastToolStatus = lastTool?.status,
+                stallCount = stallCount, stallSeconds = stallSeconds,
+                outputTruncated = outputTruncated,
             ),
         )
         return SubAgentTermination(
@@ -527,6 +584,11 @@ object HelperRunner {
      * (narration before a tool call, then nothing) is not a delivered result.
      */
     fun reportedStatus(loopStatus: String, result: String, termination: SubAgentTermination?): String {
+        // [FEAT-261028-04] A run whose time ran out reports `timeout` whatever
+        // its loop said. A wrap-up turn that ended inside the grace without an
+        // answer used to come back done / no_deliverable with
+        // termination_reason=timeout underneath - three words for one ending.
+        if (termination?.reason == SubAgentTermination.Reason.TIMEOUT) return "timeout"
         val s = resolvedStatus(loopStatus, result)
         return if (s == "completed" && termination != null && termination.reason != SubAgentTermination.Reason.COMPLETED) NO_DELIVERABLE else s
     }
@@ -603,7 +665,7 @@ object HelperRunner {
     // ── Control calls  [T-android-subagent-control-hidden] ─────────────────
 
     /** What a `subagent_task` block actually was. */
-    enum class SubAgentCall { DELEGATE, STATUS, RESUME, STEER, CANCEL }
+    enum class SubAgentCall { DELEGATE, STATUS, RESUME, STEER, CANCEL, EXTEND }
 
     /**
      * Classify a `subagent_task` block from its arguments, falling back to the
@@ -631,6 +693,7 @@ object HelperRunner {
                 "resume" -> SubAgentCall.RESUME
                 "steer" -> SubAgentCall.STEER
                 "cancel" -> SubAgentCall.CANCEL
+                "extend" -> SubAgentCall.EXTEND
                 else -> SubAgentCall.DELEGATE
             }
         }
@@ -651,7 +714,10 @@ object HelperRunner {
         if (o.has("agents")) return SubAgentCall.STATUS
         if (o.has("child_session_ids")) return SubAgentCall.RESUME
         if (o.optString("status") == "queued" && o.has("job_id")) return SubAgentCall.STEER
+        // [FEAT-261028-04] action=extend and its refusals.
+        if (o.optString("status") == "extended" || o.has("added_minutes")) return SubAgentCall.EXTEND
         val reason = o.optString("reason")
+        if (reason in setOf("budget_cap", "extension_cap", "invalid_minutes", "minutes_required")) return SubAgentCall.EXTEND
         if (reason == "already_finished" || reason == "child_not_running") return SubAgentCall.STEER
         return SubAgentCall.DELEGATE
     }
@@ -671,6 +737,7 @@ object HelperRunner {
         return when (call) {
             SubAgentCall.STATUS -> o.optJSONArray("agents")?.length()
             SubAgentCall.RESUME -> o.optJSONArray("child_session_ids")?.length()
+            SubAgentCall.EXTEND -> o.optInt("added_minutes", 0).takeIf { it > 0 }
             else -> null
         }
     }
@@ -869,6 +936,12 @@ object HelperRunner {
         // [T-android-agent-model-identity] Nullable so the existing callers that
         // have no resolution to hand keep working unchanged.
         resolution: HelperModelResolution? = null,
+        /**
+         * [FEAT-261028-04] Set when the wait ended because the budget is nearly
+         * used up: the warning itself (time left, progress, options), merged
+         * into this result since it is the first thing the parent reads.
+         */
+        expiring: JSONObject? = null,
     ): String = JSONObject()
         .put("ok", true)
         .put("status", "running")
@@ -888,11 +961,18 @@ object HelperRunner {
         )
         .put("budget_minutes", minutes)
         .put("converted_from_wait", converted)
+        // [FEAT-261028-04] The notes name the message as it really arrives (an
+        // <agent_callback> envelope) and the tool as it is really called now
+        // (`agent_status` was folded into an action). Byte-identical to iOS.
         .put(
             "note",
-            if (converted) "The user sent a new message while you were waiting, so this delegation was moved to the background. Answer the user now; the agent's result will arrive as a NEW MESSAGE in this conversation (prefixed [Background task finished …]) when it is done. Use agent_status if you need its current state."
-            else "The agent is running in the background. Its result will arrive as a NEW MESSAGE in this conversation (prefixed [Background task finished …]) when it is done — end this turn when you have nothing else to do. Use agent_status to check on it or cancel it; do not poll in a loop.",
+            when {
+                expiring != null -> "This sub agent's time budget is nearly used up, so the wait was ended and the run moved to the background; it is still working. Decide now: extend it with action=\"extend\" if it deserves more time, ask the user with user_ask if you cannot judge, or do nothing and let it wrap up. Its result will arrive as a NEW MESSAGE in this conversation (<agent_callback kind=\"finished\" …>) when it is done."
+                converted -> "The user sent a new message while you were waiting, so this delegation was moved to the background. Answer the user now; the agent's result will arrive as a NEW MESSAGE in this conversation (<agent_callback kind=\"finished\" …>) when it is done. Use subagent_task action=\"status\" if you need its current state."
+                else -> "The agent is running in the background. Its result will arrive as a NEW MESSAGE in this conversation (<agent_callback kind=\"finished\" …>) when it is done — end this turn when you have nothing else to do. Use subagent_task action=\"status\" to check on it or action=\"cancel\" to stop it; do not poll in a loop."
+            },
         )
+        .also { o -> expiring?.let { e -> e.keys().forEach { k -> o.put(k, e.get(k)) } } }
         .toString()
 
     /** True for a `status: running` payload (background start / progress). */
@@ -966,6 +1046,83 @@ object HelperRunner {
         val lastText = if (last.isNotEmpty()) last else assistantTexts.dropLast(1).lastOrNull { it.isNotEmpty() }
             ?.let { SubAgentTerminationRules.NO_FINAL_ANSWER_LABEL + "\n" + it } ?: ""
         return ChildRunFacts(tools, turns, input, output, cache, lastText)
+    }
+
+    /** Most tool results a [progressReport] lists, newest kept. */
+    const val PROGRESS_MAX_TOOLS = 12
+    /** Most characters of the agent's own words a [progressReport] carries, newest kept. */
+    const val PROGRESS_MAX_TEXT_CHARS = 4_000
+
+    /**
+     * [FIX-261102-12] A run that ran out of time without an answer. The wrap-up
+     * turn cannot be counted on: it may not finish inside the grace, or fail, and
+     * thinking leaves no text to keep. So the app assembles what the transcript
+     * holds and the parent gets that whatever the model call did: the steps, the
+     * tool results that came back, and the words the agent wrote.
+     *
+     * Stored rows are the source, so the caller has to let the cut's own write
+     * finish first. Cut markers are dropped: they describe the cut, not the work.
+     */
+    fun progressReport(rows: List<com.openminis.app.data.db.MessageEntity>, summary: String): String {
+        val names = HashMap<String, String>()
+        val titles = HashMap<String, String>()
+        val texts = mutableListOf<String>()
+        val done = mutableListOf<String>()
+        var unfinished = 0
+        for (r in rows) {
+            val parts = runCatching { JSONArray(r.partsJson) }.getOrNull() ?: continue
+            val words = StringBuilder()
+            for (i in 0 until parts.length()) {
+                val o = parts.optJSONObject(i) ?: continue
+                val v = o.optJSONObject("value")
+                when (o.optString("type")) {
+                    "text" -> if (r.role == "assistant") {
+                        val t = o.optString("value").trim()
+                        if (t.isNotEmpty() && !t.startsWith("<system-reminder>")) {
+                            if (words.isNotEmpty()) words.append('\n')
+                            words.append(t)
+                        }
+                    }
+                    "toolUse" -> if (v != null) {
+                        val id = v.optString("toolUseId")
+                        names[id] = v.optString("name")
+                        v.optString("description").takeIf { it.isNotBlank() }?.let { titles[id] = it }
+                    }
+                    "toolResult" -> if (v != null) {
+                        val id = v.optString("toolUseId")
+                        val output = v.optString("output")
+                        val status = SubAgentTerminationRules.toolResultStatus(output, v.optBoolean("success", true))
+                        if (status == "cancelled" || output.startsWith(SubAgentTerminationRules.BUDGET_TOOL_NOT_STARTED)) {
+                            unfinished++
+                            continue
+                        }
+                        val name = v.optString("name").ifEmpty { names[id].orEmpty() }.ifEmpty { "tool" }
+                        val title = titles[id]?.let { " \"" + SubAgentTerminationRules.summarize(it, 80) + "\"" }.orEmpty()
+                        done += "- $name$title → $status: ${SubAgentTerminationRules.summarize(output)}"
+                    }
+                }
+            }
+            if (words.isNotEmpty()) texts += words.toString()
+        }
+        val out = StringBuilder(SubAgentTerminationRules.PROGRESS_REPORT_HEADER)
+        out.append('\n').append(summary)
+        if (done.isNotEmpty()) {
+            val hidden = done.size - PROGRESS_MAX_TOOLS
+            out.append("\n\nTool results, oldest first")
+            if (hidden > 0) out.append(" ($hidden earlier ones left out)")
+            out.append(":\n").append(done.takeLast(PROGRESS_MAX_TOOLS).joinToString("\n"))
+        }
+        if (unfinished > 0) out.append("\n\nTool calls that did not finish: $unfinished.")
+        if (texts.isNotEmpty()) {
+            val joined = texts.joinToString("\n\n")
+            val cut = joined.length > PROGRESS_MAX_TEXT_CHARS
+            out.append("\n\nWhat the agent wrote, which may stop mid-sentence")
+            if (cut) out.append(" (older text left out)")
+            out.append(":\n").append(joined.takeLast(PROGRESS_MAX_TEXT_CHARS))
+        } else {
+            out.append("\n\nThe agent had not written any text.")
+        }
+        return out.toString()
     }
 
     fun formatClock(ms: Long): String {

@@ -4,6 +4,7 @@ import android.content.Context
 import com.openminis.app.data.model.AgentToolDefinition
 import com.openminis.app.data.model.AgentToolParam
 import com.openminis.app.sandbox.PRootKernel
+import com.openminis.app.ui.chat.ToolTitleReminder
 import org.json.JSONObject
 import java.io.File
 
@@ -29,7 +30,7 @@ object FileReadTool {
         return try {
             val args = JSONObject(argsJson)
             val path = args.optString("path", "")
-            val toolTitle = args.optString("tool_title", NAME)
+            val toolTitle = ToolTitleReminder.titleOf(args) ?: NAME
             val offset = args.optInt("offset", 1).coerceAtLeast(1)
             // T-FILEREAD-CAP: hard upper bound on returned content length.
             // Pre-cap, the agent could ask for `max_length=1_000_000` and we

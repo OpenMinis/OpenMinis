@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261121-06] Delete confirmation for protected folders: the dialog,
+     its notification, and the switches in Settings. -->
+<resources>
+    <string name="file_guard_title_delete">Minis wants to delete files</string>
+    <string name="file_guard_title_replace">Minis wants to replace files</string>
+    <string name="file_guard_row_folder">Folder</string>
+    <string name="file_guard_row_files">Files</string>
+    <string name="file_guard_row_asked_by">Asked by</string>
+    <string name="file_guard_asker_terminal">Terminal</string>
+    <string name="file_guard_asker_untitled_chat">Untitled chat</string>
+    <string name="file_guard_more_waiting">and %1$d more waiting</string>
+    <string name="file_guard_consequence_delete">If you allow this, the files are deleted for good and cannot be restored. The command waits until you answer.</string>
+    <string name="file_guard_consequence_replace">If you allow this, the existing files are replaced and their current contents cannot be restored. The command waits until you answer.</string>
+    <string name="file_guard_other_requests">%1$d more requests waiting</string>
+    <string name="file_guard_allow_once">Allow Once</string>
+    <string name="file_guard_allow_session">Allow This Folder for This Chat</string>
+    <string name="file_guard_allow_terminal">Allow for This Folder Until Restart</string>
+    <string name="file_guard_deny">Don\'t Allow</string>
+    <string name="file_guard_stop_command">Stop This Command</string>
+    <string name="file_guard_notif_channel">File deletion requests</string>
+    <string name="file_guard_notif_title">Minis is waiting for your answer</string>
+    <string name="file_guard_notif_body_delete">A command wants to delete files in %1$s. Open Minis to allow or refuse.</string>
+    <string name="file_guard_notif_body_replace">A command wants to replace files in %1$s. Open Minis to allow or refuse.</string>
+    <string name="file_guard_settings_header">Delete Protection</string>
+    <string name="file_guard_settings_footer">Minis asks before the assistant\'s shell commands delete or replace files in these folders. Not covered: files written over in place, the assistant\'s file-writing tools, and files you delete in the app yourself. External folders have their own switch on each folder\'s page.</string>
+    <string name="file_guard_settings_shared">Shared Folder</string>
+    <string name="file_guard_settings_memory">Memory</string>
+    <string name="file_guard_settings_skills">Skills</string>
+    <string name="file_guard_settings_mcp_servers">MCP Servers</string>
+    <string name="file_guard_settings_workspace">Chat Workspaces</string>
+    <string name="file_guard_settings_workspace_desc">Off by default: commands create and delete many files there.</string>
+    <string name="file_guard_mount_confirm">Ask Before Deleting</string>
+    <string name="file_guard_mount_confirm_desc">Ask before the assistant\'s shell commands delete or replace files in this folder.</string>
+</resources>

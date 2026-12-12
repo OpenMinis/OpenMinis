@@ -71,16 +71,12 @@ fun SharedFolderDetailScreen(
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
                     }
                 },
+                colors = com.openminis.app.ui.components.glassTopBarColors(),
             )
         },
     ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp),
-        ) {
+        // [UI-261113-16] The page runs behind the see-through top bar.
+        com.openminis.app.ui.components.GlassBarScrollColumn(padding = padding, modifier = Modifier.padding(horizontal = 16.dp)) {
             Spacer(Modifier.height(16.dp))
             HeaderCard(folder = folder)
 

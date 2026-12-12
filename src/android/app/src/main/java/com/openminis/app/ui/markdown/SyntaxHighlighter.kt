@@ -4,6 +4,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import com.openminis.app.util.matchList
 
 /**
  * Lightweight syntax highlighter for code blocks.
@@ -49,7 +50,7 @@ object SyntaxHighlighter {
             return@buildAnnotatedString
         }
 
-        for (match in TOKEN_REGEX.findAll(code)) {
+        for (match in TOKEN_REGEX.matchList(code)) {
             val comment = match.groups[1]?.value
             val string = match.groups[2]?.value
             val number = match.groups[3]?.value

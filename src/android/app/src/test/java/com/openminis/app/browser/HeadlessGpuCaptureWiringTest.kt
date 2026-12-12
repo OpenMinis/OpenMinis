@@ -20,7 +20,7 @@ class HeadlessGpuCaptureWiringTest {
 
     @Test
     fun `agent screenshots use the GPU host, the live preview and full-page stay on the software draw`() {
-        assertTrue("viewport screenshot", manager.contains("captureWebViewBitmap(gpu = !didStretch)"))
+        assertTrue("viewport screenshot", manager.contains("captureWebViewBitmap(gpu = !didStretch, scale = budget?.scale ?: 1f)"))
         assertTrue("auto snapshot after an action", manager.contains("captureWebViewBitmap(gpu = true) ?: return result"))
         // The 3 s live-preview thumbnail must not attach/detach the WebView
         // on every tick.

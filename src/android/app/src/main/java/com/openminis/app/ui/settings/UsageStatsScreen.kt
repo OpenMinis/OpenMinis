@@ -199,6 +199,11 @@ fun UsageStatsScreen(
     var failed by remember { mutableStateOf(false) }
     var loadedDay by remember { mutableStateOf<LocalDate?>(null) }
     val live = remember(providerConfig) { liveConfig(providerConfig) }
+    // [FEAT-261031-03, GH #449] Period start and the deleted-providers filter.
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val counting = remember { com.openminis.app.usage.UsageCountingPrefs(context) }
+    var countFromMs by remember { mutableStateOf(counting.countFromMs) }
+    var hideRemoved by remember { mutableStateOf(counting.hideRemovedInstances) }
 
     // Day rollover / time-zone change while the page sits in the background:
     // re-query on resume when the local date moved (spec 7.4).
@@ -211,7 +216,7 @@ fun UsageStatsScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    LaunchedEffect(range, groupBy, mergeModels, reloadKey, live) {
+    LaunchedEffect(range, groupBy, mergeModels, reloadKey, live, countFromMs, hideRemoved) {
         loading = true
         failed = false
         val zone = ZoneId.systemDefault()
@@ -224,6 +229,8 @@ fun UsageStatsScreen(
             firstWeekday = WeekFields.of(Locale.getDefault()).firstDayOfWeek,
             liveInstances = live.first,
             liveModels = live.second,
+            countFromMs = countFromMs,
+            hideRemovedInstances = hideRemoved,
         )
         try {
             val fresh = readForReload != reloadKey
@@ -266,7 +273,89 @@ fun UsageStatsScreen(
                 Footer()
             }
         }
+        if (!(failed && r == null)) {
+            CountingSection(
+                countFromMs = countFromMs,
+                hideRemoved = hideRemoved,
+                onStartPeriod = {
+                    val now = System.currentTimeMillis()
+                    counting.countFromMs = now
+                    countFromMs = now
+                },
+                onCountAll = {
+                    counting.countFromMs = null
+                    countFromMs = null
+                },
+                onHideRemoved = {
+                    counting.hideRemovedInstances = it
+                    hideRemoved = it
+                },
+            )
+        }
         Spacer(Modifier.height(24.dp))
+    }
+}
+
+/**
+ * [FEAT-261031-03, GH #449] "Start a new period" (confirmed first, undoable)
+ * and "Hide deleted providers". Neither deletes a message or a figure: usage
+ * is computed from the chats each time, and both only narrow what is counted.
+ */
+@Composable
+private fun CountingSection(
+    countFromMs: Long?,
+    hideRemoved: Boolean,
+    onStartPeriod: () -> Unit,
+    onCountAll: () -> Unit,
+    onHideRemoved: (Boolean) -> Unit,
+) {
+    var confirming by remember { mutableStateOf(false) }
+    val since = countFromMs?.let {
+        java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT)
+            .format(java.util.Date(it))
+    }
+    SettingsSection(
+        header = stringResource(R.string.usage_counting_header),
+        footer = stringResource(R.string.usage_counting_footer),
+    ) {
+        SettingsRow(
+            title = stringResource(R.string.usage_new_period),
+            subtitle = since?.let { stringResource(R.string.usage_counting_since_fmt, it) }
+                ?: stringResource(R.string.usage_new_period_hint),
+            onClick = { confirming = true },
+            showChevron = false,
+        )
+        if (countFromMs != null) {
+            SettingsRow(
+                title = stringResource(R.string.usage_count_all_again),
+                onClick = onCountAll,
+                showChevron = false,
+            )
+        }
+        SettingsSwitchRow(
+            title = stringResource(R.string.usage_hide_removed),
+            subtitle = stringResource(R.string.usage_hide_removed_hint),
+            checked = hideRemoved,
+            onCheckedChange = onHideRemoved,
+            showDivider = false,
+        )
+    }
+    if (confirming) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirming = false },
+            title = { Text(stringResource(R.string.usage_new_period_confirm_title)) },
+            text = { Text(stringResource(R.string.usage_new_period_confirm_body)) },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = { confirming = false; onStartPeriod() }) {
+                    Text(stringResource(R.string.usage_new_period_confirm))
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { confirming = false }) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+            },
+        )
     }
 }
 

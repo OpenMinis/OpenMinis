@@ -21,12 +21,19 @@ import com.openminis.app.agent.userask.UserAskNotificationPlan.Layout
 import com.openminis.app.agent.userask.UserAskSettings
 import com.openminis.app.agent.userask.UserAskState
 import com.openminis.app.logging.AppLogger
+import com.openminis.app.offload.OffloadPermissionManager
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -45,7 +52,12 @@ import java.util.concurrent.atomic.AtomicBoolean
  *    without re-alerting on the next trip to the background.
  *
  * Gated by the user_ask "Notify when in the background" setting and by the
- * notification permission; without either it silently posts nothing.
+ * notification permission. [PAR-261102-03] An ask that cannot be posted for
+ * want of the permission is held: its question stays unmarked, the permission
+ * is waited for, and the next pass after a grant posts it. A dialog cannot
+ * appear with the app away, so that wait only looks; the dialog comes on the
+ * return, once per process, and the post on the next trip away, since the card
+ * is on screen until then.
  */
 object UserAskNotifier {
     private const val TAG = "UserAsk"
@@ -62,6 +74,19 @@ object UserAskNotifier {
 
     /** Tags posted per request, so a resolved or foregrounded ask clears exactly those. */
     private val posted = HashMap<String, Int>()
+
+    /** Asks owed a notification the permission stopped, with when that was found. Main thread. */
+    private val held = LinkedHashMap<String, Long>()
+    private val _heldForPermission = MutableStateFlow<Set<String>>(emptySet())
+
+    /** Request ids of the questions that went unposted for want of the permission. */
+    val heldForPermission: StateFlow<Set<String>> = _heldForPermission.asStateFlow()
+
+    private var permissionWait: Job? = null
+    /** The dialog or the gate is offered once per process; Settings can always ask again. */
+    private var promptedForPermission = false
+    /** The poll's binder calls stay off the main thread. Replaceable in tests. */
+    internal var permissionDispatcher: CoroutineDispatcher = Dispatchers.Default
 
     fun install(context: Context) {
         if (!installed.compareAndSet(false, true)) return
@@ -83,19 +108,73 @@ object UserAskNotifier {
             val a = asks[rid]
             if (a == null || a.state != UserAskState.PENDING) cancelAll(rid)
         }
+        val enabled = UserAskSettings.notifyInBackground(app)
+        for (rid in held.keys.toList()) {
+            val a = asks[rid]
+            if (!enabled || a == null || a.state != UserAskState.PENDING) release(rid)
+        }
         if (appInForeground) {
             // The card is on screen; the notification would only go stale.
             for (rid in posted.keys.toList()) cancelAll(rid)
+            if (held.isNotEmpty() && !promptedForPermission) startPermissionWait()
             return
         }
-        val enabled = UserAskSettings.notifyInBackground(app)
         val now = System.currentTimeMillis()
         for (a in asks.values) {
             val i = UserAskNotificationPlan.indexToPost(a, appInForeground = false, enabled = enabled, nowMs = now) ?: continue
+            if (!NotificationPermissionFlow.isGranted(app)) {
+                hold(a)
+                continue
+            }
+            release(a.requestId)
             post(a, sound = UserAskNotificationPlan.alertsWithSound(a))
-            // Marked even when nothing could be posted (permission off), so the
-            // question is not retried on every change of the ask.
             UserAskCenter.markNotified(a.requestId, i)
+        }
+    }
+
+    private fun hold(ask: PendingAsk) {
+        if (held.containsKey(ask.requestId)) return
+        held[ask.requestId] = System.currentTimeMillis()
+        _heldForPermission.value = held.keys.toSet()
+        AppLogger.warning(TAG, "[UserAsk] NOTIFY held req=${ask.requestId.take(8)}: notification permission missing")
+        startPermissionWait()
+    }
+
+    private fun release(requestId: String) {
+        if (held.remove(requestId) != null) _heldForPermission.value = held.keys.toSet()
+    }
+
+    private fun appInForeground(): Boolean =
+        ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+
+    /** One at a time: everything held is posted by the same pass. */
+    private fun startPermissionWait() {
+        val prompt = appInForeground() && !promptedForPermission
+        if (permissionWait?.isActive == true && !prompt) return
+        // A return to the app turns a wait that only looks into the real ask.
+        permissionWait?.cancel()
+        if (prompt) promptedForPermission = true
+        permissionWait = scope.launch(permissionDispatcher) {
+            val startedAt = System.currentTimeMillis()
+            val granted = if (prompt) {
+                NotificationPermissionFlow.ensure(app) == OffloadPermissionManager.AndroidPermissionResult.GRANTED
+            } else {
+                OffloadPermissionManager.pollForPermissionGrant({ NotificationPermissionFlow.isGranted(app) })
+            }
+            val waitedMs = System.currentTimeMillis() - startedAt
+            withContext(Dispatchers.Main.immediate) {
+                if (granted) {
+                    AppLogger.info(TAG, "[UserAsk] NOTIFY permission granted after ${waitedMs}ms, ${held.size} held")
+                    sync(UserAskCenter.asks.value, appInForeground())
+                } else {
+                    for (rid in held.keys) {
+                        AppLogger.warning(
+                            TAG,
+                            "[UserAsk] NOTIFY not posted req=${rid.take(8)} waitedMs=$waitedMs: notification permission still missing",
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -150,7 +229,7 @@ object UserAskNotifier {
         val c = UserAskNotificationPlan.content(ask) ?: return false
         val nm = NotificationManagerCompat.from(app)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !nm.areNotificationsEnabled()) {
-            AppLogger.info(TAG, "[UserAsk] NOTIFY skipped req=${ask.requestId.take(8)}: notifications disabled")
+            AppLogger.warning(TAG, "[UserAsk] NOTIFY skipped req=${ask.requestId.take(8)}: notifications disabled")
             return false
         }
         val tag = UserAskNotificationPlan.tag(ask.requestId, c.index)
@@ -225,7 +304,7 @@ object UserAskNotifier {
             )
             true
         } catch (se: SecurityException) {
-            AppLogger.info(TAG, "[UserAsk] NOTIFY denied (POST_NOTIFICATIONS not granted)")
+            AppLogger.warning(TAG, "[UserAsk] NOTIFY denied req=${ask.requestId.take(8)} (POST_NOTIFICATIONS not granted)")
             false
         }
     }

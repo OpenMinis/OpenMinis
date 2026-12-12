@@ -162,8 +162,11 @@ fun ModelGroupsScreen(
             TopAppBar(
                 title = { Text(stringResource(R.string.model_groups_model_groups)) },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.model_group_detail_back))
+                    // [FEAT-261103-01] Not beside the settings list on a pad.
+                    if (com.openminis.app.ui.navigation.settingsBackShown()) {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.model_group_detail_back))
+                        }
                     }
                 },
                 actions = {
@@ -171,18 +174,19 @@ fun ModelGroupsScreen(
                         Icon(Icons.Default.Add, contentDescription = stringResource(R.string.model_groups_new_group))
                     }
                 },
+                colors = com.openminis.app.ui.components.glassTopBarColors(),
             )
         },
     ) { padding ->
         // T313: page background uses SectionDesign.screenBackgroundColor()
         // (= surfaceContainerLow), so the section cards painted in `surface`
         // visibly stand out as iOS-style inset-grouped panels.
-        LazyColumn(
+        // [UI-261113-16] The list runs behind the see-through top bar.
+        com.openminis.app.ui.components.GlassBarLazyColumn(
+            padding = padding,
             state = lazyListState,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .background(SectionDesign.screenBackgroundColor()),
+            modifier = Modifier.background(SectionDesign.screenBackgroundColor()),
+            color = SectionDesign.screenBackgroundColor(),
         ) {
             item("top_gap") { Spacer(modifier = Modifier.height(SectionDesign.FirstSectionTopGap)) }
 

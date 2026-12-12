@@ -76,7 +76,7 @@ class PreviewFlickerTest {
 
     @Test
     fun `media-only rows summarise rather than blanking`() {
-        assertEquals("[Image]", preview("""[{"type":"mediaRef","value":{"kind":"image"}}]"""))
+        assertEquals("[Image]", preview("""[{"type":"mediaRef","value":{"id":"m1","relativePath":"media/m1.png","mimeType":"image/png"}}]"""))
     }
 
     // ─── Ordering ────────────────────────────────────────────────────────

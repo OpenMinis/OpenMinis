@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [PAR-261111-03] Add Custom Voice (iOS d330dba8e, FEAT-261105-05). -->
+<resources>
+    <string name="custom_voice_add">Add Custom Voice</string>
+    <string name="custom_voice_voice_id">Voice ID</string>
+    <string name="custom_voice_display_name_footer">Leave display name empty to use the voice ID.</string>
+    <string name="custom_voice_detail_footer">Add a custom voice there with Add Custom Voice.</string>
+</resources>

@@ -64,8 +64,13 @@ class ConfigReadableLeakTest {
         }
         assertTrue(batch.indexOf("forCollectionRemove(") < batch.indexOf("r.collection.remove(entryId)"))
         // Both sides go through the masking wrapper.
-        assertTrue(batch.contains("old = RedactedConfigValue.field(fieldLeaf, oldValue)"))
-        assertTrue(batch.contains("new = RedactedConfigValue.field(fieldLeaf, newValue)"))
-        assertTrue(batch.contains("RedactedConfigValue.payload(parsedValue)"))
+        // [FEAT-261129-01] Field values pass the field's own masking first
+        // (MCP header / env values), add payloads the collection's.
+        assertTrue(batch.contains("val shownOld = field.redactForDisplay(oldValue)"))
+        assertTrue(batch.contains("val shownNew = field.redactForDisplay(newValue)"))
+        assertTrue(batch.contains("old = RedactedConfigValue.field(fieldLeaf, shownOld)"))
+        assertTrue(batch.contains("new = RedactedConfigValue.field(fieldLeaf, shownNew)"))
+        assertTrue(batch.contains("val redactedNewValue = if (isAppend) coll.redactAddPayload(parsedValue) else parsedValue"))
+        assertTrue(batch.contains("RedactedConfigValue.payload(redactedNewValue)"))
     }
 }

@@ -34,6 +34,12 @@ data class VoiceProviderTemplate(
     val mockModels: List<LLMModel>,
     /** Optional caveat surfaced in the UI (extra credentials etc.). */
     val note: String? = null,
+    /**
+     * [PAR-261111-03] Where the vendor's key is created: the voice endpoint's
+     * keyApplyURL in src/shared/provider-templates/ProviderTemplates.json (iOS
+     * 1d8b2801b). Shown as "Get an API Key" under the vendor's key guide.
+     */
+    val keyApplyURL: String? = null,
 ) {
     enum class Capability { TTS, ASR, BOTH }
 
@@ -63,6 +69,7 @@ data class VoiceProviderTemplate(
         val all: List<VoiceProviderTemplate> = listOf(
             VoiceProviderTemplate(
                 id = "elevenlabs",
+                keyApplyURL = "https://elevenlabs.io/app/settings/api-keys",
                 name = "ElevenLabs",
                 providerType = ProviderType.openAI,
                 baseURL = "https://api.elevenlabs.io",
@@ -77,8 +84,31 @@ data class VoiceProviderTemplate(
                     tts("ErXwobaYiN019PkySvjV", "Antoni (EN, M)", "elevenlabs"),
                 ),
             ),
+            // [FEAT-261105-01] Fish Audio through its OpenAI-compatible layer
+            // (voice_pack/fishaudio/25_compat_openai.txt). The base already
+            // ends in /v1, so appendV1 stays off. No voice ids are preset: the
+            // docs name no fixed public voice - users paste their own.
+            VoiceProviderTemplate(
+                id = "fishaudio",
+                keyApplyURL = "https://fish.audio/app/api-keys/",
+                name = "Fish Audio",
+                providerType = ProviderType.openAI,
+                baseURL = "https://api.fish.audio/compat/v1",
+                appendV1 = false,
+                capability = Capability.BOTH,
+                baseURLMarkers = listOf("fish.audio"),
+                mockModels = listOf(
+                    tts("fish-audio/s2.1-pro-free", "Fish S2.1 Pro (Free)", "fishaudio"),
+                    tts("fish-audio/s2.1-pro", "Fish S2.1 Pro", "fishaudio"),
+                    asr("fish-audio/transcribe-1", "Fish Transcribe-1 (ASR)", "fishaudio"),
+                ),
+                note = "Fish Audio: copy a voice ID from the fish.audio voice library (or clone one and copy its ID), " +
+                    "then paste it in Add Custom Model on this provider. For free development use " +
+                    "fish-audio/s2.1-pro-free. API key: https://fish.audio/app/developers/get-started/",
+            ),
             VoiceProviderTemplate(
                 id = "deepgram",
+                keyApplyURL = "https://console.deepgram.com/",
                 name = "Deepgram",
                 providerType = ProviderType.openAI,
                 baseURL = "https://api.deepgram.com",
@@ -95,6 +125,7 @@ data class VoiceProviderTemplate(
             ),
             VoiceProviderTemplate(
                 id = "azure-tts",
+                keyApplyURL = "https://portal.azure.com/",
                 name = "Azure TTS",
                 providerType = ProviderType.openAI,
                 baseURL = "https://eastasia.tts.speech.microsoft.com",
@@ -152,6 +183,7 @@ data class VoiceProviderTemplate(
             ),
             VoiceProviderTemplate(
                 id = "minimax",
+                keyApplyURL = "https://platform.minimax.io/user-center/basic-information/interface-key",
                 name = "MiniMax",
                 providerType = ProviderType.anthropic,
                 baseURL = "https://api.minimax.io",
@@ -165,12 +197,13 @@ data class VoiceProviderTemplate(
             ),
             VoiceProviderTemplate(
                 id = "alibaba",
+                keyApplyURL = "https://bailian.console.aliyun.com/?tab=model#/api-key",
                 name = "Alibaba Bailian",
                 providerType = ProviderType.openAI,
                 baseURL = "https://dashscope.aliyuncs.com/compatible-mode",
                 appendV1 = true,
                 capability = Capability.BOTH,
-                baseURLMarkers = listOf("dashscope"),
+                baseURLMarkers = com.openminis.app.provider.BailianEndpoint.MARKERS,
                 mockModels = listOf(
                     asr("qwen3-asr-flash", "Qwen3 ASR Flash", "alibaba"),
                     tts("cosyvoice-v2", "CosyVoice v2", "alibaba"),
@@ -178,6 +211,7 @@ data class VoiceProviderTemplate(
             ),
             VoiceProviderTemplate(
                 id = "doubao",
+                keyApplyURL = "https://console.volcengine.com/speech/new",
                 name = "Doubao (Volcano)",
                 providerType = ProviderType.openAI,
                 baseURL = "https://openspeech.bytedance.com",
@@ -186,6 +220,12 @@ data class VoiceProviderTemplate(
                 baseURLMarkers = listOf("openspeech.bytedance", "volcano"),
                 mockModels = listOf(
                     asr("bigmodel", "Doubao ASR (bigmodel)", "doubao"),
+                    // [FIX-261104-25] Model 2.0 resources, sent as the
+                    // X-Api-Resource-Id (CloudAsrProtocols.doubaoResource). The
+                    // flash endpoint answered both with correct text on a live
+                    // account (voice_pack/doubao/FINDINGS_live_tests.md §2).
+                    asr("volc.seedasr.sauc.duration", "Doubao ASR 2.0 (hourly)", "doubao"),
+                    asr("volc.seedasr.auc", "Doubao ASR 2.0 (file)", "doubao"),
                     // Seed TTS 2.0 (big model, uranus)
                     tts("zh_female_cancan_uranus_bigtts", "灿灿 (通用, 女)", "doubao"),
                     tts("zh_female_vv_uranus_bigtts", "Vivi (表现力, 女)", "doubao"),
@@ -197,10 +237,13 @@ data class VoiceProviderTemplate(
                     tts("zh_female_gaolengyujie_moon_bigtts", "高冷御姐 (御姐, 女)", "doubao"),
                     tts("multi_female_shuangkuaisisi_moon_bigtts", "爽快思思 (多语, 女)", "doubao"),
                 ),
-                note = "Enter the API Key from the Volcano Engine new console.",
+                note = "Enter the API Key from the Volcano Engine new console (old console: APP ID;Access Token). " +
+                    "Newly opened accounts: use Doubao ASR 2.0 (hourly) or (file); for the concurrent edition add " +
+                    "the model volc.seedasr.sauc.concurrent.",
             ),
             VoiceProviderTemplate(
                 id = "xunfei",
+                keyApplyURL = "https://console.xfyun.cn/services/iat",
                 name = "iFlytek (Xunfei)",
                 providerType = ProviderType.openAI,
                 baseURL = "https://iat-api.xfyun.cn",
@@ -216,6 +259,7 @@ data class VoiceProviderTemplate(
             ),
             VoiceProviderTemplate(
                 id = "mimo",
+                keyApplyURL = "https://platform.xiaomimimo.com/#/console/api-keys",
                 name = "Xiaomi MiMo",
                 providerType = ProviderType.openAI,
                 baseURL = "https://api.xiaomimimo.com",
@@ -234,6 +278,29 @@ data class VoiceProviderTemplate(
                     tts("Milo", "Milo (EN, M)", "mimo"),
                     tts("Dean", "Dean (EN, M)", "mimo"),
                 ),
+            ),
+            // [FEAT-261114-09] DeepSeek speech (/v1/tools/tts and /v1/tools/asr)
+            // on the chat instance's own key. The marker is the vendor's host,
+            // not "deepseek": a relay with that word in its name has no such
+            // endpoints. It also matches the chat bases (.../v1, .../anthropic),
+            // so ensureVoiceTemplateModels gives an existing DeepSeek provider
+            // these three entries. Ids and names are the same on iOS and Windows.
+            VoiceProviderTemplate(
+                id = "deepseek",
+                keyApplyURL = "https://platform.deepseek.com/api_keys",
+                name = "DeepSeek",
+                providerType = ProviderType.openAI,
+                baseURL = "https://api.deepseek.com",
+                appendV1 = true,
+                capability = Capability.BOTH,
+                baseURLMarkers = listOf("api.deepseek.com"),
+                mockModels = listOf(
+                    tts("stella", "stella（女声）", "deepseek"),
+                    tts("tide", "tide（男声）", "deepseek"),
+                    asr("deepseek-asr", "DeepSeek ASR", "deepseek"),
+                ),
+                note = "DeepSeek: speech synthesis is billed by character (a Chinese character counts as 2) and " +
+                    "speech recognition by audio length. See DeepSeek's website for current prices.",
             ),
         )
     }

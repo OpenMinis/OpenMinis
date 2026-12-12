@@ -292,13 +292,14 @@ class FileToolSizeGuardTest {
         assertTrue(read.contains("FileToolIO.run(\"Reading \$path\")"))
 
         val edit = ProductionSources.read("tools/FileEditTool.kt")
-        assertTrue(edit.contains("FileToolIO.run(\"Editing \$path\", writes = true)"))
+        // [FIX-261124-04] Also holds the file's turn (lockFile).
+        assertTrue(edit.contains("FileToolIO.run(\"Editing \$path\", writes = true, timeoutMs = timeoutMs, lockFile = file)"))
         assertTrue(
             "the size check must come before readText()",
             edit.indexOf("FileToolIO.MAX_EDIT_BYTES)") in 0 until edit.indexOf("file.readText()"),
         )
 
         val write = ProductionSources.read("tools/FileWriteTool.kt")
-        assertTrue(write.contains("FileToolIO.run(\"Writing \$path\", writes = true)"))
+        assertTrue(write.contains("FileToolIO.run(\"Writing \$path\", writes = true, timeoutMs = timeoutMs, lockFile = file)"))
     }
 }

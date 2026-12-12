@@ -167,6 +167,7 @@ class BatchReadAfterWriteTest {
         assertTrue(!src.contains("\"Error: File not found: \$path\""))
         assertTrue(!src.contains("\"Error: Cannot decode image: \$path\""))
         assertTrue(!src.contains("\"Error: Cannot resolve path: \$path\""))
-        assertEquals(3, src.split("failureText(path, resolved = ").size - 1)
+        // [FIX-261121-02] Four since the bounded decode: no path, no file, no bounds, no pixels.
+        assertEquals(4, src.split("failureText(path, resolved = ").size - 1)
     }
 }

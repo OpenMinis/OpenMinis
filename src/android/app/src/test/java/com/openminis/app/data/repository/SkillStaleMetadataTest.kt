@@ -117,7 +117,13 @@ class SkillStaleMetadataTest {
     @Test
     fun `a deliberately set name is never overwritten by the file`() {
         // A user renamed the skill in-app; SKILL.md may lag behind. The stored
-        // name is non-blank, so nameStale is false and the file cannot win.
+        // name is non-blank, so nameStale is false and the heal block cannot
+        // overwrite it.
+        //
+        // [FIX-261031-06, GH #267] The step AFTER this block now takes a
+        // non-blank name / description from SKILL.md (SkillEditedFrontmatterTest):
+        // every in-app rename / update writes SKILL.md together with the row,
+        // so the file only differs when it was edited outside the app.
         val r = heal(
             storedName = "My Renamed Skill",
             storedDescription = "",

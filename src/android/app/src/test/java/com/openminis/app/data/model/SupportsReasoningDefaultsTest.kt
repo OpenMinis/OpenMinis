@@ -186,9 +186,12 @@ class SupportsReasoningDefaultsTest {
         assertTrue(src.contains("""idLower.startsWith("o3")"""))
         assertTrue(src.contains("""idLower.startsWith("o4")"""))
         assertTrue(src.contains("""idLower.contains("codex")"""))
+        // [FIX-261126-02] The id guess still stamps only true / null; a false
+        // can come only from the endpoint's own /v1/models entry
+        // (reportedReasoning, a strict JSON boolean), which is read first.
         assertTrue(
-            "the parse must stamp true / null, never false",
-            src.contains("supportsReasoning = if (knownReasoning) true else null"),
+            "the id guess must stamp true / null, never false",
+            src.contains("supportsReasoning = reportedReasoning(obj) ?: if (knownReasoning) true else null"),
         )
     }
 

@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import com.openminis.app.ui.components.glassPanelLight
+import com.openminis.app.ui.components.glassToolbarShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -322,8 +324,10 @@ internal fun MinisMarkdownTextToolbarHost(toolbar: MinisMarkdownTextToolbar) {
         // subtle shade in light) plus a thin outline border and a stronger
         // shadow so the bar reads as a popped-out floating element.
         val barColor = MaterialTheme.colorScheme.surfaceContainerHigh
+        val barShape = glassToolbarShape()
         Surface(
-            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier.glassPanelLight(barShape),
+            shape = barShape,
             color = barColor,
             tonalElevation = 3.dp,
             shadowElevation = 8.dp,
@@ -343,7 +347,7 @@ internal fun MinisMarkdownTextToolbarHost(toolbar: MinisMarkdownTextToolbar) {
             val toolbarScroll = rememberScrollState()
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(barShape)
                     .background(barColor)
                     .height(40.dp)
                     .horizontalScroll(toolbarScroll),

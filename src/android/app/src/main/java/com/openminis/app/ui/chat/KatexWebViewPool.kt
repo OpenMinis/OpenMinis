@@ -133,8 +133,29 @@ internal object KatexWebViewPool {
     private var webView: WebView? = null
     @Volatile
     private var isReady = false
+    /**
+     * [FIX-261115-10] The render being waited for, with its request id. There
+     * was one slot and no id: a render whose caller was cancelled (a formula
+     * scrolled away, or replaced by the next streaming tick) left the page
+     * still working on it, and its answer - two animation frames later - was
+     * taken by the next render as its own size, which cut the formula off or
+     * drew the wrong one. Answers now carry the id they were asked with
+     * ([PendingRender.accept]).
+     */
+    internal class PendingRender(val id: Int) {
+        val answer = CompletableDeferred<Triple<Int, Int, String>>()
+
+        /** False for an answer to another request; nothing is completed then. */
+        fun accept(requestId: Int, width: Int, height: Int, error: String): Boolean {
+            if (requestId != id) return false
+            answer.complete(Triple(width, height, error))
+            return true
+        }
+    }
+
     @Volatile
-    private var pending: CompletableDeferred<Triple<Int, Int, String>>? = null
+    private var pending: PendingRender? = null
+    private val nextRequestId = java.util.concurrent.atomic.AtomicInteger(0)
 
     /**
      * Render [latex] via KaTeX. Returns null on error / timeout. Callers
@@ -167,20 +188,25 @@ internal object KatexWebViewPool {
         val wv = ensureWebView(appContext) ?: return null
         if (!awaitReady()) return null
 
-        val deferred = CompletableDeferred<Triple<Int, Int, String>>()
-        pending = deferred
+        val request = PendingRender(nextRequestId.incrementAndGet())
+        pending = request
 
+        // [PAR-261111-03] `_` inside \text{} as an underscore (LatexTextUnderscores).
         val js = "renderMath(" +
-            "'${latex.escapeForJs()}', " +
+            "'${com.openminis.app.ui.markdown.LatexTextUnderscores.escape(latex).escapeForJs()}', " +
             "$displayMode, " +
             "$fontSizePx, " +
-            "$isDark" +
+            "$isDark, " +
+            "${request.id}" +
             ")"
         runOnMain { wv.evaluateJavascript(js, null) }
 
-        val (w, h, err) = withTimeoutOrNull(RENDER_TIMEOUT_MS) { deferred.await() }
-            ?: Triple(0, 0, "timeout")
-        pending = null
+        val (w, h, err) = try {
+            withTimeoutOrNull(RENDER_TIMEOUT_MS) { request.answer.await() } ?: Triple(0, 0, "timeout")
+        } finally {
+            // Also when the caller is cancelled: a late answer finds no one.
+            if (pending === request) pending = null
+        }
         if (err.isNotEmpty() || w <= 0 || h <= 0) {
             android.util.Log.w(TAG, "render failed latex='${latex.take(40)}' err=$err w=$w h=$h")
             return null
@@ -218,8 +244,8 @@ internal object KatexWebViewPool {
             settings.javaScriptEnabled = true
             settings.allowFileAccess = true
             settings.cacheMode = WebSettings.LOAD_NO_CACHE
-            addJavascriptInterface(JsBridge { w, h, err ->
-                pending?.complete(Triple(w, h, err))
+            addJavascriptInterface(JsBridge { id, w, h, err ->
+                pending?.accept(id, w, h, err)
             }, "AndroidBridge")
             webViewClient = object : WebViewClient() {
                 // [T-net-android-phase3] Settings > Network: answer the local entry's
@@ -249,7 +275,7 @@ internal object KatexWebViewPool {
                     // Unblock anyone awaiting a render that can no longer
                     // arrive — the renderer that would have called the JS
                     // bridge is gone, so `pending` would hang until timeout.
-                    runCatching { pending?.complete(Triple(0, 0, "render process gone")) }
+                    runCatching { pending?.answer?.complete(Triple(0, 0, "render process gone")) }
                     runCatching { readyDeferred?.complete(Unit) }
                     runCatching { releaseWebView() }
                     return com.openminis.app.ui.webview.WebViewRenderProcess
@@ -363,10 +389,10 @@ internal object KatexWebViewPool {
             .replace("\n", "\\n")
             .replace("\r", "")
 
-    private class JsBridge(private val onResult: (Int, Int, String) -> Unit) {
+    private class JsBridge(private val onResult: (Int, Int, Int, String) -> Unit) {
         @JavascriptInterface
-        fun onRendered(width: Int, height: Int, error: String) {
-            onResult(width, height, error)
+        fun onRenderedFor(requestId: Int, width: Int, height: Int, error: String) {
+            onResult(requestId, width, height, error)
         }
     }
 }

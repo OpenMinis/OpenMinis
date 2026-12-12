@@ -63,3 +63,32 @@ object StopConfirmPolicy {
     fun confirmStillApplies(turnAtOpen: Long?, turnNow: Long?, isBusy: Boolean): Boolean =
         isBusy && turnAtOpen == turnNow
 }
+
+/**
+ * [PAR-261028-01] The composer's stop button ignores taps for a moment after a
+ * send. In a long chat the send hitches before the button turns into Stop; the
+ * user, seeing no change, taps again and lands on the same button - now Stop -
+ * ending the task they just sent. Port of iOS `StopTapGuard` (FEAT-261027-13).
+ *
+ * A send records a deadline, never a flag something has to clear: whether the
+ * button is locked is read from the clock when it matters, so a recomposition,
+ * a cancelled turn or one that ends inside the window cannot leave it stuck.
+ * Times are `SystemClock.elapsedRealtime()` milliseconds. Only stop taps are
+ * gated, never a send.
+ */
+object StopTapGuard {
+    /** How long after a send a stop tap is ignored. */
+    const val WINDOW_MS = 1_000L
+
+    /** The deadline a send at [sentAtMs] sets. */
+    fun lockedUntil(sentAtMs: Long): Long = sentAtMs + WINDOW_MS
+
+    /** Milliseconds the lock still has at [nowMs]; 0 once free. Never more than [WINDOW_MS]. */
+    fun remainingMs(nowMs: Long, untilMs: Long?): Long {
+        if (untilMs == null) return 0L
+        val left = untilMs - nowMs
+        return if (left in 1..WINDOW_MS) left else 0L
+    }
+
+    fun isLocked(nowMs: Long, untilMs: Long?): Boolean = remainingMs(nowMs, untilMs) > 0
+}

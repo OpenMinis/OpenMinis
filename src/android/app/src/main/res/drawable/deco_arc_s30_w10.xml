@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [PERF-261108-01] Generated: a 30% arc, stroke 10% of the size, one turn per 1000 ms.
+     The rotation runs on RenderThread (AnimatedVectorDrawable, API 25+): no UI-thread frames. -->
+<animated-vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt">
+    <aapt:attr name="android:drawable">
+        <vector android:width="24dp" android:height="24dp"
+            android:viewportWidth="100" android:viewportHeight="100">
+            <group android:name="spin" android:pivotX="50" android:pivotY="50">
+                <path android:pathData="M50,5.00 a45.00,45.00 0 1,1 0,90.00 a45.00,45.00 0 1,1 0,-90.00"
+                    android:strokeColor="#FFFFFFFF" android:strokeWidth="10"
+                    android:strokeLineCap="round" android:trimPathEnd="0.3" />
+            </group>
+        </vector>
+    </aapt:attr>
+    <target android:name="spin">
+        <aapt:attr name="android:animation">
+            <objectAnimator android:propertyName="rotation"
+                android:valueFrom="0" android:valueTo="360" android:valueType="floatType"
+                android:duration="1000" android:repeatCount="infinite"
+                android:interpolator="@android:anim/linear_interpolator" />
+        </aapt:attr>
+    </target>
+</animated-vector>

@@ -43,12 +43,14 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
@@ -75,6 +77,7 @@ import androidx.compose.ui.window.PopupProperties
 import com.openminis.app.R
 import com.openminis.app.ui.settings.KEY_RETURN_KEY_BEHAVIOR
 import com.openminis.app.ui.settings.getAppearancePrefs
+import com.openminis.app.ui.components.glassPanelLight
 import com.openminis.app.ui.theme.ChatColors
 
 /**
@@ -408,7 +411,8 @@ private fun ComposerChoiceMenu(
                     clip = false,
                     ambientColor = Color.Black.copy(alpha = 0.35f),
                     spotColor = Color.Black.copy(alpha = 0.35f),
-                ),
+                )
+                .glassPanelLight(shape),
             shape = shape,
             color = container.copy(alpha = 0.97f),
             tonalElevation = 3.dp,
@@ -513,7 +517,22 @@ fun ComposerStopButton(
     contentDescription: String,
     onStop: () -> Unit,
     modifier: Modifier = Modifier,
+    // [PAR-261028-01] The last send's StopTapGuard deadline (elapsedRealtime ms).
+    lockedUntil: Long? = null,
 ) {
+    // [PAR-261028-01] Dimmed and deaf to taps until the deadline; same size and
+    // glyph, so nothing moves. The tap re-checks the clock too, in case the
+    // dimmed frame was never drawn.
+    val locked by produceState(
+        StopTapGuard.isLocked(SystemClock.elapsedRealtime(), lockedUntil), lockedUntil,
+    ) {
+        val left = StopTapGuard.remainingMs(SystemClock.elapsedRealtime(), lockedUntil)
+        value = left > 0
+        if (left > 0) {
+            kotlinx.coroutines.delay(left)
+            value = false
+        }
+    }
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     val confirmBeforeStopping by rememberConfirmBeforeStopping(context)
@@ -529,10 +548,13 @@ fun ComposerStopButton(
     Box(
         modifier = modifier
             .size(38.dp)
+            .alpha(if (locked) 0.4f else 1f)
             .background(Color(0xFFFF3B30), CircleShape)
             .clip(CircleShape)
             .combinedClickable(
+                enabled = !locked,
                 onClick = {
+                    if (StopTapGuard.isLocked(SystemClock.elapsedRealtime(), lockedUntil)) return@combinedClickable
                     val since = if (lastDismissAt < 0) -1L else SystemClock.uptimeMillis() - lastDismissAt
                     if (SendReturnMode.tapShouldSend(canActivate = true, menuVisible = menuVisible, msSinceMenuDismiss = since)) onStop()
                 },

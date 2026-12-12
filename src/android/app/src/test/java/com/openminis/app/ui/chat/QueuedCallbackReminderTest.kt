@@ -6,7 +6,6 @@ import com.openminis.app.data.model.AgentContentPart
 import com.openminis.app.data.model.LLMMessage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -41,9 +40,7 @@ class QueuedCallbackReminderTest {
             <system-reminder>
             Background update: sub agent(s) you delegated have finished, and the result is queued for this conversation: Audit the logs (job j1, done); Draft notes (job j2, failed)
 
-            It has NOT been delivered to you yet. It arrives as a new message only after your current turn ends, i.e. when you reply without calling more tools. Your call:
-            - If the result could change what you do next, or your remaining work is short or non-essential, wrap up now and end the turn with a brief summary. The result will then arrive.
-            - If your current work is independent of it and must finish first, keep going. The result stays queued and won't be lost.
+            It has NOT been delivered to you yet. It arrives as a new message as soon as your current tool calls finish, or when your turn ends if you call no more tools. You don't need to wrap up early to get it; keep working on your task.
 
             Don't poll for it, re-delegate, or mention this reminder to the user.
             </system-reminder>
@@ -141,7 +138,11 @@ class QueuedCallbackReminderTest {
             listOf(finished("p1", "j1", "First")),
             QueuedCallbackReminder.plan(listOf(finished("p1", "j1", "First")))!!,
         )
-        assertEquals("still held at a tool boundary", emptyList<QueuedPrompt>(), QueuedPromptBatching.nextInsertBatch(queue))
+        // [FIX-261127-SUBAGENT-QUEUE-ANDROID] A finished result now goes in at
+        // the tool boundary; being reminded about changes nothing there.
+        val unreminded = listOf(finished("p1", "j1", "First"))
+        assertEquals("delivered at a tool boundary, reminded or not", listOf("p1"), QueuedPromptBatching.nextInsertBatch(queue).map { it.id })
+        assertEquals(QueuedPromptBatching.nextInsertBatch(unreminded).map { it.id }, QueuedPromptBatching.nextInsertBatch(queue).map { it.id })
         assertEquals("still drained when the loop ends", listOf("p1"), QueuedPromptBatching.nextDrainBatch(queue).map { it.id })
     }
 
@@ -173,7 +174,7 @@ class QueuedCallbackReminderTest {
                 ),
             ),
         )
-        val out = QueuedCallbackReminder.inject(history, text)!!
+        val out = QueuedCallbackReminder.inject(history, text)
         assertEquals("no message added", history.size, out.size)
         assertSame(history[0], out[0])
         assertSame(history[1], out[1])
@@ -191,16 +192,41 @@ class QueuedCallbackReminderTest {
         val parts = listOf(LLMMessage(LLMMessage.Role.USER, "hello", contentParts = listOf(AgentContentPart.Text("hello"))))
         assertEquals(
             listOf(AgentContentPart.Text("hello\n\n$text")),
-            QueuedCallbackReminder.inject(parts, text)!!.single().contentParts,
+            QueuedCallbackReminder.inject(parts, text).single().contentParts,
         )
         val plain = listOf(LLMMessage(LLMMessage.Role.USER, "hello"))
-        assertEquals("hello\n\n$text", QueuedCallbackReminder.inject(plain, text)!!.single().content)
+        assertEquals("hello\n\n$text", QueuedCallbackReminder.inject(plain, text).single().content)
     }
 
     @Test
-    fun `it is never attached to an assistant message`() {
-        assertNull(QueuedCallbackReminder.inject(emptyList(), text))
-        assertNull(QueuedCallbackReminder.inject(listOf(LLMMessage(LLMMessage.Role.USER, "go"), assistantCall("c1")), text))
+    fun `a tail that cannot carry it gets a synthetic user message, never lost`() {
+        // [PAR-261101-03] Used to return null: the parent never learned the
+        // result was waiting.
+        val empty = QueuedCallbackReminder.inject(emptyList(), text)
+        assertEquals(LLMMessage.Role.USER, empty.single().role)
+        assertEquals(text, empty.single().content)
+        val history = listOf(LLMMessage(LLMMessage.Role.USER, "go"), assistantCall("c1"))
+        val out = QueuedCallbackReminder.inject(history, text)
+        assertEquals(3, out.size)
+        assertSame("the assistant message is untouched", history[1], out[1])
+        assertEquals(LLMMessage.Role.USER, out.last().role)
+        assertEquals(text, out.last().content)
+    }
+
+    @Test
+    fun `one reminder per job, and a finished job's time warning is left out`() {
+        // [PAR-261101-03] Same job twice, in both kinds.
+        fun warning(id: String, job: String) = queued(id, callback(job, "J", kind = AgentCallback.Kind.EXPIRING, status = "running").xml)
+        val twice = listOf(finished("a", "j1", "J"), finished("b", "j1", "J"))
+        assertEquals(listOf("b"), QueuedCallbackReminder.pending(twice).map { it.first.id })
+        val warnings = listOf(warning("a", "j1"), warning("b", "j1"))
+        assertEquals(listOf("b"), QueuedCallbackReminder.pendingExpiring(warnings).map { it.first.id })
+        val overlapping = listOf(warning("w", "j1"), finished("f", "j1", "J"), warning("other", "j2"))
+        assertEquals(listOf("other"), QueuedCallbackReminder.pendingExpiring(overlapping).map { it.first.id })
+        assertEquals("a job's result never hides another job's warning", listOf("f"), QueuedCallbackReminder.pending(overlapping).map { it.first.id })
+        // A superseded copy stays out even when the newest was already reminded.
+        val superseded = listOf(finished("old", "j1", "J"), finished("new", "j1", "J").copy(reminderSent = true))
+        assertTrue(QueuedCallbackReminder.pending(superseded).isEmpty())
     }
 
     @Test
@@ -208,8 +234,7 @@ class QueuedCallbackReminderTest {
         val tail = LLMMessage(LLMMessage.Role.USER, "", contentParts = listOf(AgentContentPart.ToolResult("c1", "shell_execute", "one")))
         val history = mutableListOf(LLMMessage(LLMMessage.Role.USER, "go"), assistantCall("c1"), tail)
         val snapshot = history.toList()
-        val out = QueuedCallbackReminder.inject(history, text)
-        assertNotNull(out)
+        QueuedCallbackReminder.inject(history, text)
         assertEquals(snapshot, history)
         assertSame(tail, history.last())
         assertEquals("one", (history.last().contentParts.single() as AgentContentPart.ToolResult).content)
@@ -222,7 +247,7 @@ class QueuedCallbackReminderTest {
     @Test
     fun `the loop puts it on the provider's copy only, and marks jobs when the answer starts`() {
         assertTrue(vm.contains("var requestMessages = requestContext.messages"))
-        assertTrue(vm.contains("QueuedCallbackReminder.inject(requestMessages, it.text)"))
+        assertTrue(vm.contains("QueuedCallbackReminder.inject(requestMessages, reminder.text)"))
         assertTrue(Regex("""currentProvider\.streamMessage\(\s*requestMessages,""").containsMatchIn(vm))
         assertFalse("the built request is no longer sent as is", Regex("""currentProvider\.streamMessage\(\s*requestContext\.messages,""").containsMatchIn(vm))
         // Kept for the turn's retries; marked on the first chunk, not at send.

@@ -256,3 +256,44 @@ object ChatSearchNavigation {
         return "${index + 1}/$total"
     }
 }
+
+/**
+ * [FIX-261107-19] Where a result row lands after a jump.
+ *
+ * The chat list is reverseLayout and runs behind the top bar (the bar's height
+ * is part of the list's top contentPadding). A jump used to put the row's
+ * bottom at the list's bottom edge and back off by 60% of the viewport. That
+ * measures from the BOTTOM, so the landing depends on the viewport height at
+ * the moment of the jump: the first result of a query is found while the
+ * keyboard is up (the user is typing), the viewport is half as tall, and the
+ * row's top lands under the top bar. ReadingAnchor then keeps that distance
+ * from the top when the keyboard closes (the jump marks the reader as away),
+ * so the hit stayed hidden. Next / previous run with the keyboard down, which
+ * is why only the first result was wrong.
+ *
+ * The landing is now measured from the TOP visible edge (just below the bar):
+ * the row's top sits a fixed share of the visible height below it, whatever
+ * the keyboard or the composer is doing, and a later keyboard resize keeps it.
+ *
+ * Units are LazyListLayoutInfo's: item offsets are logical, from the content
+ * start (the visual bottom under reverseLayout), and [viewportEndOffset] is
+ * the logical position of the list's top edge. A positive return value is a
+ * scrollBy that moves the content down (toward older messages).
+ */
+object ChatSearchJumpMath {
+    /** Share of the visible height left above a landed row's top. */
+    const val TOP_GAP_FRACTION = 0.15f
+
+    fun landingScrollDelta(
+        itemOffset: Int,
+        itemSize: Int,
+        viewportEndOffset: Int,
+        afterContentPadding: Int,
+    ): Float {
+        // Logical position of the visible top edge: the bottom of the top bar.
+        val visibleTop = viewportEndOffset - afterContentPadding
+        val wantedGap = TOP_GAP_FRACTION * visibleTop.coerceAtLeast(0)
+        val gap = visibleTop - (itemOffset + itemSize)
+        return wantedGap - gap
+    }
+}

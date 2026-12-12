@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Extension
 import com.openminis.app.data.BPETokenizer
+import com.openminis.app.data.SessionCategoryCatalog
 import com.openminis.app.data.ContextOffload
 import com.openminis.app.data.ContextOverflowGuard
 import com.openminis.app.data.ContextPolicy
@@ -79,6 +80,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -87,7 +89,9 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.map
@@ -114,6 +118,13 @@ class ChatViewModel(
 ) : ViewModel() {
 
     companion object {
+        /**
+         * [FIX-261104-12] (#521) Seconds after the response headers before the
+         * typing line says the server has not sent its first token yet. A warm
+         * request answers well inside it; the reported gateway took 15-28 s.
+         */
+        internal const val FIRST_TOKEN_HINT_AFTER_S = 8
+
         /** [T-stop-choice] Tools that never run a shell command: stopping only them leaves the shells alone. */
         private val SHELL_FREE_TOOLS = setOf(
             com.openminis.app.agent.jobs.HelperRunner.TOOL_NAME,
@@ -158,6 +169,9 @@ class ChatViewModel(
         /** [T-android-parity-fixes] Ceiling on shell_execute `timeout`, stated
          *  in the tool schema (AgentTools.shellExecuteDefinition). */
         const val SHELL_TIMEOUT_MAX_SEC = 3600
+
+        /** [FIX-261027-18] How often a running shell card's live text is republished. */
+        const val SHELL_PREVIEW_PUBLISH_MS = 100L
         internal const val TAG = "ChatViewModel"
 
         // ── [T-android-compact-runaway] Compaction budgets ──────────────
@@ -229,6 +243,26 @@ class ChatViewModel(
          * the normal error path and can be classified like any other failure.
          */
         internal class CompactIdleTimeoutException(message: String) : Exception(message)
+
+        /**
+         * [FIX-261208-02, OpenMinis#644] A summary request that ended with no
+         * text. iOS throws here too ("LLM returned empty summary"), so the
+         * failure takes the normal error path: the splitter retries smaller
+         * halves (an output budget spent on reasoning, or a cut-off reply, is
+         * a size problem), and the user gets the failure with its reason and
+         * the Retry offer instead of a bare "produced no output".
+         */
+        internal class CompactEmptyOutputException(message: String) : Exception(message)
+
+        /** [OpenMinis#644] Why a summary stream ended with no text, for the error. */
+        internal fun compactEmptyOutputReason(stopReason: String?, reasoningChars: Int, chunks: Long): String =
+            buildString {
+                append("the model returned no summary text (")
+                append("stop reason: ").append(stopReason ?: "none")
+                if (reasoningChars > 0) append(", only $reasoningChars characters of reasoning")
+                if (chunks == 0L) append(", empty stream")
+                append(")")
+            }
 
         /**
          * Should a failed summary attempt be retried by splitting the input in
@@ -519,6 +553,20 @@ class ChatViewModel(
          * it without constructing a ChatViewModel and its dependency graph. Mirrors
          * the same `nonisolated static` move on iOS.
          */
+        /**
+         * [FIX-261130-04] Why [startRetryFromMessage] did not start, as the
+         * codes iOS RerunTarget reports (busy / message_not_found /
+         * not_a_user_message / message_compacted), plus two Android cases:
+         * an image-only user message (the retry path re-runs text only) and
+         * no provider configured.
+         */
+        internal const val RETRY_BUSY = "busy"
+        internal const val RETRY_MESSAGE_NOT_FOUND = "message_not_found"
+        internal const val RETRY_NOT_USER = "not_a_user_message"
+        internal const val RETRY_COMPACTED = "message_compacted"
+        internal const val RETRY_NO_TEXT = "message_has_no_text"
+        internal const val RETRY_NO_PROVIDER = "no_provider"
+
         internal fun preflightValidateToolCallImpl(
             name: String,
             args: JSONObject,
@@ -673,6 +721,36 @@ class ChatViewModel(
          * Also the voice correction's same-model retries (CorrectionFallback), so the two agree.
          */
         internal val AUTO_RETRY_DELAYS_SEC = intArrayOf(1, 2, 4)
+
+        /**
+         * [PAR-261111-04] What memory_write answers while /memory is off. Off
+         * means memory is neither read nor written in this chat (no GLOBAL.md
+         * or memory prompt, no memory tools), not "writes off, reads on".
+         */
+        internal const val MEMORY_OFF_TOOL_MESSAGE =
+            "Memory is off for this session (the user turned it off with /memory): memory is not read or " +
+                "written in this chat. The user can turn it back on with the /memory slash command."
+
+        /**
+         * [FIX-261029-08] The first re-send after a request was given up on
+         * after it went out (a first-byte timeout, a read timeout) waits at
+         * least this long: the server may still be releasing it. GH #503: a
+         * re-send 70 ms after a 120 s timeout met a local server that runs one
+         * generation at a time, and it answered 429. iOS / Windows wait the
+         * same 3 s.
+         */
+        internal const val ABANDONED_REQUEST_RETRY_DELAY_SEC = 3
+
+        /** [FIX-261029-08] Was [e] a request given up on after it went out? */
+        internal fun isAbandonedRequest(e: Throwable): Boolean =
+            (e is com.openminis.app.data.model.LLMError.TransientError && e.httpStatus == null) ||
+                (e is com.openminis.app.data.model.LLMError.NetworkError && e.cause is java.net.SocketTimeoutException)
+
+        /** [FIX-261029-08] The wait before same-model retry [attempt] (0-based) after [e]. */
+        internal fun autoRetryDelaySec(attempt: Int, e: Throwable): Int {
+            val base = AUTO_RETRY_DELAYS_SEC[attempt]
+            return if (attempt == 0 && isAbandonedRequest(e)) maxOf(base, ABANDONED_REQUEST_RETRY_DELAY_SEC) else base
+        }
 
         /**
          * Factory for use with `viewModel(factory = ...)`. Binds the ChatViewModel
@@ -869,6 +947,13 @@ class ChatViewModel(
      * dropped instead of re-creating an overlay entry nothing would drain.
      */
     private val liveTurn = LiveTurnGuard()
+
+    /**
+     * [FIX-261027-02] The live bubble's id and the index of its first block the
+     * agent loop has not committed to [agentHistory] yet. A Stop commits only
+     * the text from there on (see [InterruptedTurnText]).
+     */
+    @Volatile private var uncommittedBlocksFrom: Pair<String, Int>? = null
 
     /**
      * [T-stop-choice] Tool calls of this chat's loop executing right now, so
@@ -1120,6 +1205,8 @@ class ChatViewModel(
         var pendingAwaiting: Boolean = false
     }
     private val streamFlushStates = HashMap<String, StreamFlushState>()
+    // The collector appends on IO; Stop drains on Main before the collector unwinds.
+    private val thinkingStreamBuffers = java.util.concurrent.ConcurrentHashMap<String, ThinkingStreamBuffer>()
 
     /**
      * [T-android-stream-flush-review] Cancel a message's pending trailing flush
@@ -1131,15 +1218,22 @@ class ChatViewModel(
      */
     private fun clearStreamFlushState(id: String) {
         streamFlushStates.remove(id)?.trailingJob?.cancel()
+        thinkingStreamBuffers.remove(id)?.closeAndSnapshot()
     }
     private fun clearAllStreamFlushStates() {
         streamFlushStates.values.forEach { it.trailingJob?.cancel() }
         streamFlushStates.clear()
+        thinkingStreamBuffers.keys.toList().forEach { id ->
+            thinkingStreamBuffers.remove(id)?.closeAndSnapshot()
+        }
     }
     /** Cancel + drop flush states for any message id NOT in [keptIds] (retry/truncate). */
     private fun retainStreamFlushStates(keptIds: Set<String>) {
         val drop = streamFlushStates.keys.filter { it !in keptIds }
         for (id in drop) streamFlushStates.remove(id)?.trailingJob?.cancel()
+        thinkingStreamBuffers.keys.filter { it !in keptIds }.forEach { id ->
+            thinkingStreamBuffers.remove(id)?.closeAndSnapshot()
+        }
     }
 
     // Dual-path flush thresholds — ported from iOS. Time tiers scale with total
@@ -1335,6 +1429,17 @@ class ChatViewModel(
      */
     internal val sessionLoadedState: StateFlow<Boolean> = sessionLoaded.asStateFlow()
 
+    /**
+     * [FIX-261104-08] The top bar's title and model row are what the session
+     * stored. A new ViewModel starts with the untitled title and no model, so
+     * until [loadSession] has read the row the bar named the Soul and "No
+     * model selected" for a few frames before the real title replaced them.
+     * Set as soon as the title and the model binding are resolved, before the
+     * messages load; the finally block opens it on every other exit.
+     */
+    private val _headerReady = MutableStateFlow(com.openminis.app.crash.CrashFrequencyDetector.isSafeMode())
+    internal val headerReady: StateFlow<Boolean> = _headerReady.asStateFlow()
+
     /** [T-android-session-entering-dots] A new chat: nothing to load, no entry dots. */
     internal val isDraftSession: Boolean get() = isDraft
 
@@ -1476,6 +1581,29 @@ class ChatViewModel(
     }
 
     /**
+     * [FEAT-261116-08] The whole unsent draft of this chat: the text, the
+     * attachments and the pasted blocks its `[Pasted#N]` markers stand for.
+     * What "Move to..." takes from one chat and gives to another.
+     */
+    internal fun composerDraft(): ComposerDraft =
+        ComposerDraft(_inputText.value, _attachments.value, _pastedTexts.value)
+
+    /**
+     * [FEAT-261116-08] Replace this chat's unsent draft with [draft]. The next
+     * paste number stays above every id the draft carries, so a later paste
+     * can never reuse a marker that is in the text.
+     */
+    internal fun setComposerDraft(draft: ComposerDraft) {
+        _pastedTexts.value = draft.pasted
+        nextPasteId = maxOf(nextPasteId, (draft.pasted.maxOfOrNull { it.id } ?: 0) + 1)
+        _attachments.value = draft.attachments
+        _inputText.value = draft.text
+    }
+
+    /** [FEAT-261116-08] The number the next pasted block will get. */
+    internal val nextPasteNumber: Int get() = nextPasteId
+
+    /**
      * Drop one buffered entry (the chip's delete button). The caller is
      * responsible for also removing the marker from the composer text — see
      * ChatScreen, which does both in one edit so the two never disagree.
@@ -1494,6 +1622,36 @@ class ChatViewModel(
      */
     private val _imageBudgetEvent = MutableSharedFlow<ImageBudget.BudgetResult>(extraBufferCapacity = 4)
     val imageBudgetEvent: SharedFlow<ImageBudget.BudgetResult> = _imageBudgetEvent.asSharedFlow()
+
+    /**
+     * [PAR-261112-01] How many attachments of the message just sent could not
+     * be stored on this device and were left out of it. The chat shows a
+     * notice: without it the message simply went out without its picture.
+     */
+    private val _attachmentSaveFailedEvent = MutableSharedFlow<Int>(extraBufferCapacity = 4)
+    val attachmentSaveFailedEvent: SharedFlow<Int> = _attachmentSaveFailedEvent.asSharedFlow()
+
+    /**
+     * [PERF-261121-08] How many attached images could not be decoded and
+     * were attached as plain files instead of being sent as pictures.
+     */
+    private val _attachmentImageAsFileEvent = MutableSharedFlow<Int>(extraBufferCapacity = 4)
+    val attachmentImageAsFileEvent: SharedFlow<Int> = _attachmentImageAsFileEvent.asSharedFlow()
+
+    /**
+     * [FIX-261121-01] (#593) How many attachments of a message were left out
+     * because they are over [AttachmentLimits]; the chat says so in words of
+     * its own, apart from "could not be saved".
+     */
+    private val _attachmentTooLargeEvent = MutableSharedFlow<Int>(extraBufferCapacity = 4)
+    val attachmentTooLargeEvent: SharedFlow<Int> = _attachmentTooLargeEvent.asSharedFlow()
+
+    // [FEAT-261112-07] A preview put a file into the composer ("Add to Chat
+    // Input") and wants the composer focused once the chat is back on screen.
+    // State, not an event: a preview that covers the chat as its own screen
+    // asks while the chat is not collecting.
+    internal val _composerFocusRequested = MutableStateFlow(false)
+    val composerFocusRequested: StateFlow<Boolean> = _composerFocusRequested.asStateFlow()
 
     /**
      * Request-level image-budget events (T-request-imgsize). Emitted by
@@ -1564,6 +1722,23 @@ class ChatViewModel(
     internal val isHelper: Boolean get() = helperConfig != null
 
     /**
+     * [FIX-261029-09] The send time for a prompt about to be stored, or null
+     * when it gets none: in a sub agent's own session, or when the prompt is
+     * a sub agent's `<agent_callback>` (see [UserMessageTime.stamps]).
+     * [FIX-261029-22] And only when the session's last stamp is more than 15
+     * minutes old ([UserMessageTime.isDue]). Every prompt path asks here:
+     * typed sends and edits re-sent, both queue deliveries, and so scheduled
+     * fires ([PAR-261107-01]), which arrive through those.
+     */
+    internal suspend fun userPromptSentTime(sessionId: String, promptText: String): String? {
+        // [FIX-261029-23] Never without user text (an image or file alone);
+        // for a scheduled fire, the task's own prompt ([PAR-261107-01]).
+        if (isHelper || !UserMessageTime.hasText(UserMessageTime.stampText(promptText)) || !UserMessageTime.stamps(promptText)) return null
+        val now = System.currentTimeMillis()
+        return if (UserMessageTime.isDue(now, chatRepository.lastSentTime(sessionId))) UserMessageTime.stamp(now) else null
+    }
+
+    /**
      * [T-android-browser-tab-ownership] Who this view model is, as far as the
      * shared browser pool is concerned.
      *
@@ -1579,11 +1754,75 @@ class ChatViewModel(
     @Volatile internal var helperWrapUpRequested = false
 
     /**
+     * [FEAT-261028-04] The parent extended the budget after the wrap-up was
+     * requested: the loop clears the request at the top of its next turn and
+     * gives the tools back if the wrap-up turn already took them.
+     */
+    @Volatile internal var helperWrapUpRevoked = false
+    /**
+     * [FIX-261102-12] This run's loop has a model call open that is not the
+     * wrap-up turn and has produced no text yet, so it may yet think past the
+     * grace or come back with a tool call.
+     */
+    @Volatile internal var helperAwaitingModel = false
+    /** [FIX-261102-12] The stop now coming is the time budget's, not a person's. */
+    @Volatile internal var helperCutByBudget = false
+
+    /**
+     * [FIX-261102-14] A tool that ignored the stop keeps its turn alive after the
+     * cut: isStreaming is already false, but the turn's job has not ended.
+     */
+    internal val helperSessionOccupied: Boolean
+        get() = _isStreaming.value || streamJob?.isCompleted == false
+
+    /**
+     * [FEAT-261028-04] One-shot note about the time budget (the warning shortly
+     * before it runs out, or an extension), appended to the child's next
+     * request like the turn countdown. Request-only, never persisted.
+     */
+    @Volatile internal var helperBudgetNotice: String? = null
+
+    /**
      * [T-subagent-termination] The loop sent this helper its one-shot closing
      * request after a turn that ended with no text. Read by the delegation
      * runner when it records how the run ended.
      */
     @Volatile internal var helperClosingAttempted = false
+
+    /**
+     * [FIX-261119-03] This helper's loop ended on a reply cut off at the output
+     * token limit. Read by the delegation runner, which reports the run as
+     * `output_truncated` and hands the parent the text written up to the cut.
+     * Cleared when a loop starts, so a resumed run reports its own ending.
+     */
+    @Volatile internal var helperOutputTruncated = false
+
+    /**
+     * [PAR-261111-04] This run's stream stalls ("No response from the server
+     * ...", the StreamSilenceWatch cut) and the silence the last one named, for
+     * the termination record: a sub agent whose retries ran out on stalls is
+     * reported as `stalled`, not "the model returned no text". iOS
+     * helperStallCount / helperStallSeconds (cc7bae0a8), Windows 47d9d7a73.
+     */
+    @Volatile internal var helperStallCount = 0
+    @Volatile internal var helperStallSeconds = 120
+    /** The first re-send after a stall in this run carries STALL_RETRY_NOTICE (once). */
+    @Volatile internal var helperStallNoticePending = false
+    @Volatile internal var helperStallNoticeSent = false
+
+    /**
+     * [PAR-261111-04] The re-send after a sub agent's stream stalled says why
+     * and how to avoid it, on this request only (iOS helperStallRetryNotice),
+     * once per run: appended to the outgoing copy through the same injection
+     * as the queued-callback reminder, never stored in agentHistory.
+     */
+    private fun withStallRetryNotice(requestMessages: List<LLMMessage>): List<LLMMessage> {
+        if (helperConfig == null || !helperStallNoticePending) return requestMessages
+        helperStallNoticePending = false
+        helperStallNoticeSent = true
+        AppLogger.info(TAG_STREAM, "[subagent_stall] re-send carries the keep-tool-calls-small note")
+        return QueuedCallbackReminder.inject(requestMessages, com.openminis.app.agent.jobs.SubAgentTerminationRules.STALL_RETRY_NOTICE)
+    }
 
     /** [T-subagent-termination] The child's model-facing history, for the termination record. */
     internal fun agentHistorySnapshot(): List<LLMMessage> {
@@ -1645,7 +1884,7 @@ class ChatViewModel(
      *  workspace — it shares the
      *  parent's files — so what it writes is what the parent (and the user)
      *  can read. Its transcript, media rows and job identity stay its own. */
-    internal val fsSessionId: String get() = helperConfig?.parentSessionId ?: activeSessionId
+    internal val fsSessionId: String get() = ContextOffload.sandboxOwner(helperConfig?.parentSessionId, activeSessionId)
     /** [T-p2-background-helper] Delegate blocks written from OUTSIDE the agent
      *  loop (the background mirror / completion hook), keyed by tool_use id.
      *  Merged into every updateAssistantMessage so the loop's own republishes
@@ -1820,7 +2059,8 @@ class ChatViewModel(
     private val trimOffloadPaths = HashMap<String, String>()
 
     private val trimOffloader = ContextTrimPlanner.Offloader { content, toolId, toolName ->
-        val sid = activeSessionId
+        // [PAR-261111-04] The sandbox the tools read: a sub agent's parent's.
+        val sid = fsSessionId
         val key = "$sid|$toolName|$toolId"
         trimOffloadPaths[key] ?: com.openminis.app.data.ContextOffload
             .offloadContent(context, sid, content, toolId, toolName)
@@ -2391,6 +2631,16 @@ class ChatViewModel(
         job.cancel(CancellationException("compact cancelled by user"))
     }
 
+    /**
+     * [FIX-261104-12] (#521) While a reply's response headers have arrived but
+     * no content has: the session and the seconds since the headers, once
+     * that passes [FIRST_TOKEN_HINT_AFTER_S]. The typing line shows it, so a
+     * gateway that holds the first token for 15-30 s reads as "connected,
+     * waiting" instead of a bare spinner. Null otherwise.
+     */
+    private val _firstTokenWait = MutableStateFlow<Pair<String?, Int>?>(null)
+    val firstTokenWait: StateFlow<Pair<String?, Int>?> = _firstTokenWait.asStateFlow()
+
     /** Current auto-retry attempt number (0 = not retrying, 1..MAX = nth retry in flight). */
     private val _autoRetryAttempt = MutableStateFlow(0)
     val autoRetryAttempt: StateFlow<Int> = _autoRetryAttempt.asStateFlow()
@@ -2400,7 +2650,14 @@ class ChatViewModel(
     val autoRetryCountdown: StateFlow<Int> = _autoRetryCountdown.asStateFlow()
 
     /** [T-android-retry-badge] Retries per ladder, for the badge's "1/3". */
-    val autoRetryMax: Int get() = AUTO_RETRY_DELAYS_SEC.size
+    /**
+     * [PAR-261111-04] The "/max" of the badge: the size of the ladder that is
+     * running (iOS 14fac1dd3, Windows 182d8e00a). The transient ladder is
+     * [AUTO_RETRY_DELAYS_SEC]; the 429 retry is one attempt, which a fixed
+     * getter showed as "1/3". Only read while [autoRetryAttempt] > 0.
+     */
+    private val _autoRetryMax = MutableStateFlow(AUTO_RETRY_DELAYS_SEC.size)
+    val autoRetryMax: StateFlow<Int> = _autoRetryMax.asStateFlow()
 
     /**
      * [T-android-retry-badge] This generation's automatic retries so far, for
@@ -2427,6 +2684,9 @@ class ChatViewModel(
     // streaming, hiding the Stop button while the new turn was live).
     @Volatile
     private var streamJob: Job? = null
+
+    /** [FIX-261129-03] Diagnostics only (onTaskRemoved's keep-alive log). */
+    internal fun streamJobActiveForDiag(): Boolean = streamJob?.isActive == true
     private var currentProvider: LLMProvider? = null
     private var currentModel: LLMModel? = null
 
@@ -2538,7 +2798,7 @@ class ChatViewModel(
      */
     private fun executeResumeAgents(argsJson: String): ToolExecutionResult {
         val o = runCatching { JSONObject(argsJson) }.getOrElse { JSONObject() }
-        val toolTitle = o.optString("tool_title", "").ifEmpty { "resume sub agents" }
+        val toolTitle = ToolTitleReminder.titleOf(o) ?: "resume sub agents"
         val hr = com.openminis.app.agent.jobs.HelperRunner
         if (isHelper) {
             return ToolExecutionResult(
@@ -2546,7 +2806,35 @@ class ChatViewModel(
                 false, toolTitle = toolTitle,
             )
         }
-        val wanted = o.optString("child_session_id", "").trim()
+        var wanted = o.optString("child_session_id", "").trim()
+        val ask = com.openminis.app.agent.jobs.SubAgentResume.Ask.fromArgs(o)
+        val store = com.openminis.app.agent.jobs.SubAgentTerminationStore.shared
+        // [FIX-261102-14] job_id names one run too. The registry is in memory;
+        // after a restart the termination record still knows the child.
+        val byJob = o.optString("job_id", "").trim()
+        if (wanted.isEmpty() && byJob.isNotEmpty()) {
+            wanted = com.openminis.app.agent.jobs.AgentJobRegistry.list()
+                .filter { it.target.parentSessionIdOrNull == activeSessionId && it.id.startsWith(byJob) }
+                .sortedBy { it.id != byJob }
+                .firstNotNullOfOrNull { it.runSessionId }
+                ?: store.childOfJob(activeSessionId, byJob)
+                ?: return ToolExecutionResult(
+                    JSONObject().put("ok", false).put("error", "job_not_found").put("job_id", byJob).toString(),
+                    false, toolTitle = toolTitle,
+                )
+        }
+        // [FIX-261102-14] A run the clock ended goes on in the same child. Only
+        // named ones: "resume all" stays the restart case.
+        // [FEAT-261102-05] So does one that answered, which needs a `message`.
+        val namedBlock = wanted.ifEmpty { null }?.let(::delegateBlockOf)
+        val allRecord = wanted.ifEmpty { null }?.let(store::record)
+        val record = allRecord?.takeIf { it.parentSessionId == null || it.parentSessionId == activeSessionId }
+        val resume = com.openminis.app.agent.jobs.SubAgentResume
+        if (record != null && resume.endedByTime(record) ||
+            (allRecord == null || record != null) && namedBlock != null && resume.answered(record, namedBlock.cardStatus)
+        ) {
+            return continueStoppedChild(wanted, ask, toolTitle)
+        }
         val candidates = interruptedChildIds(activeSessionId)
             .let { all -> if (wanted.isEmpty()) all else all.filter { it == wanted } }
         if (candidates.isEmpty()) {
@@ -2558,7 +2846,7 @@ class ChatViewModel(
                         if (wanted.isEmpty()) {
                             "No interrupted sub agents in this conversation."
                         } else {
-                            "That sub agent is not interrupted; nothing to resume."
+                            "That sub agent is not interrupted, out of time or finished; nothing to resume."
                         },
                     ).toString(),
                 true, toolTitle = toolTitle,
@@ -2583,9 +2871,9 @@ class ChatViewModel(
             when {
                 // [T-new-limits] This conversation's own sub agent slots.
                 registry.canStartChildJob(activeSessionId) -> {
-                    if (resumeInterruptedChild(childId)) resumed.put(childId) else deferred.put(childId)
+                    if (resumeInterruptedChild(childId, ask)) resumed.put(childId) else deferred.put(childId)
                 }
-                enqueueResume(childId) -> queued.put(childId)
+                enqueueResume(childId, ask) -> queued.put(childId)
                 // The backlog itself is full — a real refusal, and the only
                 // case where the model should act.
                 else -> deferred.put(childId)
@@ -2623,6 +2911,123 @@ class ChatViewModel(
         )
     }
 
+    /** [FIX-261102-14] Refused, started or queued, for the one child that was named. */
+    private fun continueStoppedChild(
+        childId: String,
+        ask: com.openminis.app.agent.jobs.SubAgentResume.Ask,
+        toolTitle: String,
+    ): ToolExecutionResult {
+        val resume = com.openminis.app.agent.jobs.SubAgentResume
+        val hr = com.openminis.app.agent.jobs.HelperRunner
+        val registry = com.openminis.app.agent.jobs.AgentJobRegistry
+        fun refused(reason: String, detail: String) = ToolExecutionResult(
+            JSONObject(hr.rejectionJson(reason, detail)).put("child_session_id", childId).toString(),
+            false, toolTitle = toolTitle,
+        )
+        val plan = planResume(childId, ask)
+        if (plan is com.openminis.app.agent.jobs.SubAgentResume.Plan.Refused) {
+            AppLogger.info(TAG, "[subagent_task] resume refused child=${childId.take(8)} reason=${plan.reason}")
+            return refused(plan.reason, plan.detail)
+        }
+        plan as com.openminis.app.agent.jobs.SubAgentResume.Plan.Start
+        if (!registry.canStartChildJob(activeSessionId)) {
+            if (!enqueueResume(childId, ask)) return refused("queue_full", "None could be resumed.")
+            return ToolExecutionResult(
+                JSONObject()
+                    .put("ok", true).put("status", "queued").put("child_session_id", childId)
+                    .put("detail", "All slots are busy; this resume is queued and starts when one frees.")
+                    .toString(),
+                true, toolTitle = toolTitle,
+            )
+        }
+        if (!resumeInterruptedChild(childId, ask)) return refused("not_resumable", "None could be resumed.")
+        val job = registry.jobForSession(childId)
+        return ToolExecutionResult(
+            resume.continuedJson(job?.id.orEmpty(), childId, plan.minutes, plan.leftAfter),
+            true, toolTitle = toolTitle,
+        )
+    }
+
+    /** [FIX-261102-14] Where [childId] stands, for [SubAgentResume.plan]. */
+    private fun planResume(
+        childId: String,
+        ask: com.openminis.app.agent.jobs.SubAgentResume.Ask,
+    ): com.openminis.app.agent.jobs.SubAgentResume.Plan = delegateBlockOf(childId).let { block -> com.openminis.app.agent.jobs.SubAgentResume.plan(
+        record = com.openminis.app.agent.jobs.SubAgentTerminationStore.shared.record(childId),
+        ask = ask,
+        delegatedMinutes = block?.argsMinutes,
+        cardStatus = block?.cardStatus,
+        cardElapsedSeconds = block?.cardElapsedSeconds,
+        occupied = runCatching { com.openminis.app.debug.HeadlessChatRunner.existingViewModel(childId) }
+            .getOrNull()?.helperSessionOccupied == true,
+        running = com.openminis.app.agent.jobs.AgentJobRegistry.jobForSession(childId)?.isActive == true,
+    ) }
+
+    /** The parent block that owns a child. */
+    private data class DelegateBlock(
+        val toolId: String,
+        val title: String,
+        val agentName: String?,
+        val argsMinutes: Int?,
+        val content: String,
+        val status: ToolBlockStatus?,
+        val cardStatus: String?,
+        val cardElapsedSeconds: Int?,
+        /** [FEAT-261102-05] What a run going on from here leaves standing. */
+        val holdsFinalResult: Boolean,
+    )
+
+    private fun delegateBlockOf(childId: String): DelegateBlock? {
+        val hr = com.openminis.app.agent.jobs.HelperRunner
+        for (m in _messages.value) {
+            if (m.role != "assistant") continue
+            for (b in m.toolBlocks) {
+                if (b.kind != "tool_use") continue
+                if (!hr.isSubAgentToolName(b.toolName)) continue
+                val o = runCatching { JSONObject(b.content) }.getOrNull() ?: continue
+                if (o.optString("child_session_id") != childId) continue
+                return DelegateBlock(
+                    toolId = b.id,
+                    title = b.toolTitle.ifEmpty { o.optString("title", "") },
+                    agentName = o.optString("agent", "").ifEmpty { null },
+                    argsMinutes = runCatching { JSONObject(b.toolArgs) }.getOrNull()
+                        ?.takeIf { it.has("max_minutes") }?.optInt("max_minutes"),
+                    content = b.content,
+                    status = b.toolStatus,
+                    cardStatus = o.optString("status", "").ifEmpty { null },
+                    cardElapsedSeconds = o.takeIf { it.has("elapsed_s") }?.optInt("elapsed_s"),
+                    holdsFinalResult = com.openminis.app.agent.jobs.SubAgentResume.holdsFinalResult(o),
+                )
+            }
+        }
+        return null
+    }
+
+    /**
+     * [FEAT-261102-05] This block's child is one the app lost. A run going on
+     * leaves the block holding the result from before, so a kill during it shows
+     * in the termination record, still open, and not in the block.
+     */
+    private fun isLostChild(block: JSONObject, childId: String): Boolean {
+        if (block.optString("status") == "running") return true
+        if (!com.openminis.app.agent.jobs.SubAgentResume.holdsFinalResult(block)) return false
+        val reason = com.openminis.app.agent.jobs.SubAgentTerminationStore.shared.record(childId)?.reason
+        return reason == com.openminis.app.agent.jobs.SubAgentTermination.Reason.RUNNING ||
+            reason == com.openminis.app.agent.jobs.SubAgentTermination.Reason.INTERRUPTED
+    }
+
+    /**
+     * [FIX-261102-14] A finished callback of the run being sent on, still waiting
+     * in this queue, would read as the end of it.
+     */
+    private fun dropQueuedResult(jobId: String) {
+        viewModelScope.launch(Dispatchers.Main) {
+            _promptQueue.value
+                .filter { com.openminis.app.agent.jobs.AgentCallback.parse(it.text)?.jobId == jobId }
+                .forEach { removeQueuedPrompt(it.id) }
+        }
+    }
+
     /**
      * [T-sub-agents-resume] Build the child view model for a resumed run.
      *
@@ -2645,6 +3050,8 @@ class ChatViewModel(
          * statement of what it was asked to do outside its own transcript.
          */
         title: String,
+        /** [FEAT-261028-04] The run's budget, stated in the child's system prompt. */
+        budgetMinutes: Int = com.openminis.app.agent.jobs.HelperRunner.DEFAULT_MINUTES,
     ): ChatViewModel =
         // [T-android-vm-store-dual-pool] A sub agent is CREATED here, so this is
         // where the CHILD pool is claimed. The tag is sticky, so the read-only
@@ -2658,6 +3065,7 @@ class ChatViewModel(
                 tierUsed = com.openminis.app.agent.jobs.HelperModelTier.PRIMARY,
                 agentName = subAgent.name.takeIf { !subAgent.isBuiltIn },
                 agentInstructions = subAgent.instructions,
+                budgetMinutes = budgetMinutes,
             )
             it.adoptBrowserTabPool(browserTabPool)
         }
@@ -2679,7 +3087,10 @@ class ChatViewModel(
      * [startQueuedDelegation]. Returns false only when the backlog is also
      * full, which is the one case the model has to act on.
      */
-    private fun enqueueResume(childId: String): Boolean {
+    private fun enqueueResume(
+        childId: String,
+        ask: com.openminis.app.agent.jobs.SubAgentResume.Ask = com.openminis.app.agent.jobs.SubAgentResume.Ask(),
+    ): Boolean {
         val registry = com.openminis.app.agent.jobs.AgentJobRegistry
         val parentSid = activeSessionId
         if (parentSid.isEmpty()) return false
@@ -2692,6 +3103,10 @@ class ChatViewModel(
         val args = try {
             JSONObject()
                 .put(com.openminis.app.agent.jobs.HelperRunner.QUEUED_RESUME_CHILD_KEY, childId)
+                .also { o ->
+                    ask.message?.let { o.put("message", it) }
+                    ask.minutes?.let { o.put("minutes", it) }
+                }
                 .toString()
         } catch (_: Exception) {
             return false
@@ -2709,28 +3124,33 @@ class ChatViewModel(
         )
     }
 
-    private fun resumeInterruptedChild(childId: String): Boolean {
+    private fun resumeInterruptedChild(
+        childId: String,
+        ask: com.openminis.app.agent.jobs.SubAgentResume.Ask = com.openminis.app.agent.jobs.SubAgentResume.Ask(),
+    ): Boolean {
         val hr = com.openminis.app.agent.jobs.HelperRunner
         val registry = com.openminis.app.agent.jobs.AgentJobRegistry
         val parentSid = activeSessionId
-        // Locate the parent block that owns this child, for the title, the
-        // agent name and the tool_use id the resumed run must write back to.
-        var toolId = ""
-        var title = ""
-        var agentName: String? = null
-        outer@ for (m in _messages.value) {
-            if (m.role != "assistant") continue
-            for (b in m.toolBlocks) {
-                if (b.kind != "tool_use") continue
-                if (!hr.isSubAgentToolName(b.toolName)) continue
-                val o = runCatching { JSONObject(b.content) }.getOrNull() ?: continue
-                if (o.optString("child_session_id") != childId) continue
-                toolId = b.id
-                title = b.toolTitle.ifEmpty { o.optString("title", "") }
-                agentName = o.optString("agent", "").ifEmpty { null }
-                break@outer
-            }
+        // The parent block that owns this child: the title, the agent name and
+        // the tool_use id the resumed run must write back to.
+        val block = delegateBlockOf(childId)
+        val toolId = block?.toolId.orEmpty()
+        val title = block?.title.orEmpty()
+        val agentName = block?.agentName
+        val argsMinutes = block?.argsMinutes
+        // [FEAT-261028-04] The budget it was delegated with. A resumed run used
+        // to have none at all (it waited for the child however long it took);
+        // the termination record keeps it across a kill, and a run from before
+        // that field falls back to the original call's `max_minutes`.
+        // [FIX-261102-14] A run the clock ended goes on within the 60 minute total.
+        val record = com.openminis.app.agent.jobs.SubAgentTerminationStore.shared.record(childId)
+        val recordedMinutes = record?.budgetMinutes
+        val plan = planResume(childId, ask) as? com.openminis.app.agent.jobs.SubAgentResume.Plan.Start
+        if (plan == null) {
+            AppLogger.warning(TAG, "[subagent_task] resume refused for ${childId.take(8)}")
+            return false
         }
+        val budgetMinutes = plan.minutes
         if (toolId.isEmpty()) {
             AppLogger.warning(TAG, "[subagent_task] resume: no parent block for child ${childId.take(8)}")
             return false
@@ -2765,7 +3185,8 @@ class ChatViewModel(
             // [T-android-subagent-prompt-parity] This IS the resume path, so the
             // final payload must carry the caveat about lost tool context and
             // partial elapsed/turn counts.
-            wasResumed = true,
+            // [FIX-261102-14] Going on after a timeout lost nothing.
+            wasResumed = !plan.continuing,
         )
         registry.registerInterruptedCounter(parentSid) { countInterruptedChildren(parentSid) }
         registry.registerQueuedStarter(parentSid) { item ->
@@ -2778,6 +3199,7 @@ class ChatViewModel(
                 val childVm = withContext(Dispatchers.Main) {
                     createChildViewModel(
                         childId, parentSid, toolId, job.id, subAgent, hr.MAX_TURNS, title,
+                        budgetMinutes = budgetMinutes,
                     )
                 }
                 registry.markRunning(job.id, childId) {
@@ -2785,7 +3207,25 @@ class ChatViewModel(
                 }
                 // [T-subagent-termination] A resume restarts the record too.
                 childVm.helperClosingAttempted = false
-                com.openminis.app.agent.jobs.SubAgentTerminationStore.shared.begin(childId, job.id, parentSid)
+                // [PAR-261111-04] ...and its stall count: a resumed run counts its own.
+                childVm.helperStallCount = 0
+                childVm.helperStallSeconds = 120
+                childVm.helperStallNoticePending = false
+                childVm.helperStallNoticeSent = false
+                // [FEAT-261028-04] A cached child vm may still carry the last
+                // run's wrap-up state; the resumed run starts on a clean clock.
+                childVm.helperWrapUpRequested = false
+                childVm.helperWrapUpRevoked = false
+                childVm.helperAwaitingModel = false
+                childVm.helperCutByBudget = false
+                childVm.helperBudgetNotice = null
+                // [FEAT-261102-05] A run going on keeps the original budget on record.
+                com.openminis.app.agent.jobs.SubAgentTerminationStore.shared.begin(
+                    childId, job.id, parentSid, budgetMinutes = budgetMinutes.takeUnless { plan.continuing },
+                )
+                val clock = com.openminis.app.agent.jobs.SubAgentBudgetClock(budgetMinutes, System.currentTimeMillis(), plan.priorMinutes)
+                registry.setBudgetClock(job.id, clock)
+                AppLogger.info(TAG, "[subagent_task] RESUME job=${job.id.take(8)} budget=${budgetMinutes}m (recorded=$recordedMinutes args=$argsMinutes) continuing=${plan.continuing} prior=${plan.priorMinutes}m")
                 registry.registerSteerHook(job.id) { msg -> childVm.enqueueSteer(msg) }
                 registry.registerMissedSteerDrain(job.id) { childVm.drainMissedSteers() }
                 // [T-sub-agents-resume] Reattach the block to this run BEFORE
@@ -2801,17 +3241,29 @@ class ChatViewModel(
                 // stored tool_result when the job closes, like the background
                 // path's hook. Registered BEFORE the prompt so a run that ends
                 // instantly still writes it.
+                // [FEAT-261102-05] A result never changes. A run going on leaves
+                // the stored row and the model's history alone, and the card goes
+                // back to the result at the end; this run's own result is its
+                // finished callback. A restart finds it by its open record.
+                // A run the clock ended has no use for its queued callback; an
+                // answer that has not reached the parent yet stays in the queue.
+                if (plan.continuing && !plan.followUp) record?.jobId?.let(::dropQueuedResult)
                 registry.setCompletionHook(job.id) { finished ->
                     // [T-subagent-termination] Same as the background hook:
                     // recorded before the callback is built.
                     val termination = recordChildTermination(
                         childVm, childId, finished.id, parentSid,
                         loopStatus = hr.statusWord(finished.state),
-                        budgetExpired = childVm.helperWrapUpRequested,
+                        budgetExpired = clock.isWrappingUp || childVm.helperWrapUpRequested,
+                        clock = clock,
                         errorText = childVm.messages.value.lastOrNull { it.role == "assistant" }?.error,
                         resultText = finished.resultText ?: "",
                         delivery = com.openminis.app.agent.jobs.SubAgentTermination.Delivery.PENDING,
                     )
+                    // [FEAT-261028-04] Same reclassification as the background hook.
+                    if (hr.reportedStatus(hr.statusWord(finished.state), finished.resultText ?: "", termination) == "timeout") {
+                        registry.reclassifyFinished(finished.id, com.openminis.app.agent.jobs.AgentJobState.TIMEOUT)
+                    }
                     viewModelScope.launch(Dispatchers.IO) {
                         val facts = hr.childRunFacts(chatRepository.dao.loadMessages(childId))
                         val summary = hr.runSummaryLine(facts.toolNames, facts.turns, facts.input, facts.output, facts.cacheRead)
@@ -2824,12 +3276,17 @@ class ChatViewModel(
                             facts.turns, finished.elapsedMs ?: 0L, childId, finished.id,
                             summary, deliveredAs = "new turn in this conversation",
                             agentName = subAgent.name.takeIf { !subAgent.isBuiltIn },
-                            wasResumed = true,
+                            wasResumed = !plan.continuing,
                             errorText = childVm.messages.value.lastOrNull { it.role == "assistant" }?.error,
                             thinkingLevel = chatRepository.getSession(childId)?.thinkingOverride,
                             termination = termination,
                         )
-                        val blockStatus = when (finished.state) {
+                        if (block?.holdsFinalResult == true) {
+                            withContext(Dispatchers.Main) { writeDelegateBlock(toolId, block.content, block.status) }
+                            AppLogger.info(TAG, "[subagent_task] RESUME END job=${finished.id.take(8)} state=${finished.state.wire} kept the earlier result")
+                            return@launch
+                        }
+                        val blockStatus = when (registry.job(finished.id)?.state ?: finished.state) {
                             com.openminis.app.agent.jobs.AgentJobState.DONE -> ToolBlockStatus.SUCCESS
                             com.openminis.app.agent.jobs.AgentJobState.CANCELLED -> ToolBlockStatus.CANCELLED
                             com.openminis.app.agent.jobs.AgentJobState.TIMEOUT -> ToolBlockStatus.TIMEOUT
@@ -2840,7 +3297,8 @@ class ChatViewModel(
                         AppLogger.info(TAG, "[subagent_task] RESUME END job=${finished.id.take(8)} state=${finished.state.wire}")
                     }
                 }
-                val outcome = withContext(Dispatchers.Main) { childVm.submitPrompt(hr.resumeNotice()) }
+                val first = com.openminis.app.agent.jobs.SubAgentResume.firstMessage(plan, ask)
+                val outcome = withContext(Dispatchers.Main) { childVm.submitPrompt(first) }
                 if (outcome is SubmitOutcome.Rejected) {
                     AppLogger.warning(TAG, "[subagent_task] resume not started for ${childId.take(8)}: ${outcome.reason}")
                     registry.finish(job.id, com.openminis.app.agent.jobs.AgentJobState.FAILED, null)
@@ -2853,24 +3311,27 @@ class ChatViewModel(
                 // child slots, never sending the parent its final callback, keeping
                 // the parent un-evictable and its delegate block spinning. Same
                 // tail as startBackgroundHelper's watcher (summary BEFORE finish,
-                // since finish builds the callback synchronously). A resumed run
-                // has no stated budget, so no wrap-up timer; Stop still cancels it
-                // through markRunning's hook, and finish is idempotent.
+                // since finish builds the callback synchronously). Stop still
+                // cancels it through markRunning's hook, and finish is idempotent.
+                // [FEAT-261028-04] It runs on its budget like any other run: the
+                // same clock-driven watcher as the background path.
                 if (outcome is SubmitOutcome.Compacting) {
                     // Not streaming yet: the send happens after compaction, so an
                     // immediate idle check would close a run that has not started.
                     childVm.isCompacting.first { !it }
                     withTimeoutOrNull(5_000L) { childVm.isStreaming.first { it } }
                 }
-                childVm.isStreaming.first { !it }
-                val facts = hr.childRunFacts(chatRepository.dao.loadMessages(childId))
-                val state = if (childVm.messages.value.lastOrNull { it.role == "assistant" }?.error != null) {
-                    com.openminis.app.agent.jobs.AgentJobState.FAILED
-                } else {
-                    com.openminis.app.agent.jobs.AgentJobState.DONE
+                val timedOut = watchBudget(job.id, childVm, childId, title.ifEmpty { "agent" }, clock)
+                val rows = chatRepository.dao.loadMessages(childId)
+                val facts = hr.childRunFacts(rows)
+                val state = when {
+                    timedOut -> com.openminis.app.agent.jobs.AgentJobState.TIMEOUT
+                    childVm.messages.value.lastOrNull { it.role == "assistant" }?.error != null ->
+                        com.openminis.app.agent.jobs.AgentJobState.FAILED
+                    else -> com.openminis.app.agent.jobs.AgentJobState.DONE
                 }
                 registry.setSummaryLine(job.id, hr.runSummaryLine(facts.toolNames, facts.turns, facts.input, facts.output, facts.cacheRead))
-                registry.finish(job.id, state, facts.lastText)
+                registry.finish(job.id, state, childResultText(job.id, childVm, clock, rows, facts))
             } catch (e: kotlinx.coroutines.CancellationException) {
                 // Cancellation must not look like success: close the job so its
                 // slot is released, then let the cancellation propagate.
@@ -2895,10 +3356,10 @@ class ChatViewModel(
                 if (b.kind != "tool_use") continue
                 if (!com.openminis.app.agent.jobs.HelperRunner.isSubAgentToolName(b.toolName)) continue
                 val o = runCatching { JSONObject(b.content) }.getOrNull() ?: continue
-                if (o.optString("status") != "running") continue
                 val childId = o.optString("child_session_id", "")
                 if (childId.isEmpty() || childId in out) continue
                 if (registry.jobForSession(childId) != null) continue
+                if (!isLostChild(o, childId)) continue
                 out.add(childId)
             }
         }
@@ -2915,6 +3376,100 @@ class ChatViewModel(
      * can no longer see. A block still holding a "running" payload with a child
      * session id, and no live job backing it, is one the app lost.
      */
+    /** [FEAT-261028-04] An interrupted run with what its parent block knows about it. */
+    private data class InterruptedChild(val childId: String, val title: String, val agent: String?, val argsMinutes: Int?)
+
+    /** [FEAT-261028-04] This conversation's delegate blocks still `running` with no live job. */
+    private fun interruptedChildren(): List<InterruptedChild> {
+        val registry = com.openminis.app.agent.jobs.AgentJobRegistry
+        val out = mutableListOf<InterruptedChild>()
+        for (m in _messages.value) {
+            if (m.role != "assistant") continue
+            for (b in m.toolBlocks) {
+                if (b.kind != "tool_use") continue
+                if (!com.openminis.app.agent.jobs.HelperRunner.isSubAgentToolName(b.toolName)) continue
+                val o = runCatching { JSONObject(b.content) }.getOrNull() ?: continue
+                val childId = o.optString("child_session_id", "")
+                if (childId.isEmpty() || out.any { it.childId == childId }) continue
+                if (registry.jobForSession(childId) != null) continue
+                if (!isLostChild(o, childId)) continue
+                val args = runCatching { JSONObject(b.toolArgs) }.getOrNull()
+                out += InterruptedChild(
+                    childId = childId,
+                    title = b.toolTitle.ifEmpty { o.optString("title", "") },
+                    agent = o.optString("agent", "").ifEmpty { null },
+                    argsMinutes = args?.takeIf { it.has("max_minutes") }?.optInt("max_minutes"),
+                )
+            }
+        }
+        return out
+    }
+
+    /**
+     * [FEAT-261028-04] After a restart, tell this conversation's model about
+     * each sub agent the app cut off, once: an `interrupted` callback with how
+     * far it got and what can be done. Nothing is resumed on its own - a
+     * command it was running may have half run - so resuming stays an explicit
+     * action of the model (or the user's Resume button). Port of iOS
+     * `notifyInterruptedSubAgents`.
+     *
+     * Reported only when the termination record turns `interrupted` (the
+     * app-killed case) and has not been reported yet; a run from before the
+     * record existed is left to the sibling line. A sub agent's own session and
+     * a parent the user stopped are not woken.
+     */
+    private fun notifyInterruptedSubAgents() {
+        if (helperConfig != null) return
+        val parentSid = activeSessionId
+        if (parentSid.isEmpty()) return
+        val registry = com.openminis.app.agent.jobs.AgentJobRegistry
+        if (registry.isDelegationMuted(parentSid)) return
+        val children = interruptedChildren()
+        if (children.isEmpty()) return
+        val hr = com.openminis.app.agent.jobs.HelperRunner
+        viewModelScope.launch(Dispatchers.IO) {
+            val store = com.openminis.app.agent.jobs.SubAgentTerminationStore.shared
+            for (c in children) {
+                if (activeSessionId != parentSid) return@launch
+                val t = store.resolved(c.childId, isLive = false) ?: continue
+                if (t.reason != com.openminis.app.agent.jobs.SubAgentTermination.Reason.INTERRUPTED) continue
+                if (t.interruptNotifiedAtMs != null) continue
+                if (t.parentSessionId != null && t.parentSessionId != parentSid) continue
+                val rows = runCatching { chatRepository.dao.loadMessages(c.childId) }.getOrDefault(emptyList())
+                val facts = hr.childRunFacts(rows)
+                val counts = LinkedHashMap<String, Int>()
+                for (n in facts.toolNames) counts[n] = (counts[n] ?: 0) + 1
+                val tools = if (counts.isEmpty()) "none yet" else counts.entries.joinToString(", ") { "${it.key}×${it.value}" }
+                val body = facts.lastText.trim().takeIf { it.isNotEmpty() }?.take(hr.PROGRESS_LAST_MESSAGE_MAX_CHARS)
+                    ?: facts.toolNames.lastOrNull()?.let { "(no message from the agent; its last tool call was $it)" }
+                    ?: "(no message from the agent yet)"
+                val lastAt = rows.maxOfOrNull { it.createdAt } ?: t.startedAtMs
+                val budget = t.budgetMinutes ?: c.argsMinutes ?: hr.DEFAULT_MINUTES
+                val text = com.openminis.app.agent.jobs.AgentCallback(
+                    kind = com.openminis.app.agent.jobs.AgentCallback.Kind.INTERRUPTED,
+                    jobId = t.jobId, childSessionId = c.childId,
+                    title = c.title.ifEmpty { "agent" }, status = "interrupted",
+                    elapsed = registry.elapsedClock((lastAt - t.startedAtMs).coerceAtLeast(0)),
+                    agentName = c.agent,
+                    summary = "tools $tools · turns ${facts.turns}",
+                    siblings = registry.siblingSummary(
+                        parentSessionId = parentSid,
+                        excludingJobId = t.jobId,
+                        interruptedCount = countInterruptedChildren(parentSid),
+                    ),
+                    body = body,
+                    maxMinutes = budget,
+                    options = hr.interruptedOptions(c.childId, budget),
+                ).xml
+                // Marked before the send: a second load racing this one must
+                // not report the same run twice.
+                if (!store.markInterruptNotified(c.childId)) continue
+                val outcome = withContext(Dispatchers.Main) { submitPrompt(text) }
+                AppLogger.info(TAG, "[subagent_task] INTERRUPTED notice child=${c.childId.take(8)} job=${t.jobId.take(8)} parent=${parentSid.take(8)} outcome=$outcome")
+            }
+        }
+    }
+
     internal fun countInterruptedChildren(parentSessionId: String): Int {
         if (parentSessionId.isEmpty()) return 0
         val registry = com.openminis.app.agent.jobs.AgentJobRegistry
@@ -2929,11 +3484,11 @@ class ChatViewModel(
                 } catch (_: Exception) {
                     continue
                 }
-                if (o.optString("status") != "running") continue
                 val childId = o.optString("child_session_id", "")
                 if (childId.isEmpty()) continue
                 // A live job for this child means it is still running, not lost.
                 if (registry.jobForSession(childId) != null) continue
+                if (!isLostChild(o, childId)) continue
                 n += 1
             }
         }
@@ -3036,7 +3591,9 @@ class ChatViewModel(
                 .optString(com.openminis.app.agent.jobs.HelperRunner.QUEUED_RESUME_CHILD_KEY, "")
         }.getOrDefault("").ifEmpty { null }
         if (resumeChildId != null) {
-            return resumeInterruptedChild(resumeChildId)
+            val ask = runCatching { com.openminis.app.agent.jobs.SubAgentResume.Ask.fromArgs(JSONObject(argsJson)) }
+                .getOrDefault(com.openminis.app.agent.jobs.SubAgentResume.Ask())
+            return resumeInterruptedChild(resumeChildId, ask)
         }
         val args = try {
             JSONObject(argsJson)
@@ -3283,11 +3840,10 @@ class ChatViewModel(
 
     /**
      * [T-android-enhanced-cache] Whether the Enhanced Cache menu item is shown.
-     * Mirrors iOS `showEnhancedCacheToggle` (commit 57aaf122): only visible when
-     * the current session's resolved provider instance is the *official*
-     * Anthropic API (`providerType == anthropic` AND `customBaseURL` is
-     * blank) — relays / other providers hide it because they don't honor the
-     * 1-hour cache TTL. Recomputes whenever the active entry or provider config
+     * Visible when the current session's resolved provider instance is any
+     * Anthropic-type instance, official API or custom Base URL relay alike
+     * ([FEAT-261125-05], #598; see [EnhancedCacheVisibility]). Other provider
+     * types hide it. Recomputes whenever the active entry or provider config
      * changes so switching model/provider updates visibility instantly.
      */
     val showEnhancedCacheToggle: StateFlow<Boolean> =
@@ -3297,9 +3853,7 @@ class ChatViewModel(
         ) { entryId, config ->
             val entry = entryId?.let { id -> config.modelEntries.find { it.id == id } }
             val instance = entry?.let { e -> config.instances.find { it.id == e.providerInstanceId } }
-            instance != null &&
-                instance.providerType == com.openminis.app.data.model.ProviderType.anthropic &&
-                instance.customBaseURL.isNullOrBlank()
+            EnhancedCacheVisibility.isOffered(instance)
         }.stateIn(
             viewModelScope,
             kotlinx.coroutines.flow.SharingStarted.Eagerly,
@@ -3372,13 +3926,13 @@ class ChatViewModel(
      * and then sends; when off, the user is asked first. Mirrors iOS
      * `AIChatViewModel.autoCompactEnabled`.
      */
-    internal val _autoCompactEnabled =
-        MutableStateFlow(com.openminis.app.data.AutoCompactPrefs.isEnabled())
-    val autoCompactEnabled: StateFlow<Boolean> = _autoCompactEnabled.asStateFlow()
+    // [PAR-261111-04] The live app-level value, not a copy taken when this
+    // chat opened: Settings › Appearance › Context and minis-config
+    // chat.autoCompact change it too, and the menu's checkmark follows.
+    val autoCompactEnabled: StateFlow<Boolean> = com.openminis.app.data.AutoCompactPrefs.enabled
 
     fun setAutoCompactEnabled(enabled: Boolean) {
         com.openminis.app.data.AutoCompactPrefs.setEnabled(context, enabled)
-        _autoCompactEnabled.value = enabled
     }
 
     /**
@@ -3896,7 +4450,12 @@ class ChatViewModel(
         return ""
     }
 
-    /** Toggle memory writes on/off, persist to DB, and append a system-info message. */
+    /**
+     * Toggle memory on/off for this chat, persist to DB, and append a system-info
+     * message. [PAR-261111-04] Off stops more than writes: GLOBAL.md and the
+     * memory prompt are no longer injected and the memory tools are not
+     * offered, so the notice says so (it used to claim reads went on as before).
+     */
     private fun toggleMemoryEnabled() {
         val newValue = !_memoryEnabled.value
         _memoryEnabled.value = newValue
@@ -3905,11 +4464,11 @@ class ChatViewModel(
             // yet — materialize the session row so the preference lands on
             // the persisted id instead of silently updating zero rows under
             // the draft key.
-            val sid = ensureSession()
+            val sid = ensureSession(SessionCreationReason.MEMORY_TOGGLE)
             chatRepository.dao.updateMemoryEnabled(sid, if (newValue) 1 else 0)
         }
         appendSystemInfo(
-            text = "Memory writes ${if (newValue) "enabled" else "disabled"}. Reads are unaffected.",
+            text = context.getString(if (newValue) R.string.memory_toggle_on_notice else R.string.memory_toggle_off_notice),
             iconKind = "memory",
         )
     }
@@ -4007,9 +4566,10 @@ class ChatViewModel(
      * iOS `appendSystemInfo` behavior which surfaces a local notice in the chat
      * stream. Future work: wire real conversation compaction through the LLM.
      */
-    private fun appendSystemInfo(text: String, iconKind: String, payload: String? = null) {
+    private fun appendSystemInfo(text: String, iconKind: String, payload: String? = null): String {
+        val blockId = "sysinfo_${System.currentTimeMillis()}"
         val block = AssistantBlock(
-            id = "sysinfo_${System.currentTimeMillis()}",
+            id = blockId,
             kind = "info",
             content = text,
             toolName = iconKind,
@@ -4024,6 +4584,50 @@ class ChatViewModel(
             content = "",
             toolBlocks = listOf(block),
         )
+        return blockId
+    }
+
+    /**
+     * [FEAT-261121-05] The notice of a compaction that failed, while it
+     * offers Retry: its row's block id, and the message the failed attempt
+     * was anchored at (null: the whole conversation).
+     *
+     * The notice used to be text only, so after "Compaction failed: The
+     * network connection was lost." the user had to find the command again.
+     * The offer ends when the retry succeeds (its row goes), when another
+     * attempt fails (that attempt's notice takes it over), when the user
+     * sends a message, and with the chat.
+     */
+    data class CompactRetryOffer(val noticeId: String, val anchorDbMessageId: String?)
+
+    private val _compactRetryOffer = MutableStateFlow<CompactRetryOffer?>(null)
+    val compactRetryOffer: StateFlow<CompactRetryOffer?> = _compactRetryOffer.asStateFlow()
+
+    /**
+     * [FEAT-261121-05] Retry on a failed compaction's notice: the same
+     * compaction again, through the entry the first one used. Nothing while
+     * a turn or a compaction is running (the button is disabled then).
+     */
+    fun retryFailedCompact() {
+        val offer = _compactRetryOffer.value ?: return
+        if (!CompactRetryRule.canRetry(hasOffer = true, streaming = _isStreaming.value, compacting = _isCompacting.value)) return
+        AppLogger.info(TAG, "[Compact] retry from the failure notice anchor=${offer.anchorDbMessageId?.take(8) ?: "-"}")
+        val anchor = offer.anchorDbMessageId
+        if (anchor != null) compactBefore(anchor) else compactAll()
+    }
+
+    /**
+     * [FEAT-261121-05] A compaction attempt ended. [superseded]: the notice
+     * that offered Retry when it started. Its row goes once the attempt
+     * succeeded or left a notice of its own; an attempt that was cancelled
+     * leaves it, still offering.
+     */
+    private fun settleCompactRetryOffer(superseded: String?, succeeded: Boolean) {
+        val current = _compactRetryOffer.value
+        if (CompactRetryRule.offerEnds(succeeded)) _compactRetryOffer.value = null
+        if (CompactRetryRule.removesSupersededRow(superseded, current?.noticeId, succeeded)) {
+            _messages.value = _messages.value.filterNot { m -> m.role == "system" && m.toolBlocks.any { it.id == superseded } }
+        }
     }
 
     /**
@@ -4227,6 +4831,10 @@ class ChatViewModel(
         // Past every precondition — from here the launch below owns the
         // onFinished callback.
         markStarted()
+        // [FEAT-261121-05] What a failure notice of this attempt offers to
+        // retry, and the notice (of an earlier failure) this attempt replaces.
+        val retryAnchorDbMessageId = anchorIdxOverride?.let { history.getOrNull(it)?.dbMessageId }
+        val supersededRetryNotice = _compactRetryOffer.value?.noticeId
         val compactMeasuredBefore = runCatching { measureOutboundContextTokens() }.getOrDefault(-1)
         _isCompacting.value = true
         // [T-compact-idle-timeout] The working limit is the per-stream idle
@@ -4562,13 +5170,13 @@ class ChatViewModel(
                 val calls = compactCallsIssued.get()
                 Log.w(TAG, "[Compact] hit the ${elapsed}s total ceiling ($calls model call(s) issued)")
                 withContext(Dispatchers.Main) {
-                    appendSystemInfo(
+                    _compactRetryOffer.value = CompactRetryOffer(appendSystemInfo(
                         text = "Compaction stopped after ${elapsed / 60} minutes " +
                             "($calls model call(s) attempted) — the model kept producing " +
                             "output without finishing. Try compacting again, or start a " +
                             "new session if it keeps happening.",
                         iconKind = "compact",
-                    )
+                    ), retryAnchorDbMessageId)
                 }
             } catch (e: CompactIdleTimeoutException) {
                 // [T-compact-idle-timeout] The stream stopped sending data. This
@@ -4579,13 +5187,13 @@ class ChatViewModel(
                 val calls = compactCallsIssued.get()
                 Log.w(TAG, "[Compact] idle timeout: ${e.message} ($calls model call(s) issued)")
                 withContext(Dispatchers.Main) {
-                    appendSystemInfo(
+                    _compactRetryOffer.value = CompactRetryOffer(appendSystemInfo(
                         text = "Compaction stalled — no response from the model for " +
                             "${COMPACT_IDLE_TIMEOUT_MS / 1000}s " +
                             "($calls model call(s) attempted). Check your connection " +
                             "and try compacting again.",
                         iconKind = "compact",
-                    )
+                    ), retryAnchorDbMessageId)
                 }
             } catch (e: CancellationException) {
                 // User-initiated (cancelCompact) or scope teardown. Tell the
@@ -4603,14 +5211,20 @@ class ChatViewModel(
                 Log.w(TAG, "Compact failed", e)
                 rollbackFailedCompactMarker(rollbackMarkerId, previousMarker)
                 withContext(Dispatchers.Main) {
-                    appendSystemInfo(
+                    _compactRetryOffer.value = CompactRetryOffer(appendSystemInfo(
                         text = "Compaction failed: ${e.message ?: e.javaClass.simpleName}",
                         iconKind = "compact",
-                    )
+                    ), retryAnchorDbMessageId)
                 }
             } finally {
                 _isCompacting.value = false
                 _compactProgress.value = null
+                // [FEAT-261121-05] The notice this attempt was a retry of.
+                runCatching {
+                    withContext(NonCancellable + Dispatchers.Main) {
+                        settleCompactRetryOffer(supersededRetryNotice, compactSucceeded)
+                    }
+                }
                 AppLogger.info(
                     TAG,
                     "[Compact] finished: success=$compactSucceeded timedOut=$timedOut " +
@@ -4644,6 +5258,15 @@ class ChatViewModel(
             if (compactSucceeded && _promptQueue.value.isNotEmpty()) {
                 AppLogger.info(TAG, "[Compact] success with ${_promptQueue.value.size} queued prompt(s) — kicking drain")
                 resumeQueueAfterCancel()
+            } else if (!compactSucceeded && CompactionQueuePolicy.drainsAfterFailedCompaction(_promptQueue.value)) {
+                // [FIX-261127-SUBAGENT-QUEUE-ANDROID] Programmatic prompts queued
+                // while an idle compaction ran (sub agent results, scheduled
+                // fires) used to be refused and retried by their sender once it
+                // ended, success or not. They are queued now, so a failed
+                // compaction must still let them go, as that retry did. A queue
+                // holding the user's own message keeps its old rule: it waits.
+                AppLogger.info(TAG, "[Compact] failed with ${_promptQueue.value.size} programmatic prompt(s) queued — kicking drain")
+                resumeQueueAfterCancel(auto = true, reason = "compaction-failed")
             }
         }
     }
@@ -4835,6 +5458,26 @@ class ChatViewModel(
         RequestContextBuilder.auditOutgoingPayload(messages, ::effectiveContextWindowTokens)
 
     /**
+     * [FIX-261125-37] (iOS `noteOffloadedArgument`) Puts [note] in front of the
+     * tool_result for [toolId] (the first one after the call's message), once.
+     */
+    private fun noteOffloadedArgument(toolId: String, note: String, after: Int) {
+        for (m in (after + 1) until agentHistory.size) {
+            val msg = agentHistory[m]
+            val pi = msg.contentParts.indexOfFirst { it is AgentContentPart.ToolResult && it.id == toolId }
+            if (pi < 0) continue
+            val result = msg.contentParts[pi] as AgentContentPart.ToolResult
+            if (ContextOffload.leadingArgumentNote(result.content) != null) return
+            agentHistory[m] = msg.copy(
+                contentParts = msg.contentParts.toMutableList().also {
+                    it[pi] = result.copy(content = note + "\n" + result.content)
+                },
+            )
+            return
+        }
+    }
+
+    /**
      * [T-android-context-overflow-selfheal] (GH#352) Offload the single largest
      * offloadable part in history, to unwedge a session the provider has just
      * refused for length. Returns whether anything was offloaded.
@@ -4857,7 +5500,8 @@ class ChatViewModel(
      *    scan: the model needs the current turn verbatim to make sense of it.
      */
     private fun offloadLargestPartForOverflow(): Boolean {
-        val sid = activeSessionId
+        // [PAR-261111-04] The sandbox the tools read: a sub agent's parent's.
+        val sid = fsSessionId
         if (sid.isEmpty()) return false
         val protectedCount = minOf(4, agentHistory.size)
         val upper = agentHistory.size - protectedCount
@@ -4936,8 +5580,37 @@ class ChatViewModel(
     /** Base64 expands 3 bytes to 4; the wire size is what the audit cares about. */
     private fun base64Size(rawBytes: Int): Int = RequestContextBuilder.base64Size(rawBytes)
 
+    /**
+     * [FIX-261029-04] (OpenMinis#485) Image limits lowered for a session after
+     * its provider refused a request as too large ([ImageBudgetLadder]). In
+     * memory only: Retry and the next message reuse them, the stored history
+     * keeps every image, and a relaunch starts from the default again.
+     */
+    private val imageLimitsBySession = java.util.concurrent.ConcurrentHashMap<String, ImageBudget.RequestLimits>()
+
+    private fun currentImageLimits(): ImageBudget.RequestLimits =
+        imageLimitsBySession[activeSessionId] ?: ImageBudget.RequestLimits.DEFAULT
+
+    /**
+     * [FIX-261029-04] A notice row just above the reply [beforeMessageId], so
+     * it reads as being about that reply. Not persisted, like [appendSystemInfo].
+     */
+    private fun insertSystemInfoBefore(beforeMessageId: String, text: String, iconKind: String) {
+        val id = "sysinfo_${System.currentTimeMillis()}"
+        val row = ChatMessage(
+            id = id,
+            role = "system",
+            content = "",
+            toolBlocks = listOf(AssistantBlock(id = id, kind = "info", content = text, toolName = iconKind)),
+        )
+        val list = _messages.value.toMutableList()
+        val at = list.indexOfFirst { it.id == beforeMessageId }
+        list.add(if (at < 0) list.size else at, row)
+        _messages.value = list
+    }
+
     private fun applyRequestImageBudget(messages: List<LLMMessage>): List<LLMMessage> =
-        RequestContextBuilder.applyRequestBudget(messages, ::requestBudgetSpillRoot, ::onRequestBudgetPlan)
+        RequestContextBuilder.applyRequestBudget(messages, ::requestBudgetSpillRoot, onPlan = ::onRequestBudgetPlan)
 
     /**
      * For dropped images without a linuxPath, lazily spill to disk so the
@@ -4980,6 +5653,7 @@ class ChatViewModel(
             resolveAttachmentsRoot = ::requestBudgetSpillRoot,
             onRequestBudget = ::onRequestBudgetPlan,
             trim = ::applyFrozenTrim,
+            imageLimits = ::currentImageLimits,
         )
 
     /** The summary and marker as they are now, with the per-marker warm-up cache behind them. */
@@ -5383,6 +6057,9 @@ class ChatViewModel(
         // lets the timer below measure silence instead of duration.
         val textBuf = StringBuilder()
         var chunks = 0L
+        // [OpenMinis#644] What else the stream carried, to say why it was empty.
+        var stopReason: String? = null
+        var reasoningChars = 0
         provider.streamMessage(
             messages = listOf(
                 LLMMessage(role = LLMMessage.Role.USER, content = userMessage)
@@ -5410,12 +6087,21 @@ class ChatViewModel(
             }
             .collect { chunk ->
                 chunks++
-                if (chunk is LLMStreamChunk.Text) textBuf.append(chunk.text)
+                when (chunk) {
+                    is LLMStreamChunk.Text -> textBuf.append(chunk.text)
+                    is LLMStreamChunk.ThinkingDelta -> reasoningChars += chunk.text.length
+                    is LLMStreamChunk.Finished -> stopReason = chunk.stopReason
+                    else -> Unit
+                }
             }
         AppLogger.info(
             TAG,
-            "[Compact] segment stream done: $chunks chunks, ${textBuf.length} chars",
+            "[Compact] segment stream done: $chunks chunks, ${textBuf.length} chars, " +
+                "reasoning=$reasoningChars stop=${stopReason ?: "none"} maxOut=$maxOut inputEst=$estimatedInput",
         )
+        if (textBuf.isBlank()) {
+            throw CompactEmptyOutputException(compactEmptyOutputReason(stopReason, reasoningChars, chunks))
+        }
         return textBuf.toString()
     }
 
@@ -5971,6 +6657,20 @@ class ChatViewModel(
                 if (!streaming) settleThinkingRows("run-ended")
             }
         }
+        // [FIX-261127-SUBAGENT-QUEUE-ANDROID] Same edge, for the prompt queue:
+        // a prompt queued after the run's drain had already found the queue
+        // empty, but before `_isStreaming` went false, would otherwise sit
+        // there until the next send / Stop / compaction / model switch. iOS
+        // startDrainIfIdle on its isProcessing flip. QueueIdleDrain keeps it to
+        // one loop and stops a drain that cannot take the prompt from looping.
+        viewModelScope.launch {
+            var wasStreaming = false
+            isStreaming.collect { streaming ->
+                val justFinished = wasStreaming && !streaming
+                wasStreaming = streaming
+                if (justFinished && _promptQueue.value.isNotEmpty()) startDrainIfIdle("isStreaming-false")
+            }
+        }
         // [T-session-paused-badge-active-false-positive] Drive the session-list
         // PAUSED badge directly off canResume — the authoritative "this session
         // is interrupted (tap Resume)" flag. This is the single chokepoint over
@@ -6192,6 +6892,9 @@ class ChatViewModel(
         }
     }
 
+    /** [FEAT-261113-06] Icons of the latest sessions, for the edit sheet's "Recent" tier. */
+    suspend fun recentSessionCategories(): List<String?> = chatRepository.recentSessionCategories()
+
     /** T-chat-title-pill-edit: update title + category from the in-chat
      *  edit sheet. Mirrors SessionListViewModel.updateTitleAndCategory but
      *  also refreshes the local StateFlows so the pill updates immediately
@@ -6199,15 +6902,48 @@ class ChatViewModel(
     fun updateTitleAndCategory(title: String, category: String?) {
         val sid = realSessionId.ifEmpty { return }
         viewModelScope.launch {
-            chatRepository.updateSessionTitleAndCategory(sid, title, category)
+            // [FEAT-261113-06] The user's save: a changed icon is their choice.
+            chatRepository.saveSessionTitleAndIcon(sid, title, category)
+            // [FEAT-261107-09] A rename is local activity: the chat shows in Recent.
+            com.openminis.app.service.SessionUnreadStore.markActive(sid)
             _sessionTitle.value = title.ifBlank { UNTITLED_SESSION_TITLE }
             _sessionCategory.value = category
         }
     }
 
-    /** Ensure the session exists in the database. Called before first message. */
-    private suspend fun ensureSession(): String {
+    /**
+     * [PAR-261111-03] Why a draft chat is about to become a stored session.
+     * Every creation is an explicit action of the user (or a send the user
+     * started): there is no lifecycle, picker or persistence case. Port of iOS
+     * SessionCreationReason (d587a5b61).
+     */
+    enum class SessionCreationReason { SEND, QUEUED_TURN, MEMORY_TOGGLE }
+
+    /** [PAR-261111-03] Serialises draft promotion: see [ensureSession]. */
+    private val draftPromotion = DraftPromotion()
+
+    /**
+     * Ensure the session exists in the database. Called before first message.
+     *
+     * [PAR-261111-03] Single flight (iOS e73f76264, INV-261108-02): the check
+     * of [realSessionId] and its assignment are separated by
+     * `chatRepository.createSession` (a DB write that suspends), so two callers
+     * arriving in that window - a send and the /memory toggle, a send and a
+     * queued turn - each created a row; the chat kept the last one and the
+     * other stayed in the list as an empty "New Chat". [DraftPromotion] runs
+     * the creation once; a caller arriving meanwhile gets the same id.
+     */
+    private suspend fun ensureSession(reason: SessionCreationReason): String {
         if (realSessionId.isNotEmpty()) return realSessionId
+        AppLogger.info(TAG, "ensureSession REQUESTED reason=$reason draft=${sessionId.take(16)}")
+        return draftPromotion.promote(
+            current = { realSessionId },
+            onJoin = { AppLogger.info(TAG, "ensureSession JOINED reason=$reason session=${it.take(8)}") },
+        ) { createDraftSession(reason) }
+    }
+
+    /** The body of [ensureSession]; runs under its mutex, at most once per draft. */
+    private suspend fun createDraftSession(reason: SessionCreationReason): String {
         val modelId = currentModel?.id ?: providerRepository.allVisibleEntries().firstOrNull()?.model?.id ?: "unknown"
         // [T-memory-global-toggle-settings-ui-android] Snapshot the
         // current in-memory `_memoryEnabled` into the new row. For a
@@ -6220,6 +6956,10 @@ class ChatViewModel(
         )
         realSessionId = session.id
         followStoredTitle(session.id)
+        AppLogger.info(TAG, "ensureSession CREATED reason=$reason session=${session.id.take(8)}")
+        // [FEAT-261115-06] A new chat; a turn counted under the draft id follows it.
+        com.openminis.app.stats.StatsRecorder.onChatCreated()
+        if (isDraft) com.openminis.app.stats.StatsRecorder.onChatRenamed(sessionId, session.id)
         // [T-android-opencode-session-header] Hand the just-minted real id to
         // the provider built while this chat was still a draft. Without it the
         // FIRST turn of every new conversation would reach OpenCode Go with no
@@ -6238,6 +6978,12 @@ class ChatViewModel(
         // sessionId so re-entering the session reuses the same instance.
         if (isDraft) {
             ChatViewModelStore.rename(sessionId, session.id)
+            // [FEAT-261111-08] The draft's floating items move with it.
+            val draftKey = sessionId
+            com.openminis.app.ui.floating.FloatingStore.post {
+                com.openminis.app.ui.floating.FloatingStore.chatKeyChanged(draftKey, session.id)
+            }
+            com.openminis.app.offload.MediaPlayerManager.chatKeyChanged(draftKey, session.id)
             // Bring every disk/shell resource that was opened with the draft
             // id over to the real id *before* agent tools start running against
             // the persisted session — otherwise the first tool call (e.g.
@@ -6361,6 +7107,9 @@ class ChatViewModel(
     }.getOrDefault(false)
 
     private fun loadSession(): kotlinx.coroutines.Job? {
+        // [FEAT-261121-05] A failed compaction's Retry belongs to the chat
+        // that was open; its notice is not part of what is loaded.
+        _compactRetryOffer.value = null
         // T-android-crash-detected-halt: when CrashFrequencyDetector
         // tripped (#459, ≥3 crashes in last hour), skip the heavy
         // session-restore path entirely. Re-running the same persisted
@@ -6529,6 +7278,7 @@ class ChatViewModel(
             // work off Main so the UI thread stays responsive even when one
             // row is large. Stays inside the existing safe-mode guard above
             // (#466/#470) — we only move work, not gating.
+            _headerReady.value = true
             val tHangDiagBeforeLoad = System.currentTimeMillis()
             data class LoadedSessionData(
                 val messages: List<com.openminis.app.data.db.MessageEntity>,
@@ -6797,6 +7547,8 @@ class ChatViewModel(
             // in-flight status, but a reload into a reused view model keeps its
             // overlay; heal both before the first frame of the reopened chat.
             healStaleInFlightTools("load")
+            // [FEAT-261028-04] Tell the model about sub agents a restart cut off.
+            notifyInterruptedSubAgents()
 
             // Cold-start interrupt detection: an agent loop that was killed by
             // the OS (or app force-quit) leaves agentHistory in one of four
@@ -6828,60 +7580,14 @@ class ChatViewModel(
                 lastEntry, com.openminis.app.agent.userask.UserAskRecoveryCoordinator.pendingToolCallIds(activeSessionId),
             )
             if (lastEntry != null && !_isStreaming.value && !trackerActive && !awaitsUserAnswer) {
-                val isInterrupted = when (lastEntry.role) {
-                    LLMMessage.Role.USER -> {
-                        val parts = lastEntry.contentParts
-                        val allToolResults = parts.isNotEmpty() &&
-                            parts.all { it is AgentContentPart.ToolResult }
-                        val isContinueReminder = parts.size == 1 &&
-                            (parts.first() as? AgentContentPart.Text)?.text
-                                ?.contains("The user stopped the previous response") == true
-                        // Case D — a user turn with NO reply after it at all.
-                        //
-                        // How it is produced: send() persists the user row
-                        // (~5605) BEFORE the reply lands. If the process dies
-                        // in between — Android reclaiming a backgrounded app is
-                        // the reported case — the assistant side never reaches
-                        // the store, and it cannot be reconstructed later
-                        // because persistAssistantTurn() drops any row with no
-                        // parts (~9112, the guard that stops us POSTing a
-                        // content-less assistant message back to the API).
-                        // An in-app first-turn network failure lands here too:
-                        // setInlineError() attaches the error to the last
-                        // ASSISTANT row and is a no-op when none exists (~5789),
-                        // so that tail is equally reply-less and equally stuck.
-                        //
-                        // Before this case, such a tail reported canResume=false
-                        // — no PAUSED badge, no Resume banner, and retryLast()
-                        // bailing at its own `lastAssistantIdx < 0` guard
-                        // (~5906). The session had NO recovery affordance and
-                        // the user could only start a new chat.
-                        //
-                        // Deliberately LAST: A and C describe a turn that was
-                        // mid-flight; D describes one that never started. Order
-                        // keeps their more specific semantics (and logging)
-                        // intact for tails that match both.
-                        //
-                        // False-positive safety — this must never fire on a turn
-                        // that is simply still waiting. Three gates hold:
-                        //   1. `!_isStreaming` (above) — send() sets it true at
-                        //      ~5564, BEFORE persisting the user row at ~5605,
-                        //      and clears it only in the stream epilogue, so the
-                        //      whole in-flight window is excluded in-process.
-                        //   2. `!trackerActive` (above) — the cross-VM case.
-                        //   3. This block runs only from loadSession(), never
-                        //      mid-stream.
-                        // A cold start after a kill satisfies all three exactly
-                        // because the process that was streaming no longer
-                        // exists.
-                        val isUnansweredUserTurn = !allToolResults && !isContinueReminder
-                        allToolResults || isContinueReminder || isUnansweredUserTurn
-                    }
-                    LLMMessage.Role.ASSISTANT -> {
-                        lastEntry.contentParts.any { it is AgentContentPart.ToolUse }
-                    }
-                    else -> false
-                }
+                // [PAR-261101-05] One rule with the session list's PAUSED badge
+                // (InterruptedTailDetector). The gates above are what keep it
+                // from firing on a turn that is simply still waiting: send()
+                // sets _isStreaming before it stores the user row, the tracker
+                // covers another VM driving this session, and this block runs
+                // only from loadSession(), never mid-stream.
+                val tailShape = com.openminis.app.agent.InterruptedTailDetector.classify(lastEntry)
+                val isInterrupted = tailShape != com.openminis.app.agent.InterruptedTailShape.NONE
                 if (isInterrupted) {
                     // [T-android-group-pause-badge-restamp] This is a
                     // RE-DETECTION of an interruption that already happened
@@ -6895,19 +7601,7 @@ class ChatViewModel(
                     // the field's doc) and consumed by the collector, not here.
                     markRedetectingInterruptedTail()
                     _canResume.value = true
-                    // Name the shape, not just the role: Case D (reply-less
-                    // user tail) is the one that used to be invisible, so a
-                    // field log has to be able to tell it from A/C.
-                    val shape = when {
-                        lastEntry.role == LLMMessage.Role.ASSISTANT -> "B/assistant-toolUse"
-                        lastEntry.contentParts.isNotEmpty() &&
-                            lastEntry.contentParts.all { it is AgentContentPart.ToolResult } -> "A/toolResult-tail"
-                        lastEntry.contentParts.size == 1 &&
-                            (lastEntry.contentParts.first() as? AgentContentPart.Text)?.text
-                                ?.contains("The user stopped the previous response") == true -> "C/continue-reminder"
-                        else -> "D/unanswered-user-turn"
-                    }
-                    Log.i(TAG, "loadSession: detected interrupted agent loop, canResume=true (lastRole=${lastEntry.role} shape=$shape)")
+                    Log.i(TAG, "loadSession: detected interrupted agent loop, canResume=true (lastRole=${lastEntry.role} shape=$tailShape)")
                 }
             }
             // [T-port-user-ask-recovery] A recovered answer (or timeout) was
@@ -6921,6 +7615,7 @@ class ChatViewModel(
                 // missing-session path) and on exception, so the init-time
                 // config.collect can never deadlock waiting for us.
                 sessionLoaded.value = true
+                _headerReady.value = true
                 // [T-HANG-DIAG] total time spent in loadSession from ENTER to
                 // either successful completion or early return. tHangDiagStart
                 // was captured just inside `try` so this covers the whole
@@ -7450,13 +8145,11 @@ class ChatViewModel(
      * else (it is that login's identity string, not ours to send elsewhere).
      * The rest of the prompt is not model-specific on Android.
      */
-    private fun systemPromptFor(provider: LLMProvider, prompt: String?): String? {
-        val prefix = com.openminis.app.auth.ClaudeOAuthManager.ANTHROPIC_OAUTH_IDENTIFIER_PROMPT
-        if (prompt == null || prefix.isEmpty()) return prompt
-        val bare = if (prompt.startsWith(prefix)) prompt.removePrefix(prefix).trimStart('\n') else prompt
-        val oauth = (provider as? com.openminis.app.provider.anthropic.AnthropicProvider)?.isOAuth == true
-        return if (oauth) "$prefix\n\n$bare" else bare
-    }
+    private fun systemPromptFor(provider: LLMProvider, prompt: String?): String? =
+        OAuthSystemPrompt.forProvider(
+            oauth = (provider as? com.openminis.app.provider.anthropic.AnthropicProvider)?.isOAuth == true,
+            prompt = prompt,
+        )
 
     private fun isBoundToAbandonedModel(): Boolean =
         _autoRetryAttempt.value > 0 || _autoRetryCountdown.value > 0
@@ -7972,6 +8665,10 @@ class ChatViewModel(
     fun clearChat() {
         if (_isStreaming.value) cancelStream()
         val sid = activeSessionId
+        // [FEAT-261111-08] A cleared chat loses its floating items (iOS clearChat).
+        com.openminis.app.ui.floating.FloatingStore.post {
+            com.openminis.app.ui.floating.FloatingStore.destroySession(sid, "cleared")
+        }
         // T-streaming-side-channel: ensure no stale stream delta survives a
         // session wipe; the messages list is about to be cleared, so any
         // pending key would be orphaned.
@@ -8059,22 +8756,20 @@ class ChatViewModel(
             ?: "application/octet-stream"
         val kind = if (mime.startsWith("image/")) InputAttachment.Kind.IMAGE
                    else InputAttachment.Kind.DOCUMENT
-        // T185 fix: ChatScreen wipes the share-extension directory right
-        // after this call returns (`SharedShareStore.cleanSharedFiles`),
-        // so a `Uri.fromFile(<staged file>)` would dangle by the time the
-        // user actually sends — the byte-read in prepareUserAttachments
-        // then fails to open the stream and the image never makes it into
-        // the LLM payload, leaving the model staring at "what is this?" with no
-        // picture. Copy the staged bytes into our own private dir so the
-        // attachment outlives the share-extension cleanup.
-        val durableDir = java.io.File(context.cacheDir, "share_inbound").apply { mkdirs() }
-        val durable = java.io.File(durableDir, "${java.util.UUID.randomUUID()}-${file.name}")
-        try {
-            file.inputStream().use { input ->
-                durable.outputStream().use { output -> input.copyTo(output) }
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "failed to copy staged share file ${file.name}: ${e.message}")
+        // T185: ChatScreen wipes the share-extension directory right after
+        // this call returns (`SharedShareStore.cleanSharedFiles`), so the
+        // staged file has to leave it before then or the send finds nothing
+        // to read.
+        // [FIX-261121-09] (#593) It is moved, not copied: the copy ran on
+        // the main thread and doubled the file until the staging folder was
+        // wiped. See [com.openminis.app.share.ShareInbox] for where the file
+        // waits and when it is deleted.
+        val durable = com.openminis.app.share.ShareInbox.moveIn(
+            staged = file,
+            filesDir = context.filesDir,
+            uniqueName = "${java.util.UUID.randomUUID()}-${file.name}",
+        ) ?: run {
+            Log.w(TAG, "failed to take staged share file ${file.name}")
             return null
         }
         val attachment = InputAttachment(
@@ -8347,22 +9042,35 @@ class ChatViewModel(
      * Mirrors iOS's edit/retry behavior — no duplicate user messages.
      */
     fun retryFromMessage(messageId: String) {
-        if (_isStreaming.value) return
+        startRetryFromMessage(messageId)
+    }
+
+    /**
+     * [FIX-261130-04] [retryFromMessage] that says whether the retry started:
+     * null when it did, else the reason it did not, as the code the CLI and
+     * a scheduled rerun report (iOS RerunTarget codes). Callers that drive a
+     * chat from outside (HeadlessChatRunner.retry) used to report "Retrying"
+     * for a retry that had returned here without doing anything. The checks
+     * and their order are unchanged; only the bare returns now carry a code.
+     */
+    internal fun startRetryFromMessage(messageId: String): String? {
+        if (_isStreaming.value) return RETRY_BUSY
         // [T-android-mute-reset-on-drain] Retry is new work, as on iOS.
         com.openminis.app.agent.jobs.AgentJobRegistry.clearDelegationMute(activeSessionId)
         _canResume.value = false
         val messages = _messages.value
         val index = messages.indexOfFirst { it.id == messageId }
-        if (index < 0) return
+        if (index < 0) return RETRY_MESSAGE_NOT_FOUND
         val message = messages[index]
         // [T-android-tool-autoscroll] Start-of-turn snap — see resume().
         _forceScrollToBottom.tryEmit(Unit)
-        if (message.role != "user" || message.content.isBlank()) return
+        if (message.role != "user") return RETRY_NOT_USER
+        if (message.content.isBlank()) return RETRY_NO_TEXT
 
         val initialProvider = currentProvider
         if (initialProvider == null) {
             _error.value = "No provider configured"
-            return
+            return RETRY_NO_PROVIDER
         }
         val provider: LLMProvider = initialProvider
         _error.value = null
@@ -8446,6 +9154,7 @@ class ChatViewModel(
                 }
             }
         }
+        return null
     }
 
     /**
@@ -8656,20 +9365,24 @@ class ChatViewModel(
             try {
                 if (holdsSlot) SessionConcurrencyManager.acquireSlot(activeSessionId)
                 AppLogger.debug(TAG_STREAM, "$label streamJob slot acquired")
-                SessionActivityTracker.setActive(
-                    activeSessionId,
-                    onStop = { cancelStream() },
-                    // [T-android-overlay-multitask] The capsule names the task
-                    // rather than the assistant, so it needs this session's title.
-                    sessionTitle = overlaySessionTitle(),
-                )
-                val activeFallbackStrategy = run {
-                    val groupId = _selectedGroupId.value
-                    groupId?.let { providerRepository.config.value.modelGroups.find { g -> g.id == it }?.fallbackStrategy }
-                        ?: com.openminis.app.data.model.FallbackStrategy.default
-                }
-                val fallbackProviders = buildFallbackProviders(launchedProvider)
+                // [FIX-261129-03] setActive and everything up to the loop sit
+                // inside the try whose finally runs setInactive + releaseSlot:
+                // a non-cancellation throw here (fallback chain, title) used to
+                // skip both and leave a stale id holding the service + wake lock.
                 try {
+                    SessionActivityTracker.setActive(
+                        activeSessionId,
+                        onStop = { cancelStream() },
+                        // [T-android-overlay-multitask] The capsule names the task
+                        // rather than the assistant, so it needs this session's title.
+                        sessionTitle = overlaySessionTitle(),
+                    )
+                    val activeFallbackStrategy = run {
+                        val groupId = _selectedGroupId.value
+                        groupId?.let { providerRepository.config.value.modelGroups.find { g -> g.id == it }?.fallbackStrategy }
+                            ?: com.openminis.app.data.model.FallbackStrategy.default
+                    }
+                    val fallbackProviders = buildFallbackProviders(launchedProvider)
                     AppLogger.info(TAG_STREAM, "$label runAgentLoop CALL")
                     // [stop-diag] Mute state as the re-run's loop starts.
                     AppLogger.info(
@@ -8783,7 +9496,10 @@ class ChatViewModel(
         // defensively anyway, since a row persisted by an older build could
         // be short.
         val restored = mutableListOf<InputAttachment>()
-        msg.imageUris.forEachIndexed { i, uri ->
+        msg.imageUris.forEachIndexed { i, tile ->
+            // [FIX-261121-11] The original goes back into the composer; the
+            // smaller copy only when the original is gone.
+            val uri = AttachmentImageSource.fullScreen(tile, msg.imageOriginalUris.getOrNull(i)).uri
             val name = msg.attachmentNames.getOrNull(i) ?: uri.lastPathSegment ?: "image"
             restored.add(
                 InputAttachment(
@@ -8791,6 +9507,8 @@ class ChatViewModel(
                     uri = uri,
                     mimeType = guessMimeType(name, fallback = "image/*"),
                     kind = InputAttachment.Kind.IMAGE,
+                    // [FIX-261122-03] Lets the resend reuse the stored file.
+                    fromMessageId = messageId,
                 ),
             )
         }
@@ -8805,6 +9523,7 @@ class ChatViewModel(
                     uri = uri,
                     mimeType = guessMimeType(name, fallback = "application/octet-stream"),
                     kind = InputAttachment.Kind.DOCUMENT,
+                    fromMessageId = messageId,
                 ),
             )
         }
@@ -8869,6 +9588,29 @@ class ChatViewModel(
      * from retryFromMessage but offsets by `entity.sortOrder` (not
      * +1) — retry preserves the original turn, edit replaces it.
      */
+    /**
+     * [FIX-261122-03] The stored files of the message an edit replaces: its
+     * `<user-attached-files>` lines and image parts, from the same row
+     * [truncateBeforeEdit] is about to delete (found the same way). Null when
+     * the row cannot be found; the resend then reuses only what its uris
+     * already name in the uploads folder.
+     */
+    private suspend fun editReuseSource(messageId: String, sid: String): EditResendReuse.Source? = try {
+        val messages = _messages.value
+        val index = messages.indexOfFirst { it.id == messageId }
+        if (index < 0) {
+            null
+        } else {
+            val row = BubbleRowLocator.locateUserRow(messages, index, chatRepository.loadMessages(sid)).row
+            row?.let { EditResendReuse.Source.of(listOf(it.partsJson)) }
+        }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        AppLogger.warning(TAG_STREAM, "edit: stored attachments not read (${e.javaClass.simpleName}); they are copied again")
+        null
+    }
+
     private suspend fun truncateBeforeEdit(messageId: String) {
         val messages = _messages.value
         val index = messages.indexOfFirst { it.id == messageId }
@@ -8949,7 +9691,10 @@ class ChatViewModel(
         // attachments. A programmatic prompt arriving while the user has files
         // staged must not walk off with them (and must not clear them below).
         val pendingAttachments = PromptAttachments.of(ownsComposer, ownAttachments, _attachments.value)
-        if ((trimmed.isBlank() && pendingAttachments.isEmpty()) || !_isStreaming.value) return
+        // [FIX-261127-SUBAGENT-QUEUE-ANDROID] A compaction also takes prompts:
+        // sendMessage queues programmatic ones there, and the compaction's end
+        // drains them.
+        if ((trimmed.isBlank() && pendingAttachments.isEmpty()) || !(_isStreaming.value || _isCompacting.value)) return
         // [T-port-user-ask] A new message from the user while a question waits
         // answers it in their own words: the card closes as replaced, the tool
         // call returns `dismissed`, and this message becomes the next turn.
@@ -9061,14 +9806,19 @@ class ChatViewModel(
         finishedAccumulatedText: String,
         finishedAllToolBlocks: List<AssistantBlock>,
         // [T-scheduled-preemptive-insert] The prompts to inject, chosen by
-        // QueuedPromptBatching.nextInsertBatch: either one scheduled fire, or
-        // the user follow-up(s) merged with the other non-scheduled prompts.
-        // Anything not in the batch stays queued.
+        // QueuedPromptBatching.nextInsertBatch: one scheduled fire, the user
+        // follow-up(s) merged with the queued sub agent results, or those
+        // results alone. Anything not in the batch stays queued.
         batch: List<QueuedPrompt>,
     ): InjectedTurn? {
         // [T-android-mute-reset-on-drain] The injected prompt starts a new turn
         // inside this loop; a sub-agent stop's mute was for the turn before it.
-        com.openminis.app.agent.jobs.AgentJobRegistry.clearDelegationMute(activeSessionId)
+        // [FIX-261127-SUBAGENT-QUEUE-ANDROID] Not for sub agent results alone:
+        // they continue the same turn, so a Stop's mute on it still holds.
+        val insertKind = QueuedPromptBatching.insertKind(batch)
+        if (insertKind != QueuedPromptBatching.InsertKind.CALLBACKS) {
+            com.openminis.app.agent.jobs.AgentJobRegistry.clearDelegationMute(activeSessionId)
+        }
         if (batch.isEmpty()) return null
         val queued = batch
         // A scheduled fire travels alone (see nextInsertBatch), so the batch
@@ -9122,7 +9872,7 @@ class ChatViewModel(
         // (`_messages.value.map { … }`) and why that path never showed the bug.
 
         // Build the combined user message from all queued prompts.
-        val sid = ensureSession()
+        val sid = ensureSession(SessionCreationReason.QUEUED_TURN)
         val combinedAttachments = queued.flatMap { it.attachments }
         val prepared = prepareUserAttachments(combinedAttachments, sid)
 
@@ -9180,7 +9930,8 @@ class ChatViewModel(
             prepared.attachedFilesXml,
             bodyPartsJson = queuedPaste?.partsJson,
         )
-        val userEntity = chatRepository.appendMessage(sid, "user", userPartsJson)
+        val queuedSentTime = userPromptSentTime(sid, userText)  // [FIX-261029-09]
+        val userEntity = chatRepository.appendMessage(sid, "user", userPartsJson, sentTime = queuedSentTime)
         // [T-queue-dequeue-after-persist] Dequeue only now that the row exists,
         // with no suspension point in between. Filter by id rather than
         // emptying: a prompt enqueued during the window above stays queued.
@@ -9192,9 +9943,16 @@ class ChatViewModel(
                 imageParts = prepared.imageParts,
                 combinedParts = combinedParts,
                 // [T-bridge-to-reminder] The interrupt note, after the text.
-                interruptReminder = if (scheduledInsert) null else ChatMessage.QUEUED_INTERRUPT_REMINDER_TEXT,
+                // [FIX-261127-SUBAGENT-QUEUE-ANDROID] Sub agent results alone get
+                // their own note (resume the task after); a batch with the
+                // user's message keeps the interrupt note.
+                interruptReminder = when {
+                    scheduledInsert -> null
+                    insertKind == QueuedPromptBatching.InsertKind.CALLBACKS -> ChatMessage.subAgentResultInsertReminder(queued.size)
+                    else -> ChatMessage.QUEUED_INTERRUPT_REMINDER_TEXT
+                },
                 dbMessageId = userEntity.id,
-            ),
+            ).let { UserMessageTime.withNote(it, queuedSentTime) },
         )
 
         // Finalize the just-finished assistant bubble in the UI on Main:
@@ -9228,6 +9986,7 @@ class ChatViewModel(
                 role = "user",
                 content = userBubbleText(userText),
                 imageUris = prepared.imageUris,
+                imageOriginalUris = prepared.imageOriginalUris,
                 attachmentNames = prepared.attachmentNames,
                 attachmentUris = prepared.nonImageUris,
             )
@@ -9293,7 +10052,7 @@ class ChatViewModel(
 
             // Build a combined user message (text + images from all queued prompts).
             // Persist as a single row.
-            val sid = ensureSession()
+            val sid = ensureSession(SessionCreationReason.QUEUED_TURN)
             val combinedAttachments = queued.flatMap { it.attachments }
             val prepared = prepareUserAttachments(combinedAttachments, sid)
 
@@ -9319,7 +10078,8 @@ class ChatViewModel(
                 prepared.attachedFilesXml,
                 bodyPartsJson = drainPaste?.partsJson,
             )
-            val drainedRow = chatRepository.appendMessage(sid, "user", userPartsJson)
+            val drainSentTime = userPromptSentTime(sid, userText)  // [FIX-261029-09]
+            val drainedRow = chatRepository.appendMessage(sid, "user", userPartsJson, sentTime = drainSentTime)
             _promptQueue.value = _promptQueue.value.filterNot { it.id in queuedIds }
             // Flip isQueued=false on corresponding chat messages so they render as sent.
             // T189: also clear queuedPromptId so a later retry of this bubble
@@ -9346,7 +10106,7 @@ class ChatViewModel(
                 combinedParts = combinedParts,
                 interruptReminder = null,
                 dbMessageId = null,
-            ))
+            ).let { UserMessageTime.withNote(it, drainSentTime) })
 
             try {
                 runAgentLoop(
@@ -9431,11 +10191,27 @@ class ChatViewModel(
         AppLogger.info(TAG, "[provider-edit] rebuilt provider for edited instance ${id.take(8)} (responses=${instance.useResponsesAPI})")
     }
 
+    /**
+     * [PAR-261028-01] Until when (elapsedRealtime ms) the composer's stop
+     * button ignores taps: set by every send or queue from the composer (see
+     * [StopTapGuard]); nothing clears it.
+     */
+    private val _stopTapLockedUntil = MutableStateFlow<Long?>(null)
+    val stopTapLockedUntil: StateFlow<Long?> = _stopTapLockedUntil.asStateFlow()
+
     fun sendMessage(text: String) {
+        // [PAR-261028-01] Stamped before the send's own work, which is what
+        // hitches in a long chat; a queued send counts too.
+        _stopTapLockedUntil.value = StopTapGuard.lockedUntil(android.os.SystemClock.elapsedRealtime())
         // [T-android-stop-sibling-subagent] New work in this session lifts the
         // stop: delegations from here on may drive the turn again.
         com.openminis.app.agent.jobs.AgentJobRegistry.clearDelegationMute(activeSessionId)
-        sendMessage(text, skipContextCheck = false, headless = false)
+        val outcome = sendMessage(text, skipContextCheck = false, headless = false)
+        // [FEAT-261115-06] One chat turn by the user (not a scheduled or CLI
+        // prompt), unless the send was refused. A no-op without statistics.
+        if (outcome !is SubmitOutcome.Rejected) {
+            com.openminis.app.stats.StatsRecorder.onChatTurn(realSessionId.ifEmpty { sessionId })
+        }
     }
 
     /**
@@ -9555,6 +10331,25 @@ class ChatViewModel(
         // The composer text is put back because ChatScreen clears it before
         // calling in; attachments are still in place (cleared further down).
         if (_isCompacting.value) {
+            // [FIX-261127-SUBAGENT-QUEUE-ANDROID] A programmatic prompt (a sub
+            // agent result, a scheduled fire, a CLI / RPC send) is queued
+            // instead of refused: the compaction's end drains it (see its
+            // tail), so its sender no longer polls once a second for up to 5
+            // minutes, and nothing is lost. The user's own send keeps the notice.
+            if (CompactionQueuePolicy.queuesDuringCompaction(headless = headless, userAskAnswer = userAskAnswer)) {
+                val before = _promptQueue.value.size
+                enqueuePrompt(
+                    text,
+                    QueuedPromptOrigin.PROGRAMMATIC,
+                    prefill,
+                    ownsComposer = false,
+                    ownAttachments = headlessAttachments,
+                )
+                if (_promptQueue.value.size == before + 1) {
+                    AppLogger.info(TAG, "[Compact] programmatic prompt queued during compaction (queue=${_promptQueue.value.size})")
+                    return SubmitOutcome.Queued
+                }
+            }
             appendSystemInfo(
                 text = "Wait for the current compact to finish before sending.",
                 iconKind = "compact",
@@ -9565,42 +10360,26 @@ class ChatViewModel(
         // send: either compact silently (auto-compact on) or ask first. The
         // whole point is that the request which tripped the threshold must not
         // be the one that goes out over-length.
-        if (!skipContextCheck) {
-            when (checkContextBeforeSend()) {
-                PreSendContextAction.PROCEED -> {}
-                PreSendContextAction.COMPACT_THEN_SEND -> {
-                    pendingSendText = text
-                    pendingSendPrefill = prefill
-                    pendingSendHeadless = headless
-                    pendingSendAttachments = if (headless) headlessAttachments else emptyList()
-                    // [T-android-programmatic-prompt-keeps-draft] Only the
-                    // user's own send owns the composer. A headless prompt (a
-                    // scheduled fire, a sub-agent callback, the sessions CLI)
-                    // carries its text in `text`; clearing here erased whatever
-                    // the user was typing whenever such a prompt tripped the
-                    // auto-compact threshold (iOS 2a06de66a).
-                    if (!headless) _inputText.value = ""
-                    compactAndSendPending()
-                    return SubmitOutcome.Compacting
-                }
-                PreSendContextAction.ASK_USER -> {
-                    // [T-android-submit-outcome] No user behind a headless
-                    // prompt → nobody to answer the dialog. Refuse loudly
-                    // rather than park the text and report it as running.
-                    if (headless) return SubmitOutcome.Rejected("context_near_capacity")
-                    // Park the text on the VM (not the composer) so the dialog
-                    // owns it; cancelCompactBeforeSend puts it back.
-                    pendingSendText = text
-                    pendingSendHeadless = false
-                    _inputText.value = ""
-                    _showCompactBeforeSendPrompt.value = true
-                    return SubmitOutcome.Rejected("awaiting_user_compact_decision")
-                }
-            }
+        //
+        // [PERF-261122-01] The check walks the whole history (and on a re-plan
+        // runs the trim planner over it many times), all on the main thread:
+        // in a chat of a thousand messages the tap froze for seconds with the
+        // text still in the composer. The user's own send now runs it in the
+        // launched setup below, after the frame that shows the composer
+        // cleared and the Stop button, and before anything is stored. Kept up
+        // front: a headless prompt (its caller reads the outcome), the dialog's
+        // own re-sends (skipContextCheck), and an edit (its truncation must
+        // not run for a send the check then holds).
+        val deferContextCheck = !skipContextCheck && !headless && _editingMessageId.value == null
+        if (!skipContextCheck && !deferContextCheck) {
+            holdSendForContext(checkContextBeforeSend(), text, prefill, headless, headlessAttachments)?.let { return it }
         }
         // A fresh send supersedes any pending resume — mirror iOS which clears
         // canResume at the top of send().
         _canResume.value = false
+        // [FEAT-261121-05] ...and the Retry on a failed compaction's notice:
+        // the conversation has moved on (the notice itself stays as a line).
+        _compactRetryOffer.value = null
         // T185: clear the share-injected flag the moment the user actually
         // sends. Without this, the "Move to…" capsule (gated on
         // hasInjectedShareContent) keeps floating over the user-message row
@@ -9623,6 +10402,21 @@ class ChatViewModel(
 
         // [T-headless-own-attachments] Only the user's own send takes (and
         // clears) the composer's files; a headless prompt sends its own.
+        // [FIX-261126-07] No text and every attachment over the limit by its
+        // declared size: say so and send nothing. Before, the attachments were
+        // left out during the ingest and an EMPTY user message was stored and
+        // sent; the model answered it (often repeating its last reply), and the
+        // empty bubble is not drawn, so the chat showed two replies in a row.
+        // Checked here, before a draft session is created or the composer is
+        // cleared, so nothing is stored; the files stay in the composer for
+        // the user to remove or replace.
+        if (trimmed.isBlank() && promptAttachments.isNotEmpty() &&
+            AttachmentLimits.allDeclaredTooLarge(promptAttachments.map { AttachmentSize.of(context, it.uri) to it.isImage })
+        ) {
+            AppLogger.warning(TAG, "[AttachmentLimit] every attachment of a message with no text is over the limit - nothing sent")
+            _attachmentTooLargeEvent.tryEmit(promptAttachments.size)
+            return SubmitOutcome.Rejected("attachments_too_large")
+        }
         val currentAttachments = promptAttachments
         if (PromptAttachments.clearsComposer(ownsComposer = !headless)) clearAttachments()
 
@@ -9639,6 +10433,10 @@ class ChatViewModel(
         // slip past the entry guard during DB/OAuth setup. See retryFromMessage.
         AppLogger.info(TAG_STREAM, "send _isStreaming=true (sync, sid=$activeSessionId)")
         _isStreaming.value = true
+        // [PERF-261122-01] Armed here, with the claim, not in the launched
+        // setup: a Stop during the deferred context check below must still be
+        // seen by this send (it used to be reset after that point).
+        sendIngestStopped.set(false)
 
         // [T-android-thinking-indicator-linger] Invariant sweep: a fresh send
         // only reaches here when no turn is streaming (the _isStreaming guard
@@ -9686,8 +10484,34 @@ class ChatViewModel(
                 AppLogger.info(TAG_STREAM, "send waiting for session load (sid=${this@ChatViewModel.activeSessionId})")
                 sessionLoaded.first { it }
             }
+            if (deferContextCheck) {
+                // [PERF-261122-01] After the frame that shows the send taken.
+                awaitFrameDrawn()
+                val gateStart = android.os.SystemClock.elapsedRealtime()
+                val action = checkContextBeforeSend()
+                AppLogger.info(TAG_STREAM, "[SendPerf] deferredContextGate ms=${android.os.SystemClock.elapsedRealtime() - gateStart} action=$action history=${agentHistory.size}")
+                if (action != PreSendContextAction.PROCEED) {
+                    // Nothing was stored. As when the check ran up front, the
+                    // composer keeps the files (a compaction's re-send takes
+                    // them from there); the text is parked by the hold.
+                    _isStreaming.value = false
+                    if (_attachments.value.isEmpty()) _attachments.value = currentAttachments
+                    holdSendForContext(action, text, prefill, headless = false, headlessAttachments = emptyList())
+                    return@launch
+                }
+                // Stop was tapped during the wait or the check: taps that came
+                // in while the check held the main thread are handled at this
+                // yield. Nothing was stored, so the draft goes back.
+                kotlinx.coroutines.yield()
+                if (sendIngestStopped.get()) {
+                    AppLogger.info(TAG_STREAM, "send stopped before setup - draft restored")
+                    _canResume.value = false
+                    restoreDraftAfterStoppedSend(text, currentAttachments)
+                    return@launch
+                }
+            }
             // Ensure session exists in DB (creates on first message for draft sessions)
-            val activeSessionId = ensureSession()
+            val activeSessionId = ensureSession(SessionCreationReason.SEND)
             // [T-port-user-ask-recovery] A question restored after a kill waits
             // with no run behind it: this message answers it in the user's own
             // words. Its result row must land before this message, so it is
@@ -9699,11 +10523,42 @@ class ChatViewModel(
                 supersedeDeferredAsks(activeSessionId)
             }
 
+            // [FIX-261122-03] What the edited message stored, read before the
+            // truncation below removes its rows: the resend reuses those files.
+            val editReuseSource = if (editingId != null && currentAttachments.any { it.fromMessageId == editingId }) {
+                editReuseSource(editingId, activeSessionId)
+            } else null
+
             if (editingId != null) {
                 truncateBeforeEdit(editingId)
             }
 
-            val prepared = prepareUserAttachments(currentAttachments, activeSessionId)
+            // [FIX-261121-01] Off the main thread now, so the screen stays
+            // live while a large file is copied. `_isStreaming` was claimed
+            // above, so a second tap on Send queues a new prompt instead of
+            // sending these attachments again (the composer was cleared with
+            // them), and the button shows Stop. Stop during the copy ends
+            // this send: the copy stops, its files are removed, and the text
+            // and attachments go back to the composer.
+            val prepared = prepareUserAttachments(currentAttachments, activeSessionId, stopRequested = sendIngestStopped::get, reuseSource = editReuseSource)
+                ?: run {
+                    // Stop's clean-up offers Resume for the turn it stopped;
+                    // here no turn was started and nothing was stored.
+                    _canResume.value = false
+                    if (!headless) restoreDraftAfterStoppedSend(text, currentAttachments)
+                    return@launch
+                }
+
+            // [FIX-261126-07] A size only found out during the copy (a source
+            // that reported none), or files that could not be read: nothing is
+            // left and there is no text, so nothing is stored or sent. The
+            // left-out notice was already shown by the ingest.
+            if (trimmed.isBlank() && currentAttachments.isNotEmpty() && prepared.isEmpty) {
+                AppLogger.warning(TAG_STREAM, "send: no text and every attachment was left out - nothing sent")
+                _isStreaming.value = false
+                _canResume.value = false
+                return@launch
+            }
 
             // [T-android-paste-mediaref] Fold `[Pasted#N]` markers out to disk
             // BEFORE persisting, so the stored message carries a mediaRef per
@@ -9724,7 +10579,9 @@ class ChatViewModel(
                 prepared.attachedFilesXml,
                 bodyPartsJson = pasted?.partsJson,
             )
-            val persistedUser = chatRepository.appendMessage(activeSessionId, "user", userPartsJson)
+            // [FIX-261029-09] The time the model is told, stored with the prompt.
+            val sentTime = userPromptSentTime(activeSessionId, trimmed)
+            val persistedUser = chatRepository.appendMessage(activeSessionId, "user", userPartsJson, sentTime = sentTime)
 
             val userMsg = ChatMessage(
                 id = persistedUser.id,
@@ -9741,6 +10598,7 @@ class ChatViewModel(
                     }.trim()
                 } ?: trimmed),
                 imageUris = prepared.imageUris,
+                imageOriginalUris = prepared.imageOriginalUris,
                 // Pasted blocks render exactly like attached documents: append
                 // them to the non-image suffix, preserving the
                 // images-first/files-after ordering that
@@ -9772,7 +10630,7 @@ class ChatViewModel(
             agentHistory.add(ChatAttachmentIngest.liveUserTurn(
                 modelBody, imageParts, prepared.imageUploadPaths, prepared.imageModelNotes,
                 prepared.attachedFilesXml, persistedUser.id, ::visionPlaceholderFor,
-            ))
+            ).let { UserMessageTime.withNote(it, sentTime) })
 
             // Refresh OAuth token if needed before sending (mirrors iOS validAccessToken)
             if ((provider as? com.openminis.app.provider.anthropic.AnthropicProvider)?.isOAuth == true) {
@@ -9843,25 +10701,29 @@ class ChatViewModel(
                     // sessions get SessionConcurrencyManager.MAX_CONCURRENT (6).
                     if (holdsSlot) SessionConcurrencyManager.acquireSlot(activeSessionId)
                     AppLogger.debug(TAG_STREAM, "send streamJob slot acquired")
-                    SessionActivityTracker.setActive(
-                    activeSessionId,
-                    onStop = { cancelStream() },
-                    // [T-android-overlay-multitask] The capsule names the task
-                    // rather than the assistant, so it needs this session's title.
-                    sessionTitle = overlaySessionTitle(),
-                )
-
-                    // Resolve the active group's fallback strategy
-                    val activeFallbackStrategy = run {
-                        val groupId = _selectedGroupId.value
-                        groupId?.let { providerRepository.config.value.modelGroups.find { g -> g.id == it }?.fallbackStrategy }
-                            ?: com.openminis.app.data.model.FallbackStrategy.default
-                    }
-
-                    // Build full fallback provider list upfront (mirrors iOS triedEntries approach)
-                    val fallbackProviders = buildFallbackProviders(provider)
-
+                    // [FIX-261129-03] setActive and everything up to the loop sit
+                    // inside the try whose finally runs setInactive + releaseSlot:
+                    // a non-cancellation throw here (fallback chain, title) used to
+                    // skip both and leave a stale id holding the service + wake lock.
                     try {
+                        SessionActivityTracker.setActive(
+                        activeSessionId,
+                        onStop = { cancelStream() },
+                        // [T-android-overlay-multitask] The capsule names the task
+                        // rather than the assistant, so it needs this session's title.
+                        sessionTitle = overlaySessionTitle(),
+                    )
+
+                        // Resolve the active group's fallback strategy
+                        val activeFallbackStrategy = run {
+                            val groupId = _selectedGroupId.value
+                            groupId?.let { providerRepository.config.value.modelGroups.find { g -> g.id == it }?.fallbackStrategy }
+                                ?: com.openminis.app.data.model.FallbackStrategy.default
+                        }
+
+                        // Build full fallback provider list upfront (mirrors iOS triedEntries approach)
+                        val fallbackProviders = buildFallbackProviders(provider)
+
                         AppLogger.info(TAG_STREAM, "send runAgentLoop CALL")
                         runAgentLoop(
                             provider = provider,
@@ -9929,6 +10791,62 @@ class ChatViewModel(
             }
         }
         return SubmitOutcome.Sent
+    }
+
+    /**
+     * Acts on a pre-send context verdict that holds the send: parks the text
+     * and compacts first (auto-compact on) or asks. Returns the outcome to
+     * report, or null when the send goes ahead.
+     */
+    private fun holdSendForContext(
+        action: PreSendContextAction,
+        text: String,
+        prefill: List<com.openminis.app.scheduled.PrefilledToolCall>,
+        headless: Boolean,
+        headlessAttachments: List<InputAttachment>,
+    ): SubmitOutcome? {
+        when (action) {
+            PreSendContextAction.PROCEED -> return null
+            PreSendContextAction.COMPACT_THEN_SEND -> {
+                pendingSendText = text
+                pendingSendPrefill = prefill
+                pendingSendHeadless = headless
+                pendingSendAttachments = if (headless) headlessAttachments else emptyList()
+                // [T-android-programmatic-prompt-keeps-draft] Only the
+                // user's own send owns the composer. A headless prompt (a
+                // scheduled fire, a sub-agent callback, the sessions CLI)
+                // carries its text in `text`; clearing here erased whatever
+                // the user was typing whenever such a prompt tripped the
+                // auto-compact threshold (iOS 2a06de66a).
+                if (!headless) _inputText.value = ""
+                compactAndSendPending()
+                return SubmitOutcome.Compacting
+            }
+            PreSendContextAction.ASK_USER -> {
+                // [T-android-submit-outcome] No user behind a headless
+                // prompt → nobody to answer the dialog. Refuse loudly
+                // rather than park the text and report it as running.
+                if (headless) return SubmitOutcome.Rejected("context_near_capacity")
+                // Park the text on the VM (not the composer) so the dialog
+                // owns it; cancelCompactBeforeSend puts it back.
+                pendingSendText = text
+                pendingSendHeadless = false
+                _inputText.value = ""
+                _showCompactBeforeSendPrompt.value = true
+                return SubmitOutcome.Rejected("awaiting_user_compact_decision")
+            }
+        }
+    }
+
+    /**
+     * [PERF-261122-01] Suspends until the next frame has been drawn: the frame
+     * callback runs before that frame's layout and draw, and the yield after
+     * it resumes behind them. Bounded, so a screen that draws no frames (app
+     * in the background) does not hold a send.
+     */
+    private suspend fun awaitFrameDrawn() {
+        kotlinx.coroutines.withTimeoutOrNull(250) { kotlinx.coroutines.android.awaitFrame() }
+        kotlinx.coroutines.yield()
     }
 
     /**
@@ -10227,20 +11145,24 @@ class ChatViewModel(
                 try {
                     if (holdsSlot) SessionConcurrencyManager.acquireSlot(activeSessionId)
                     AppLogger.debug(TAG_STREAM, "retryLast streamJob slot acquired")
-                    SessionActivityTracker.setActive(
-                    activeSessionId,
-                    onStop = { cancelStream() },
-                    // [T-android-overlay-multitask] The capsule names the task
-                    // rather than the assistant, so it needs this session's title.
-                    sessionTitle = overlaySessionTitle(),
-                )
-                    val activeFallbackStrategy = run {
-                        val groupId = _selectedGroupId.value
-                        groupId?.let { providerRepository.config.value.modelGroups.find { g -> g.id == it }?.fallbackStrategy }
-                            ?: com.openminis.app.data.model.FallbackStrategy.default
-                    }
-                    val fallbackProviders = buildFallbackProviders(provider)
+                    // [FIX-261129-03] setActive and everything up to the loop sit
+                    // inside the try whose finally runs setInactive + releaseSlot:
+                    // a non-cancellation throw here (fallback chain, title) used to
+                    // skip both and leave a stale id holding the service + wake lock.
                     try {
+                        SessionActivityTracker.setActive(
+                        activeSessionId,
+                        onStop = { cancelStream() },
+                        // [T-android-overlay-multitask] The capsule names the task
+                        // rather than the assistant, so it needs this session's title.
+                        sessionTitle = overlaySessionTitle(),
+                    )
+                        val activeFallbackStrategy = run {
+                            val groupId = _selectedGroupId.value
+                            groupId?.let { providerRepository.config.value.modelGroups.find { g -> g.id == it }?.fallbackStrategy }
+                                ?: com.openminis.app.data.model.FallbackStrategy.default
+                        }
+                        val fallbackProviders = buildFallbackProviders(provider)
                         AppLogger.info(TAG_STREAM, "retryLast runAgentLoop CALL")
                         runAgentLoop(
                             provider = provider,
@@ -10608,7 +11530,8 @@ class ChatViewModel(
         lastContextTokens: Int,
         force: Boolean = false,
     ) {
-        val sid = activeSessionId
+        // [PAR-261111-04] The sandbox the tools read: a sub agent's parent's.
+        val sid = fsSessionId
         // [T-ctx-user-cap] The caller passes the already-capped window, so the
         // policy must be built the same way the capacity guards build it —
         // otherwise a 32K cap lands in the native small-window tier and
@@ -10828,8 +11751,10 @@ class ChatViewModel(
                                 "(no duplicate file written)",
                         )
                     } else if (part.content.length > 500) {
+                        // [FIX-261125-37] The file holds the output, not the
+                        // argument note in front of it.
                         linuxPath = ContextOffload.offloadContent(
-                            context, sid, part.content,
+                            context, sid, ContextOffload.withoutArgumentNote(part.content),
                             toolId = part.id, toolName = part.name,
                         )
                     }
@@ -10843,7 +11768,10 @@ class ChatViewModel(
                         } else ""
                     } ?: ""
                     if (linuxPath.isEmpty()) linuxPath = imgPath
-                    val stub = ContextOffload.stub(candidateTokens, candidate.bytes, linuxPath)
+                    var stub = ContextOffload.stub(candidateTokens, candidate.bytes, linuxPath)
+                    // [FIX-261125-37] The note about this call's offloaded
+                    // argument stays in front of the stub (the result is its only place).
+                    ContextOffload.leadingArgumentNote(part.content)?.let { stub = it + "\n" + stub }
                     part.copy(content = stub, imageData = null, imageMimeType = null)
                 }
                 is AgentContentPart.ToolUse -> {
@@ -10853,16 +11781,19 @@ class ChatViewModel(
                         toolId = part.id, toolName = part.name,
                     )
                     val newInput = org.json.JSONObject(part.input.toString())
-                    // [T-offload-stub-system-reminder GH#374] A pruned ARGUMENT
-                    // gets the <system-reminder> notice, not the content-shaped
-                    // legacy text: this value goes back to the model as its own
-                    // prior call, and the old wording invited it to copy the
-                    // placeholder into the next write.
-                    newInput.put(
-                        "content",
-                        ContextOffload.prunedArgumentNotice(
-                            candidateTokens, candidate.bytes, linuxPath,
+                    // [FIX-261125-37 step A] (iOS 4c91c8ab3) The argument becomes
+                    // the neutral value; where the content went is said in front
+                    // of the call's tool_result. It used to be the
+                    // <system-reminder> notice ([T-offload-stub-system-reminder
+                    // GH#374]), and that text in argument position is the shape
+                    // the model copied into new calls (INV-261125-OFFLOADARG).
+                    newInput.put("content", ContextOffload.TRIMMED_ARGUMENT_VALUE)
+                    noteOffloadedArgument(
+                        part.id,
+                        ContextTrimPlanner.argumentNoteLine(
+                            listOf(ContextTrimPlanner.ArgumentNote("content", content.length, linuxPath.ifEmpty { null })),
                         ),
+                        after = candidate.msgIdx,
                     )
                     part.copy(input = newInput, isOffloadedArgument = true)
                 }
@@ -11167,6 +12098,9 @@ class ChatViewModel(
         // overflows after that, retrying the same move would just strip the
         // conversation part by part, so the error surfaces instead.
         var hasAttemptedOverflowSelfHeal = false
+        // [FIX-261029-04] What the last request carried in images, for the
+        // too-large ladder: it steps only to limits that change the request.
+        var lastSentImages = ImageBudget.SentImages.NONE
 
         // Accumulate tool inputs across all turns (so persist includes all, not just current turn)
         val allToolInputs = mutableMapOf<String, String>()
@@ -11225,6 +12159,12 @@ class ChatViewModel(
         // stops while the interrupted task is unfinished, one hidden resume
         // nudge is sent (iOS c9131e862 scheduledResumeNudgeOwed).
         var scheduledResumeNudgeOwed = false
+        // [FIX-261127-SUBAGENT-QUEUE-ANDROID] Which nudge is owed: the scheduled
+        // one, or the one for inserted sub agent results.
+        var resumeNudgeText = ChatMessage.SCHEDULED_RESUME_NUDGE_TEXT
+        // [FIX-261125-UA] The turn that sent the answered-card reminder
+        // (UserAskAnsweredStall), -1 while none was sent. Once per run.
+        var answeredAskNudgeTurn = -1
         // [T-android-readaloud-stop-stale] One-shot per REPLY (not per turn):
         // the first text delta stops any Read Aloud still playing from the
         // previous reply. Scoped outside the turn loop so a tool-loop reply
@@ -11236,10 +12176,15 @@ class ChatViewModel(
         // [T-agent-wrapup-turn] Once true the tool list is withdrawn for the
         // rest of this run: a model with no tools can only answer in text.
         var helperWrapUpInjected = false
+        // [FEAT-261028-04] The wrap-up was for the time budget (not the turn
+        // cap or the closing request), so an extension may take it back.
+        var helperWrapUpForBudget = false
         // [T-subagent-turn-countdown] Fired once, a few rounds before the cliff.
         var helperTurnWarningInjected = false
         // [T-subagent-termination] The closing request was sent in this run (once).
         var helperClosingNudgeSent = false
+        // [FIX-261119-03] Set only by this loop's own max_tokens exit.
+        helperOutputTruncated = false
         // [T-scheduled-tool-prefill] One-shot: the next turn that reaches the
         // request point streams these calls instead of asking the provider,
         // then clears it. Local to this run, so it cannot leak into a later
@@ -11309,8 +12254,22 @@ class ChatViewModel(
             // end on a tool call: the parent only ever receives the child's
             // final TEXT. Take the tools away for this one turn and ask for
             // the deliverable, the way a person would say "time's up".
+            // [FEAT-261028-04] The parent extended the budget after asking for
+            // the wrap-up. Drop the request; if the tool-less wrap-up turn
+            // already ran, give the tools back (the extension's own message
+            // arrives as a steer below and keeps the loop going).
+            if (helperConfig != null && helperWrapUpRevoked) {
+                helperWrapUpRevoked = false
+                helperWrapUpRequested = false
+                if (helperWrapUpInjected && helperWrapUpForBudget) {
+                    helperWrapUpInjected = false
+                    helperWrapUpForBudget = false
+                }
+                AppLogger.info(TAG, "[subagent_task] budget extended — wrap-up revoked turn=${turn + 1}/$turnCap")
+            }
             if (helperConfig != null && !helperWrapUpInjected && (helperWrapUpRequested || turn == turnCap - 1)) {
                 helperWrapUpInjected = true
+                helperWrapUpForBudget = helperWrapUpRequested
                 val reason = if (helperWrapUpRequested) com.openminis.app.agent.jobs.HelperWrapUpReason.BUDGET else com.openminis.app.agent.jobs.HelperWrapUpReason.TURNS
                 val note = com.openminis.app.agent.jobs.HelperRunner.wrapUpPrompt(reason)
                 val lastIdx = agentHistory.lastIndex
@@ -11323,6 +12282,7 @@ class ChatViewModel(
                 }
                 AppLogger.info(TAG, "[delegate_task] wrap-up turn injected reason=$reason turn=${turn + 1}/$turnCap")
             }
+            if (helperConfig != null) helperAwaitingModel = !helperWrapUpInjected
             // [T-subagent-turn-countdown] Warn BEFORE the tools are gone.
             //
             // The wrap-up block above is a cliff: it fires on the last round,
@@ -11351,6 +12311,27 @@ class ChatViewModel(
                         agentHistory.add(LLMMessage(role = LLMMessage.Role.USER, content = note))
                     }
                     AppLogger.info(TAG, "[subagent_task] turn budget warning injected remaining=$remaining turn=${turn + 1}/$turnCap")
+                }
+            }
+            // [FEAT-261028-04] The time notice: the warning shortly before the
+            // budget runs out, or an extension. Same request-only path as the
+            // turn countdown above; skipped on the wrap-up turn, which says it
+            // more forcefully.
+            if (helperConfig != null) {
+                val notice = helperBudgetNotice
+                if (notice != null) {
+                    helperBudgetNotice = null
+                    if (!helperWrapUpInjected) {
+                        val lastIdx = agentHistory.lastIndex
+                        if (lastIdx >= 0 && agentHistory[lastIdx].role == LLMMessage.Role.USER) {
+                            val last = agentHistory[lastIdx]
+                            agentHistory[lastIdx] = if (last.contentParts.isEmpty()) last.copy(content = (last.content + "\n\n" + notice).trim())
+                            else last.copy(contentParts = last.contentParts + AgentContentPart.Text(notice))
+                        } else {
+                            agentHistory.add(LLMMessage(role = LLMMessage.Role.USER, content = notice))
+                        }
+                        AppLogger.info(TAG, "[subagent_task] budget notice injected turn=${turn + 1}/$turnCap")
+                    }
                 }
             }
             // [T-sub-agents-steer] Deliver any course correction the parent
@@ -11627,7 +12608,10 @@ class ChatViewModel(
             // Mark where this turn's blocks start in allToolBlocks so we can persist
             // only the NEW parts from this turn (not the full accumulated history).
             // Matches iOS's per-turn RawMessage persistence.
-            val turnStartBlockIndex = allToolBlocks.size
+            // [FIX-261114-47] A var: a fallback notice put in front of the
+            // bubble's blocks moves it (FallbackNoticeBlocks).
+            var turnStartBlockIndex = allToolBlocks.size
+            uncommittedBlocksFrom = assistantId to turnStartBlockIndex
             // T307: per-delta StringBuilder for the running turn text + the
             // currently-open trailing text block. `turnText` snapshots are
             // taken (via .toString()) at flush boundaries only, never per
@@ -11661,7 +12645,42 @@ class ChatViewModel(
                     allToolBlocks[idx] = allToolBlocks[idx].copy(content = sb.toString())
                 }
             }
-            val turnThinking = StringBuilder()
+            val turnThinking = ThinkingStreamBuffer("thinking_$turn")
+            val thinkingAssistantId = assistantId
+            var thinkingPublishJob: Job? = null
+            var thinkingSinceBoundary = false
+            fun materializeThinkingBlock(snapshot: ThinkingStreamBuffer.Snapshot) {
+                val updated = snapshot.applyTo(allToolBlocks)
+                if (updated !== allToolBlocks) {
+                    allToolBlocks.clear()
+                    allToolBlocks.addAll(updated)
+                }
+            }
+            suspend fun flushThinking() {
+                thinkingPublishJob?.cancel()
+                thinkingPublishJob = null
+                if (!thinkingSinceBoundary) return
+                thinkingSinceBoundary = false
+                val snapshot = turnThinking.snapshot(android.os.SystemClock.elapsedRealtime()) ?: return
+                materializeThinkingBlock(snapshot)
+                withContext(Dispatchers.Main) {
+                    updateAssistantMessage(thinkingAssistantId, accumulatedText + turnTextSb.toString(), true, allToolBlocks)
+                }
+            }
+            // [PERF-261126-01] Take this turn's buffer out of Stop's drain once its
+            // text is in allToolBlocks (and published), so a later Stop can never
+            // re-append it - after a DSML-leak retry removed thinking_$turn, or
+            // after a retry rolled the attempt back - and the reasoning is not
+            // kept reachable through tool execution and later turns. [discard]
+            // also empties it for the next attempt of this turn; the reasoning a
+            // finished turn persists is read from turnThinking directly.
+            fun releaseThinking(discard: Boolean) {
+                thinkingStreamBuffers.remove(thinkingAssistantId, turnThinking)
+                if (discard) {
+                    turnThinking.clear()
+                    thinkingSinceBoundary = false
+                }
+            }
             // Opaque reasoning_content blob captured from the provider's
             // ReasoningContent stream chunk. When set (including empty string),
             // takes precedence over turnThinking concatenation so the exact
@@ -11745,6 +12764,13 @@ class ChatViewModel(
             // so we catch at collect level and unwrap.
             var collectDone = false
             var retryAttempt = 0  // per-turn auto-retry counter (resets on each new turn)
+            // [FIX-261029-08] What started this turn's re-sends, so a 429 that
+            // ends them can say what it answered ("120 s without an answer;
+            // the retry was rate limited"); cleared when a stream completes.
+            // And whether the one same-model retry after a 429 with nowhere
+            // to fall back to has been used (per member).
+            var retryCause: com.openminis.app.data.model.LLMError? = null
+            var rateLimitRetried = false
             // [T-callback-queued-reminder] The reminder this turn's request
             // carries, kept across its retries so every attempt sends the same
             // text. See QueuedCallbackReminder.
@@ -11816,6 +12842,13 @@ class ChatViewModel(
                     // log covers. `firstChunkSeen` is flipped in the collector.
                     val streamStartMs = android.os.SystemClock.elapsedRealtime()
                     val firstChunkSeen = java.util.concurrent.atomic.AtomicBoolean(false)
+                    // [FIX-261104-12] (#521) The provider's Started chunk marks
+                    // the response HEADERS, not the first token: an OpenAI-
+                    // compatible gateway can send them 15-28 s before it. Time
+                    // both, and tell the user while only the headers are in.
+                    val firstContentSeen = java.util.concurrent.atomic.AtomicBoolean(false)
+                    var headersAtMs = 0L
+                    var firstTokenWaitJob: Job? = null
                     val diagSid = activeSessionId
                     println(
                         "[T-STALL-DIAG] stream REQUEST-OUT sid=$diagSid turn=$turn " +
@@ -11835,6 +12868,9 @@ class ChatViewModel(
                             )
                         }
                     }
+                    // Keep a publisher failure local to this attempt so the outer
+                    // retry/error handler can still suspend and drain its complete tail.
+                    withThinkingStreamAttempt {
                     try {
                     // [T-scheduled-tool-prefill] A prefilled turn streams the
                     // calls that were decided ahead of time instead of asking the
@@ -11899,20 +12935,28 @@ class ChatViewModel(
                         // this request only: appended to the copy that goes to
                         // the provider, never to agentHistory. Not on the
                         // tool-less wrap-up turn, which is ending anyway.
+                        lastSentImages = requestContext.diagnostics.sentImages
                         var requestMessages = requestContext.messages
                         if (!helperWrapUpInjected) {
                             val reminder = callbackReminder ?: QueuedCallbackReminder.plan(_promptQueue.value)
-                            val withReminder = reminder?.let { QueuedCallbackReminder.inject(requestMessages, it.text) }
-                            if (reminder != null && withReminder != null) {
+                            if (reminder != null) {
+                                val withReminder = QueuedCallbackReminder.inject(requestMessages, reminder.text)
+                                val synthetic = withReminder.size > requestMessages.size
                                 AppLogger.info(
                                     TAG_STREAM,
                                     "[CallbackReminder] turn=$turn request carries a reminder for ${reminder.promptIds.size} queued " +
-                                        "sub agent result(s)${if (callbackReminder != null) " (retry, same text)" else ""}",
+                                        "sub agent result(s)${if (callbackReminder != null) " (retry, same text)" else ""}" +
+                                        if (synthetic) " as a synthetic user message (tail role=${requestMessages.lastOrNull()?.role}, not stored)" else "",
                                 )
                                 callbackReminder = reminder
                                 requestMessages = withReminder
                             }
                         }
+                        requestMessages = withStallRetryNotice(requestMessages)   // [PAR-261111-04]
+                        // [FIX-261029-08] A large request is given longer for
+                        // its first byte (1.2 s per 1000 tokens, up to 600 s).
+                        (currentProvider as? com.openminis.app.provider.openai.OpenAIProvider)
+                            ?.expectedPromptTokens = dispatchInputTokens
                         currentProvider.streamMessage(
                             requestMessages,
                             loopSystemPrompt, dynamicMaxTokens(currentProvider, dispatchInputTokens),
@@ -11947,37 +12991,79 @@ class ChatViewModel(
                     // a model switch cancelled it. iOS clears them on stream open.
                     _autoRetryAttempt.value = 0
                     _autoRetryCountdown.value = 0
+                    // [FIX-261104-12] With kind=Started this is the header time,
+                    // so it is no longer labelled ttfb; FIRST-CONTENT below has
+                    // the first token.
                     println(
                         "[T-STALL-DIAG] stream FIRST-CHUNK sid=$diagSid turn=$turn " +
-                            "ttfbMs=${android.os.SystemClock.elapsedRealtime() - streamStartMs} " +
+                            "firstChunkMs=${android.os.SystemClock.elapsedRealtime() - streamStartMs} " +
                             "kind=${chunk.javaClass.simpleName}",
                     )
                 }
+                if (chunk is LLMStreamChunk.Started) {
+                    headersAtMs = android.os.SystemClock.elapsedRealtime()
+                    firstTokenWaitJob?.cancel()
+                    firstTokenWaitJob = viewModelScope.launch {
+                        while (!firstContentSeen.get()) {
+                            val waited = ((android.os.SystemClock.elapsedRealtime() - headersAtMs) / 1000).toInt()
+                            if (waited >= FIRST_TOKEN_HINT_AFTER_S) _firstTokenWait.value = diagSid to waited
+                            kotlinx.coroutines.delay(1_000L)
+                        }
+                    }
+                } else if (firstContentSeen.compareAndSet(false, true)) {
+                    firstTokenWaitJob?.cancel()
+                    _firstTokenWait.value = null
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    println(
+                        "[T-STALL-DIAG] stream FIRST-CONTENT sid=$diagSid turn=$turn " +
+                            "headersMs=${if (headersAtMs > 0) headersAtMs - streamStartMs else -1} " +
+                            "firstTokenMs=${now - streamStartMs} kind=${chunk.javaClass.simpleName}",
+                    )
+                }
+                // [FIX-261129-04] Real progress for the wake lock's no-progress
+                // cap (throttled inside; a clock read per chunk).
+                SessionActivityTracker.noteProgress()
+                // Freeze the complete thinking prefix before any text/tool/status event.
+                // The same drain runs after collect and before error/retry handling.
+                if (chunk !is LLMStreamChunk.ThinkingDelta) flushThinking()
                 when (chunk) {
                     is LLMStreamChunk.ThinkingDelta -> {
+                        // Register atomically with Stop's removal. A late collector must
+                        // not recreate a buffer after liveTurn.cancel() closed the turn.
+                        if (thinkingPublishJob == null) {
+                            thinkingStreamBuffers.compute(thinkingAssistantId) { _, previous ->
+                                if (liveTurn.acceptsStreamingWrite(thinkingAssistantId)) turnThinking else previous
+                            }
+                        }
+                        if (thinkingStreamBuffers[thinkingAssistantId] !== turnThinking) return@collect
                         turnThinking.append(chunk.text)
+                        thinkingSinceBoundary = true
                         // [T-android-live-update-content] Surface the
                         // thinking phase to the FGS notification / overlay.
                         // Deduped inside the tracker, so per-token cost is
                         // one StateFlow read.
                         SessionActivityTracker.setThinking(true)
-                        // Update thinking block in UI
-                        val thinkIdx = allToolBlocks.indexOfFirst { it.kind == "thinking" && it.id == "thinking_$turn" }
-                        if (thinkIdx < 0) {
-                            allToolBlocks.add(AssistantBlock(
-                                id = "thinking_$turn",
-                                kind = "thinking",
-                                content = turnThinking.toString(),
-                                toolTitle = "Thinking",
-                            ))
-                        } else {
-                            allToolBlocks[thinkIdx] = allToolBlocks[thinkIdx].copy(content = turnThinking.toString())
+                        // Materialize and dispatch only at publication cadence, not per
+                        // token. One attempt-owned worker publishes the trailing tail even
+                        // when the provider pauses without sending another event.
+                        turnThinking.takeIfDue(android.os.SystemClock.elapsedRealtime())?.let { snapshot ->
+                            materializeThinkingBlock(snapshot)
+                            withContext(Dispatchers.Main) {
+                                updateAssistantMessage(thinkingAssistantId, accumulatedText + turnTextSb.toString(), true, allToolBlocks)
+                            }
                         }
-                        withContext(Dispatchers.Main) {
-                            updateAssistantMessage(assistantId, accumulatedText + turnTextSb.toString(), true, allToolBlocks)
+                        if (thinkingPublishJob == null) {
+                            thinkingPublishJob = launch {
+                                turnThinking.publishPending(android.os.SystemClock::elapsedRealtime) { snapshot ->
+                                    withContext(Dispatchers.Main) {
+                                        publishThinkingSnapshot(thinkingAssistantId, turnThinking, snapshot)
+                                    }
+                                }
+                            }
                         }
                     }
                     is LLMStreamChunk.Text -> {
+                        if (chunk.text.isNotBlank()) helperAwaitingModel = false
                         // [T-android-live-update-content] Visible text ends the
                         // thinking phase (deduped inside the tracker).
                         SessionActivityTracker.setThinking(false)
@@ -12192,7 +13278,9 @@ class ChatViewModel(
                             //     can pick up fields as they appear.
                             //   - leave content empty during streaming (real output arrives
                             //     after ToolCallComplete).
+                            // [FIX-261031-16] `title` too: some models use it instead.
                             val partialTitle = extractPartialStringValue("tool_title", chunk.accumulated)
+                                ?: extractPartialStringValue("title", chunk.accumulated)
                             val liveTitle = when {
                                 !partialTitle.isNullOrEmpty() -> partialTitle
                                 prev.toolTitle.isNotEmpty() && prev.toolTitle != prev.toolName -> prev.toolTitle
@@ -12238,7 +13326,7 @@ class ChatViewModel(
                         chunk.thoughtSignature?.let { toolCallSignatures[toolCompleteId] = it }
                         val idx = allToolBlocks.indexOfFirst { it.id == toolCompleteId }
                         if (idx >= 0) {
-                            val providedTitle = chunk.args.optString("tool_title", "").takeIf { it.isNotEmpty() }
+                            val providedTitle = ToolTitleReminder.titleOf(chunk.args)
                             val title = providedTitle ?: friendlyToolTitle(chunk.name)
                             // PENDING — JSON params fully received, waiting for execution
                             // dispatcher to invoke the tool. executeTool() flips to RUNNING.
@@ -12322,6 +13410,7 @@ class ChatViewModel(
                         turnFinishReason = chunk.stopReason
                         turnRefusalCategory = chunk.refusalCategory
                         turnRefusalExplanation = chunk.refusalExplanation
+                        helperAwaitingModel = false
                     }
                     is LLMStreamChunk.Started -> { /* no-op */ }
                     is LLMStreamChunk.MediaAttachment -> {
@@ -12334,6 +13423,8 @@ class ChatViewModel(
                     }
                 }
                     }  // end collect
+                    flushThinking()
+                    releaseThinking(discard = false)
                     // T94 fix 2: flush any text that landed in the throttle
                     // window after the last UI tick. The retry-rollback /
                     // turn-finalize paths below assume _messages reflects all
@@ -12369,16 +13460,21 @@ class ChatViewModel(
                         triedEntryIds.clear()
                         _activeEntryId.value?.let { triedEntryIds.add(it) }
                     }
+                    retryCause = null
                     // Stream completed without error — clear any lingering retry UI state.
                     if (_autoRetryAttempt.value != 0 || _autoRetryCountdown.value != 0) {
                         _autoRetryAttempt.value = 0
                         _autoRetryCountdown.value = 0
                     }
                     } finally {
+                        thinkingPublishJob?.cancel()
+                        thinkingPublishJob = null
                         // [T-STALL-DIAG] Always stop the first-chunk watchdog —
                         // success, error, or cancellation — so it can never
                         // outlive its turn and spam the log.
                         firstChunkWatchdog.cancel()
+                        firstTokenWaitJob?.cancel()
+                        _firstTokenWait.update { if (it?.first == diagSid) null else it }
                         if (!firstChunkSeen.get()) {
                             println(
                                 "[T-STALL-DIAG] stream ENDED-WITHOUT-CHUNK sid=$diagSid turn=$turn " +
@@ -12392,9 +13488,30 @@ class ChatViewModel(
                         // change or a doze cannot produce a negative interval.
                         turnStreamMs += android.os.SystemClock.elapsedRealtime() - streamStartMs
                     }
+                    } // withThinkingStreamAttempt: the worker is cancelled before scope exit.
                 } catch (e: Exception) {
-                    if (e is CancellationException && e.cause == null) throw e  // real job cancellation
+                    if (e is CancellationException && isRealStreamCancellation(e)) throw e  // real job cancellation
+                    if (kotlin.coroutines.coroutineContext.isActive) flushThinking()
+                    // [PERF-261126-01] Every path below ends in a retry (same model,
+                    // image budget, context self-heal, provider fallback, 429 wait)
+                    // or a throw, and several suspend first (countdowns, Main hops)
+                    // before rolling the attempt back. The tail is in allToolBlocks
+                    // now; discard the buffer here so a Stop in any of those waits
+                    // cannot drain the failed attempt's reasoning back onto the bubble.
+                    releaseThinking(discard = true)
                     val actual = unwrapFlowException(e)
+                    // [PAR-261111-04] Every failed request of a sub agent passes
+                    // here: count its stream stalls, and have the first re-send
+                    // after one tell it to keep tool calls small.
+                    if (helperConfig != null) {
+                        val failText = actual.message.orEmpty()
+                        if (com.openminis.app.agent.jobs.SubAgentTerminationRules.isStallError(failText)) {
+                            helperStallCount += 1
+                            com.openminis.app.agent.jobs.SubAgentTerminationRules.stallSecondsOf(failText)?.let { helperStallSeconds = it }
+                            if (!helperStallNoticeSent) helperStallNoticePending = true
+                            AppLogger.info(TAG_STREAM, "[subagent_stall] count=$helperStallCount seconds=$helperStallSeconds")
+                        }
+                    }
                     val isRateLimit = actual is com.openminis.app.data.model.LLMError.RateLimited
                     // [T-android-503-fallback] A confirmed HTTP 5xx, taken from
                     // the structured status the provider mappers now attach.
@@ -12437,12 +13554,16 @@ class ChatViewModel(
                         // cancelled call as an IOException, i.e. NetworkError).
                         // Mirrors iOS streamWithAutoRetry's checkCancellation.
                         if (!kotlin.coroutines.coroutineContext.isActive) throw CancellationException("stopped before retry countdown")
-                        val delaySec = AUTO_RETRY_DELAYS_SEC[retryAttempt]
+                        // [FIX-261029-08] 3 s at least before re-sending a
+                        // request that timed out after it went out.
+                        val delaySec = autoRetryDelaySec(retryAttempt, actual)
+                        if (retryCause == null) retryCause = actual as? com.openminis.app.data.model.LLMError
                         retryAttempt += 1
                         val errDesc = actual.message ?: actual.javaClass.simpleName
                         Log.w(TAG, "🔁 Transient error on ${currentProvider.model.displayName}, retry $retryAttempt/${AUTO_RETRY_DELAYS_SEC.size} in ${delaySec}s: $errDesc")
                         withContext(Dispatchers.Main) {
                             _autoRetryAttempt.value = retryAttempt
+                            _autoRetryMax.value = AUTO_RETRY_DELAYS_SEC.size
                             // [T-android-retry-badge] No red "<error> — retrying (n/3)…"
                             // bar any more: a retry is not a failure the user acts on,
                             // and the bar vanished afterwards with no trace. The row
@@ -12492,6 +13613,9 @@ class ChatViewModel(
                         // Roll back partial blocks from the failed stream attempt so the retried
                         // stream's deltas don't double-append on top of stale content. Previous
                         // turns (everything before turnStartBlockIndex) are preserved.
+                        // Reset before the Main suspension: Stop after rollback must not
+                        // recover reasoning that this retry has deliberately discarded.
+                        turnThinking.resetBeforeRetry {
                         if (allToolBlocks.size > turnStartBlockIndex) {
                             while (allToolBlocks.size > turnStartBlockIndex) {
                                 allToolBlocks.removeAt(allToolBlocks.size - 1)
@@ -12517,6 +13641,7 @@ class ChatViewModel(
                                 )
                             }
                         }
+                        }
                         // T307: SB-based per-turn accumulators reset.
                         turnTextSb.setLength(0)
                         currentTextBlockSb = null
@@ -12524,7 +13649,6 @@ class ChatViewModel(
                         // text block was just rolled back with the rest of
                         // this turn's partial blocks.
                         turnTextBlockIdx = -1
-                        turnThinking.clear()
                         toolCalls.clear()
                         toolCallSignatures.clear()  // [T-android-gemini3-thoughtsig / #179]
                         // T94 fix 2 + T256: throttle bookkeeping is per-stream
@@ -12588,6 +13712,59 @@ class ChatViewModel(
                     // Gated on the provider having ACTUALLY said "too long", so
                     // no other 400 can trigger a history mutation.
                     val overflowErr = actual as? com.openminis.app.data.model.LLMError.ProviderError
+                    // [FIX-261029-04] (OpenMinis#485) A request refused for its
+                    // BYTE size ("[413] 请求体过大", an image over the provider's
+                    // limit). Another model behind the same relay hits the same
+                    // cap, and Retry rebuilt the identical request, so the
+                    // session was stuck. Send fewer image bytes to the SAME
+                    // model instead, one step at a time; the chat keeps every
+                    // image. A context-length overflow is not matched here and
+                    // keeps its own handling below.
+                    val sizeKind = com.openminis.app.data.RequestTooLargeGuard.classify(
+                        overflowErr?.httpStatus,
+                        overflowErr?.detail ?: actual.message,
+                    )
+                    if (sizeKind != null) {
+                        val limitsNow = currentImageLimits()
+                        val lowered = com.openminis.app.provider.ImageBudgetLadder.next(limitsNow, sizeKind, lastSentImages)
+                        if (lowered != null) {
+                            imageLimitsBySession[activeSessionId] = lowered
+                            AppLogger.warning(
+                                TAG,
+                                "[RequestTooLarge] kind=$sizeKind status=${overflowErr?.httpStatus} sent=$lastSentImages " +
+                                    "limits=$limitsNow -> $lowered; retrying on ${currentProvider.model.displayName}. detail=" +
+                                    (overflowErr?.detail ?: actual.message ?: "").take(200),
+                            )
+                            val notice = if (lowered.perImageBytes != limitsNow.perImageBytes) {
+                                context.getString(
+                                    R.string.request_too_large_image_dropped,
+                                    ImageBudget.budgetLabel(ImageBudget.RequestLimits(totalBytes = lowered.perImageBytes ?: 0L)),
+                                )
+                            } else {
+                                context.getString(R.string.request_too_large_images_reduced, ImageBudget.budgetLabel(lowered))
+                            }
+                            withContext(Dispatchers.Main) { insertSystemInfoBefore(assistantId, notice, "image") }
+                            turnTextSb.setLength(0)
+                            currentTextBlockSb = null
+                            turnTextBlockIdx = -1
+                            turnThinking.clear()
+                            toolCalls.clear()
+                            toolCallSignatures.clear()
+                            continue
+                        }
+                        // Nothing smaller to send: no fallback (every member
+                        // behind this relay has the same cap), say what to do.
+                        AppLogger.warning(
+                            TAG,
+                            "[RequestTooLarge] kind=$sizeKind status=${overflowErr?.httpStatus} sent=$lastSentImages " +
+                                "limits=$limitsNow - no image left to drop; surfacing the error.",
+                        )
+                        throw com.openminis.app.data.model.LLMError.ProviderError(
+                            context.getString(R.string.request_too_large_final_error) + "\n" +
+                                (overflowErr?.detail ?: actual.message ?: ""),
+                            overflowErr?.httpStatus,
+                        )
+                    }
                     if (!hasAttemptedOverflowSelfHeal &&
                         ContextOverflowGuard.isContextOverflow(
                             overflowErr?.httpStatus,
@@ -12652,7 +13829,20 @@ class ChatViewModel(
                     // direct-model session, where buildFallbackProviders returns
                     // empty, keeps behaving exactly as before); once it is
                     // drained we re-derive rather than give up.
-                    val nextCandidate = if (!shouldFallback) {
+                    // [FIX-261029-08] A 429 that the server allows to retry
+                    // soon (Retry-After up to 30 s, or none) gets one waited
+                    // retry on the same model when there is nowhere to move
+                    // to. A session bound to one model (no group) counts as
+                    // that too, before its default-group route below: the
+                    // route sent a local server's "busy, retry in 3 s" straight
+                    // to another vendor on the user's own key (device test,
+                    // 2026-10-29). Only after that retry fails does it fall
+                    // back as before.
+                    val limited = (actual as? com.openminis.app.data.model.LLMError.RateLimited)?.withCause(retryCause)
+                    val limitedWait = limited?.sameModelRetryDelaySec
+                    val sameModelFirst = limited != null && limitedWait != null && !rateLimitRetried &&
+                        _selectedGroupId.value == null
+                    val nextCandidate = if (!shouldFallback || sameModelFirst) {
                         null
                     } else {
                         _activeEntryId.value?.let { triedEntryIds.add(it) }
@@ -12713,6 +13903,7 @@ class ChatViewModel(
                         // on B that one 1s retry would have survived burned B
                         // instead. iOS gives each entry its own ladder.
                         retryAttempt = 0
+                        rateLimitRetried = false
                         // [T-fallback-respects-user-switch] The fallback is this
                         // turn's business; the session binding is the user's. If
                         // selectEntry swapped the class-level provider while this
@@ -12723,14 +13914,16 @@ class ChatViewModel(
                             classProviderAtSend = next
                         }
                         val infoText = fallbackReasons.joinToString("\n") + "\n🔄 Switched to ${currentProvider.model.displayName}"
-                        allToolBlocks.removeAll { it.kind == "info" }
-                        allToolBlocks.add(0, AssistantBlock(
+                        // [FIX-261114-47] The stream goes on inside this turn,
+                        // so the turn's start moves with the blocks.
+                        turnStartBlockIndex = FallbackNoticeBlocks.put(allToolBlocks, turnStartBlockIndex, AssistantBlock(
                             id = "fallback_info_$turn",
                             kind = "info",
                             content = infoText,
                             toolTitle = "Switched model",
                             toolStatus = ToolBlockStatus.SUCCESS,
                         ))
+                        uncommittedBlocksFrom = assistantId to turnStartBlockIndex
                         // [T-android-fallback-text-rewind] Same as the retry-
                         // rollback path above: preserve this turn's streamed text
                         // (`turnTextSb`) on screen while we switch providers.
@@ -12753,6 +13946,64 @@ class ChatViewModel(
                         toolCallSignatures.clear()  // [T-android-gemini3-thoughtsig / #179]
                         // loop continues — will retry collect with currentProvider
                     } else {
+                        // [FIX-261029-08] A 429 with no member left to move to:
+                        // name what made the request a re-send, and retry the
+                        // same model once after the server's Retry-After (up to
+                        // 30 s, else 5 s) instead of failing - iOS / Windows
+                        // do the same. A Retry-After over 30 s fails at once.
+                        if (limited != null && limitedWait != null && !rateLimitRetried) {
+                            rateLimitRetried = true
+                            retryCause = limited
+                            if (!kotlin.coroutines.coroutineContext.isActive) throw CancellationException("stopped before retry countdown")
+                            val errDesc = limited.message ?: "Rate limited"
+                            Log.w(TAG, "🔁 HTTP 429 on ${currentProvider.model.displayName}, no other model - retrying it in ${limitedWait}s: $errDesc")
+                            withContext(Dispatchers.Main) {
+                                _autoRetryAttempt.value = 1
+                                _autoRetryMax.value = 1   // [PAR-261111-04] one attempt, as its RetryLog record
+                                _retryLog.value = RetryLog.append(
+                                    _retryLog.value,
+                                    attempt = 1,
+                                    maxAttempts = 1,
+                                    atMs = System.currentTimeMillis(),
+                                    error = errDesc,
+                                    model = currentProvider.model.displayName,
+                                    endpoint = _providerName.value.ifBlank { null },
+                                    delaySec = limitedWait,
+                                )
+                                updateAssistantMessage(
+                                    assistantId, accumulatedText + turnTextSb.toString(), true, allToolBlocks,
+                                    isAwaitingModelResponse = true,
+                                )
+                            }
+                            try {
+                                for (remaining in limitedWait downTo 1) {
+                                    _autoRetryCountdown.value = remaining
+                                    kotlinx.coroutines.delay(1000)
+                                }
+                            } catch (ce: CancellationException) {
+                                _autoRetryAttempt.value = 0
+                                throw ce
+                            } finally {
+                                _autoRetryCountdown.value = 0
+                            }
+                            withContext(Dispatchers.Main) { clearInlineError() }
+                            // A 429 arrives before any output, but roll back
+                            // like the retry ladder in case it came mid-stream.
+                            while (allToolBlocks.size > turnStartBlockIndex) allToolBlocks.removeAt(allToolBlocks.size - 1)
+                            turnTextSb.setLength(0)
+                            currentTextBlockSb = null
+                            turnTextBlockIdx = -1
+                            turnThinking.clear()
+                            toolCalls.clear()
+                            toolCallSignatures.clear()
+                            pendingChunkSb.setLength(0)
+                            lastUiUpdateMs = 0L
+                            lastFlushedLen = 0
+                            lastFileToolInputMs = 0L
+                            lastOtherToolInputMs = 0L
+                            continue
+                        }
+                        val finalError: Throwable = limited ?: actual
                         // All fallbacks exhausted. Surface the trail of tried
                         // models AND the group members that were silently
                         // skipped (disabled / not logged in / hidden) so the
@@ -12768,11 +14019,11 @@ class ChatViewModel(
                             val skipped = unavailableGroupMembers()
                             if (fallbackReasons.isNotEmpty() || skipped.isNotEmpty()) {
                                 val trail = (fallbackReasons + skipped).joinToString("\n")
-                                val finalDesc = actual.message ?: actual.toString()
+                                val finalDesc = finalError.message ?: finalError.toString()
                                 throw com.openminis.app.data.model.LLMError.ProviderError("$trail\n$finalDesc")
                             }
                         }
-                        throw actual  // re-throw unwrapped, all fallbacks exhausted
+                        throw finalError  // re-throw unwrapped, all fallbacks exhausted
                     }
                 }
             }  // end while (!collectDone)
@@ -12833,6 +14084,7 @@ class ChatViewModel(
                 contentParts = assistantParts,
                 reasoningContent = turnReasoningContent,
             ))
+            uncommittedBlocksFrom = assistantId to allToolBlocks.size
 
             // [T-b13-empty-fallback] A turn with content ends the empty streak.
             if (toolCalls.isNotEmpty() || EmptyTurnRecovery.turnHasText(turnText, allToolBlocks, turnStartBlockIndex)) {
@@ -12880,6 +14132,8 @@ class ChatViewModel(
                     when (val step = DsmlLeak.next(dsmlLeakRetries)) {
                         is DsmlLeak.Step.Retry -> {
                             dsmlLeakRetries = step.attempt
+                            // [PERF-261126-01] thinking_$turn was just removed; Stop must not re-add it.
+                            releaseThinking(discard = true)
                             AppLogger.warning(
                                 TAG_STREAM,
                                 "[dsml-leak] turn=$turn retry=${step.attempt}/${DsmlLeak.MAX_RETRIES} marker=$dsmlMarker " +
@@ -13049,6 +14303,9 @@ class ChatViewModel(
                     withContext(Dispatchers.Main) {
                         setInlineError(context.getString(R.string.chat_error_max_tokens_truncated))
                     }
+                    // [FIX-261119-03] For a sub agent this is its own ending, not a
+                    // failed request (see SubAgentTermination.Reason.OUTPUT_TRUNCATED).
+                    helperOutputTruncated = helperConfig != null
                     // A live entry into the resumable state, as for a dropped stream.
                     markLiveInterruption()
                     _canResume.value = true
@@ -13076,8 +14333,11 @@ class ChatViewModel(
                 // hint). iOS exempts only the final error (2164bc535); the reminder
                 // would tell the model to continue against "End your turn now".
                 val deferredAskShown = userAskDeferredThisRun && userAskAskedThisRun
+                // [FIX-261125-UA] Ending with nothing right after the answered-card
+                // reminder is the model choosing to stop, as the reminder allows.
+                val silentAfterAnsweredNudge = com.openminis.app.agent.userask.UserAskAnsweredStall.exemptsEmptyReply(answeredAskNudgeTurn, turn)
                 val isEmptyTurn = EmptyTurnRecovery.shouldClassifyAsEmptyTurn(
-                    hasText = turnHasText || deferredAskShown,
+                    hasText = turnHasText || deferredAskShown || silentAfterAnsweredNudge,
                     hasToolCall = false, // this block is inside `if (toolCalls.isEmpty())`
                     stopReason = turnFinishReason,
                 )
@@ -13199,8 +14459,10 @@ class ChatViewModel(
                             classProviderAtSend = next
                         }
                         val infoText = fallbackReasons.joinToString("\n") + "\n🔄 Switched to ${next.model.displayName}"
-                        allToolBlocks.removeAll { it.kind == "info" }
-                        allToolBlocks.add(0, AssistantBlock(
+                        // [FIX-261115-10] The same helper as the error path. Its
+                        // result is not needed: the next iteration takes the
+                        // turn's start from the list again.
+                        FallbackNoticeBlocks.put(allToolBlocks, turnStartBlockIndex, AssistantBlock(
                             id = "fallback_info_$turn",
                             kind = "info",
                             content = infoText,
@@ -13301,7 +14563,7 @@ class ChatViewModel(
                 val userPromptWaiting = _promptQueue.value.any { it.origin == QueuedPromptOrigin.USER }
                 if (scheduledResumeNudgeOwed && !isEmptyTurn && cleanStop && !userPromptWaiting) {
                     scheduledResumeNudgeOwed = false
-                    val nudge = ChatMessage.SCHEDULED_RESUME_NUDGE_TEXT
+                    val nudge = resumeNudgeText
                     agentHistory.add(
                         LLMMessage(
                             role = LLMMessage.Role.USER,
@@ -13322,6 +14584,48 @@ class ChatViewModel(
                     AppLogger.info(
                         TAG_STREAM,
                         "⏰[ScheduledPreempt] model stopped after an inserted scheduled fire — sent the one-shot resume nudge (turn=$turn)",
+                    )
+                    continue
+                }
+                // [FIX-261125-UA] The user answered a question card and the model
+                // replied with a short line and no tool call, ending the run while
+                // the user waits for it to act on the choice. One hidden reminder,
+                // once per run; see UserAskAnsweredStall for the conditions.
+                if (com.openminis.app.agent.userask.UserAskAnsweredStall.shouldNudge(
+                        userAskResults = com.openminis.app.agent.userask.UserAskAnsweredStall.userAskResultsBeforeReply(agentHistory),
+                        replyText = turnText,
+                        hasToolCalls = false, // inside `if (toolCalls.isEmpty())`
+                        exposed = userAskExposedThisRun,
+                        deferredRun = userAskDeferredThisRun,
+                        isHelper = helperConfig != null,
+                        endTurn = cleanStop && !isEmptyTurn,
+                        cancelled = !kotlinx.coroutines.currentCoroutineContext().isActive,
+                        userPromptWaiting = userPromptWaiting,
+                        alreadyNudged = answeredAskNudgeTurn >= 0,
+                    )
+                ) {
+                    answeredAskNudgeTurn = turn
+                    val nudge = com.openminis.app.agent.userask.UserAskAnsweredStall.REMINDER
+                    agentHistory.add(
+                        LLMMessage(
+                            role = LLMMessage.Role.USER,
+                            content = nudge,
+                            contentParts = listOf(AgentContentPart.Text(nudge)),
+                        ),
+                    )
+                    // Persisted like the scheduled resume nudge, so a reload keeps
+                    // user/assistant alternation; <system-reminder> rows get no bubble.
+                    val nudgeSid = activeSessionId
+                    viewModelScope.launch(Dispatchers.IO) {
+                        chatRepository.appendMessage(nudgeSid, "user", """[{"type":"text","value":${escapeJson(nudge)}}]""")
+                    }
+                    withContext(Dispatchers.Main) {
+                        updateAssistantMessage(assistantId, accumulatedText, true, allToolBlocks)
+                    }
+                    _canResume.value = false
+                    AppLogger.warning(
+                        TAG_STREAM,
+                        "[UserAsk] answered card, short reply with no tool call (len=${turnText.trim().length}) — sent the one-shot carry-on reminder (turn=$turn)",
                     )
                     continue
                 }
@@ -13355,6 +14659,13 @@ class ChatViewModel(
                     }
                     _canResume.value = false
                     continue
+                }
+                if (userAskExposedThisRun) {
+                    AppLogger.info(
+                        TAG,
+                        "[UserAsk] turn-end exposed=true deferred=$userAskDeferredThisRun asked=$userAskAskedThisRun " +
+                            "ansNudged=${answeredAskNudgeTurn >= 0} empty=$isEmptyTurn finish=$turnFinishReason sid=${activeSessionId.take(8)}",
+                    )
                 }
                 // Auto-title after first exchange
                 if (turn == 0) generateSessionTitleIfNeeded()
@@ -13426,6 +14737,10 @@ class ChatViewModel(
             // writer needs.
             val batchNames = toolCalls.map { it.second }
             val slotJobs = arrayOfNulls<kotlinx.coroutines.Job>(toolCalls.size)
+            // [FIX-261129-02] OpenMinis#630. This turn's stop reason, read by
+            // the truncation guard below: on max_tokens a call that fails
+            // preflight had its arguments cut off, not left out.
+            val dispatchFinishReason: String? = turnFinishReason
             kotlinx.coroutines.coroutineScope {
                 toolCalls.mapIndexed { slotIndex, (id, name, args) ->
                     async {
@@ -13465,7 +14780,7 @@ class ChatViewModel(
                         // it here also means new tools added later automatically
                         // get title-in-overlay behavior without per-call plumbing.
                         val dispatchToolTitle = try {
-                            args.optString("tool_title", "").takeIf { it.isNotBlank() }
+                            ToolTitleReminder.titleOf(args)
                         } catch (_: Exception) { null }
                         SessionActivityTracker.updateToolStatus(
                             status = "Running: $name",
@@ -13516,9 +14831,14 @@ class ChatViewModel(
                                 if (path.isNotBlank()) append(" to $path")
                                 append(". Nothing was written to disk — the target file is unchanged.\n\n")
                                 append("The most likely cause is the response hitting its output-token limit ")
-                                append("mid-argument. Re-issue this write in smaller pieces: write the first ")
-                                append("part, then append the rest with follow-up calls, rather than repeating ")
-                                append("the same oversized call.")
+                                append("mid-argument")
+                                if (com.openminis.app.provider.StopReasons.isMaxTokens(dispatchFinishReason)) {
+                                    append(" (this turn ended with finish_reason=$dispatchFinishReason)")
+                                }
+                                append(". ")
+                                // [FIX-261129-02] Same chunking guidance as the
+                                // unrepairable case (append=true for file_write).
+                                append(com.openminis.app.provider.ToolArgTruncation.chunkingAdvice(name))
                             }
                             val refusedIdx = allToolBlocks.indexOfFirst { it.id == id }
                             if (refusedIdx >= 0) {
@@ -13557,6 +14877,30 @@ class ChatViewModel(
                             withContext(Dispatchers.Main) {
                                 updateAssistantMessage(assistantId, accumulatedText, true, allToolBlocks)
                             }
+                        }
+
+                        // [FIX-261102-12] A call that comes back after the time
+                        // budget ended is not started, or it would hold the
+                        // wrap-up turn until the hard stop. It gets a result
+                        // like any other, and the next round is the wrap-up.
+                        if (helperConfig != null && com.openminis.app.agent.jobs.SubAgentBudgetClock.skipsTool(helperWrapUpRequested, helperWrapUpRevoked)) {
+                            AppLogger.info(TAG, "[delegate_task] turn=$turn $name ${id.take(16)} not started: the time budget is over")
+                            val blockIdxBudget = allToolBlocks.indexOfFirst { it.id == id }
+                            if (blockIdxBudget >= 0) {
+                                allToolBlocks[blockIdxBudget] = allToolBlocks[blockIdxBudget].copy(
+                                    toolStatus = ToolBlockStatus.CANCELLED,
+                                    durationMs = System.currentTimeMillis() - allToolBlocks[blockIdxBudget].startTimeMs,
+                                )
+                            }
+                            resultParts.add(AgentContentPart.ToolResult(
+                                id = id, name = name,
+                                content = com.openminis.app.agent.jobs.SubAgentTerminationRules.BUDGET_TOOL_NOT_STARTED,
+                                isError = true,
+                            ))
+                            withContext(Dispatchers.Main) {
+                                updateAssistantMessage(assistantId, accumulatedText, true, allToolBlocks)
+                            }
+                            return@withPermit
                         }
 
                         // Loop-detector check BEFORE execution. CRITICAL outcomes short-circuit
@@ -13625,8 +14969,31 @@ class ChatViewModel(
                             // avoided to keep this commit independent of any in-flight
                             // strings.xml refactor in other sessions. Promote to a
                             // localized R.string entry in a follow-up if needed.
-                            val uiMessage = "Blocked invalid tool call"
-                            val modelMessage = "Error: Tool call rejected before execution. $preflightError The arguments your client sent were empty or missing required fields — re-issue the call with all required parameters filled in. Do not retry with the same empty arguments."
+                            // [FIX-261129-02] OpenMinis#630. On a max_tokens turn the
+                            // empty / incomplete arguments are the output limit cutting
+                            // the JSON (ToolJsonRepair could not close it), not the
+                            // model leaving fields out: say so, with chunking advice,
+                            // instead of asking for the same oversized call again.
+                            val maxTokensRefusal = com.openminis.app.provider.ToolArgTruncation.maxTokensRefusal(
+                                name, dispatchFinishReason, preflightError, chunkRing.lastOrNull(),
+                            )
+                            if (maxTokensRefusal != null) {
+                                AppLogger.warning(
+                                    "ToolPreflight",
+                                    "[ToolRepair] REFUSED max_tokens-truncated call tool=$name id=$id finish=$dispatchFinishReason rawLen=${chunkRing.lastOrNull()?.length ?: 0}"
+                                )
+                            }
+                            val uiMessage = if (maxTokensRefusal != null) {
+                                com.openminis.app.provider.ToolArgTruncation.UI_MESSAGE
+                            } else {
+                                "Blocked invalid tool call"
+                            }
+                            // [FIX-261105-01] Raw <arg_key> markup in what the model
+                            // sent: tell it how to resend (only the error text changes).
+                            val modelMessage = maxTokensRefusal ?: com.openminis.app.agent.ToolArgMarkupHint.appending(
+                                "Error: Tool call rejected before execution. $preflightError The arguments your client sent were empty or missing required fields — re-issue the call with all required parameters filled in. Do not retry with the same empty arguments.",
+                                name, args, chunkRing.lastOrNull(),
+                            )
                             val blockIdxPre = allToolBlocks.indexOfFirst { it.id == id }
                             if (blockIdxPre >= 0) {
                                 val elapsedPre = System.currentTimeMillis() - allToolBlocks[blockIdxPre].startTimeMs
@@ -13693,6 +15060,15 @@ class ChatViewModel(
                         val toolInterrupted = toolRun.interrupted && !isDelegation
                         val result = if (toolInterrupted && toolRun.value.output != ForegroundToolInterrupts.INTERRUPTED_RESULT) {
                             toolRun.value.copy(output = ForegroundToolInterrupts.withInterruptNote(toolRun.value.output), success = false)
+                        } else if (!toolInterrupted && !toolRun.value.success) {
+                            // [FIX-261105-01] A call that failed argument validation
+                            // while what the model sent carries raw <arg_key>/<arg_value>
+                            // markup is told how to resend it. Only the error text
+                            // changes - see ToolArgMarkupHint.
+                            val hinted = com.openminis.app.agent.ToolArgMarkupHint.appending(
+                                toolRun.value.output, name, args, toolInputChunkRings[id]?.lastOrNull(),
+                            )
+                            if (hinted == toolRun.value.output) toolRun.value else toolRun.value.copy(output = hinted)
                         } else {
                             toolRun.value
                         }
@@ -13719,10 +15095,13 @@ class ChatViewModel(
                         }
                         // [T-tool-title-reminder] Same channel as the loop warning:
                         // the detector counts titled calls with no tool_title and
-                        // hands back the soft reminder on the 1st, 11th, 21st… of them.
-                        val outputForLLM = if (toolLoopDetector.recordToolTitle(args, name in titledTools) != null) {
-                            Log.i(TAG, "[ToolTitleReminder] $name came back without tool_title — soft reminder appended")
-                            ToolTitleReminder.appending(outputWithLoopWarning)
+                        // hands back the soft reminder on the 1st, 11th, 21st… of them,
+                        // or the wrong-key note on every call that used `title`.
+                        val titleNote = toolLoopDetector.recordToolTitle(args, name in titledTools)
+                        val outputForLLM = if (titleNote != null) {
+                            val why = if (titleNote == ToolTitleReminder.WRONG_KEY_TEXT) "used title instead of tool_title" else "came back without tool_title"
+                            Log.i(TAG, "[ToolTitleReminder] $name $why — soft reminder appended")
+                            ToolTitleReminder.appending(outputWithLoopWarning, titleNote)
                         } else {
                             outputWithLoopWarning
                         }
@@ -13941,6 +15320,11 @@ class ChatViewModel(
             // resumes. Other programmatic prompts still wait for the drain.
             // QueuedPromptBatching.nextInsertBatch holds the rules.
             val insertBatch = QueuedPromptBatching.nextInsertBatch(_promptQueue.value)
+            // [FIX-261127-SUBAGENT-QUEUE-ANDROID] Finished / interrupted sub
+            // agent results now go in here too (after a user follow-up, before
+            // a scheduled fire), merged into one message, instead of waiting for
+            // the whole run to end. Progress of a job still running waits.
+            val insertKind = QueuedPromptBatching.insertKind(insertBatch)
             // [T-stop-choice] The user stopped this turn's tools only. With a
             // message of theirs waiting it goes in below as the next round;
             // with none the turn ends here instead of asking the model again,
@@ -13948,7 +15332,12 @@ class ChatViewModel(
             // scheduled tasks are untouched either way.
             val toolStopHere = toolOnlyStopTurn == turnGen
             if (toolStopHere) toolOnlyStopTurn = null
-            if (StopScopePolicy.endsTurnAtBoundary(toolStopHere, insertPending = insertBatch.isNotEmpty())) {
+            // [FIX-261127-SUBAGENT-QUEUE-ANDROID] Sub agent results alone do not
+            // keep a turn the user stopped going: they wait for the drain, as
+            // they did before they could go in here.
+            val insertKeepsTurn = insertKind == QueuedPromptBatching.InsertKind.USER ||
+                insertKind == QueuedPromptBatching.InsertKind.SCHEDULED
+            if (StopScopePolicy.endsTurnAtBoundary(toolStopHere, insertPending = insertKeepsTurn)) {
                 AppLogger.info(
                     TAG_STREAM,
                     "[stop-tool] turn=$turn tools stopped by the user and nothing queued to insert — " +
@@ -13978,6 +15367,9 @@ class ChatViewModel(
                     if (scheduledFire != null) {
                         "📨[ScheduledInsert] turn=$turn inserting scheduled task ${scheduledFire.scheduledTaskId} " +
                             "between tool calls (prefill=${scheduledFire.prefill.size}, queue=${_promptQueue.value.size})"
+                    } else if (insertKind == QueuedPromptBatching.InsertKind.CALLBACKS) {
+                        "📨[CallbackInsert] turn=$turn inserting ${insertBatch.size} sub agent callback(s) between tool calls " +
+                            "(results=${insertBatch.count(QueuedPromptBatching::isResultCallback)}, queue=${_promptQueue.value.size})"
                     } else {
                         "📨[QueueInterrupt] turn=$turn ${insertBatch.size} queued prompt(s) (user follow-up) — interrupting after current tool call to start a standalone turn"
                     },
@@ -13997,7 +15389,13 @@ class ChatViewModel(
                     // [T-android-scheduled-resume-nudge] Owed only after a
                     // scheduled insert; a user follow-up decides for itself
                     // what happens to the interrupted task.
-                    scheduledResumeNudgeOwed = scheduledFire != null
+                    // [FIX-261127-SUBAGENT-QUEUE-ANDROID] ...and after inserted
+                    // sub agent results, with their own wording.
+                    scheduledResumeNudgeOwed = scheduledFire != null ||
+                        insertKind == QueuedPromptBatching.InsertKind.CALLBACKS
+                    resumeNudgeText = if (insertKind == QueuedPromptBatching.InsertKind.CALLBACKS) {
+                        ChatMessage.SUBAGENT_RESUME_NUDGE_TEXT
+                    } else ChatMessage.SCHEDULED_RESUME_NUDGE_TEXT
                     // Switch loop-scope state to the new bubble. Subsequent
                     // iterations populate `handled.newAssistantId` and slice
                     // `allToolBlocks` from the freshly-zeroed start index
@@ -14124,7 +15522,17 @@ class ChatViewModel(
         // dead since these tools have no native ChatViewModel executor
         // — they always fall through to shell_execute or the offload
         // bridge, which is now where checkPermission runs.
-        val toolTitle = try { JSONObject(argsJson).optString("tool_title", name) } catch (_: Exception) { name }
+        val toolTitle = ToolTitleReminder.titleOf(argsJson) ?: name
+
+        // [FIX-261125-37] (iOS 6408bfb0d) Every tool, every top-level string
+        // argument (file_edit `old_string` aside): a context-trim notice the
+        // model copied into a NEW call is refused before anything runs. The
+        // model writes these itself in long sessions (INV-261125-OFFLOADARG);
+        // run, they became a shell command, a daily-memory entry, a sub agent
+        // task or a question to the user.
+        ContextOffload.placeholderGate(name, toolId, argsJson)?.let {
+            return ToolExecutionResult(it, false, toolTitle = toolTitle)
+        }
 
         return when (name) {
             FileReadTool.NAME -> {
@@ -14144,9 +15552,12 @@ class ChatViewModel(
             }
             FileWriteTool.NAME -> FileWriteTool.execute(argsJson, fsSessionId, context).also {
                 if (it.success) maybeReloadSkillsForPath(argsJson)
+                // [FIX-261116-B-Android] An open Files page or preview re-reads.
+                com.openminis.app.sandbox.SandboxFileChanges.toolFinished(name)
             }
             FileEditTool.NAME -> FileEditTool.execute(argsJson, fsSessionId, context).also {
                 if (it.success) maybeReloadSkillsForPath(argsJson)
+                com.openminis.app.sandbox.SandboxFileChanges.toolFinished(name)
             }
             // T178: pass sessionId + context so read_image routes through
             // resolveSessionHostPath like file_read/write/edit do — without
@@ -14155,6 +15566,7 @@ class ChatViewModel(
             // /var/minis/{workspace,attachments,offloads,browser} files.
             ReadImageTool.NAME -> executeReadImageTool(argsJson)
             "shell_execute" -> executeShellCommand(argsJson, toolId, toolBlocks, assistantId, currentText).also {
+                com.openminis.app.sandbox.SandboxFileChanges.toolFinished(name)
                 // [T-android-skill-scan-parity] Stands in for the iOS fakefs
                 // notifier: a shell command may have cloned, edited or removed a
                 // skill. The repository compares a directory signature in the
@@ -14196,7 +15608,7 @@ class ChatViewModel(
                         name == com.openminis.app.agent.jobs.HelperRunner.LEGACY_STATUS_TOOL_NAME
                     when {
                         action == "resume" -> executeResumeAgents(argsJson)
-                        action == "status" || action == "steer" || action == "cancel" ||
+                        action == "status" || action == "steer" || action == "cancel" || action == "extend" ||
                             (isLegacyStatus && action.isEmpty()) -> executeAgentStatus(argsJson)
                         else ->
                             executeDelegateTask(argsJson, toolId, toolBlocks, assistantId, currentText)
@@ -14281,6 +15693,14 @@ class ChatViewModel(
         val stream = childVm.streamingById.value
         return if (stream.isEmpty()) msgs else mergeStreamingOverlay(msgs, stream)
     }
+
+    /**
+     * [PAR-261117-01] This chat's turn (assistant messages so far, as a
+     * progress report counts it) and the tool it called last, for the sub
+     * agent pill of the chat that started it.
+     */
+    fun liveTurnAndTool(): Pair<Int, String?> =
+        messages.value.count { it.role == "assistant" } to childLiveToolBlock(this)?.toolName
 
     private fun childLiveToolBlock(childVm: ChatViewModel): AssistantBlock? =
         childLiveMessages(childVm).lastOrNull { it.role == "assistant" }
@@ -14521,6 +15941,7 @@ class ChatViewModel(
                     // for this definition; the built-in carries none.
                     agentName = subAgent.name.takeIf { !subAgent.isBuiltIn },
                     agentInstructions = subAgent.instructions,
+                    budgetMinutes = args.minutes,
                 )
                 it.adoptBrowserTabPool(browserTabPool)
             }
@@ -14586,7 +16007,11 @@ class ChatViewModel(
         }
         // [T-subagent-termination] `running` until an ending path replaces it;
         // still `running` later with no live run reads as `interrupted`.
-        com.openminis.app.agent.jobs.SubAgentTerminationStore.shared.begin(child.id, job.id, parentSid)
+        com.openminis.app.agent.jobs.SubAgentTerminationStore.shared.begin(child.id, job.id, parentSid, budgetMinutes = args.minutes)
+        // [FEAT-261028-04] The budget clock lives on the job from the start, so
+        // a conversion to background keeps it instead of starting afresh.
+        val clock = com.openminis.app.agent.jobs.SubAgentBudgetClock(args.minutes, startedAt)
+        registry.setBudgetClock(job.id, clock)
         AppLogger.info(TAG, "[delegate_task] START job=${job.id.take(8)} child=${child.id.take(8)} parent=${parentSid.take(8)} tier=${resolution.tierUsed.wire} model=${resolution.modelLabel} budget=${args.minutes}m wait=${args.wait} progress=${args.progressLevel}")
 
         // ── Background mode: return now, report back later ───────────────
@@ -14596,30 +16021,58 @@ class ChatViewModel(
 
         // ── Wait mode ────────────────────────────────────────────────────
         var finalStatus = "completed"
-        var wrapUpAskedAt: Long? = null
-        var wrapUpToolStopped = false
         try {
             while (childVm.isStreaming.value) {
                 val now = System.currentTimeMillis()
-                if (now - startedAt >= args.minutes * 60_000L) {
-                    // [T-agent-wrapup-turn] Budget over: ask for the deliverable
-                    // first; cancel only if that does not land within the grace.
-                    val asked = wrapUpAskedAt
-                    if (asked == null) {
-                        wrapUpAskedAt = now
-                        childVm.helperWrapUpRequested = true
-                        AppLogger.warning(TAG, "[delegate_task] budget over after ${args.minutes}m — asking child ${child.id.take(8)} to wrap up")
-                    } else if (now - asked >= hr.WRAP_UP_GRACE_MS) {
-                        finalStatus = "timeout"
-                        AppLogger.warning(TAG, "[delegate_task] TIMEOUT after ${args.minutes}m (+grace) — cancelling child ${child.id.take(8)}")
-                        withContext(Dispatchers.Main) { childVm.cancelStream() }
-                        withTimeoutOrNull(5_000L) { childVm.isStreaming.first { !it } }
-                        break
-                    } else if (now - asked >= hr.WRAP_UP_TOOL_PATIENCE_MS && !wrapUpToolStopped) {
-                        wrapUpToolStopped = true
-                        AppLogger.warning(TAG, "[delegate_task] child ${child.id.take(8)} still inside a tool — stopping it for the wrap-up turn")
-                        ExecutionCoordinator.stopCurrentCommand(child.id)
+                // [T-agent-wrapup-turn] Budget over: ask for the deliverable
+                // first; cancel only if that does not land within the grace.
+                // [FEAT-261028-04] Driven by the job's clock, which the parent
+                // can extend.
+                when (clock.tick(now)) {
+                    com.openminis.app.agent.jobs.SubAgentBudgetClock.Action.WARN -> {
+                        // [FEAT-261028-04] The parent is blocked inside this
+                        // call and cannot read a callback until it returns.
+                        // Return now, with the warning as the result, and let
+                        // the run go on in the background: the parent can
+                        // extend it at once, and the final result still
+                        // arrives as a finished callback.
+                        AppLogger.info(TAG, "[delegate_task] budget nearly over while waiting — converting job ${job.id.take(8)} to background with the time warning")
+                        registry.setThen(job.id, com.openminis.app.agent.jobs.AgentJobThen.FollowUpParent(null))
+                        childVm.helperBudgetNotice = hr.budgetWarningNotice(clock.timeLeftMs(now))
+                        val facts = hr.childRunFacts(chatRepository.dao.loadMessages(child.id))
+                        val last = childLastMessage(childVm)
+                        AppLogger.info(TAG, "[delegate_task] EXPIRING (wait→background) job=${job.id.take(8)} left=${clock.timeLeftMs(now) / 1000}s")
+                        val expiring = JSONObject()
+                            .put("converted_reason", "expiring")
+                            .put("time_left_s", (clock.timeLeftMs(now) + 500) / 1000)
+                            .put("extensions", clock.extensions)
+                            .put("extendable_minutes", clock.extendableMinutes)
+                            .put("elapsed_s", (now - startedAt) / 1000)
+                            .put("summary", hr.runSummaryLine(facts.toolNames, facts.turns, facts.input, facts.output, facts.cacheRead))
+                            .put("last_message", if (last.isBlank()) "(no message from the agent yet)" else last.take(hr.PROGRESS_LAST_MESSAGE_MAX_CHARS))
+                            .put("options", hr.expiringOptions(job.id, clock.extendableMinutes))
+                        return startBackgroundHelper(
+                            job.id, childVm, child.id, toolId, resolution, args, title, startedAt,
+                            converted = true, subAgentWireName = subAgentWireName, expiring = expiring,
+                        )
                     }
+                    com.openminis.app.agent.jobs.SubAgentBudgetClock.Action.ASK_WRAP_UP -> {
+                        childVm.helperWrapUpRequested = true
+                        AppLogger.warning(TAG, "[delegate_task] budget over after ${clock.totalMinutes}m — asking child ${child.id.take(8)} to wrap up")
+                    }
+                    com.openminis.app.agent.jobs.SubAgentBudgetClock.Action.STOP_TOOL -> {
+                        if (patienceOver(childVm, child.id, clock)) {
+                            finalStatus = "timeout"
+                            break
+                        }
+                    }
+                    com.openminis.app.agent.jobs.SubAgentBudgetClock.Action.CANCEL -> {
+                        if (cutChildForBudget(childVm, child.id, clock, "(+grace)")) {
+                            finalStatus = "timeout"
+                            break
+                        }
+                    }
+                    com.openminis.app.agent.jobs.SubAgentBudgetClock.Action.NONE -> Unit
                 }
                 // [T-p2-background-default] A USER follow-up while waiting → move
                 // to background so the parent can answer now.
@@ -14658,7 +16111,8 @@ class ChatViewModel(
         }
 
         val elapsed = System.currentTimeMillis() - startedAt
-        val facts = hr.childRunFacts(chatRepository.dao.loadMessages(child.id))
+        val childRows = chatRepository.dao.loadMessages(child.id)
+        val facts = hr.childRunFacts(childRows)
         // [T-android-subagent-error-surface] Read once, here: the payload below
         // needs both the raw text (for the detail sheet) and its classification
         // (for the card), and a later turn can clear the message. Previously
@@ -14674,18 +16128,20 @@ class ChatViewModel(
             }
         }
         // [T-subagent-termination] Name the ending and store it on the child.
+        val deliverable = childResultText(job.id, childVm, clock, childRows, facts)
         val termination = recordChildTermination(
             childVm, child.id, job.id, parentSid,
             loopStatus = finalStatus,
-            budgetExpired = wrapUpAskedAt != null || childVm.helperWrapUpRequested,
+            budgetExpired = clock.isWrappingUp || childVm.helperWrapUpRequested,
             errorText = childError,
-            resultText = facts.lastText,
+            resultText = deliverable,
             delivery = com.openminis.app.agent.jobs.SubAgentTermination.Delivery.INLINE,
+            clock = clock,
         )
         // [T-android-no-deliverable] Same rule on the wait-mode path: the child
         // ran to completion but produced no deliverable. [T-subagent-termination]
         // A clean exit whose last turn was not an answer is not one either.
-        finalStatus = hr.reportedStatus(finalStatus, facts.lastText, termination)
+        finalStatus = hr.reportedStatus(finalStatus, deliverable, termination)
         val summary = hr.runSummaryLine(facts.toolNames, facts.turns, facts.input, facts.output, facts.cacheRead)
         registry.setSummaryLine(job.id, summary)
         registry.finish(
@@ -14701,10 +16157,10 @@ class ChatViewModel(
                 "timeout" -> com.openminis.app.agent.jobs.AgentJobState.TIMEOUT
                 else -> com.openminis.app.agent.jobs.AgentJobState.FAILED
             },
-            facts.lastText,
+            deliverable,
         )
         val json = hr.resultJson(
-            finalStatus, facts.lastText, resolution.modelLabel, resolution.tierUsed, args.tierRequested,
+            finalStatus, deliverable, resolution.modelLabel, resolution.tierUsed, args.tierRequested,
             facts.turns, elapsed, child.id, job.id, summary,
                     agentName = subAgentWireName,
                     modelOrigin = resolution.origin,
@@ -14742,6 +16198,8 @@ class ChatViewModel(
         errorText: String?,
         resultText: String,
         delivery: com.openminis.app.agent.jobs.SubAgentTermination.Delivery,
+        /** [FIX-261102-14] Says whether the clock ended the run, and what it has had in all. */
+        clock: com.openminis.app.agent.jobs.SubAgentBudgetClock? = null,
     ): com.openminis.app.agent.jobs.SubAgentTermination? = runCatching {
         val hr = com.openminis.app.agent.jobs.HelperRunner
         val tool = hr.lastToolSnapshot(childVm.messages.value)
@@ -14750,7 +16208,15 @@ class ChatViewModel(
             loopStatus = loopStatus, budgetExpired = budgetExpired, errorText = errorText,
             history = childVm.agentHistorySnapshot(), resultText = resultText,
             lastTool = tool, closingAttempted = childVm.helperClosingAttempted, delivery = delivery,
-        )
+            stallCount = childVm.helperStallCount, stallSeconds = childVm.helperStallSeconds,
+            outputTruncated = childVm.helperOutputTruncated,
+        ).let {
+            it.copy(
+                timeBudgetEnded = clock != null && (clock.isCut || clock.isWrappingUp) &&
+                    it.reason != com.openminis.app.agent.jobs.SubAgentTermination.Reason.CANCELLED,
+                spentMinutes = clock?.lifetimeMinutes ?: 0,
+            )
+        }
         com.openminis.app.agent.jobs.SubAgentTerminationStore.shared.end(t)
         AppLogger.info(
             TAG,
@@ -14785,9 +16251,20 @@ class ChatViewModel(
         converted: Boolean,
         /** [T-sub-agents-v1] Null for the built-in; reported as `agent`. */
         subAgentWireName: String?,
+        /**
+         * [FEAT-261028-04] Set when the wait ended because the budget is nearly
+         * used up: the warning itself, which rides in this result since it is
+         * the first thing the parent reads.
+         */
+        expiring: JSONObject? = null,
     ): ToolExecutionResult {
         val hr = com.openminis.app.agent.jobs.HelperRunner
         val registry = com.openminis.app.agent.jobs.AgentJobRegistry
+        // [FEAT-261028-04] A conversion keeps the clock the wait loop ran; a
+        // fresh background start starts one here.
+        val clock = registry.job(jobId)?.budgetClock
+            ?: com.openminis.app.agent.jobs.SubAgentBudgetClock(args.minutes, startedAt)
+                .also { registry.setBudgetClock(jobId, it) }
         fun childCurrentTool(): Pair<String, String> {
             val last = childLiveToolBlock(childVm) ?: return "" to ""
             return last.toolName to last.toolTitle
@@ -14830,11 +16307,22 @@ class ChatViewModel(
             val termination = recordChildTermination(
                 childVm, childId, finished.id, finished.target.parentSessionIdOrNull,
                 loopStatus = hr.statusWord(finished.state),
-                budgetExpired = childVm.helperWrapUpRequested,
+                budgetExpired = clock.isWrappingUp || childVm.helperWrapUpRequested,
                 errorText = childVm.messages.value.lastOrNull { it.role == "assistant" }?.error,
                 resultText = finished.resultText ?: "",
                 delivery = com.openminis.app.agent.jobs.SubAgentTermination.Delivery.PENDING,
+                clock = clock,
             )
+            // [FEAT-261028-04] The state the finished callback carries says the
+            // same thing as the payload: `timeout`, not `done`. Runs before
+            // `runThen` reads the job.
+            if (hr.reportedStatus(hr.statusWord(finished.state), finished.resultText ?: "", termination) == "timeout") {
+                registry.reclassifyFinished(finished.id, com.openminis.app.agent.jobs.AgentJobState.TIMEOUT)
+            }
+            // A time warning still queued in the parent is moot now.
+            finished.pendingExpiringPromptId?.let { pid ->
+                viewModelScope.launch(Dispatchers.Main) { if (_promptQueue.value.any { it.id == pid }) removeQueuedPrompt(pid) }
+            }
             viewModelScope.launch(Dispatchers.IO) {
                 val facts = hr.childRunFacts(chatRepository.dao.loadMessages(childId))
                 val summary = hr.runSummaryLine(facts.toolNames, facts.turns, facts.input, facts.output, facts.cacheRead)
@@ -14870,7 +16358,7 @@ class ChatViewModel(
                     thinkingLevel = chatRepository.getSession(childId)?.thinkingOverride,
                     termination = termination,
                 )
-                val blockStatus = when (finished.state) {
+                val blockStatus = when (registry.job(finished.id)?.state ?: finished.state) {
                     com.openminis.app.agent.jobs.AgentJobState.DONE -> ToolBlockStatus.SUCCESS
                     com.openminis.app.agent.jobs.AgentJobState.CANCELLED -> ToolBlockStatus.CANCELLED
                     com.openminis.app.agent.jobs.AgentJobState.TIMEOUT -> ToolBlockStatus.TIMEOUT
@@ -14889,26 +16377,10 @@ class ChatViewModel(
 
         // Budget watcher: wrap-up first, cancel only if that does not land.
         viewModelScope.launch(Dispatchers.Default) {
-            val finishedInTime = withTimeoutOrNull(args.minutes * 60_000L) { childVm.isStreaming.first { !it }; true }
-            var timedOut = false
-            if (finishedInTime == null && childVm.isStreaming.value) {
-                AppLogger.warning(TAG, "[delegate_task] BACKGROUND budget over after ${args.minutes}m — asking child ${childId.take(8)} to wrap up")
-                childVm.helperWrapUpRequested = true
-                val idleAfterPatience = withTimeoutOrNull(hr.WRAP_UP_TOOL_PATIENCE_MS) { childVm.isStreaming.first { !it }; true } != null
-                if (!idleAfterPatience && childVm.isStreaming.value) {
-                    AppLogger.warning(TAG, "[delegate_task] BACKGROUND child ${childId.take(8)} still inside a tool — stopping it for the wrap-up turn")
-                    ExecutionCoordinator.stopCurrentCommand(childId)
-                    val idleAfterGrace = withTimeoutOrNull(hr.WRAP_UP_GRACE_MS - hr.WRAP_UP_TOOL_PATIENCE_MS) { childVm.isStreaming.first { !it }; true } != null
-                    if (!idleAfterGrace && childVm.isStreaming.value) {
-                        AppLogger.warning(TAG, "[delegate_task] BACKGROUND TIMEOUT (+grace) — cancelling child ${childId.take(8)}")
-                        timedOut = true
-                        withContext(Dispatchers.Main) { childVm.cancelStream() }
-                        withTimeoutOrNull(5_000L) { childVm.isStreaming.first { !it } }
-                    }
-                }
-            }
+            val timedOut = watchBudget(jobId, childVm, childId, title, clock)
             // Idempotent with a cancel that already closed the job.
-            val facts = hr.childRunFacts(chatRepository.dao.loadMessages(childId))
+            val rows = chatRepository.dao.loadMessages(childId)
+            val facts = hr.childRunFacts(rows)
             val state = when {
                 timedOut -> com.openminis.app.agent.jobs.AgentJobState.TIMEOUT
                 childVm.messages.value.lastOrNull { it.role == "assistant" }?.error != null -> com.openminis.app.agent.jobs.AgentJobState.FAILED
@@ -14923,7 +16395,7 @@ class ChatViewModel(
             // iOS. The wait and inline paths already do this; this is the
             // background path.
             registry.setSummaryLine(jobId, hr.runSummaryLine(facts.toolNames, facts.turns, facts.input, facts.output, facts.cacheRead))
-            registry.finish(jobId, state, facts.lastText)
+            registry.finish(jobId, state, childResultText(jobId, childVm, clock, rows, facts))
         }
 
         startProgressReporter(jobId, childVm, childId, title, startedAt, args.progressLevel)
@@ -14933,11 +16405,177 @@ class ChatViewModel(
         // used to carry only `tier_used` — so the card could not say which
         // model strategy produced it.
         val json = hr.backgroundStartJson(
-            jobId, childId, resolution.modelLabel, resolution.tierUsed, args.minutes, converted,
-            resolution = resolution,
+            jobId, childId, resolution.modelLabel, resolution.tierUsed, clock.totalMinutes, converted,
+            resolution = resolution, expiring = expiring,
         )
         AppLogger.info(TAG, "[delegate_task] BACKGROUND START job=${jobId.take(8)} child=${childId.take(8)} budget=${args.minutes}m converted=$converted")
         return ToolExecutionResult(json, true, toolTitle = title)
+    }
+
+    /**
+     * [FEAT-261028-04] Tick a running child's budget clock until it stops:
+     * the warning, the wrap-up request, the tool stop, then the cancel. Shared
+     * by the background path and resume. True when it cancelled the child for
+     * running out of time.
+     */
+    private suspend fun watchBudget(
+        jobId: String,
+        childVm: ChatViewModel,
+        childId: String,
+        title: String,
+        clock: com.openminis.app.agent.jobs.SubAgentBudgetClock,
+    ): Boolean {
+        while (childVm.isStreaming.value) {
+            when (clock.tick(System.currentTimeMillis())) {
+                com.openminis.app.agent.jobs.SubAgentBudgetClock.Action.WARN ->
+                    deliverExpiringWarning(jobId, childVm, childId, title)
+                com.openminis.app.agent.jobs.SubAgentBudgetClock.Action.ASK_WRAP_UP -> {
+                    AppLogger.warning(TAG, "[delegate_task] BACKGROUND budget over after ${clock.totalMinutes}m — asking child ${childId.take(8)} to wrap up")
+                    childVm.helperWrapUpRequested = true
+                }
+                com.openminis.app.agent.jobs.SubAgentBudgetClock.Action.STOP_TOOL ->
+                    if (patienceOver(childVm, childId, clock)) return true
+                com.openminis.app.agent.jobs.SubAgentBudgetClock.Action.CANCEL ->
+                    if (cutChildForBudget(childVm, childId, clock, "(+grace)")) return true
+                com.openminis.app.agent.jobs.SubAgentBudgetClock.Action.NONE -> Unit
+            }
+            withTimeoutOrNull(500L) { childVm.isStreaming.first { !it } }
+        }
+        return false
+    }
+
+    /**
+     * [FIX-261102-12] The wrap-up patience is over. A tool still running gets the
+     * stop, then the loop's next round is the wrap-up. A model call from before
+     * the deadline is not waited for: it can use up the whole grace and leave
+     * nothing. True when the child was cut, which costs any reasoning under way.
+     */
+    private suspend fun patienceOver(
+        childVm: ChatViewModel,
+        childId: String,
+        clock: com.openminis.app.agent.jobs.SubAgentBudgetClock,
+    ): Boolean {
+        AppLogger.warning(TAG, "[delegate_task] child ${childId.take(8)} patience over awaitingModel=${childVm.helperAwaitingModel}")
+        ExecutionCoordinator.stopCommandsForBudget(childId)
+        val cuts = com.openminis.app.agent.jobs.SubAgentBudgetClock.cutsModelWait(
+            com.openminis.app.agent.jobs.SubAgentBudgetClock.Action.STOP_TOOL, childVm.helperAwaitingModel,
+        )
+        if (!cuts) return false
+        return cutChildForBudget(childVm, childId, clock, "(model call still open)")
+    }
+
+    /**
+     * [FIX-261102-12] Stop the child for time, unless an extension got in first.
+     * Waits for the cut's own write, so the progress report reads what it kept.
+     */
+    private suspend fun cutChildForBudget(
+        childVm: ChatViewModel,
+        childId: String,
+        clock: com.openminis.app.agent.jobs.SubAgentBudgetClock,
+        why: String,
+    ): Boolean {
+        if (!clock.markCut()) return false
+        AppLogger.warning(TAG, "[delegate_task] TIMEOUT after ${clock.totalMinutes}m $why — cutting child ${childId.take(8)}")
+        childVm.helperCutByBudget = true
+        withContext(Dispatchers.Main) { childVm.cancelStream() }
+        withTimeoutOrNull(5_000L) {
+            childVm.isStreaming.first { !it }
+            childVm.cleanupPersistJob?.join()
+        }
+        return true
+    }
+
+    /**
+     * [FIX-261102-12] What a finished run hands its parent: its final text, or,
+     * when it left no answer, the app's own account of it. That covers a cut, a
+     * wrap-up turn that failed or came back empty, and (PAR-261111-04) a stall,
+     * a failed request or a failed last tool call alike.
+     */
+    private fun childResultText(
+        jobId: String,
+        childVm: ChatViewModel,
+        clock: com.openminis.app.agent.jobs.SubAgentBudgetClock,
+        rows: List<com.openminis.app.data.db.MessageEntity>,
+        facts: com.openminis.app.agent.jobs.HelperRunner.ChildRunFacts,
+    ): String {
+        val hr = com.openminis.app.agent.jobs.HelperRunner
+        val rules = com.openminis.app.agent.jobs.SubAgentTerminationRules
+        val stoppedByHand = com.openminis.app.agent.jobs.AgentJobRegistry.job(jobId)?.state ==
+            com.openminis.app.agent.jobs.AgentJobState.CANCELLED
+        val answered = !clock.isCut && rules.isFinalAnswer(facts.lastText) &&
+            rules.endsWithFinalTurn(rules.shapesOf(childVm.agentHistorySnapshot()))
+        // [PAR-261111-04] Every ending without an answer hands over the app's
+        // progress digest, not only a time cut (iOS FIX-261107-21, Windows
+        // 47d9d7a73): a stalled or failed child that ran for many turns has
+        // work the parent should see before resuming it.
+        if (stoppedByHand || answered) return facts.lastText
+        return hr.progressReport(rows, hr.runSummaryLine(facts.toolNames, facts.turns, facts.input, facts.output, facts.cacheRead))
+    }
+
+    /** The child's latest assistant words, for progress and time-warning callbacks. */
+    private fun childLastMessage(childVm: ChatViewModel): String {
+        val lastAssistant = childLiveMessages(childVm).lastOrNull { it.role == "assistant" }
+        return lastAssistant?.toolBlocks?.filter { it.kind == "text" }?.joinToString("\n") { it.content }
+            ?.ifBlank { null } ?: lastAssistant?.content.orEmpty()
+    }
+
+    /**
+     * [FEAT-261028-04] Tell this (parent) conversation that a background run is
+     * about to run out of time, and the child to put its findings on record.
+     * The run carries on.
+     *
+     * Same delivery as a progress report: a PROGRAMMATIC prompt (it never
+     * interrupts the parent's own tool chain), and a warning still queued when
+     * a newer one is due is replaced. A busy parent hears about it on its next
+     * request through [QueuedCallbackReminder], so it does not have to finish
+     * its turn before it can extend.
+     */
+    private suspend fun deliverExpiringWarning(jobId: String, childVm: ChatViewModel, childId: String, title: String) {
+        val hr = com.openminis.app.agent.jobs.HelperRunner
+        val registry = com.openminis.app.agent.jobs.AgentJobRegistry
+        val job = registry.job(jobId) ?: return
+        val clock = job.budgetClock ?: return
+        if (job.state != com.openminis.app.agent.jobs.AgentJobState.RUNNING) return
+        val now = System.currentTimeMillis()
+        val left = clock.timeLeftMs(now)
+        childVm.helperBudgetNotice = hr.budgetWarningNotice(left)
+        // A stopped parent must not be woken by a warning either.
+        if (registry.isDelegationMuted(activeSessionId)) {
+            AppLogger.info(TAG, "[delegate_task] expiring ${jobId.take(8)} dropped — parent stopped")
+            return
+        }
+        val lastAssistant = childLiveMessages(childVm).lastOrNull { it.role == "assistant" }
+        val tool = lastAssistant?.toolBlocks?.lastOrNull { it.kind == "tool_use" }
+        val lastMessage = childLastMessage(childVm)
+        val facts = hr.childRunFacts(chatRepository.dao.loadMessages(childId))
+        val summary = hr.runSummaryLine(facts.toolNames, facts.turns, facts.input, facts.output, facts.cacheRead)
+        registry.setSummaryLine(jobId, summary)
+        val text = com.openminis.app.agent.jobs.AgentCallback(
+            kind = com.openminis.app.agent.jobs.AgentCallback.Kind.EXPIRING,
+            jobId = jobId, childSessionId = childId, title = title, status = "running",
+            tier = job.modelOrigin ?: job.tierUsed, elapsed = registry.elapsedClock(now - clock.startedAtMs),
+            tool = tool?.toolName, activity = tool?.toolTitle?.take(80),
+            turn = childVm.messages.value.count { it.role == "assistant" },
+            agentName = job.agentName,
+            summary = summary.removePrefix("Summary: "),
+            siblings = registry.siblingSummary(
+                parentSessionId = activeSessionId,
+                excludingJobId = jobId,
+                interruptedCount = countInterruptedChildren(activeSessionId),
+            ),
+            body = if (lastMessage.isBlank()) "(no message from the agent yet)" else lastMessage.take(hr.PROGRESS_LAST_MESSAGE_MAX_CHARS),
+            timeLeft = com.openminis.app.agent.jobs.SubAgentBudgetClock.clock(left),
+            maxMinutes = clock.totalMinutes,
+            extensions = clock.extensions,
+            options = hr.expiringOptions(jobId, clock.extendableMinutes),
+        ).xml
+        withContext(Dispatchers.Main) {
+            registry.job(jobId)?.pendingExpiringPromptId?.let { pid -> if (_promptQueue.value.any { it.id == pid }) removeQueuedPrompt(pid) }
+            registry.setPendingExpiringPromptId(jobId, null)
+            val outcome = submitPrompt(text)
+            if (outcome is SubmitOutcome.Queued) registry.setPendingExpiringPromptId(jobId, _promptQueue.value.lastOrNull()?.id)
+            AppLogger.info(TAG, "[delegate_task] EXPIRING job=${jobId.take(8)} left=${left / 1000}s budget=${clock.totalMinutes}m ext=${clock.extensions} outcome=$outcome")
+        }
     }
 
     /**
@@ -14966,8 +16604,7 @@ class ChatViewModel(
                 if (!childVm.isStreaming.value || job.state != com.openminis.app.agent.jobs.AgentJobState.RUNNING) return@launch
                 val lastAssistant = childLiveMessages(childVm).lastOrNull { it.role == "assistant" }
                 val tool = lastAssistant?.toolBlocks?.lastOrNull { it.kind == "tool_use" }
-                val lastMessage = lastAssistant?.toolBlocks?.filter { it.kind == "text" }?.joinToString("\n") { it.content }
-                    ?.ifBlank { null } ?: lastAssistant?.content.orEmpty()
+                val lastMessage = childLastMessage(childVm)
                 val turn = childVm.messages.value.count { it.role == "assistant" }
                 val signature = "${tool?.toolName}|${tool?.toolTitle}|$turn|${lastMessage.take(200)}"
                 if (onlyOnChange && signature == lastSignature) {
@@ -15015,7 +16652,11 @@ class ChatViewModel(
      * the parent's DB row — so later turns and a reload see the final payload
      * instead of "running" (shown as Interrupted after a restart).
      */
-    private suspend fun persistFinalDelegateResult(toolId: String, content: String, success: Boolean) {
+    private suspend fun persistFinalDelegateResult(
+        toolId: String,
+        content: String,
+        success: Boolean,
+    ) {
         // [T-android-stop-sibling-subagent-loop] After the user stopped this
         // batch the result is still recorded (the DB row below, so the
         // transcript stays auditable) but it is withheld from the model-facing
@@ -15067,12 +16708,19 @@ class ChatViewModel(
         val o = runCatching { JSONObject(argsJson) }.getOrElse { JSONObject() }
         val action = o.optString("action", "status").lowercase()
         val jobIdArg = o.optString("job_id", "").trim()
-        val toolTitle = o.optString("tool_title", "").ifEmpty { "agent_status" }
+        val toolTitle = ToolTitleReminder.titleOf(o) ?: "agent_status"
         val sid = activeSessionId
         var jobs = registry.list().filter { it.target.parentSessionIdOrNull == sid }
+        // [FEAT-261028-04] Runs a restart cut off: no job backs them, so they
+        // are listed from the transcript and their termination record.
+        val terminations = com.openminis.app.agent.jobs.SubAgentTerminationStore.shared
+        val interrupted = interruptedChildren().filter { c ->
+            jobIdArg.isEmpty() || c.childId.startsWith(jobIdArg) ||
+                terminations.record(c.childId)?.jobId?.startsWith(jobIdArg) == true
+        }
         if (jobIdArg.isNotEmpty()) {
             jobs = jobs.filter { it.id == jobIdArg || it.id.startsWith(jobIdArg) }
-            if (jobs.isEmpty()) {
+            if (jobs.isEmpty() && !(action == "status" && interrupted.isNotEmpty())) {
                 return ToolExecutionResult(JSONObject().put("ok", false).put("error", "job_not_found").put("job_id", jobIdArg).toString(), false, toolTitle = toolTitle)
             }
         }
@@ -15133,6 +16781,22 @@ class ChatViewModel(
                 true, toolTitle = toolTitle,
             )
         }
+        // [FEAT-261028-04] Give a running sub agent more time.
+        if (action == "extend") {
+            if (jobIdArg.isEmpty()) {
+                return ToolExecutionResult(
+                    JSONObject().put("ok", false).put("error", "job_id_required_for_extend").toString(),
+                    false, toolTitle = toolTitle,
+                )
+            }
+            val target = jobs.firstOrNull()
+                ?: return ToolExecutionResult(
+                    JSONObject().put("ok", false).put("error", "job_not_found").put("job_id", jobIdArg).toString(),
+                    false, toolTitle = toolTitle,
+                )
+            val r = extendAgent(target, o)
+            return ToolExecutionResult(r.first, r.second, toolTitle = toolTitle)
+        }
         if (action == "cancel") {
             if (jobIdArg.isEmpty()) {
                 return ToolExecutionResult(JSONObject().put("ok", false).put("error", "job_id_required_for_cancel").toString(), false, toolTitle = toolTitle)
@@ -15180,14 +16844,56 @@ class ChatViewModel(
                 val tool = cvm?.let { childLiveToolBlock(it) }
                 if (tool != null) { d.put("current_tool", tool.toolName); d.put("current_status", tool.toolTitle.take(120)) }
                 d.put("loop_iteration", msgs.count { it.role == "assistant" })
+                // [FEAT-261028-04] The budget as it stands, so the parent can
+                // judge an extension without waiting for the warning.
+                job.budgetClock?.let { c ->
+                    d.put("max_minutes", c.totalMinutes)
+                    d.put("time_left_s", (c.timeLeftMs(System.currentTimeMillis()) + 500) / 1000)
+                    d.put("extensions", c.extensions)
+                    d.put("wrapping_up", c.isWrappingUp)
+                }
             }
-            if (!job.isActive) job.resultText?.let { d.put("result", it.take(2000)) }
+            // [FIX-261114-21] An ended job's `result`. A cancelled job has no
+            // result text, so its row used to say nothing: it now carries the
+            // termination note, the way to resume and the progress digest the
+            // finished callback would carry (silent stops send no callback, so
+            // this is where the parent can read them). Port of iOS d29bf28c1.
+            if (!job.isActive) {
+                val termination = cid?.let { terminations.record(it) }?.takeIf { it.jobId == job.id && it.isTerminal }
+                termination?.let { d.put("termination_reason", it.reason.wire) }
+                com.openminis.app.agent.jobs.SubAgentTerminationRules.statusResult(
+                    job.state.wire, job.resultText, job.id, termination,
+                ) {
+                    // The stored transcript is the source, as for the callback's digest.
+                    runCatching {
+                        val hr = com.openminis.app.agent.jobs.HelperRunner
+                        val rows = kotlinx.coroutines.runBlocking { chatRepository.dao.loadMessages(cid!!) }
+                        if (rows.isEmpty()) "" else {
+                            val facts = hr.childRunFacts(rows)
+                            hr.progressReport(rows, hr.runSummaryLine(facts.toolNames, facts.turns, facts.input, facts.output, facts.cacheRead))
+                        }
+                    }.getOrDefault("")
+                }?.let { d.put("result", it) }
+            }
             entries.put(d)
         }
         // [T-sub-agents-queue] Report the backlog too. Without it a model that
         // fanned out five tasks and asked for status saw only the three that
         // started — the queued two were invisible, which invites exactly the
         // re-delegation the queue exists to prevent.
+        for (c in interrupted) {
+            val t = terminations.record(c.childId)
+            entries.put(
+                JSONObject()
+                    .put("job_id", t?.jobId ?: JSONObject.NULL)
+                    .put("title", c.title)
+                    .put("state", "interrupted")
+                    .put("agent", c.agent ?: JSONObject.NULL)
+                    .put("child_session_id", c.childId)
+                    .put("max_minutes", t?.budgetMinutes ?: c.argsMinutes ?: JSONObject.NULL)
+                    .put("note", "Cut off when the app was closed. Resume it with action=resume and this child_session_id if it is still needed, or leave it."),
+            )
+        }
         val queuedWaiting = registry.queuedCount(sid)
         val baseNote = "Running agents deliver their final result automatically as a new message in this conversation; you do not need to poll for it."
         val out = JSONObject()
@@ -15205,6 +16911,101 @@ class ChatViewModel(
                 },
             )
         return ToolExecutionResult(out.toString(), true, toolTitle = toolTitle)
+    }
+
+    /**
+     * [FEAT-261028-04] `subagent_task action=extend`: add minutes to a running
+     * sub agent's budget. Works until the run is cut off, including inside the
+     * wrap-up grace, where it takes the wrap-up back and returns the tools.
+     * Returns the tool_result JSON and its success flag.
+     */
+    private fun extendAgent(job: com.openminis.app.agent.jobs.AgentJob, args: JSONObject): Pair<String, Boolean> {
+        val hr = com.openminis.app.agent.jobs.HelperRunner
+        val registry = com.openminis.app.agent.jobs.AgentJobRegistry
+        val clockType = com.openminis.app.agent.jobs.SubAgentBudgetClock
+        fun rejected(reason: String, detail: String, extra: (JSONObject) -> Unit = {}): Pair<String, Boolean> {
+            AppLogger.info(TAG, "[subagent_task] extend REJECTED job=${job.id.take(8)} reason=$reason")
+            return JSONObject().put("ok", false).put("status", "rejected").put("job_id", job.id)
+                .put("reason", reason).put("detail", detail).also(extra).toString() to false
+        }
+        val minutes = when (val raw = args.opt("minutes")) {
+            is Number -> raw.toInt()
+            is String -> raw.trim().toIntOrNull()
+            else -> null
+        } ?: return rejected("minutes_required", "Give `minutes`: how many minutes to add (1-${clockType.MAX_EXTEND_MINUTES}).")
+        val live = registry.job(job.id) ?: job
+        val cid = live.runSessionId
+        val timedOutDetail = com.openminis.app.agent.jobs.SubAgentResume.lateExtendDetail(
+            cid.orEmpty(), cid?.let(com.openminis.app.agent.jobs.SubAgentTerminationStore.shared::record),
+        )
+        // [FIX-261102-12] Said plainly: "already finished" reads as if it had
+        // delivered, and the parent would go on waiting for a better answer.
+        // [FIX-261102-14] And it names the way on. A wrap-up that answered was
+        // ended by the clock too: its run is over, and resume is what is left.
+        val endedByClock = !live.isActive && live.budgetClock?.isWrappingUp == true
+        if (live.budgetClock?.isCut == true || live.state == com.openminis.app.agent.jobs.AgentJobState.TIMEOUT || endedByClock) {
+            return rejected(
+                com.openminis.app.agent.jobs.SubAgentBudgetClock.ExtendError.TIMED_OUT.wire,
+                timedOutDetail,
+            ) { o ->
+                o.put("state", live.state.wire)
+                cid?.let { o.put("child_session_id", it) }
+            }
+        }
+        val child = cid?.let { runCatching { com.openminis.app.debug.HeadlessChatRunner.existingViewModel(it) }.getOrNull() }
+        val clock = live.budgetClock
+        if (live.state != com.openminis.app.agent.jobs.AgentJobState.RUNNING || child == null || !child.isStreaming.value || clock == null) {
+            return rejected(
+                "already_finished",
+                "That sub agent is no longer running; its result stands (or is on its way as a finished callback).",
+            ) { it.put("state", live.state.wire) }
+        }
+        val now = System.currentTimeMillis()
+        val wasWrappingUp = clock.isWrappingUp || child.helperWrapUpRequested
+        when (val r = clock.extend(minutes, now)) {
+            is com.openminis.app.agent.jobs.SubAgentBudgetClock.Result.Refused -> {
+                val detail = when (r.error) {
+                    com.openminis.app.agent.jobs.SubAgentBudgetClock.ExtendError.INVALID_MINUTES ->
+                        "`minutes` must be 1-${clockType.MAX_EXTEND_MINUTES}."
+                    com.openminis.app.agent.jobs.SubAgentBudgetClock.ExtendError.BUDGET_CAP ->
+                        "The total budget is capped at ${clockType.MAX_TOTAL_MINUTES} min; at most ${clock.extendableMinutes} more can be added."
+                    com.openminis.app.agent.jobs.SubAgentBudgetClock.ExtendError.EXTENSION_CAP ->
+                        "A run can be extended at most ${clockType.MAX_EXTENSIONS} times."
+                    com.openminis.app.agent.jobs.SubAgentBudgetClock.ExtendError.TIMED_OUT -> timedOutDetail
+                }
+                return rejected(r.error.wire, detail) {
+                    it.put("max_minutes", clock.totalMinutes).put("extendable_minutes", clock.extendableMinutes)
+                }
+            }
+            is com.openminis.app.agent.jobs.SubAgentBudgetClock.Result.Extended -> Unit
+        }
+        // The warning that prompted this, if still queued, is answered.
+        live.pendingExpiringPromptId?.let { pid ->
+            viewModelScope.launch(Dispatchers.Main) { if (_promptQueue.value.any { it.id == pid }) removeQueuedPrompt(pid) }
+        }
+        registry.setPendingExpiringPromptId(job.id, null)
+        if (wasWrappingUp) {
+            child.helperWrapUpRevoked = true
+            registry.steer(job.id, hr.budgetRevivedNotice(minutes, clock.totalMinutes))
+        } else {
+            child.helperBudgetNotice = hr.budgetExtendedNotice(minutes, clock.totalMinutes)
+        }
+        AppLogger.info(TAG, "[subagent_task] EXTEND job=${job.id.take(8)} +${minutes}m total=${clock.totalMinutes}m ext=${clock.extensions} revived=$wasWrappingUp")
+        return JSONObject()
+            .put("ok", true).put("status", "extended").put("job_id", job.id)
+            .also { j -> live.agentName?.let { j.put("agent", it) } }
+            .put("added_minutes", minutes)
+            .put("max_minutes", clock.totalMinutes)
+            .put("extensions", clock.extensions)
+            .put("extendable_minutes", clock.extendableMinutes)
+            .put("time_left_s", (clock.timeLeftMs(now) + 500) / 1000)
+            .put("revived_from_wrap_up", wasWrappingUp)
+            .put(
+                "detail",
+                if (wasWrappingUp) "Extended. It had already been asked to wrap up; that is taken back and its tools are restored. Its result still arrives as a finished callback."
+                else "Extended. It keeps working; its result arrives as a finished callback. You get another time warning shortly before the new deadline.",
+            )
+            .toString() to true
     }
 
     /**
@@ -15345,7 +17146,11 @@ class ChatViewModel(
         if (idx >= 0) toolBlocks[idx] = toolBlocks[idx].copy(content = "")
         AppLogger.info(TAG_STREAM, "[stop-tool] shell ${toolId.take(16)} stopped $phase - command not run")
         return ToolExecutionResult(
-            ExecutionCoordinator.NOT_STARTED_OUTPUT + "\n\n" + ForegroundToolInterrupts.INTERRUPTED_RESULT,
+            if (ExecutionCoordinator.stoppedByBudget(activeSessionId)) {
+                ExecutionCoordinator.BUDGET_NOT_STARTED_OUTPUT
+            } else {
+                ExecutionCoordinator.NOT_STARTED_OUTPUT + "\n\n" + ForegroundToolInterrupts.INTERRUPTED_RESULT
+            },
             false,
             toolTitle = toolTitle,
         )
@@ -15362,7 +17167,15 @@ class ChatViewModel(
      *  marker is emitted and PersistentShell.parseExitCode falls back to -1 —
      *  the M5 self-heal sentinel check (== 119 / 30464) then never matches and a
      *  vanished bash is never re-installed. Wrapping in a subshell makes
-     *  `exit 119` leave only the subshell, so `$?` = 119 reaches the marker. */
+     *  `exit 119` leave only the subshell, so `$?` = 119 reaches the marker.
+     *
+     *  [FIX-261121-05] The temp script is removed with `/bin/busybox rm`, not a
+     *  `rm` looked up in PATH. On a test Pixel 4a /usr/local/sbin (first in
+     *  PATH) held a wrapper script named `rm` that exits 0 and deletes nothing,
+     *  so every bash-wrapped command left its script in /tmp. A user's own
+     *  wrapper or alias can shadow `rm` the same way. /bin/busybox is always
+     *  there: /bin/sh, which runs this very line, is a symlink to it in the
+     *  Alpine rootfs. Same as iOS TemporaryFilesCleanup.shellCommand. */
     private fun wrapForBash(script: String): String {
         // [T-heredoc-trailing-newline] A heredoc that ends the decoded file with
         // no trailing newline fails with "unexpected end of file". Guarantee one.
@@ -15371,7 +17184,7 @@ class ChatViewModel(
             normalized.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
         return "( command -v bash >/dev/null 2>&1 || exit $BASH_MISSING_SENTINEL; " +
             "printf %s '$b64' | base64 -d > /tmp/.minis-exec-\$\$.sh && " +
-            "bash /tmp/.minis-exec-\$\$.sh; rc=\$?; rm -f /tmp/.minis-exec-\$\$.sh; exit \$rc )"
+            "bash /tmp/.minis-exec-\$\$.sh; rc=\$?; /bin/busybox rm -f /tmp/.minis-exec-\$\$.sh; exit \$rc )"
     }
 
     private suspend fun executeShellCommand(
@@ -15394,11 +17207,24 @@ class ChatViewModel(
             // task's prefilled command, and the schema now states the cap.
             val timeoutSec = args.optInt("timeout", 900).coerceIn(1, SHELL_TIMEOUT_MAX_SEC)
             val delaySec = args.optInt("delay", 0).coerceAtLeast(0)
-            val toolTitle = args.optString("tool_title", "shell_execute")
+            val toolTitle = ToolTitleReminder.titleOf(args) ?: "shell_execute"
 
             if (command.isBlank()) {
                 return ToolExecutionResult("Error: 'command' is required", false, toolTitle = toolTitle)
             }
+            // [FIX-261125-37] The handler's own check behind the dispatch gate: a
+            // trim notice the model copied into `command` would go to the shell
+            // (`syntax error`, which reads like a quoting slip).
+            ContextOffload.placeholderRefusal("shell_execute", "command", command, "")?.let {
+                return ToolExecutionResult(it, false, toolTitle = toolTitle)
+            }
+            // [FEAT-261115-03] One event per shell tool call, the feature name
+            // only. An MCP tool runs as its CLI in the shell, so a call to the
+            // CLI is reported as MCP instead.
+            com.openminis.app.ext.AppEvents.featureUsed(
+                if (com.openminis.app.ext.AppFeature.isMcpCommand(command)) com.openminis.app.ext.AppFeature.MCP
+                else com.openminis.app.ext.AppFeature.SHELL,
+            )
 
             // [T-android-overlay-finalize item 1] Removed the
             // shell-specific status hack ("shell: $toolTitle"). Since the
@@ -15498,21 +17324,62 @@ class ChatViewModel(
             if (foregroundTools.isInterrupted(toolId) || ExecutionCoordinator.stoppedSince(dispatchSessionId, stopEpoch)) {
                 return stoppedBeforeStart(toolBlocks, toolId, toolTitle, "while preparing bash")
             }
-            var result = ExecutionCoordinator.execute(
+            // [FIX-261027-18] The card's live text. Lines go into a bounded
+            // window (ShellLivePreview) on the reader thread; the card is
+            // rebuilt and republished at most every SHELL_PREVIEW_PUBLISH_MS,
+            // instead of copying the whole window three times and hopping to
+            // Main for every line. `previewClosed` (under previewLock) stops a
+            // late publish from overwriting the block once the command has
+            // returned and the dispatcher is about to write its result.
+            val livePreview = ShellLivePreview()
+            val previewLock = Any()
+            var previewClosed = false
+            val previewScheduled = java.util.concurrent.atomic.AtomicBoolean(false)
+            fun publishPreview() {
+                synchronized(previewLock) {
+                    if (previewClosed) return
+                    // [T-android-stop-late-write] Not after Stop: see the reader check.
+                    if (turnGen != null && !liveTurn.isLive(turnGen)) {
+                        noteStopLateLine(toolId, "", "publish")
+                        return
+                    }
+                    val idx = toolBlocks.indexOfFirst { it.id == toolId }
+                    if (idx < 0) return
+                    toolBlocks[idx] = toolBlocks[idx].copy(content = livePreview.text())
+                }
+                viewModelScope.launch(Dispatchers.Main) {
+                    // Re-checked on Main: Stop may have run since the line came in.
+                    if (turnGen != null && !liveTurn.isLive(turnGen)) {
+                        noteStopLateLine(toolId, "", "main")
+                        return@launch
+                    }
+                    updateAssistantMessage(assistantId, currentText, true, toolBlocks)
+                }
+            }
+            val lineOfferedUrls = java.util.Collections.synchronizedSet(HashSet<String>())
+            var result = try { ExecutionCoordinator.execute(
                 sessionId = dispatchSessionId,
                 stopEpoch = stopEpoch,
                 fsSessionId = fsSessionId,
                 command = command,
                 timeout = timeoutSec * 1000L,
                 lineCallback = lc@{ rawLine ->
+                    // [FIX-261129-04] A shell line is real progress: a long
+                    // command that prints keeps the wake lock (throttled inside).
+                    SessionActivityTracker.noteProgress()
                     // Strip any OSC MinisOpenURL markers emitted by
                     // /usr/local/bin/minis-open and forward the captured
                     // URLs to the broker so the chat screen can present the
                     // in-app preview. Lines that were *entirely* a marker
                     // (nothing visible afterwards) are dropped so the tool
                     // output doesn't grow blank rows.
-                    val (cleanedLine, capturedUrls) = MinisUrlMarker.extract(rawLine)
-                    for (raw in capturedUrls) MinisOpenUrlBroker.offer(raw)
+                    // [FEAT-261111-08] With the chat that ran it: a URL from a
+                    // chat that is not on screen waits for that chat.
+                    val (cleanedLine, capturedUrls) = MinisUrlMarker.extractCaptures(rawLine)
+                    for (c in capturedUrls) {
+                        lineOfferedUrls.add(c.url)
+                        MinisOpenUrlBroker.offer(c.url, dispatchSessionId, c.float)
+                    }
                     if (cleanedLine.isEmpty() && rawLine.isNotEmpty()) return@lc
 
                     // [T-android-stop-late-write] A line that arrives after
@@ -15524,25 +17391,21 @@ class ChatViewModel(
                         noteStopLateLine(toolId, cleanedLine, "reader")
                         return@lc
                     }
-                    val idx = toolBlocks.indexOfFirst { it.id == toolId }
-                    if (idx >= 0) {
-                        val current = toolBlocks[idx].content
-                        val updated = if (current.isEmpty()) cleanedLine else "$current\n$cleanedLine"
-                        // Keep last 50 lines for display
-                        val trimmed = updated.lines().takeLast(50).joinToString("\n")
-                        toolBlocks[idx] = toolBlocks[idx].copy(content = trimmed)
-                        viewModelScope.launch(Dispatchers.Main) {
-                            // Re-checked on Main: Stop may have run between
-                            // the read above and this hop.
-                            if (turnGen != null && !liveTurn.isLive(turnGen)) {
-                                noteStopLateLine(toolId, cleanedLine, "main")
-                                return@launch
-                            }
-                            updateAssistantMessage(assistantId, currentText, true, toolBlocks)
+                    // Keep last 50 lines for display
+                    livePreview.add(cleanedLine)
+                    if (previewScheduled.compareAndSet(false, true)) {
+                        viewModelScope.launch(Dispatchers.IO) {
+                            kotlinx.coroutines.delay(SHELL_PREVIEW_PUBLISH_MS)
+                            // Cleared before the text is read: a line added
+                            // after this point schedules the next publish.
+                            previewScheduled.set(false)
+                            publishPreview()
                         }
                     }
                 },
-            )
+            ) } finally {
+                synchronized(previewLock) { previewClosed = true }
+            }
 
             // [T-bash-on-demand] M5 self-heal: our bash wrapper returns sentinel
             // 119 when bash vanished (user apk del'd) after we cached it
@@ -15566,8 +17429,13 @@ class ChatViewModel(
             // Also scrub markers from the aggregated one-shot output and
             // broker any URLs that only appeared there (defensive — handles
             // executors that don't fire lineCallback for every line).
-            val (cleanedOutput, oneShotUrls) = MinisUrlMarker.extract(result.output)
-            for (raw in oneShotUrls) MinisOpenUrlBroker.offer(raw)
+            val (cleanedOutput, oneShotUrls) = MinisUrlMarker.extractCaptures(result.output)
+            // Only what the line callback did not see: a URL offered twice would
+            // open twice now that a background chat queues them (and --float
+            // would register two icons).
+            for (c in oneShotUrls) {
+                if (c.url !in lineOfferedUrls) MinisOpenUrlBroker.offer(c.url, dispatchSessionId, c.float)
+            }
             val output = if (cleanedOutput.isBlank()) "(no output)" else cleanedOutput
             // [T-android-parity-fixes] The coordinator already annotates every
             // non-zero status except its own timeout (124); ensureSuffix adds
@@ -15634,12 +17502,12 @@ class ChatViewModel(
     private suspend fun executeBrowserUseTool(argsJson: String): ToolExecutionResult {
         val input = BrowserActionInput.parse(argsJson)
             ?: return ToolExecutionResult("Error: Invalid browser_use input", false)
+        // [FEAT-261115-03] The feature name only, never the action or its target.
+        com.openminis.app.ext.AppEvents.featureUsed(com.openminis.app.ext.AppFeature.BROWSER)
 
         return try {
             val result = browserTabPool.execute(input, owner = browserOwnerId)
-            val toolTitle = try {
-                JSONObject(argsJson).optString("tool_title", "browser_use")
-            } catch (_: Exception) { "browser_use" }
+            val toolTitle = ToolTitleReminder.titleOf(argsJson) ?: "browser_use"
 
             BrowserArtifacts.toolResult(
                 result = result,
@@ -15678,7 +17546,7 @@ class ChatViewModel(
     private fun executeMemoryWriteTool(argsJson: String): ToolExecutionResult {
         val repo = memoryRepository ?: return ToolExecutionResult("Error: Memory not available", false)
         if (!_memoryEnabled.value) {
-            val msg = "Memory writes are disabled for this session (user toggled /memory off). Reads remain available."
+            val msg = MEMORY_OFF_TOOL_MESSAGE
             return ToolExecutionResult(msg, false, toolTitle = "Memory (disabled)")
         }
         val result = MemoryTools.executeMemoryWrite(argsJson, repo)
@@ -15979,9 +17847,23 @@ class ChatViewModel(
      * [updateAssistantMessage] call had isStreaming=true.
      */
     private fun flushStreamingDelta(id: String) {
-        val delta = _streamingById.value[id] ?: return
+        // Stale/orphan healing can run after a turn loses live ownership but
+        // before its error drain. Retain the same complete tail as the all-id
+        // drain, including a first chunk whose overlay was never published.
+        val thinking = thinkingStreamBuffers.remove(id)?.closeAndSnapshot()
         val current = _messages.value
         val idx = current.indexOfLast { it.id == id }
+        val canonical = current.getOrNull(idx)?.let {
+            StreamingDelta(content = it.content, toolBlocks = it.toolBlocks, isAwaitingModelResponse = it.isAwaitingModelResponse)
+        }
+        // [PERF-261126-01] Nothing streaming for [id] (no trailing snapshot, no
+        // overlay, no thinking buffer): a no-op, as before - an idle message
+        // is not rewritten from its own canonical copy.
+        val delta = resolveStreamDrain(pendingStreamSnapshot(id), _streamingById.value[id], canonical, thinking)
+        if (delta == null) {
+            clearStreamFlushState(id)
+            return
+        }
         if (idx >= 0) {
             val updated = current.toMutableList()
             updated[idx] = current[idx].copy(
@@ -16003,12 +17885,46 @@ class ChatViewModel(
         _streamingById.value = _streamingById.value - id
     }
 
+    /** An empty pending body is valid; null alone means there is no trailing snapshot. */
+    private fun pendingStreamSnapshot(id: String): StreamingDelta? = streamFlushStates[id]?.let { state ->
+        state.pendingContent?.let { StreamingDelta(it, state.pendingBlocks, state.pendingAwaiting) }
+    }
+
+    /** Publish only the buffered thinking field; preserve concurrent tool progress. Main thread. */
+    private fun publishThinkingSnapshot(
+        id: String,
+        buffer: ThinkingStreamBuffer,
+        snapshot: ThinkingStreamBuffer.Snapshot,
+    ) {
+        if (thinkingStreamBuffers[id] !== buffer || !buffer.accepts(snapshot) || !liveTurn.acceptsStreamingWrite(id)) return
+        val canonical = _messages.value.lastOrNull { it.id == id }?.let {
+            StreamingDelta(it.content, it.toolBlocks, it.isAwaitingModelResponse)
+        }
+        val delta = resolveThinkingStreamSnapshot(pendingStreamSnapshot(id), _streamingById.value[id], canonical, snapshot) ?: return
+        updateAssistantMessage(id, delta.content, true, delta.toolBlocks, delta.isAwaitingModelResponse)
+    }
+
     /** Drain ALL outstanding streaming deltas (called on global resets). */
     private fun flushAllStreamingDeltas() {
-        clearAllStreamFlushStates()
-        val pending = _streamingById.value
-        if (pending.isEmpty()) return
+        // Stop marks liveTurn closed before coming here. Close each accumulator
+        // synchronously so the full received tail is retained without a late UI job.
+        val thinking = thinkingStreamBuffers.entries.mapNotNull { (id, buffer) ->
+            if (thinkingStreamBuffers.remove(id, buffer)) buffer.closeAndSnapshot()?.let { id to it } else null
+        }.toMap()
         val current = _messages.value.toMutableList()
+        val published = _streamingById.value
+        // Read trailing state BEFORE clearing it, including ids with no visible
+        // overlay yet. A 200 ms thinking tick must not discard a newer reply
+        // waiting behind the longer text-publication throttle.
+        val ids = published.keys + streamFlushStates.keys + thinking.keys
+        val pending = ids.mapNotNull { id ->
+            val canonical = current.lastOrNull { it.id == id }?.let {
+                StreamingDelta(it.content, it.toolBlocks, it.isAwaitingModelResponse)
+            }
+            resolveStreamDrain(pendingStreamSnapshot(id), published[id], canonical, thinking[id])?.let { id to it }
+        }.toMap()
+        clearAllStreamFlushStates()
+        if (pending.isEmpty()) return
         var changed = false
         for ((id, delta) in pending) {
             val idx = current.indexOfLast { it.id == id }
@@ -16256,9 +18172,10 @@ class ChatViewModel(
         // Pre-T122 the prompt embedded `Current time: yyyy-MM-dd HH:mm` mid-base,
         // which guaranteed cache misses across minute boundaries — even a quick
         // follow-up could land on a different minute and pay full ingestion.
-        val today = java.time.LocalDate.now()
-        val dateStr = today.format(java.time.format.DateTimeFormatter.ISO_LOCAL_DATE)
-        val tzId = java.util.TimeZone.getDefault().id
+        // [FIX-261029-09] The date is gone too: the system prompt precedes the
+        // whole history, so even a suffix here invalidated every cached prefix
+        // once a day (GH #503). Each user prompt now carries the minute it was
+        // sent, stored with it (UserMessageTime).
         val lang = context.resources.configuration.locales[0].toLanguageTag()
 
         // Count of agent-loop-visible models for the `minis-model-use` CLI
@@ -16380,13 +18297,14 @@ ${browserPromptBullet}${userAskPromptLine}
 
 Shared directory /var/minis/ (bidirectional read/write between shell and app):
   /var/minis/attachments/ — Media files (images, audio, video). Display inline with ![desc](minis://attachments/filename).
-  /var/minis/workspace/   — Working files (scripts, data, configs). Link with [name](minis://workspace/filename).
+  /var/minis/workspace/   — This chat's own working files (scripts, data, configs): every chat has its own workspace, so a new chat starts with an empty one and files from other chats are not here. Put files other chats need in /var/minis/shared/. Link with [name](minis://workspace/filename).
   /var/minis/offloads/    — Auto-saved large outputs. Read with file_read.
   /var/minis/browser/     — Browser screenshots and extracts.
   /var/minis/shared/      — Cross-session shared storage for artifacts and documents. Organize by project or topic (e.g. shared/myproject/, shared/datasets/). Do NOT store temporary files here.
   /var/minis/memory/GLOBAL.md    — Persistent global memory (writable: the user edits it in Settings, and you may update it when the user asks).
   /var/minis/memory/YYYY-MM-DD.md — Daily memory log.
   /var/minis/mounts/<name>/      — User-mounted external folders from Settings → Mount External Folders. Presence and names vary per user; check this directory first when the task references external/user files. Some mounts may be read-only — file_write / file_edit will reject writes with a clear error message.
+${com.openminis.app.sandbox.MinisManual.PROMPT_LINE}
 
 The minis:// URL scheme:
   minis://attachments/file.png  →  /var/minis/attachments/file.png
@@ -16428,6 +18346,7 @@ Tool call style:
 Tone and style:
 - Reply in the language that best matches the user's input. Only switch languages when the user explicitly asks.
 - Be concise. Prefer action over explanation — when the user asks for something that can be done via shell, do it directly.
+- Markdown spacing: inline markers (`**`, `*`, `~~`, bare URLs) and block markers (`#`, `-`, `1.`, `>`) only take effect when set off from adjacent text. Leave a space or punctuation-free boundary around inline markers, a space after block markers, and a blank line before lists, tables and code blocks. E.g. `a **b** c`, `# Title`, `- item`.
 
 Android framework commands (available to run via shell_execute):
 CLI tools at /usr/local/bin with the `android-` prefix give you access to Android framework capabilities and on-device control. Invoke them from shell_execute like any other binary — they are already on PATH. Each tool prints JSON (or a short human-readable line) and supports --help for full usage. Tools gated by Shizuku or AccessibilityService return permission_denied when not granted — handle that gracefully and point the user at [Settings → Permissions](minis://settings/permissions).
@@ -16440,23 +18359,24 @@ CLI tools at /usr/local/bin with the `android-` prefix give you access to Androi
 - android-notification — `send --title <T> [--body <B>] | clear | list [--max N]`. `send` triggers the system permission prompt on Android 13+ if POST_NOTIFICATIONS isn't granted. `list` reads active status-bar notifications and requires Notification Access (one-time setup; the first `list` call opens that page automatically).
 - android-open <url> — open a URL via the system handler (http/https, tel:, mailto:, geo:, market:, intent:, etc.). Use shell_execute to run `android-open <url>` when you want to open something immediately. To offer a tappable link instead, write a standard Markdown link with the URL directly — the app handles system URL schemes natively.
 - android-photos — `list [--max N] | stats | near <lat> <lon> [--radius KM] [--max N]` — query the device photo library via MediaStore.
-- android-player — audio playback sessions (`play <session> <path>`, `pause/resume/seek/stop/status <session>`, `list`).
+- android-player — audio and video playback sessions (`play <session> <path> [--float]`, `pause/resume/seek/stop/status <session>`, `list`). `--float` plays it in a floating window over this chat (a round icon the user taps for the player; video needs it). status/list show the owning chat_session.
 - android-speak — device TTS (`<text> [--rate F] [--pitch F] [--volume F]`; `--stop | --status`).
 - android-speech — speech transcription (`transcribe [--engine system|provider|auto] [--source mic|<file>] [--language BCP47] [--duration SEC, max 60] [--max N] [--on-device]`; `listen` is an alias). `--engine provider` uses the Voice Input model instead (audio is uploaded to that service; also takes `--source <audio file>`), `--engine auto` falls back to it when the system recognizer cannot be reached and says `audio_sent_to`; default `--engine system`. Default is the regular recognizer; `--on-device` prefers the on-device one; either falls back to the other once and the result names `recognizer` / `fallback_used`. `languages` lists what the recognizer reports (error `unavailable` when it reports nothing); `status [--probe]` says whether recognition can work and why not. JSON envelope {ok, data|error{code,message}}; non-zero exit on failure. Requires RECORD_AUDIO.
 - android-weather <latitude> <longitude> — Open-Meteo forecast (current + hourly + daily). No API key needed.
 - android-shizuku-cli — invoke privileged Android system APIs (package management, settings, system commands) via Shizuku when granted. Curated subcommands return structured JSON; for anything not covered, fall back to `android-shizuku-cli exec <any shell command>` which runs the command via `sh -c` with Shizuku privilege (same surface as `adb shell`). Run with no args (or --help) for the subcommand list.
 - android-a11y-cli — drive system UI (read screen, tap, type, swipe, scroll) via the Android AccessibilityService when enabled. Run with no args (or --help) for the subcommand list.
-- minis-open <url-or-path>: Opens a resource inside Minis without leaving the chat. Accepts http/https URLs (→ built-in WebKit preview) and chat-resource file paths under /var/minis/** (→ built-in file preview, routed by extension: images to the image viewer, .md to markdown preview, .html to HTML preview, .pdf/office docs to QuickLook, audio/video to the media player, else share sheet). Examples: minis-open https://example.com, minis-open /var/minis/workspace/report.md, minis-open /var/minis/attachments/chart.png. Prefer this over android-open for anything that can be previewed in-app so the user doesn't lose conversation context. Run android-open via shell_execute for non-web schemes (tel:, mailto:, geo:, intent:, etc.) or when the user explicitly wants the system handler.
-- minis-sessions-cli: Read chat history. `list` recent or by date range, `search --keywords` cross-session, `messages --id` to read (add `--tools` for each tool call's exact input, e.g. the shell command, and its output). Run --help for full options.
+- minis-open <url-or-path>: Opens a resource inside Minis without leaving the chat. Accepts http/https URLs (→ built-in WebKit preview) and chat-resource file paths under /var/minis/** (→ built-in file preview, routed by extension: images to the image viewer, .md to markdown preview, .html to HTML preview, .pdf/office docs to QuickLook, audio/video to the media player, else share sheet). Examples: minis-open https://example.com, minis-open /var/minis/workspace/report.md, minis-open /var/minis/attachments/chart.png. Prefer this over android-open for anything that can be previewed in-app so the user doesn't lose conversation context. Add --float (e.g. minis-open --float https://example.com) to open a web page, .html file, image, video, audio, text, Markdown or PDF file as a floating window of this chat: a round icon over the chat that reopens the preview when tapped, so the user can keep it at hand while chatting; use it when the user wants to keep watching or reading something alongside the conversation. If floating windows are turned off the ordinary preview opens instead. Run android-open via shell_execute for non-web schemes (tel:, mailto:, geo:, intent:, etc.) or when the user explicitly wants the system handler.
+- minis-sessions-cli: Read chat history. `list` recent or by date range, `search --keywords` cross-session, `messages --id` to read (add `--tools` for each tool call's exact input, e.g. the shell command, and its output; each message's `message_id` is what `retry --message` and `minis-scheduled --message` take), `retry --session <id> [--message <message_id>]` to re-run ANOTHER chat from one of its user messages (default: its last). Run --help for full options.
 - minis-model-use: Invoke other LLM models pre-configured by the user. Run `minis-model-use list` via shell_execute to see them (includes each model's modality capabilities like image_output, audio_output, etc.), `minis-model-use search <query>` to filter by name/provider. `minis-model-use run --model <id_or_name>` sends an OpenAI-compatible messages request; pass input via --input <json_file> or stdin, output goes to stdout or --output <path>. The OpenAI shape is the PRIMARY input for every model and modality; standard params are auto-converted to the underlying provider, so do not hand-write provider-native bodies as the primary input. For provider-specific extras the standard schema doesn't model (web-search plugins, image-to-image fields, TTS/video or other custom endpoints), escape hatches exist for OpenAI-compatible providers (they error or are ignored on Anthropic/Gemini models): `extra_body` (object merged verbatim into the request body), a custom `endpoint` path, and a top-level `passthrough` envelope for fully verbatim requests with RAW (unparsed) responses. Results may carry `warnings` (fields that were ignored/downgraded and why) and `applied_extras` (which extras actually took effect) — read them to self-correct. Run --help for the full contract before using these. Models may support multimodal output (image generation, TTS/audio, video) — check the modalities field in list output. For image_output models, pass generation params in the input JSON: top-level `n`/`size`/`quality`/`prompt` (OpenAI /images/generations style) or `generation_config.{aspect_ratio,image_size,number_of_images,person_generation}` (Gemini). Run with --help for full usage.${modelUseDelegateNote}
 - minis-config: Read or change Minis settings programmatically. Run `minis-config --help` for subcommands and `minis-config topic-help <topic>` for details on a specific area. For array-valued fields (e.g. `models`, `groups`, `envvars`, `defaults.agentLoopEntries`) the `get` subcommand accepts `--filter <keywords>` (whitespace-AND, case-insensitive substring match against each element's JSON) and `--page <N> --page-size <N>` (default 20, max 100) — use these instead of dumping the full list when you only need a subset, and check the response's `pagination` / `agent_hint` fields for the next-page command. Every write triggers an in-app confirmation sheet and is logged to a revertable audit (1000-entry rolling log). After a successful change the response includes a `user_message` field — relay it (or paraphrase) so the user knows how to review or revert via Settings → Logs → Config Changes. If the call returns `permission_denied`, the user has disabled minis-config in [Settings → Permissions](minis://settings/permissions); relay that message and don't retry. You CAN add new providers and write their `apiKey` (literal string OR a `${'$'}${'$'}ENV_VAR` reference to copy from an env var at write time), but `get` never echoes API keys / OAuth tokens / env var values back — those reads return `permission_denied` by design. OAuth tokens and env var values are not settable via this tool; for an env var, point the user at [Set ENV_NAME](minis://settings/environments?create_key=ENV_NAME&create_value=) so they enter the value themselves. Network routing and live Tailscale status live under the `network` topic (`minis-config get network.tailscale.status` returns the state and the tailnet device list).
-- minis-scheduled: Create and manage scheduled tasks — prompts that run automatically later. `minis-scheduled create --prompt "..." [--label L]` plus ONE trigger: `--after 30m` (once, after a delay), `--interval 10m [--count N]` (repeat every interval, >= 60s, N times or until deleted), `--time HH:MM [--repeat once|daily|weekdays|custom --days mon,tue,...] [--start YYYY-MM-DD] [--end YYYY-MM-DD]` (at a time of day; default once), or `--trigger on-completion --of <taskId|jobId>` (once, when that scheduled task or background sub agent job finishes; `{{result}}` in --prompt becomes its result). Options: `[--target follow-up|new|rerun --session <id> --message <id>] [--model <modelId>] [--thinking off|low|medium|high|xhigh]`; `list` shows existing tasks (with nextTriggerMs and run history), `delete --id <taskId>`, `enable`/`disable --id <taskId>`, and `run --id <taskId>` fires one immediately. Target modes: `follow-up` (DEFAULT when you run it: each fire is a new turn in THIS chat, so the result comes back here; `--session <id>` picks another chat) | `new` (each fire opens a separate new chat and the result does NOT come back here — use it only when the user explicitly wants a separate chat) | `rerun` re-runs an existing chat (--session) from a chosen user message (--message). `create` prints a `delivery` line naming where the fires will land — read it, and if it is not what the user asked for, `delete --id` and create again with the right --target. When every fire starts with the same shell command, add `--command "<shell command>"` (optionally `--command-timeout 2m`), or the general `--tool shell_execute --tool-args '{"command":"…"}'`: the command runs automatically at each fire and you receive its real output as an already-completed tool call, so you only summarise/act on it instead of deciding to run it. Run it via shell_execute when the user asks to "remind me / do X every morning / run this later / schedule a task". Run --help for full usage.${scheduledDelegateNote}
+- minis-mcp-cli: Discover, inspect, and call MCP (Model Context Protocol) servers (list --all, tools <server>, call <server> <tool>, ping <server>). Minis supports MCP natively — if no "Available MCP Servers" section appears below, none are currently enabled; check or manage MCP servers via `minis-config` (topic `mcp`: get/add/set/remove) or `minis-mcp-cli list --all`.
+- minis-scheduled: Create and manage scheduled tasks — prompts that run automatically later. `minis-scheduled create --prompt "..." [--label L]` plus ONE trigger: `--after 30m` (once, after a delay), `--interval 10m [--count N]` (repeat every interval, >= 60s, N times or until deleted), `--time HH:MM [--repeat once|daily|weekdays|custom --days mon,tue,...] [--start YYYY-MM-DD] [--end YYYY-MM-DD]` (at a time of day; default once), or `--trigger on-completion --of <taskId|jobId>` (once, when that scheduled task or background sub agent job finishes; `{{result}}` in --prompt becomes its result). Options: `[--target follow-up|new|rerun --session <id> --message <id>] [--model <modelId>] [--thinking off|low|medium|high|xhigh]`; `list` shows existing tasks (with nextTriggerMs and run history), `delete --id <taskId>`, `enable`/`disable --id <taskId>`, and `run --id <taskId>` fires one immediately. Target modes: `follow-up` (DEFAULT when you run it: each fire is a new turn in THIS chat, so the result comes back here; `--session <id>` picks another chat) | `new` (each fire opens a separate new chat and the result does NOT come back here — use it only when the user explicitly wants a separate chat) | `rerun` re-runs an existing chat (--session, default THIS chat) from a chosen user message (--message: the message_id of a role=user message, taken from `minis-sessions-cli messages --id <session_id>`; checked when the task is created). When --session points at another chat, that chat shows no badge for the task in the chat list. `create` prints a `delivery` line naming where the fires will land — read it, and if it is not what the user asked for, `delete --id` and create again with the right --target. When every fire starts with the same shell command, add `--command "<shell command>"` (optionally `--command-timeout 2m`), or the general `--tool shell_execute --tool-args '{"command":"…"}'`: the command runs automatically at each fire and you receive its real output as an already-completed tool call, so you only summarise/act on it instead of deciding to run it. Run it via shell_execute when the user asks to "remind me / do X every morning / run this later / schedule a task". Run --help for full usage.${scheduledDelegateNote}
 Interactive terminal: minis://open_terminal opens a terminal for tasks that require interactive stdin (passwords, ssh, TUI apps like htop/vi). Write it as a Markdown link in your response — the app opens it when tapped. The optional init_command parameter pre-fills (NOT executes) a command; it MUST be fully percent-encoded (spaces → %20, & → %26, | → %7C, etc.). Only use this for genuinely interactive sessions — for everything else, use shell_execute. Examples: [Open Terminal](minis://open_terminal), [Login to SSH](minis://open_terminal?init_command=ssh%20user%40host).
 
 Environment variables:
 - Shell environment variables may contain sensitive API keys, tokens, or passwords. NEVER echo, print, cat, or otherwise output their values to stdout/stderr. Always reference them by variable name (e.g. ${'$'}API_KEY) inside scripts or commands — never inline the literal value.
 - When a skill or task requires an environment variable that is not set, tell the user which variable is missing and provide a tappable deep link to create it: [Set ENV_NAME](minis://settings/environments?create_key=ENV_NAME&create_value=) — the user can tap it to open the Environment Variables page with the key pre-filled.
-- Settings deep links: when you tell the user "go to Settings → X" or want to point them at a specific setting, prefer a Markdown link `[Label](minis://settings/<path>)` over plain prose. Available paths: providers (list), providers/<instanceId> (one provider), model-groups (incl. Agent Loop), model-groups/<groupId>, usage (token usage), skills, memory, storage, shared-folders (Shared Folders: /var/minis/{shared,skills,memory}), mount-external (Mount External Folders), logs, appearance, background, about, permissions, environments[?create_key=K&create_value=V[&create_note=N]], rootfs (also reachable as mirrors), network (Network Routing: Restore Direct Connections, Diagnose Network, default route, per-feature and per-provider routes), tailscale, proxy (upstream proxies), dns (Shell Container DNS). Unknown paths fall back to Settings home, but prefer the exact path so users land where they want. These settings/action links are app deep links — render them as Markdown links in chat (same action-vs-resource rule as the minis:// section above: only /var/minis resource URLs may go to browser_use).
+- Settings deep links: when you tell the user "go to Settings → X" or want to point them at a specific setting, prefer a Markdown link `[Label](minis://settings/<path>)` over plain prose. Available paths: providers (list), providers/<instanceId> (one provider), model-groups (incl. Agent Loop), model-groups/<groupId>, usage (token usage), skills, mcp-servers (MCP Integrations: the MCP servers; mcp-servers/<name> for one server), memory, storage, shared-folders (Shared Folders: /var/minis/{shared,skills,memory}), mount-external (Mount External Folders), logs, appearance, background, about, permissions, environments[?create_key=K&create_value=V[&create_note=N]], rootfs (also reachable as mirrors), network (Network Routing: Restore Direct Connections, Diagnose Network, default route, per-feature and per-provider routes), tailscale, proxy (upstream proxies), dns (Shell Container DNS). Unknown paths fall back to Settings home, but prefer the exact path so users land where they want. These settings/action links are app deep links — render them as Markdown links in chat (same action-vs-resource rule as the minis:// section above: only /var/minis resource URLs may go to browser_use).
 - To check if a variable is set, use `[ -n "${'$'}VAR" ] && echo 'set' || echo 'not set'`. NEVER use echo ${'$'}VAR, printenv VAR, or any command that would output the actual value into the conversation context.${memorySystemSection}
 
 Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended, so in-app scheduled scripts may not run as expected. For follow-ups and recurring prompts, run `minis-scheduled create …` via shell_execute: it fires through a system alarm, so it runs a new turn even when Minis is in the background or closed (a force-stop cancels pending tasks until the app is next opened). For a plain reminder that only needs to notify the user, running `android-alarm` via shell_execute (the system Clock app) or a system-level schedule (Google Calendar event, Tasker automation, etc.) also works. (Waiting or polling WITHIN the current turn is different — that is what shell_execute `delay` chains are for, per the shell_execute notes above.)"""
@@ -16520,10 +18440,10 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
                 append(dailyMemoryFragment)
             }
             // Runtime context goes last so the prefix above stays byte-stable
-            // across requests within the same day. Keep ordering deterministic
-            // (date → tz → lang → model count) — any reorder defeats the cache.
+            // across requests. Keep ordering deterministic (lang → model count)
+            // — any reorder defeats the cache.
             append("\n\nRuntime context:\n")
-            append("- Current date: ").append(dateStr).append(" (").append(tzId).append(")\n")
+            append("- ").append(UserMessageTime.PROMPT_SENTENCE).append("\n")  // [FIX-261029-22]
             append("- Device language: ").append(lang).append("\n")
             append("- minis-model-use models available: ").append(modelUseCount)
         }
@@ -16535,7 +18455,7 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
         val repo = memoryRepository ?: return MemoryTools.ToolResult("Error: Memory not available", false)
         if (!_memoryEnabled.value) {
             return MemoryTools.ToolResult(
-                "Memory writes are disabled for this session. Reads are still available. The user can re-enable writes via the /memory slash command.",
+                MEMORY_OFF_TOOL_MESSAGE,
                 false,
             )
         }
@@ -16627,17 +18547,72 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
      * and remain visible to the agent's shell tools — but their content is
      * NOT inlined into the LLM payload (parity with iOS processAttachments,
      * AIChatViewModel.swift L1552-1645).
+     *
+     * [FIX-261121-01] (OpenMinis/OpenMinis#593) Runs on Dispatchers.IO for
+     * every caller. It used to run where its caller did - the main thread
+     * for a send - and a 1.8 GB file froze the app for 72 s while it was
+     * copied twice. Nothing in the ingest touches the message list or any
+     * Compose state: it reads the attachment, writes files, and returns the
+     * result; its three callbacks log and tryEmit on a SharedFlow (thread
+     * safe). The caller goes on where it was and assigns `_messages` there
+     * from the live list, as before ([T-android-midtask-msg-vanishes]).
+     *
+     * It stops when the caller's coroutine is cancelled (the chat was left)
+     * or, for a send that has not started its run yet, when the user presses
+     * Stop ([sendIngestStopped]); the files written so far are removed.
      */
-    private fun prepareUserAttachments(
+    private suspend fun prepareUserAttachments(
         attachments: List<InputAttachment>,
         sessionId: String,
-    ): PreparedAttachments =
+    ): PreparedAttachments = ingestUserAttachments(attachments, sessionId, stopRequested = { false })
+
+    /** The same for a send that Stop can end: null when the user stopped it during the ingest. */
+    private suspend fun prepareUserAttachments(
+        attachments: List<InputAttachment>,
+        sessionId: String,
+        stopRequested: () -> Boolean,
+        reuseSource: EditResendReuse.Source? = null,
+    ): PreparedAttachments? = try {
+        ingestUserAttachments(attachments, sessionId, stopRequested, reuseSource)
+    } catch (e: AttachmentIngestStopped) {
+        AppLogger.info(TAG_STREAM, "send stopped while storing attachments; its files were removed")
+        null
+    }
+
+    /** The text and files of a send stopped before it was stored go back to an empty composer. */
+    private fun restoreDraftAfterStoppedSend(text: String, attachments: List<InputAttachment>) {
+        if (_inputText.value.isBlank()) _inputText.value = text
+        if (_attachments.value.isEmpty()) _attachments.value = attachments
+    }
+
+    private suspend fun ingestUserAttachments(
+        attachments: List<InputAttachment>,
+        sessionId: String,
+        stopRequested: () -> Boolean,
+        reuseSource: EditResendReuse.Source? = null,
+    ): PreparedAttachments = withContext(Dispatchers.IO) {
+        val job = coroutineContext[Job]
         ChatAttachmentIngest.prepare(
             attachments = attachments,
             sessionId = sessionId,
+            reuseSource = reuseSource,
             filesDir = context.filesDir,
             mediaStore = mediaStore,
             openStream = { context.contentResolver.openInputStream(it.uri) },
+            sizeOf = { AttachmentSize.of(context, it.uri) },
+            onTooLarge = { names ->
+                AppLogger.warning(
+                    TAG,
+                    "[AttachmentLimit] ${names.size} attachment(s) over the size limit were left out of the message " +
+                        "(image ${AttachmentLimits.MAX_IMAGE_BYTES / AttachmentLimits.MB} MB, " +
+                        "file ${AttachmentLimits.MAX_DOCUMENT_BYTES / AttachmentLimits.MB} MB)",
+                )
+                _attachmentTooLargeEvent.tryEmit(names.size)
+            },
+            checkCancelled = {
+                job?.ensureActive()
+                if (stopRequested()) throw AttachmentIngestStopped()
+            },
             clockMs = System::currentTimeMillis,
             onBudgetMutated = { budgetResult ->
                 AppLogger.info(
@@ -16647,7 +18622,35 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
                 _imageBudgetEvent.tryEmit(budgetResult)
             },
             fileUri = Uri::fromFile,
-        )
+            onUnsaved = { names ->
+                AppLogger.error(TAG, "[MediaSave] ${names.size} attachment(s) could not be stored and were left out of the message")
+                _attachmentSaveFailedEvent.tryEmit(names.size)
+            },
+            onUndecodableImages = { names ->
+                AppLogger.warning(TAG, "[AttachmentLimit] ${names.size} image(s) could not be decoded and were attached as files")
+                _attachmentImageAsFileEvent.tryEmit(names.size)
+            },
+        ).also {
+            // [FIX-261121-09] The ingest ran to its end: every attachment
+            // is either stored with the message or reported and left out,
+            // and none goes back to the composer. A shared file that was
+            // waiting in the inbox is not needed again. A stopped ingest
+            // throws and does not get here - its attachments return to the
+            // composer and must still be readable.
+            com.openminis.app.share.ShareInbox.release(attachments.map { a -> a.uri }, context.filesDir, context.cacheDir)
+        }
+    }
+
+    /** [FIX-261121-01] The user pressed Stop while a send was still storing its attachments. */
+    private class AttachmentIngestStopped : RuntimeException("attachment ingest stopped by the user")
+
+    /**
+     * [FIX-261121-01] Raised by [cancelStream] and read by the ingest of a
+     * send that has no run yet. Before the ingest left the main thread, Stop
+     * could not be pressed during it; now it can, and without this the
+     * message would still go out after the copy, with nothing showing a run.
+     */
+    private val sendIngestStopped = java.util.concurrent.atomic.AtomicBoolean(false)
 
     /**
      * Compute a unique-on-disk filename inside [dir] for [original]. Strips
@@ -16698,11 +18701,10 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
     private val TITLE_MAX_ATTEMPTS = 3
 
     // [T-android-auto-grouping-injection] Bounds on the group list folded into
-    // the title-generation prompt. 30 groups × ~140 chars keeps the segment
-    // well under a KB even in the worst case; the description cap matches
+    // the title-generation prompt. The group count is FolderOfferFormat.MAX_FOLDERS
+    // (FEAT-261104-02: 10, with their example titles budgeted); the description cap matches
     // FolderEntity.DESC_MAX_CHARS, which is enforced at creation time but not
     // on rows written by older builds or by the AI-Suggest path.
-    private val GROUP_CONTEXT_MAX = 30
     private val GROUP_NAME_MAX = 40
     private val GROUP_DESC_MAX = 100
 
@@ -16775,7 +18777,12 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
             titleGenerationInFlight = false
             return
         }
-        val userText = firstUser.content.take(200)
+        // [PAR-261111-03] An attachments-only first message names its files
+        // instead of sending the title model an empty "User:" line.
+        val userText = (
+            if (firstUser.content.isNotBlank()) firstUser.content
+            else ComposerSendRules.titleSubject("", firstUser.attachmentNames)
+        ).take(200)
         // First/last assistant *text* message — skip tool-only capsules whose
         // content is blank so the summary carries real assistant prose.
         val assistantTextMessages = msgs.filter { it.role == "assistant" && it.content.isNotBlank() }
@@ -16820,6 +18827,11 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
                     // rendering rather than filing the chat into a coin-flip
                     // winner. Same reason the apply side refuses ambiguous
                     // matches.
+                    // [FEAT-261108-18] With the global switch on, EVERY group is
+                    // a candidate: the per-group auto-assign flag is gone (its
+                    // column stays for older builds, never read here). With no
+                    // groups, the group question is left out entirely, so the
+                    // request is the plain title-only one.
                     val rendered = chatRepository.listFolders()
                         .map { f -> f to promptSafe(f.name, GROUP_NAME_MAX) }
                         .filter { (_, n) -> n.isNotEmpty() }
@@ -16830,7 +18842,10 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
                         .keys
                     val offered = rendered
                         .filterNot { (_, n) -> n.lowercase() in ambiguous }
-                        .take(GROUP_CONTEXT_MAX)
+                        .take(FolderOfferFormat.MAX_FOLDERS)
+                    if (offered.isEmpty()) {
+                        AppLogger.info("TitleGen", "[TitleGen] Folder offer: no groups - title only")
+                    }
                     val plainLines = offered.map { (f, n) ->
                         // "name — one-sentence description" when the group
                         // has one; the description exists precisely to
@@ -16840,9 +18855,11 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
                             ?.takeIf { it.isNotEmpty() }
                         if (d != null) "\"$n\" — $d" else "\"$n\""
                     }
-                    // [T-autogroup-folder-titles] Up to three recent chat titles
-                    // per group, so the model sees what a group holds (iOS
-                    // 72350576a). One query, only when there is a group to offer.
+                    // [T-autogroup-folder-titles] Recent chat titles per group
+                    // (hand-filed first, within the shared character budget),
+                    // so the model sees what a group holds (iOS 72350576a,
+                    // FEAT-261104-02). One query, only when there is a group
+                    // to offer.
                     if (offered.isEmpty()) plainLines else {
                         val recent = chatRepository.recentSessionTitlesByFolder()
                         val (lines, withTitles) = FolderOfferFormat.lines(offered.map { it.first.id }, plainLines, recent)
@@ -16852,22 +18869,31 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
                         lines
                     }
                 }
+                // [FEAT-261113-06] The group this chat is already filed in, as a
+                // hint for the category ("Group: <name>"); absent when unfiled.
+                val filedGroupName = runCatching {
+                    chatRepository.sessionGroupName(realSessionId.ifEmpty { sessionId })
+                }.getOrNull()
                 val prompt = buildString {
-                    append("Based on the following conversation, generate a short title (max 6 words) that captures the topic. ")
-                    append("Also pick a task category from: code, writing, research, analysis, creative, chat, math, translation, health, finance, travel, education, design, productivity, support, other.\n\n")
+                    // [FEAT-261113-06] One line per category plus the pairs
+                    // that get mixed up, shared with Regenerate Title.
+                    append(TitlePrompt.HEAD)
                     if (groupContext.isNotEmpty()) {
                         // The null path is spelled out and given its own
                         // example: a closed option list pushes sub-models
                         // toward always picking something, and a wrongly-filed
                         // session costs far more than a wrong category (which
                         // only drives a row icon).
-                        append("The user organizes chats into groups. Existing groups: [")
-                        append(groupContext.joinToString("; "))
-                        append("]. ")
-                        if (groupTitleExamples) append(FolderOfferFormat.EXAMPLES_NOTE)
+                        //
+                        // [FEAT-261104-02] Fixed wording only; the group list
+                        // itself (which changes with every filing) goes at the
+                        // very end, so everything before the conversation
+                        // stays a stable prefix.
+                        append("The user organizes chats into groups; the existing groups are listed at the end. ")
                         append("If this conversation clearly belongs to one of these groups, ")
                         append("set \"folder\" to that exact group name. ")
-                        append("If it does not clearly match any group, or you are unsure, set \"folder\" to null. ")
+                        append("If it does not clearly match any group, or you are unsure, set \"folder\" to null: ")
+                        append("leaving a chat ungrouped is better than filing it in the wrong group. ")
                         append("Never invent a new group name.\n\n")
                     }
                     append("You MUST respond with valid JSON only. Example:\n")
@@ -16877,11 +18903,18 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
                         append("{\"title\": \"Debug Login Page Issue\", \"category\": \"code\", \"folder\": null}\n\n")
                     }
                     append("Conversation:\n")
+                    append(SessionCategoryCatalog.groupLine(filedGroupName))
                     append("User: $userText\n")
                     if (firstAssistantText.isNotEmpty()) append("Assistant: $firstAssistantText\n")
                     if (lastUserText.isNotEmpty()) append("User: $lastUserText\n")
                     if (lastAssistantText.isNotEmpty()) append("Assistant: $lastAssistantText\n")
                     append(titleLanguageDirective())
+                    if (groupContext.isNotEmpty()) {
+                        append("\n\nExisting groups: [")
+                        append(groupContext.joinToString("; "))
+                        append("]. ")
+                        if (groupTitleExamples) append(FolderOfferFormat.EXAMPLES_NOTE)
+                    }
                 }
                 // [T-android-titlegen-systemprompt-unify] Shared with the manual
                 // Regenerate path (SessionListViewModel.regenerateTitle) via the
@@ -16992,7 +19025,10 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
                     chatRepository.updateSessionTitleAndCategory(sid, title, category)
                     withContext(Dispatchers.Main) {
                         _sessionTitle.value = title
-                        _sessionCategory.value = category
+                        // [FEAT-261113-06] Show what was stored, not the
+                        // model's answer: no answer keeps the icon, and an
+                        // icon the user picked stands.
+                        _sessionCategory.value = chatRepository.getSession(sid)?.category
                     }
                     AppLogger.info("TitleGen", "outcome=set title='$title' category='$category'")
                     // [T-android-auto-grouping] Group assignment is best-effort
@@ -17012,6 +19048,8 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
                         // created a same-named group offline: an arbitrary pick
                         // files the chat into the group the user isn't looking
                         // at. Same resolver the AI-Suggest flow uses.
+                        // [FEAT-261108-18] Any existing group may receive the
+                        // chat (no per-group auto-assign filter any more).
                         val match = chatRepository.findFolderByName(folderName)
                             // The prompt shows SANITIZED names, so a group whose
                             // real name contains stripped characters comes back
@@ -17124,22 +19162,12 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
             )
             return
         }
-        val raw = _messages.value.firstOrNull { it.role == "user" }?.content
-        var text = raw ?: ""
+        val firstUser = _messages.value.firstOrNull { it.role == "user" }
         // Drop the <user-attached-files> XML the composer appends so the title
-        // reflects what the user actually typed, not the attachment manifest.
-        val startIdx = text.indexOf("<user-attached-files>")
-        if (startIdx >= 0) {
-            val endTag = "</user-attached-files>"
-            val endIdx = text.indexOf(endTag, startIdx)
-            text = if (endIdx >= 0) {
-                text.substring(0, startIdx) + text.substring(endIdx + endTag.length)
-            } else {
-                text.substring(0, startIdx)
-            }
-        }
-        // Collapse all whitespace (incl. newlines) to single spaces, trim.
-        val cleaned = text.replace(Regex("\\s+"), " ").trim()
+        // reflects what the user actually typed, not the attachment manifest,
+        // on one line. [PAR-261111-03] An attachments-only message falls back
+        // to its file names.
+        val cleaned = ComposerSendRules.titleSubject(firstUser?.content ?: "", firstUser?.attachmentNames.orEmpty())
         if (cleaned.isEmpty()) {
             AppLogger.warning(
                 "TitleGen",
@@ -17169,7 +19197,9 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
         try {
             val json = JSONObject(cleaned)
             val title = json.optString("title", "").trim()
-            val category = json.optString("category", "").trim().ifEmpty { null }
+            // [FEAT-261113-06] An answer outside the catalog is no icon, not
+            // an unknown string stored for good.
+            val category = SessionCategoryCatalog.normalized(json.optString("category", ""))
             // [T-android-auto-grouping] `folder` is absent whenever
             // auto-grouping is off, and JSON null when the model declined to
             // file the chat — optString maps both to "" → null here.
@@ -17184,7 +19214,7 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
         if (titleMatch != null) {
             return TitleGenResult(
                 titleMatch.groupValues[1].trim(),
-                catMatch?.groupValues?.getOrNull(1)?.trim(),
+                SessionCategoryCatalog.normalized(catMatch?.groupValues?.getOrNull(1)),
                 folderMatch?.groupValues?.getOrNull(1)?.trim()
                     ?.takeIf { !it.equals("null", ignoreCase = true) },
             )
@@ -17367,6 +19397,8 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
      *   of the shell pool so background processes survive.
      */
     fun cancelStream(keepBackground: Boolean = false) {
+        // [PAR-261101-21] Recorded before anything is torn down.
+        if (!helperCutByBudget) com.openminis.app.network.StreamTraceRegistry.noteUserStop()
         com.openminis.app.diagnostics.JankDiag.onCancelStreamStart()
         // [T-android-stop-late-write] Log the real flag. This used to print a
         // literal "_isStreaming=false" whatever the state, which made a field
@@ -17405,6 +19437,9 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
             com.openminis.app.agent.jobs.AgentJobRegistry.dropQueuedDelegations(activeSessionId, "user-stopped")
             com.openminis.app.agent.jobs.AgentJobRegistry.cancelAll(activeSessionId, "user-stopped")
         }
+        // [FIX-261121-01] A send still storing its attachments has no
+        // streamJob yet: this is what stops it.
+        if (wasStreaming && streamJob?.isActive != true) sendIngestStopped.set(true)
         streamJob?.cancel()
         _isStreaming.value = false
         // T-streaming-side-channel: flush any in-flight delta back into the
@@ -17546,7 +19581,8 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
         }
         // An orphan overlay entry may be what showed the block as running.
         // Folding it in keeps the CANCELLED just written (mergeOverlayBlocks).
-        for (id in _streamingById.value.keys.filter { it != liveId }) flushStreamingDelta(id)
+        // [PERF-261126-01] A thinking-only orphan (no overlay yet) is drained too.
+        for (id in (_streamingById.value.keys + thinkingStreamBuffers.keys).filter { it != liveId }) flushStreamingDelta(id)
         if (owner != null && owner.id != liveId) {
             owner.toolBlocks.firstOrNull { it.id == blockId && it.kind == "tool_use" }?.let {
                 persistCancelledIfUnanswered(listOf(it.id to it.toolName), "stop-tool")
@@ -17573,7 +19609,8 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
         // Another view model (headless runner, scheduled fire) is driving this
         // chat: its blocks are not ours to judge.
         if (!_isStreaming.value && SessionActivityTracker.isActive(activeSessionId)) return 0
-        val orphans = _streamingById.value.keys.filter { it != liveId }
+        // [PERF-261126-01] Thinking-only orphans (no overlay yet) are drained too.
+        val orphans = (_streamingById.value.keys + thinkingStreamBuffers.keys).filter { it != liveId }
         for (id in orphans) flushStreamingDelta(id)
         val healed = InFlightToolHeal.sweep(_messages.value, keep + setOfNotNull(liveId)) { b ->
             com.openminis.app.agent.jobs.HelperRunner.isSubAgentToolName(b.toolName)
@@ -17604,6 +19641,9 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
      * after later rows would put it out of place, and the provider rejects a
      * tool_result that does not follow its tool_use.
      */
+    private fun cancelledToolMarker(): String =
+        if (helperCutByBudget) com.openminis.app.agent.jobs.SubAgentTerminationRules.BUDGET_CUT_TOOL_MARKER else CANCELLED_MARKER
+
     private fun persistCancelledIfUnanswered(toolUses: List<Pair<String, String>>, reason: String) {
         if (toolUses.isEmpty()) return
         val sid = realSessionId.ifEmpty { sessionId }
@@ -17612,7 +19652,7 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
                 val rows = chatRepository.loadMessages(sid).map { it.partsJson }
                 val ok = InFlightToolHeal.appendableCancelResults(rows, toolUses.map { it.first })
                 val parts = toolUses.filter { it.first in ok }.map { (id, name) ->
-                    AgentContentPart.ToolResult(id = id, name = name, content = CANCELLED_MARKER, isError = true)
+                    AgentContentPart.ToolResult(id = id, name = name, content = cancelledToolMarker(), isError = true)
                 }
                 if (parts.isNotEmpty()) persistToolResultMessage(parts)
                 AppLogger.info(
@@ -17660,23 +19700,56 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
      * verbatim (incl. OAuth token refresh + Claude Code prefix), so a queued
      * prompt drain after cancel uses the same plumbing as a fresh send.
      */
-    private fun resumeQueueAfterCancel() {
+    /**
+     * [FIX-261127-SUBAGENT-QUEUE-ANDROID] Drain a non-empty queue when no loop
+     * runs. Called on every `_isStreaming` true -> false edge; see
+     * [QueueIdleDrain] for the race it closes and the rules.
+     */
+    private fun startDrainIfIdle(reason: String) {
+        AppLogger.info(TAG_STREAM, "📨[DRAIN] startDrainIfIdle($reason) — ${_promptQueue.value.size} prompt(s) queued")
+        resumeQueueAfterCancel(auto = true, reason = reason)
+    }
+
+    /** [FIX-261127-SUBAGENT-QUEUE-ANDROID] One kick at a time; see [QueueIdleDrain]. */
+    private val idleDrain = QueueIdleDrain()
+
+    /**
+     * @param auto an automatic kick (the `_isStreaming` edge, a failed
+     *   compaction): never repeated for the same head of queue, and never
+     *   drops the queue. An explicit kick (Stop, compaction done, model switch)
+     *   keeps its old behaviour.
+     */
+    private fun resumeQueueAfterCancel(auto: Boolean = false, reason: String = "cancel") {
         viewModelScope.launch {
             kotlinx.coroutines.delay(200)
-            if (_promptQueue.value.isEmpty()) return@launch
-            if (_isStreaming.value) return@launch
-            // [T-android-compact-queued-drain] Defer while a compact is in
-            // flight — draining would mutate agentHistory mid-marker-write.
-            // Safe to just return: every SUCCESSFUL compact re-kicks this
-            // function from its own tail, so a deferred drain is never lost
-            // (and a failed compact leaves the queue pending by design).
-            if (_isCompacting.value) {
-                AppLogger.info(TAG, "resumeQueueAfterCancel: compact in flight — deferring to its completion kick")
+            // [T-android-compact-queued-drain] A compact in flight defers the
+            // drain — draining would mutate agentHistory mid-marker-write. Safe:
+            // a compact's end re-kicks this function from its own tail, so a
+            // deferred drain is never lost.
+            // [FIX-261127-SUBAGENT-QUEUE-ANDROID] The checks (empty, streaming,
+            // compacting) and the claim are one step in QueueIdleDrain, so two
+            // kicks landing together start one loop, not two.
+            val verdict = idleDrain.tryClaim(
+                queue = _promptQueue.value,
+                isStreaming = _isStreaming.value,
+                isCompacting = _isCompacting.value,
+                auto = auto,
+            )
+            if (verdict != QueueIdleDrain.Verdict.KICK) {
+                if (verdict != QueueIdleDrain.Verdict.EMPTY && verdict != QueueIdleDrain.Verdict.STREAMING) {
+                    AppLogger.info(TAG, "resumeQueueAfterCancel($reason): not draining — $verdict")
+                }
                 return@launch
             }
-
+            try {
             val initialProvider = currentProvider
             if (initialProvider == null) {
+                if (auto) {
+                    // Never drop prompts on an automatic kick: the next send or
+                    // model pick drains them.
+                    AppLogger.warning(TAG, "resumeQueueAfterCancel($reason): no provider, leaving ${_promptQueue.value.size} prompt(s) queued")
+                    return@launch
+                }
                 AppLogger.warning(TAG, "resumeQueueAfterCancel: no provider, dropping queue")
                 _promptQueue.value = emptyList()
                 _messages.value = _messages.value.filterNot { it.isQueued }
@@ -17723,10 +19796,17 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
                 else "$prefix\n\n${baseSystemPrompt ?: ""}"
             } else baseSystemPrompt
 
+            // [FIX-261127-SUBAGENT-QUEUE-ANDROID] The OAuth refresh and the
+            // system prompt above suspend: a send that started meanwhile owns
+            // the queue now (its loop drains it), so do not start a second one.
+            if (_isStreaming.value || _promptQueue.value.isEmpty()) {
+                AppLogger.info(TAG, "resumeQueueAfterCancel($reason): a run started meanwhile — leaving the queue to it")
+                return@launch
+            }
             // T145: claim the streaming flag synchronously before launching
             // the streamJob so a concurrent send/retry tap is rejected by the
             // entry guard. Mirrors sendMessage discipline.
-            AppLogger.info(TAG_STREAM, "resumeQueueAfterCancel _isStreaming=true (sync, sid=$activeSessionId)")
+            AppLogger.info(TAG_STREAM, "resumeQueueAfterCancel _isStreaming=true (sync, sid=$activeSessionId, reason=$reason)")
             _isStreaming.value = true
             _canResume.value = false
             _error.value = null
@@ -17738,22 +19818,26 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
                 try {
                     if (holdsSlot) SessionConcurrencyManager.acquireSlot(activeSessionId)
                     AppLogger.debug(TAG_STREAM, "resumeQueueAfterCancel streamJob slot acquired")
-                    SessionActivityTracker.setActive(
-                    activeSessionId,
-                    onStop = { cancelStream() },
-                    // [T-android-overlay-multitask] The capsule names the task
-                    // rather than the assistant, so it needs this session's title.
-                    sessionTitle = overlaySessionTitle(),
-                )
-
-                    val activeFallbackStrategy = run {
-                        val groupId = _selectedGroupId.value
-                        groupId?.let { providerRepository.config.value.modelGroups.find { g -> g.id == it }?.fallbackStrategy }
-                            ?: com.openminis.app.data.model.FallbackStrategy.default
-                    }
-                    val fallbackProviders = buildFallbackProviders(provider)
-
+                    // [FIX-261129-03] setActive and everything up to the loop sit
+                    // inside the try whose finally runs setInactive + releaseSlot:
+                    // a non-cancellation throw here (fallback chain, title) used to
+                    // skip both and leave a stale id holding the service + wake lock.
                     try {
+                        SessionActivityTracker.setActive(
+                        activeSessionId,
+                        onStop = { cancelStream() },
+                        // [T-android-overlay-multitask] The capsule names the task
+                        // rather than the assistant, so it needs this session's title.
+                        sessionTitle = overlaySessionTitle(),
+                    )
+
+                        val activeFallbackStrategy = run {
+                            val groupId = _selectedGroupId.value
+                            groupId?.let { providerRepository.config.value.modelGroups.find { g -> g.id == it }?.fallbackStrategy }
+                                ?: com.openminis.app.data.model.FallbackStrategy.default
+                        }
+                        val fallbackProviders = buildFallbackProviders(provider)
+
                         AppLogger.info(TAG_STREAM, "resumeQueueAfterCancel drainQueuedPrompts CALL")
                         drainQueuedPrompts(
                             provider = provider,
@@ -17794,6 +19878,11 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
                     AppLogger.info(TAG_STREAM, "resumeQueueAfterCancel _isStreaming SKIPPED (stale job)")
                 }
                 AppLogger.info(TAG_STREAM, "resumeQueueAfterCancel streamJob EXIT")
+            }
+            } finally {
+                // Held until `_isStreaming` is true (or the kick gave up);
+                // from here the streaming flag itself keeps other kicks out.
+                idleDrain.release()
             }
         }
     }
@@ -17858,7 +19947,7 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
                 AgentContentPart.ToolResult(
                     id = id,
                     name = name,
-                    content = CANCELLED_MARKER,
+                    content = cancelledToolMarker(),
                     isError = true,
                 )
             }
@@ -17879,15 +19968,13 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
         // exists and agentHistory does not already end with the assistant
         // turn we're on, commit the partial text + truncation marker so the
         // model sees an interrupted prior turn on the next call.
-        val partialText = buildString {
-            if (last.content.isNotEmpty()) append(last.content)
-            for (b in last.toolBlocks) {
-                if (b.kind == "text" && b.content.isNotEmpty()) {
-                    if (isNotEmpty()) append('\n')
-                    append(b.content)
-                }
-            }
-        }
+        // [FIX-261027-02] Only the interrupted turn's text: the bubble's
+        // earlier turns are already in agentHistory and the DB.
+        val partialText = InterruptedTurnText.uncommitted(
+            last.content,
+            last.toolBlocks,
+            uncommittedBlocksFrom?.takeIf { it.first == last.id }?.second,
+        )
         val historyEndsWithAssistant =
             agentHistory.lastOrNull()?.role == LLMMessage.Role.ASSISTANT
 
@@ -17911,7 +19998,11 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
             val parts = listOf<AgentContentPart>(
                 AgentContentPart.Text(partialText),
                 AgentContentPart.Text(
-                    "<system-reminder>The user stopped this response. Content may be incomplete.</system-reminder>"
+                    if (helperCutByBudget) {
+                        com.openminis.app.agent.jobs.SubAgentTerminationRules.BUDGET_CUT_RESPONSE_MARKER
+                    } else {
+                        "<system-reminder>The user stopped this response. Content may be incomplete.</system-reminder>"
+                    }
                 ),
             )
             agentHistory.add(
@@ -17932,9 +20023,13 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
             // suppress the re-stamp here.
             markLiveInterruption()
             _canResume.value = true
-        } else if (historyEndsWithAssistant) {
+        } else if (historyEndsWithAssistant || hasAnyToolUse) {
             // Already committed (tool cancel path above handled or prior turn
             // wrote an assistant row). Still allow resume.
+            // [FIX-261027-02] Or stopped before the next turn wrote any text:
+            // the history ends with the tool results, which resume() takes as
+            // its starting point. This case used to reach the branch above by
+            // re-committing the earlier turns' text.
             // [T-android-group-pause-badge-restamp] A LIVE interruption just
             // happened: this is a real entry into the paused state, so the
             // badge's 24h freshness stamp must be refreshed. Cancel any
@@ -18040,21 +20135,25 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
                 try {
                     if (holdsSlot) SessionConcurrencyManager.acquireSlot(activeSessionId)
                     AppLogger.debug(TAG_STREAM, "resume streamJob slot acquired")
-                    SessionActivityTracker.setActive(
-                    activeSessionId,
-                    onStop = { cancelStream() },
-                    // [T-android-overlay-multitask] The capsule names the task
-                    // rather than the assistant, so it needs this session's title.
-                    sessionTitle = overlaySessionTitle(),
-                )
-                    val activeFallbackStrategy = run {
-                        val groupId = _selectedGroupId.value
-                        groupId?.let {
-                            providerRepository.config.value.modelGroups.find { g -> g.id == it }?.fallbackStrategy
-                        } ?: com.openminis.app.data.model.FallbackStrategy.default
-                    }
-                    val fallbackProviders = buildFallbackProviders(provider)
+                    // [FIX-261129-03] setActive and everything up to the loop sit
+                    // inside the try whose finally runs setInactive + releaseSlot:
+                    // a non-cancellation throw here (fallback chain, title) used to
+                    // skip both and leave a stale id holding the service + wake lock.
                     try {
+                        SessionActivityTracker.setActive(
+                        activeSessionId,
+                        onStop = { cancelStream() },
+                        // [T-android-overlay-multitask] The capsule names the task
+                        // rather than the assistant, so it needs this session's title.
+                        sessionTitle = overlaySessionTitle(),
+                    )
+                        val activeFallbackStrategy = run {
+                            val groupId = _selectedGroupId.value
+                            groupId?.let {
+                                providerRepository.config.value.modelGroups.find { g -> g.id == it }?.fallbackStrategy
+                            } ?: com.openminis.app.data.model.FallbackStrategy.default
+                        }
+                        val fallbackProviders = buildFallbackProviders(provider)
                         AppLogger.info(TAG_STREAM, "resume runAgentLoop CALL")
                         runAgentLoop(
                             provider = provider,
@@ -18103,7 +20202,55 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
         }
     }
 
+    // ── [FIX-261104-15] Read replies aloud ─────────────────────────────────
+
+    private var replyReadAloudJob: kotlinx.coroutines.Job? = null
+
+    /**
+     * [FIX-261104-15] Read this session's new replies aloud while "Read
+     * replies" is on, whatever the composer mode (iOS reads from the view
+     * model's stream; Android only did inside the voice panel, so text-mode
+     * turns were never read). Called by the chat screen showing this session;
+     * idempotent. All sessions share one player ([ReplyReadAloudHub], like
+     * the iOS VoiceOutputPlayer.shared), so two chats never talk over each
+     * other; leaving the voice panel no longer cuts the reading off.
+     */
+    internal fun startReplyReadAloud(context: Context) {
+        if (replyReadAloudJob != null) return
+        val app = context.applicationContext
+        com.openminis.app.speech.VoiceOutputState.init(app)
+        val state = com.openminis.app.speech.VoiceOutputState
+        replyReadAloudJob = viewModelScope.launch {
+            kotlinx.coroutines.flow.combine(state.isEnabled, state.isMuted) { on, muted -> on && !muted }
+                .distinctUntilChanged()
+                .collectLatest { readReplies ->
+                    if (!readReplies) {
+                        ReplyReadAloudHub.existing()?.stop()
+                        return@collectLatest
+                    }
+                    val player = ReplyReadAloudHub.player(app)
+                    val follower = ReplyReadAloudFollower(
+                        reader = object : ReplyReader {
+                            override fun appendText(chunk: String) = player.appendText(chunk)
+                            override fun flush() = player.flush()
+                            override fun speakQueued(text: String) = player.speakQueued(text)
+                            override fun stop() = player.stop()
+                        },
+                        finalContent = { id -> _messages.value.lastOrNull { it.id == id }?.content },
+                        log = { Log.i("ReadReplies", "[${activeSessionId.take(8)}] $it") },
+                        uiChinese = { uiLanguageIsChinese(app) },
+                    )
+                    kotlinx.coroutines.flow.combine(streamingById, isStreaming) { stream, streaming ->
+                        stream to streaming
+                    }.collect { (stream, streaming) -> follower.onUpdate(stream, streaming) }
+                }
+        }
+    }
+
     override fun onCleared() {
+        // The shared player is not this view model's: what it is reading
+        // finishes even after the chat is closed, as on iOS.
+        replyReadAloudJob?.cancel()
         // [T-sub-agents-queue] Nothing can re-enter a queued delegation once
         // this view model is gone; leaving the starter installed would let the
         // registry call into a cleared VM.
@@ -18263,12 +20410,20 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
             // single in-order list would then start with a file name and shift
             // every image caption onto the wrong tile.
             val restoredImageNames = mutableListOf<String>()
+            // [FIX-261121-11] Each image's original, positional with
+            // restoredImageUris; null where the tile is the original itself.
+            val restoredImageOriginals = mutableListOf<Uri?>()
             val restoredFileNames = mutableListOf<String>()
             // T150: file:// URIs of restored non-image attachments, in the
             // same order as the non-image suffix of the joined name list.
             // Powers the user-bubble file chip → FilePreviewScreen tap after
             // a session reload.
             val restoredAttachmentUris = mutableListOf<Uri>()
+            // [FIX-261121-10] The same two columns for files named only in
+            // the <user-attached-files> text. They go before the pasted
+            // blocks, which is the order the live bubble has.
+            val inventoryFileUris = mutableListOf<Uri>()
+            val inventoryFileNames = mutableListOf<String>()
 
             if (entity.role == "assistant" && !entity.reasoningContent.isNullOrEmpty()) {
                 blocks.add(AssistantBlock(
@@ -18282,12 +20437,30 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
 
             try {
                 val array = org.json.JSONArray(entity.partsJson)
+                // [FIX-261121-10] Files that have no part of their own: their
+                // cards are rebuilt from the <user-attached-files> text, as
+                // on iOS. Empty for a message stored with mediaRef parts for
+                // its files - those take the "mediaRef" branch below, as
+                // before. A card is kept when its file is gone (the uploads
+                // folder can be changed from the shell); it then shows that.
+                if (entity.role == "user") {
+                    val uploads = UploadedFileRef.uploadsDir(context.filesDir, entity.sessionId)
+                    for (e in com.openminis.app.data.repository.AttachedFilesInventory.uploadedFiles(array)) {
+                        inventoryFileUris.add(Uri.fromFile(java.io.File(uploads, e.name)))
+                        inventoryFileNames.add(e.name)
+                    }
+                }
                 var textBlockCounter = 0
                 for (i in 0 until array.length()) {
                     val obj = array.getJSONObject(i)
                     when (obj.optString("type")) {
                         "text" -> {
                             val raw = obj.optString("value", "")
+                            // [FIX-261127-ANDROID-ALIGN] A hidden nudge (iOS
+                            // internalUserNudgeTexts, possibly synced from
+                            // another platform) is dropped by exact text, not
+                            // only by the reminder strip below.
+                            if (entity.role == "user" && ChatMessage.isInternalUserNudgeText(raw)) continue
                             // Strip <system-reminder>...</system-reminder> blocks
                             // here only — agentHistory in memory and the DB row
                             // both keep the raw text, so the LLM still sees the
@@ -18329,7 +20502,11 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
                                 id = toolId,
                                 kind = "tool_use",
                                 toolName = value.optString("name", ""),
-                                toolTitle = value.optString("description", ""),
+                                // [FIX-261031-16] Rows saved before `title` was read
+                                // have no description; take it from the stored input.
+                                toolTitle = value.optString("description", "").ifEmpty {
+                                    ToolTitleReminder.titleOf(toolInput) ?: ""
+                                },
                                 toolArgs = toolInput,
                                 // [T-tool-title-reminder] Model-facing note, not card text.
                                 content = result?.output?.let { ToolTitleReminder.stripForDisplay(it) }
@@ -18338,7 +20515,8 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
                                     result == null -> ToolBlockStatus.SUCCESS
                                     !result.success && (
                                         result.output.startsWith(CANCELLED_MARKER) ||
-                                            result.output.startsWith(LEGACY_CANCELLED_MARKER)
+                                            result.output.startsWith(LEGACY_CANCELLED_MARKER) ||
+                                            result.output.startsWith(com.openminis.app.agent.jobs.SubAgentTerminationRules.BUDGET_CUT_TOOL_MARKER)
                                     ) -> ToolBlockStatus.CANCELLED
                                     result.success -> ToolBlockStatus.SUCCESS
                                     else -> ToolBlockStatus.FAILED
@@ -18355,10 +20533,40 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
                         "mediaRef" -> {
                             if (entity.role != "user") continue
                             val value = obj.optJSONObject("value") ?: continue
-                            val rel = value.optString("relativePath", "")
-                            if (rel.isEmpty()) continue
-                            val file = java.io.File(mediaStore.mediaBaseDir, rel)
-                            if (!file.exists()) continue
+                            // [FIX-261121-11] An image stored once: the tile
+                            // is the model's copy in this session's folder,
+                            // full screen and edit open the original in
+                            // uploads. Either one alone still gives a tile
+                            // (the original can be removed from the shell);
+                            // with both gone the tile is left out, as a
+                            // missing media file always was.
+                            if (ModelImageRef.isModelCopy(value)) {
+                                val root = java.io.File(context.filesDir, "minis-sessions")
+                                val copy = ModelImageRef.modelFile(value, entity.sessionId, root)?.takeIf { it.exists() }
+                                val original = ModelImageRef.originalFile(value, entity.sessionId, root)
+                                val tile = copy ?: original?.takeIf { it.exists() } ?: continue
+                                // Positional with restoredImageUris; padded
+                                // for older images that come before it.
+                                while (restoredImageOriginals.size < restoredImageUris.size) restoredImageOriginals.add(null)
+                                restoredImageUris.add(Uri.fromFile(tile))
+                                restoredImageOriginals.add(original?.let { Uri.fromFile(it) })
+                                restoredImageNames.add(value.optString("originalFileName", "").ifEmpty { tile.name })
+                                continue
+                            }
+                            // [FIX-261121-07] Two stored forms: a file in the
+                            // media store (every image, every pasted block,
+                            // and files sent before the one-copy change) and
+                            // a file kept only in this session's uploads
+                            // folder ([UploadedFileRef]). A media-store file
+                            // that is gone is left out, as it always was. An
+                            // uploads file can be removed or renamed from the
+                            // shell, so its card stays and shows that the
+                            // file is missing instead of vanishing.
+                            val resolved = UploadedFileRef.resolve(
+                                value, entity.sessionId, context.filesDir, mediaStore.mediaBaseDir,
+                            ) ?: continue
+                            val file = resolved.file
+                            if (!resolved.isUploads && !file.exists()) continue
                             val mime = value.optString("mimeType", "")
                             val name = value.optString("originalFileName", "").ifEmpty { file.name }
                             // T150: branch on mime so non-image mediaRefs land
@@ -18410,7 +20618,17 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
             // or messages that were entirely a system-reminder). A user message that is
             // *only* an image attachment (no caption) still has visible content and must
             // not be skipped — restoredImageUris carries it.
-            if (entity.role == "user" && text.isBlank() && restoredImageUris.isEmpty()) return@mapNotNull null
+            // [FIX-261121-10] ...and so does one that is only a file: named
+            // in the inventory text, or (an older record) by a mediaRef part.
+            // The second was missing here since file attachments were first
+            // persisted: a message that was only a file, sent without text,
+            // showed its card until the chat was reloaded and was then left
+            // out as "empty" - seen again on a Pixel 4a while verifying this
+            // change. The file column also holds pasted blocks, so a message
+            // that is only a pasted block is kept too.
+            if (entity.role == "user" && text.isBlank() && restoredImageUris.isEmpty() &&
+                inventoryFileUris.isEmpty() && restoredAttachmentUris.isEmpty()
+            ) return@mapNotNull null
             // Skip assistant messages that became empty after stripping system-reminders
             // and have no tool / thinking blocks to fall back on — would otherwise
             // render as a phantom blank assistant bubble.
@@ -18428,10 +20646,11 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
                 role = entity.role,
                 content = text,
                 imageUris = restoredImageUris,
+                imageOriginalUris = if (restoredImageOriginals.any { it != null }) restoredImageOriginals else emptyList(),
                 // Image names first, then file names — the invariant
                 // UserAttachmentList's `drop(imageUris.size)` relies on.
-                attachmentNames = restoredImageNames + restoredFileNames,
-                attachmentUris = restoredAttachmentUris,
+                attachmentNames = restoredImageNames + inventoryFileNames + restoredFileNames,
+                attachmentUris = inventoryFileUris + restoredAttachmentUris,
                 toolBlocks = blocks,
                 sourceDbIds = listOf(entity.id),
                 // [T-android-usage-capsule-time] Only assistant rows carry
@@ -18735,6 +20954,14 @@ internal object ChatHistoryRebuild {
         entity: MessageEntity,
         mediaBaseDir: java.io.File,
         visionPlaceholderFor: (String?) -> String?,
+    ): LLMMessage = toLLMMessage(entity, mediaBaseDir, java.io.File(mediaBaseDir.parentFile, "minis-sessions"), visionPlaceholderFor)
+
+    /** [sessionsRoot] is `filesDir/minis-sessions`, where the model's copies are ([FIX-261121-11]). */
+    fun toLLMMessage(
+        entity: MessageEntity,
+        mediaBaseDir: java.io.File,
+        sessionsRoot: java.io.File,
+        visionPlaceholderFor: (String?) -> String?,
     ): LLMMessage {
         with(entity) {
             val r = if (role == "user") LLMMessage.Role.USER else LLMMessage.Role.ASSISTANT
@@ -18803,6 +21030,23 @@ internal object ChatHistoryRebuild {
                             // on disk under attachments/uploads, so the agent can
                             // re-fetch via shell tools.
                             val v = obj.optJSONObject("value") ?: continue
+                            // [FIX-261121-07] A file kept only in the uploads
+                            // folder is never an image and never a pasted
+                            // block: nothing of it goes into the request (the
+                            // model reads it through the shell). Its
+                            // relativePath is not a media-store path and must
+                            // not be opened as one here.
+                            if (UploadedFileRef.safeNameOf(v) != null) continue
+                            // [FIX-261121-11] An image stored once: the part
+                            // names the model's copy, the bytes the first
+                            // send used, and they are sent again as they
+                            // are - no decode, no resize, so the request is
+                            // the same every turn. Only when that copy is
+                            // gone is one made again from the original.
+                            if (ModelImageRef.isModelCopy(v)) {
+                                addStoredModelCopy(v, sessionId, sessionsRoot, contentParts, imageParts, visionPlaceholderFor)
+                                continue
+                            }
                             val rel = v.optString("relativePath", "")
                             if (rel.isEmpty()) continue
                             val mime = v.optString("mimeType", "image/jpeg")
@@ -18855,8 +21099,20 @@ internal object ChatHistoryRebuild {
                             if (!mime.startsWith("image/")) continue
                             val file = java.io.File(mediaBaseDir, rel)
                             if (!file.exists()) continue
-                            val original = try { file.readBytes() } catch (_: Exception) { continue }
                             val restoredPath = v.optString("linuxPath", "").ifEmpty { null }
+                            // [FIX-261121-01] (#593) The stored original is
+                            // read whole: one over the image limit (stored
+                            // before there was one) is not read, and the model
+                            // is told a picture was left out instead of the
+                            // turn quietly losing it. Running out of memory on
+                            // the read or the decode ends the same way rather
+                            // than ending the process.
+                            val storedBytes = file.length()
+                            if (storedBytes > AttachmentLimits.MAX_IMAGE_BYTES) {
+                                AppLogger.warning(TAG, "[AttachmentLimit] stored image $rel is $storedBytes bytes, not read back")
+                                contentParts.add(AgentContentPart.Text(AttachmentLimits.oversizeImagePlaceholder(restoredPath, storedBytes)))
+                                continue
+                            }
                             // [T-android-image-downscale-parity] The saved file is the
                             // user's full-size original (T209 keeps it for the bubble and
                             // the shell). The model must get the same ≤2000 px copy the
@@ -18864,8 +21120,22 @@ internal object ChatHistoryRebuild {
                             // "unsupported image" on every turn after a restart for a
                             // 1264×23545 long screenshot. The note is rebuilt here, never
                             // persisted, so it cannot double up and old sessions get it.
-                            val downscaled = ImageBudget.downscaleForModel(file, original)
-                            val bytes = downscaled?.bytes ?: original
+                            // [PERF-261121-08] (#593) Made from the file: the
+                            // original is no longer read whole on every rebuild.
+                            val model = try { ImageBudget.modelImageFromStoredFile(file) } catch (_: Exception) { continue } catch (e: OutOfMemoryError) {
+                                AppLogger.error(TAG, "[AttachmentLimit] out of memory reading stored image $rel ($storedBytes bytes)")
+                                contentParts.add(AgentContentPart.Text(AttachmentLimits.oversizeImagePlaceholder(restoredPath, storedBytes)))
+                                continue
+                            }
+                            if (model !is ImageBudget.ModelImage.Ready) {
+                                // Cannot be decoded and too large to pass on
+                                // as it is: say so instead of losing it.
+                                AppLogger.warning(TAG, "[AttachmentLimit] stored image $rel cannot be decoded ($storedBytes bytes), not sent")
+                                contentParts.add(AgentContentPart.Text(AttachmentLimits.unreadableImagePlaceholder(restoredPath)))
+                                continue
+                            }
+                            val downscaled = model.downscaled
+                            val bytes = model.bytes
                             val sendMime = downscaled?.mimeType ?: mime
                             // [T-android-vision-group / GH#182] Seed the read_image
                             // hint on restored images too, so a non-vision main model
@@ -18884,7 +21154,7 @@ internal object ChatHistoryRebuild {
                 contentParts.add(AgentContentPart.Text(partsJson))
             }
 
-            return LLMMessage(
+            val msg = LLMMessage(
                 role = r,
                 content = textContent,
                 imageParts = imageParts,
@@ -18892,7 +21162,62 @@ internal object ChatHistoryRebuild {
                 dbMessageId = id,
                 reasoningContent = reasoningContent,
             )
+            // [FIX-261029-09] The stored send time, re-sent as it was.
+            return if (r == LLMMessage.Role.USER) UserMessageTime.withNote(msg, sentTime) else msg
         }
+    }
+
+    /**
+     * [FIX-261121-11] One image part of the [ModelImageRef] form, as the model
+     * reads it again: the stored copy's bytes, labelled with what they are,
+     * followed by the same "downscaled" note the first send put after it.
+     *
+     * The copy is missing (removed from the shell as
+     * /var/minis/attachments/<uuid>.<ext>): the original in uploads is
+     * reduced again, the way the first send did it. That gives the same
+     * picture, and the same bytes unless the message's byte budget had
+     * re-encoded it. Both gone: the model is told an image was here.
+     */
+    private fun addStoredModelCopy(
+        v: JSONObject,
+        sessionId: String,
+        sessionsRoot: java.io.File,
+        contentParts: MutableList<AgentContentPart>,
+        imageParts: MutableList<LLMMessage.ImagePart>,
+        visionPlaceholderFor: (String?) -> String?,
+    ) {
+        val path = v.optString("linuxPath", "").ifEmpty { null }
+        val stored = ModelImageRef.modelFile(v, sessionId, sessionsRoot)
+        var bytes: ByteArray? = null
+        if (stored != null && stored.isFile && stored.length() <= ModelImageRef.MAX_READ_BYTES) {
+            bytes = try { stored.readBytes() } catch (e: Exception) { null } catch (e: OutOfMemoryError) { null }
+        }
+        var downscaled: ImageBudget.Downscaled? = null
+        var mime: String
+        if (bytes != null) {
+            mime = ImageBudget.sniffFormat(bytes).mimeType ?: v.optString("mimeType", "image/jpeg")
+            downscaled = ModelImageRef.downscaleOf(v, bytes, mime)
+        } else {
+            val original = ModelImageRef.originalFile(v, sessionId, sessionsRoot)?.takeIf { it.isFile }
+            if (original == null || original.length() > AttachmentLimits.MAX_IMAGE_BYTES) {
+                AppLogger.warning(TAG, "[ModelCopy] image of ${v.optString("relativePath")} gone: no stored copy, no original")
+                contentParts.add(AgentContentPart.Text(ModelImageRef.missingImagePlaceholder(path)))
+                return
+            }
+            AppLogger.warning(TAG, "[ModelCopy] stored copy ${v.optString("relativePath")} gone; reduced again from ${original.name}")
+            val model = try { ImageBudget.modelImageFromStoredFile(original) } catch (e: OutOfMemoryError) { ImageBudget.ModelImage.Unreadable } catch (e: Exception) { ImageBudget.ModelImage.Unreadable }
+            if (model !is ImageBudget.ModelImage.Ready) {
+                contentParts.add(AgentContentPart.Text(AttachmentLimits.unreadableImagePlaceholder(path)))
+                return
+            }
+            bytes = model.bytes
+            mime = ImageBudget.sniffFormat(bytes).mimeType ?: v.optString("mimeType", "image/jpeg")
+            downscaled = model.downscaled
+        }
+        val placeholder = visionPlaceholderFor(path)
+        imageParts.add(LLMMessage.ImagePart(bytes, mime, linuxPath = path, noVisionPlaceholder = placeholder))
+        contentParts.add(AgentContentPart.ImageData(bytes, mime, linuxPath = path, noVisionPlaceholder = placeholder))
+        downscaled?.let { contentParts.add(AgentContentPart.Text(ImageBudget.downscaleNote(it, path))) }
     }
 }
 
@@ -18949,7 +21274,17 @@ internal data class PreparedAttachments(
     val nonImageUris: List<Uri>,
     /** [T-android-image-downscale-parity] Parallel to [imageParts]; see downscaleNote. */
     val imageModelNotes: List<String?> = emptyList(),
-)
+    /** [FIX-261121-11] Parallel to [imageUris] (the model's copies): each image's original. */
+    val imageOriginalUris: List<Uri> = emptyList(),
+) {
+    /**
+     * [FIX-261126-07] Nothing of the attachments made it into the message:
+     * every one was left out (too large, unreadable, not saved).
+     */
+    val isEmpty: Boolean
+        get() = imageParts.isEmpty() && attachmentNames.isEmpty() &&
+            mediaRefPartsJson.isEmpty() && attachedFilesXml == null
+}
 
 /**
  * [T-image-real-tests] User image attachments on the way into the history:
@@ -18960,22 +21295,155 @@ internal data class PreparedAttachments(
 internal object ChatAttachmentIngest {
     private const val TAG = ChatViewModel.TAG
 
+    /**
+     * [FIX-261203-02] OpenMinis#634. The name an uploaded file gets in the
+     * chat's uploads folder: the user's own name, deduplicated with `_N`.
+     *
+     * It used to rewrite every character outside `[A-Za-z0-9._-]` to `_`, so
+     * a name of seven CJK characters plus `Mod.rar` landed as `_______Mod.rar` and the model's
+     * `<user-attached-files>` inventory (and any reload) only ever saw that.
+     * iOS keeps the name as it is. Now only what is hostile to a path is
+     * replaced (see [sanitizeUploadName]); CJK, spaces and emoji stay, so the
+     * inventory's `path=` carries the real name and the wire format is
+     * unchanged (no extra attribute; already shipped iOS readers parse it).
+     */
     fun uniqueUploadFileName(dir: java.io.File, original: String): String {
-        val raw = original.substringAfterLast('/').substringAfterLast('\\').ifBlank { "image.jpg" }
-        // Sanitize control / path-hostile chars without going overboard;
-        // safe POSIX path chars are kept.
-        val sanitized = raw.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val sanitized = sanitizeUploadName(original)
         if (!java.io.File(dir, sanitized).exists()) return sanitized
-        val dot = sanitized.lastIndexOf('.')
-        val base = if (dot > 0) sanitized.substring(0, dot) else sanitized
-        val ext = if (dot > 0) sanitized.substring(dot) else ""
         var n = 1
         while (true) {
-            val candidate = "${base}_$n$ext"
+            val candidate = fitUploadName(sanitized, "_$n")
             if (!java.io.File(dir, candidate).exists()) return candidate
             n++
         }
     }
+
+    /**
+     * [FIX-261203-02] A name's limit in UTF-8 bytes. Not the nominal 255: on a
+     * Pixel 4a (Android 13, file-based encryption) a 255-byte name failed with
+     * "Filename too long" both in the app's uploads folder and in the
+     * guest's /tmp, 254 worked; encrypted names need room on some file
+     * systems. 240 leaves a margin for other devices and still holds about
+     * 80 CJK characters.
+     */
+    internal const val UPLOAD_NAME_MAX_BYTES = 240
+
+    /** [FIX-261203-02] An extension longer than this is treated as part of the name. */
+    private const val UPLOAD_EXT_MAX_BYTES = 32
+
+    /**
+     * [FIX-261203-02] The last path component of [original], made safe as a
+     * file name: `"` (it ends the XML attribute the name is written into),
+     * control characters (NUL included) and unpaired surrogates become `_`;
+     * leading dots become `_` (no hidden files, no `.` / `..`); `/` and `\`
+     * cannot remain (only the last component is kept). Everything else -
+     * CJK, spaces, emoji, `&`, `(`, `+` - is kept. Cut to
+     * [UPLOAD_NAME_MAX_BYTES] UTF-8 bytes on a code-point boundary, keeping
+     * the extension. A blank name is `image.jpg`, as before.
+     */
+    internal fun sanitizeUploadName(original: String): String {
+        val raw = original.substringAfterLast('/').substringAfterLast('\\').ifBlank { "image.jpg" }
+        val sb = StringBuilder(raw.length)
+        var i = 0
+        while (i < raw.length) {
+            val cp = raw.codePointAt(i)
+            val hostile = cp == '"'.code || Character.isISOControl(cp) ||
+                (cp in 0xD800..0xDFFF) || cp == 0x2028 || cp == 0x2029
+            if (hostile) sb.append('_') else sb.appendCodePoint(cp)
+            i += Character.charCount(cp)
+        }
+        var lead = 0
+        while (lead < sb.length && sb[lead] == '.') {
+            sb.setCharAt(lead, '_')
+            lead++
+        }
+        return fitUploadName(sb.toString(), "")
+    }
+
+    /**
+     * [FIX-261203-02] The upload naming before #634: everything outside
+     * `[A-Za-z0-9._-]` became `_`. Files already stored under such names are
+     * still matched by an edit-resend ([EditResendReuse.couldBeUploadNameOf]).
+     */
+    internal fun legacySanitizeUploadName(original: String): String =
+        original.substringAfterLast('/').substringAfterLast('\\').ifBlank { "image.jpg" }
+            .replace(Regex("[^A-Za-z0-9._-]"), "_")
+
+    /**
+     * [FIX-261203-02] [name] with [suffix] put before its extension, the
+     * stem cut on a code-point boundary so the whole stays within
+     * [UPLOAD_NAME_MAX_BYTES] UTF-8 bytes. With an empty suffix it only cuts.
+     */
+    internal fun fitUploadName(name: String, suffix: String): String {
+        val (stem, ext) = splitUploadExt(name)
+        val budget = UPLOAD_NAME_MAX_BYTES - utf8Len(suffix) - utf8Len(ext)
+        return cutUtf8(stem, budget) + suffix + ext
+    }
+
+    /** [FIX-261203-02] (stem, extension with its dot); the extension is "" when there is none or it is too long. */
+    internal fun splitUploadExt(name: String): Pair<String, String> {
+        val dot = name.lastIndexOf('.')
+        if (dot <= 0) return name to ""
+        val ext = name.substring(dot)
+        return if (utf8Len(ext) <= UPLOAD_EXT_MAX_BYTES) name.substring(0, dot) to ext else name to ""
+    }
+
+    private fun utf8Len(s: String): Int = s.toByteArray(Charsets.UTF_8).size
+
+    private fun cutUtf8(s: String, maxBytes: Int): String {
+        if (utf8Len(s) <= maxBytes) return s
+        var bytes = 0
+        var i = 0
+        while (i < s.length) {
+            val cp = s.codePointAt(i)
+            val n = utf8Len(String(Character.toChars(cp)))
+            if (bytes + n > maxBytes) break
+            bytes += n
+            i += Character.charCount(cp)
+        }
+        // A cut inside an emoji sequence must not leave a dangling joiner.
+        return s.substring(0, i).trimEnd('\u200D')
+    }
+
+    /**
+     * [FIX-261203-02] True when [uploadName] is what [uniqueUploadFileName]
+     * gives a file whose sanitized name is [sanitized]: that name, or it with
+     * `_N` before the extension (cut to the byte limit the same way).
+     */
+    internal fun isUploadNameFor(uploadName: String, sanitized: String): Boolean {
+        if (uploadName == sanitized) return true
+        val (_, ext) = splitUploadExt(sanitized)
+        if (!uploadName.endsWith(ext)) return false
+        val stem = uploadName.substring(0, uploadName.length - ext.length)
+        val us = stem.lastIndexOf('_')
+        if (us < 0) return false
+        val n = stem.substring(us + 1)
+        if (n.isEmpty() || !n.all { it in '0'..'9' }) return false
+        return uploadName == fitUploadName(sanitized, "_$n")
+    }
+
+    /**
+     * [FIX-261203-02] `minis://<rest>` for a `/var/minis/<rest>` path, the
+     * sub path percent-encoded once - the same set iOS
+     * MinisURLPathEncoding.encodeSubPath leaves as it is (urlPathAllowed),
+     * except `+`, which is encoded too: Android's resolvers decode with
+     * URLDecoder, which reads a bare `+` as a space. ASCII names made of
+     * `[A-Za-z0-9._-]` (every name before #634) come out unchanged.
+     */
+    internal fun minisUrlForLinuxPath(linuxPath: String): String {
+        val rest = linuxPath.removePrefix("/var/minis/")
+        val sb = StringBuilder("minis://")
+        for (b in rest.toByteArray(Charsets.UTF_8)) {
+            val c = b.toInt() and 0xFF
+            val ch = c.toChar()
+            val keep = c < 0x80 && (ch.isLetterOrDigit() || ch in URL_PATH_KEEP)
+            if (keep) sb.append(ch) else sb.append('%').append(HEX[c shr 4]).append(HEX[c and 0xF])
+        }
+        return sb.toString()
+    }
+
+    private const val URL_PATH_KEEP = "-._~!\$&'()*,;=:@/"
+    private val HEX = "0123456789ABCDEF".toCharArray()
 
     /** One image attachment after ingest: what prepareUserAttachments appends to its lists. */
     class IngestedImage(
@@ -18984,14 +21452,233 @@ internal object ChatAttachmentIngest {
         val modelNote: String?,
         val linuxPath: String?,
         val mediaRefPartJson: String,
+        /** [FIX-261121-11] The model's copy: what the bubble shows and a rebuild sends. */
+        val modelFile: java.io.File,
+        /** [FIX-261121-11] The one original, in the uploads folder: what full screen and edit open. */
+        val originalFile: java.io.File,
+        val downscaled: ImageBudget.Downscaled?,
+        /** [FIX-261122-03] The model copy is the stored message's, reused: never deleted here. */
+        val reusedModelCopy: Boolean = false,
     )
 
     /**
-     * The per-image core of prepareUserAttachments, moved verbatim: persist the
-     * ORIGINAL to MediaStore, fit a copy for the model (downscaleForModel), copy
-     * the ORIGINAL into the session's uploads dir, label the model copy with the
-     * MIME of its bytes. Null when MediaStore could not persist it (the caller
-     * skips the attachment, as before).
+     * [FIX-261122-03] An image an edit resends as its message stored it: the
+     * original in uploads and the model copy its part names, read back as
+     * the first send produced them (the part, the bytes, the reduction
+     * note). Null when the copy cannot be read; the caller then writes a new
+     * model copy from the same original.
+     */
+    fun reusedImage(plan: EditResendReuse.Plan): IngestedImage? {
+        val part = plan.modelPart ?: return null
+        val modelFile = plan.modelFile ?: return null
+        val value = part.optJSONObject("value") ?: return null
+        val linuxPath = UploadedFileRef.LINUX_DIR + plan.original.name
+        if (value.optString("linuxPath", "") != linuxPath) return null
+        val bytes = runCatching { modelFile.readBytes() }.getOrNull()?.takeIf { it.isNotEmpty() } ?: return null
+        val mime = value.optString("mimeType", "").ifEmpty { ImageBudget.sniffFormat(bytes).mimeType ?: return null }
+        val downscaled = ModelImageRef.downscaleOf(value, bytes, mime)
+        val ref = com.openminis.app.data.model.MediaRef(
+            id = value.optString("id", "").ifEmpty { modelFile.nameWithoutExtension },
+            relativePath = value.optString("relativePath", ""),
+            mimeType = mime,
+            originalFileName = value.optString("originalFileName", "").ifEmpty { null },
+        )
+        return IngestedImage(
+            ref = ref,
+            imagePart = LLMMessage.ImagePart(bytes, mime, linuxPath = linuxPath),
+            modelNote = downscaled?.let { ImageBudget.downscaleNote(it, linuxPath) },
+            linuxPath = linuxPath,
+            mediaRefPartJson = part.toString(),
+            modelFile = modelFile,
+            originalFile = plan.original,
+            downscaled = downscaled,
+            reusedModelCopy = true,
+        )
+    }
+
+    /** What became of one image attachment. */
+    sealed class ImageIngest {
+        class Stored(val image: IngestedImage) : ImageIngest()
+
+        /** The source could not be opened; the attachment is skipped, as it always was. */
+        object NotRead : ImageIngest()
+
+        /** It passed the image limit while it was copied; nothing of it is kept. */
+        object TooLarge : ImageIngest()
+
+        /** It could not be written; nothing of it is kept. */
+        object Unsaved : ImageIngest()
+
+        /**
+         * It cannot be decoded and is too large to send as it is
+         * ([ImageBudget.UNDECODABLE_PASSTHROUGH_MAX_BYTES]): kept as a plain
+         * file in the uploads folder, not sent as a picture.
+         */
+        class AsFile(val file: java.io.File, val safeName: String) : ImageIngest()
+    }
+
+    /**
+     * The `mediaRef` part of an image stored the [FIX-261121-11] way: the
+     * model's copy in the session folder, marked [ModelImageRef.COPY_MODEL],
+     * the original named by [linuxPath], and the sizes of a reduction.
+     */
+    fun modelCopyPartJson(
+        ref: com.openminis.app.data.model.MediaRef,
+        linuxPath: String,
+        downscaled: ImageBudget.Downscaled?,
+    ): String {
+        val json = JSONObject(ChatPartsJson.buildMediaRefPartJson(ref, linuxPath = linuxPath))
+        val value = json.getJSONObject("value").put(ModelImageRef.COPY_KEY, ModelImageRef.COPY_MODEL)
+        downscaled?.let { value.put(ModelImageRef.DOWNSCALE_KEY, ModelImageRef.downscaleJson(it)) }
+        return json.toString()
+    }
+
+    /** [bytes] written to [file] through a temporary sibling; false (and nothing left) when that fails. */
+    fun writeModelCopy(file: java.io.File, bytes: ByteArray): Boolean {
+        val tmp = java.io.File(file.parentFile, file.name + ".tmp")
+        return try {
+            file.parentFile?.mkdirs()
+            tmp.writeBytes(bytes)
+            if (!tmp.renameTo(file)) throw java.io.IOException("cannot rename the temporary file into place")
+            true
+        } catch (t: Throwable) {
+            runCatching { tmp.delete() }
+            val free = runCatching { file.parentFile?.usableSpace }.getOrNull()?.toString() ?: "unknown"
+            AppLogger.error(TAG, "[MediaSave] failed path=${file.name} bytes=${bytes.size} error=${t.javaClass.simpleName} freeBytes=$free ${t.message.orEmpty()}")
+            false
+        }
+    }
+
+    /**
+     * The per-image core of prepareUserAttachments: copy the ORIGINAL into the
+     * session's uploads dir, fit a copy for the model, store that copy, label
+     * it with the MIME of its bytes.
+     *
+     * [PERF-261121-08] (OpenMinis/OpenMinis#593) The original is never read
+     * into memory: it streams from [open] (stopped at [limitBytes]) and the
+     * model's copy is decoded from the stored file at a sample rate
+     * ([ImageBudget.modelImageFromFile]).
+     *
+     * [FIX-261121-11] (#593) The original is stored ONCE, in the uploads
+     * folder, where the agent's shell reads it. The media store no longer
+     * gets a second full copy: what the message records instead is the
+     * model's copy ([ModelImageRef]) - a few hundred KB, the bytes a history
+     * rebuild sends again unchanged, and what the bubble's tile shows. This
+     * is what iOS stores. [mediaStore] is no longer written for images.
+     *
+     * Every file this writes is added to [written] before its first byte, so
+     * a stopped ingest removes them; [check] throws to stop.
+     */
+    fun ingestImage(
+        open: () -> java.io.InputStream?,
+        limitBytes: Long,
+        check: () -> Unit,
+        written: MutableList<java.io.File>,
+        mimeType: String,
+        fileName: String,
+        sessionId: String,
+        @Suppress("UNUSED_PARAMETER") mediaStore: com.openminis.app.data.storage.MediaStore,
+        uploadsHostDir: java.io.File,
+        // [FIX-261122-03] An original already in the uploads folder (an edit
+        // resending what its message stored): it is used as it is - not
+        // copied, and not added to [written], so a stopped ingest leaves it.
+        existingOriginal: java.io.File? = null,
+    ): ImageIngest {
+        val original: java.io.File
+        val safeName: String
+        if (existingOriginal != null) {
+            if (existingOriginal.length() > limitBytes) return ImageIngest.TooLarge
+            original = existingOriginal
+            safeName = existingOriginal.name
+        } else {
+        val source = open() ?: return ImageIngest.NotRead
+        uploadsHostDir.mkdirs()
+        safeName = uniqueUploadFileName(uploadsHostDir, fileName)
+        original = java.io.File(uploadsHostDir, safeName)
+        written.add(original)
+        var stopped: Throwable? = null
+        try {
+            source.use { input ->
+                original.outputStream().use { output ->
+                    GuardedInputStream(input, limitBytes) {
+                        try { check() } catch (t: Throwable) { stopped = t; throw t }
+                    }.copyTo(output, 64 * 1024)
+                }
+            }
+        } catch (e: AttachmentTooLargeException) {
+            runCatching { original.delete() }
+            written.remove(original)
+            return ImageIngest.TooLarge
+        } catch (e: Exception) {
+            stopped?.let { throw it }
+            // The only copy of the original could not be written (a full
+            // disk): nothing of the image is kept, as when the media store
+            // refused it before.
+            val free = runCatching { uploadsHostDir.usableSpace }.getOrNull()?.toString() ?: "unknown"
+            AppLogger.error(TAG, "[MediaSave] failed path=uploads/$safeName error=${e.javaClass.simpleName} freeBytes=$free ${e.message.orEmpty()}")
+            runCatching { original.delete() }
+            written.remove(original)
+            return ImageIngest.Unsaved
+        }
+        stopped?.let { throw it }
+        }
+        val linuxPath = UploadedFileRef.LINUX_DIR + safeName
+
+        // Resize only for the LLM payload - token-efficient and a
+        // close-enough sketch of the picture for the model. An image that
+        // already fits is sent as its own bytes.
+        val model = ImageBudget.modelImageFromFile(original)
+        if (model !is ImageBudget.ModelImage.Ready) {
+            // Not a picture this device can read, and too large to hand on
+            // as it is: it stays as a file.
+            return ImageIngest.AsFile(original, safeName)
+        }
+        val downscaled = model.downscaled
+        val inferenceBytes = model.bytes
+
+        // [T-android-image-upload-format] Label the part with what
+        // inferenceBytes ARE, not what the attachment was. The model copy is
+        // re-encoded for anything over 2000 px (a HEIC photo comes out JPEG),
+        // and the old code kept "image/heic" on those JPEG bytes - which
+        // DeepSeek rejects on the label alone.
+        val inferenceMime = ImageBudget.sniffFormat(inferenceBytes).mimeType ?: mimeType
+
+        // [FIX-261121-11] The model's copy, stored where iOS stores it.
+        check()
+        val id = java.util.UUID.randomUUID().toString()
+        val modelName = "$id.${ModelImageRef.extensionFor(ImageBudget.sniffFormat(inferenceBytes).mimeType, fileName)}"
+        val modelFile = java.io.File(uploadsHostDir.parentFile, modelName)
+        written.add(modelFile)
+        if (!writeModelCopy(modelFile, inferenceBytes)) {
+            // A reused original belongs to the stored message and stays.
+            if (existingOriginal == null) runCatching { original.delete() }
+            written.remove(original)
+            written.remove(modelFile)
+            return ImageIngest.Unsaved
+        }
+        val ref = com.openminis.app.data.model.MediaRef(
+            id = id,
+            relativePath = ModelImageRef.relativePath(sessionId, modelName),
+            mimeType = inferenceMime,
+            originalFileName = fileName,
+        )
+        return ImageIngest.Stored(
+            IngestedImage(
+                ref = ref,
+                imagePart = LLMMessage.ImagePart(inferenceBytes, inferenceMime, linuxPath = linuxPath),
+                modelNote = downscaled?.let { ImageBudget.downscaleNote(it, linuxPath) },
+                linuxPath = linuxPath,
+                mediaRefPartJson = modelCopyPartJson(ref, linuxPath, downscaled),
+                modelFile = modelFile,
+                originalFile = original,
+                downscaled = downscaled,
+            ),
+        )
+    }
+
+    /**
+     * The same from bytes already in memory (tests and callers that hold
+     * them); null when the image could not be stored as a picture.
      */
     fun ingestImage(
         rawBytes: ByteArray,
@@ -19000,63 +21687,19 @@ internal object ChatAttachmentIngest {
         sessionId: String,
         mediaStore: com.openminis.app.data.storage.MediaStore,
         uploadsHostDir: java.io.File,
-    ): IngestedImage? {
-                val ref = try {
-                    mediaStore.saveMedia(
-                        data = rawBytes,
-                        mimeType = mimeType,
-                        sessionId = sessionId,
-                        originalFileName = fileName,
-                    )
-                } catch (e: Exception) {
-                    Log.e(TAG, "Failed to persist image attachment ${fileName}", e)
-                    return null
-                }
-                // Resize only for the LLM payload — token-efficient and a
-                // close-enough sketch of the picture for the model. Falls
-                // back to raw bytes if the source is already small or the
-                // decode/compress step fails.
-                // [T-android-image-downscale-parity] The same function rebuilds
-                // this copy from the saved original on reload (toLLMMessage), so
-                // every turn sends the same ≤2000 px image, as iOS does.
-                val downscaled = ImageBudget.downscaleForModel(rawBytes)
-                val inferenceBytes = downscaled?.bytes ?: rawBytes
-
-                // Mirror ORIGINAL bytes into the iSH uploads dir under a
-                // unique safe name so agent shell tools see the full-res
-                // image. Don't fail the send if this write fails —
-                // image_url in the request still carries (resized) bytes;
-                // the model just won't be able to ask the agent to re-read
-                // the same file from shell.
-                //
-                // Done BEFORE ImagePart construction so the linuxPath is
-                // attached to the part — request-level image budgeting
-                // uses it to emit a re-fetchable text placeholder when
-                // the cumulative payload would exceed the per-request cap.
-                val safeName = uniqueUploadFileName(uploadsHostDir, fileName)
-                val dest = java.io.File(uploadsHostDir, safeName)
-                val uploadOk = try { dest.writeBytes(rawBytes); true } catch (e: Exception) {
-                    Log.w(TAG, "uploads write failed for ${fileName}: ${e.message}")
-                    false
-                }
-                val linuxPath = if (uploadOk) "/var/minis/attachments/uploads/$safeName" else null
-
-                // [T-android-image-upload-format] Label the part with what
-                // inferenceBytes ARE, not what the attachment was. downscaleForModel
-                // re-encodes anything over 2000 px (a HEIC photo comes out JPEG),
-                // and the old code kept "image/heic" on those JPEG bytes — which
-                // DeepSeek rejects on the label alone. The provider boundary
-                // re-derives the MIME too; this keeps the in-memory part honest
-                // for every other consumer (Vision Group, model-use, audits).
-                val inferenceMime = ImageBudget.sniffFormat(inferenceBytes).mimeType ?: mimeType
-                return IngestedImage(
-                    ref = ref,
-                    imagePart = LLMMessage.ImagePart(inferenceBytes, inferenceMime, linuxPath = linuxPath),
-                    modelNote = downscaled?.let { ImageBudget.downscaleNote(it, linuxPath) },
-                    linuxPath = linuxPath,
-                    mediaRefPartJson = ChatPartsJson.buildMediaRefPartJson(ref, linuxPath = linuxPath),
-                )
-    }
+    ): IngestedImage? = (
+        ingestImage(
+            open = { java.io.ByteArrayInputStream(rawBytes) },
+            limitBytes = Long.MAX_VALUE,
+            check = {},
+            written = mutableListOf(),
+            mimeType = mimeType,
+            fileName = fileName,
+            sessionId = sessionId,
+            mediaStore = mediaStore,
+            uploadsHostDir = uploadsHostDir,
+        ) as? ImageIngest.Stored
+    )?.image
 
     fun addModelImage(
         parts: MutableList<AgentContentPart>,
@@ -19112,9 +21755,52 @@ internal object ChatAttachmentIngest {
         clockMs: () -> Long,
         onBudgetMutated: (ImageBudget.BudgetResult) -> Unit,
         fileUri: (java.io.File) -> Uri,
+        // [PAR-261112-01] Names of the attachments that could not be stored
+        // and are therefore not part of the message; called once, only when
+        // there are any. The chat tells the user (iOS 119711a1f, #253).
+        onUnsaved: (List<String>) -> Unit = {},
+        // [FIX-261121-01] The size the source reports for an attachment
+        // before it is opened (OpenableColumns.SIZE, a file's length); null
+        // when it reports none.
+        sizeOf: (InputAttachment) -> Long? = { null },
+        // Names of the attachments left out for their size
+        // ([AttachmentLimits]); called once, only when there are any.
+        onTooLarge: (List<String>) -> Unit = {},
+        // Called before every read of a copy: throws to stop the ingest (a
+        // cancelled coroutine, the user's Stop). Every file this call wrote
+        // is then deleted and the throwable goes to the caller.
+        checkCancelled: () -> Unit = {},
+        // [PERF-261121-08] Names of the images that could not be decoded and
+        // were attached as plain files instead; called once, only when there
+        // are any.
+        onUndecodableImages: (List<String>) -> Unit = {},
+        // [FIX-261122-03] What the message being edited stored, read before
+        // the edit removed it; null for every other send. An attachment
+        // restored by an edit is reused without it too, when its uri is
+        // already a file in this session's uploads folder ([EditResendReuse]).
+        reuseSource: EditResendReuse.Source? = null,
     ): PreparedAttachments {
+        val unsaved = mutableListOf<String>()
+        val tooLarge = mutableListOf<String>()
+        // [PERF-261121-08] Images that could not be decoded and were attached
+        // as plain files, and the line each leaves for the model.
+        val undecodable = mutableListOf<String>()
+        val fileNotes = mutableListOf<String>()
+        // [FIX-261121-01] Every file written by this call, for the clean-up
+        // when it is stopped half way.
+        val written = mutableListOf<java.io.File>()
+        var aborted: Throwable? = null
+        val check: () -> Unit = {
+            try { checkCancelled() } catch (t: Throwable) { aborted = t; throw t }
+        }
+        // Raw image bytes still held for the message (an image the decoder
+        // could not shrink is kept as it came).
+        var imageBytesHeld = 0L
         val imageParts = mutableListOf<LLMMessage.ImagePart>()
         val imageUris = mutableListOf<Uri>()
+        // [FIX-261121-11] Parallel to imageUris: each image's original.
+        val imageOriginalUris = mutableListOf<Uri>()
+        val imageIngested = mutableListOf<ChatAttachmentIngest.IngestedImage>()
         val imageNames = mutableListOf<String>()
         val nonImageNames = mutableListOf<String>()
         val nonImageUris = mutableListOf<Uri>()
@@ -19125,7 +21811,6 @@ internal object ChatAttachmentIngest {
         // the persisted order image-first means restoredAttachmentNames
         // and restoredAttachmentUris also come out image-first/non-image-suffix.
         val imageMediaRefPartsJson = mutableListOf<String>()
-        val nonImageMediaRefPartsJson = mutableListOf<String>()
         val imageUploadPaths = mutableListOf<String>()
         // [T-android-image-downscale-parity] One entry per imageParts entry: the
         // "downscaled from W×H" note, or null when the image was sent as-is.
@@ -19139,6 +21824,9 @@ internal object ChatAttachmentIngest {
             filesDir,
             "minis-sessions/$sessionId/attachments/uploads",
         ).apply { mkdirs() }
+        // [FIX-261122-03] Stored files an edit's attachments are sent as.
+        val sessionsRoot = java.io.File(filesDir, "minis-sessions")
+        val reuseClaimed = mutableSetOf<java.io.File>()
         // Metadata captured per attachment for the <user-attached-files> XML.
         data class UploadMeta(val linuxPath: String, val size: Long, val modifiedIso: String)
         val metas = mutableListOf<UploadMeta>()
@@ -19149,33 +21837,110 @@ internal object ChatAttachmentIngest {
         ).apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }
         val nowStr = isoFormatter.format(java.util.Date(nowMs))
 
+        try {
         for (attachment in attachments) {
             if (attachment.isImage) {
-                // T209: read the original image bytes once and reuse them
-                // for storage + uploads dir; only the LLM inference payload
-                // gets the resized copy. Pre-T209 the resized JPEG was used
-                // for all three, so chat history fullscreen view and agent
-                // shell tools (read_image / cat) saw a 1024px JPEG instead
-                // of the user's original picture. Matches iOS canonical
+                // T209: the ORIGINAL image is what is stored (media store +
+                // uploads dir); only the LLM inference payload gets the
+                // resized copy. Pre-T209 the resized JPEG was used for all
+                // three, so chat history fullscreen view and agent shell tools
+                // (read_image / cat) saw a 1024px JPEG instead of the user's
+                // original picture. Matches iOS canonical
                 // (AIChatViewModel.swift L1595-1617).
-                val rawBytes = try {
-                    openStream(attachment)?.use { it.readBytes() }
+                // [FIX-261121-01] Its size is checked before the first byte
+                // is read, and the copy itself stops at the limit when the
+                // source reported no size. A 450 MB .jpg used to end the
+                // process with OutOfMemoryError here (an Error, so no catch
+                // below stopped it).
+                // [PERF-261121-08] The file is no longer read into memory at
+                // all: it streams to disk and the model's copy is decoded
+                // from there (see [ChatAttachmentIngest.ingestImage]). The
+                // limit stays as it was.
+                check()
+                if (AttachmentLimits.declaredTooLarge(sizeOf(attachment), isImage = true) ||
+                    imageBytesHeld >= AttachmentLimits.MAX_IMAGE_BYTES_HELD_PER_SEND
+                ) {
+                    Log.w(TAG, "image too large, left out: ${attachment.fileName}")
+                    tooLarge.add(attachment.fileName)
+                    continue
+                }
+                // [FIX-261122-03] An edit resending what its message stored:
+                // the original (and, with its stored part, the model copy)
+                // is used as it is.
+                val reuse = EditResendReuse.resolve(attachment, uploadsHostDir, sessionsRoot, sessionId, reuseSource, reuseClaimed)
+                val reusedImage = reuse?.let { ChatAttachmentIngest.reusedImage(it) }
+                val outcome = if (reusedImage != null) ChatAttachmentIngest.ImageIngest.Stored(reusedImage) else try {
+                    ChatAttachmentIngest.ingestImage(
+                        open = { openStream(attachment) },
+                        limitBytes = AttachmentLimits.MAX_IMAGE_BYTES,
+                        check = check,
+                        written = written,
+                        mimeType = attachment.mimeType,
+                        fileName = attachment.fileName,
+                        sessionId = sessionId,
+                        mediaStore = mediaStore,
+                        uploadsHostDir = uploadsHostDir,
+                        existingOriginal = reuse?.original,
+                    )
+                } catch (e: OutOfMemoryError) {
+                    // The backstop only: the limits above are the defence.
+                    Log.e(TAG, "out of memory reading image ${attachment.fileName}, left out")
+                    tooLarge.add(attachment.fileName)
+                    continue
                 } catch (e: Exception) {
+                    aborted?.let { throw it }
                     Log.w(TAG, "image read failed for ${attachment.fileName}: ${e.message}")
-                    null
-                } ?: continue
-                val ingested = ChatAttachmentIngest.ingestImage(
-                    rawBytes, attachment.mimeType, attachment.fileName, sessionId, mediaStore, uploadsHostDir,
-                ) ?: continue
+                    continue
+                }
+                // The media store reports a stopped copy as a failed one.
+                aborted?.let { throw it }
+                val ingested = when (outcome) {
+                    is ChatAttachmentIngest.ImageIngest.Stored -> outcome.image
+                    ChatAttachmentIngest.ImageIngest.NotRead -> {
+                        Log.w(TAG, "image read failed for ${attachment.fileName}: no stream")
+                        continue
+                    }
+                    ChatAttachmentIngest.ImageIngest.TooLarge -> {
+                        Log.w(TAG, "image too large, left out: ${attachment.fileName}")
+                        tooLarge.add(attachment.fileName)
+                        continue
+                    }
+                    ChatAttachmentIngest.ImageIngest.Unsaved -> {
+                        unsaved.add(attachment.fileName)
+                        continue
+                    }
+                    is ChatAttachmentIngest.ImageIngest.AsFile -> {
+                        // [PERF-261121-08] Not a picture this device can
+                        // decode, and too large to hand to the model as it
+                        // is: it is attached as a plain file (a file card,
+                        // an entry in <user-attached-files>), the user is
+                        // told, and the model gets one line saying why no
+                        // picture came with it. Like every file it has no
+                        // part of its own ([FIX-261121-10]).
+                        Log.w(TAG, "image cannot be decoded, attached as a file: ${attachment.fileName}")
+                        nonImageNames.add(outcome.safeName)
+                        nonImageUris.add(fileUri(outcome.file))
+                        val path = UploadedFileRef.LINUX_DIR + outcome.safeName
+                        metas.add(UploadMeta(linuxPath = path, size = outcome.file.length(), modifiedIso = nowStr))
+                        undecodable.add(attachment.fileName)
+                        fileNotes.add(AttachmentLimits.undecodableImageNote(path))
+                        continue
+                    }
+                }
+                // [FIX-261121-11] The original is the uploads file; the tile
+                // shows the model's copy, full screen and edit open the original.
+                val rawSize = ingested.originalFile.length()
+                imageBytesHeld += ingested.imagePart.data.size
                 val linuxPath = ingested.linuxPath
                 if (linuxPath != null) {
                     imageUploadPaths.add(linuxPath)
-                    metas.add(UploadMeta(linuxPath = linuxPath, size = rawBytes.size.toLong(), modifiedIso = nowStr))
+                    metas.add(UploadMeta(linuxPath = linuxPath, size = rawSize, modifiedIso = nowStr))
                 }
                 imageParts.add(ingested.imagePart)
                 imageModelNotes.add(ingested.modelNote)
-                val savedFile = java.io.File(mediaStore.mediaBaseDir, ingested.ref.relativePath)
-                imageUris.add(fileUri(savedFile))
+                imageUris.add(fileUri(ingested.modelFile))
+                imageOriginalUris.add(fileUri(ingested.originalFile))
+                imageIngested.add(ingested)
                 imageNames.add(attachment.fileName)
                 imageMediaRefPartsJson.add(ingested.mediaRefPartJson)
                 continue
@@ -19194,43 +21959,82 @@ internal object ChatAttachmentIngest {
             // OOM on a low-RAM device (heap growth limit ~500MB on
             // Pixel 4a); the file's not even going into the LLM
             // payload, so loading the full byte array is pointless.
-            // Stream-copy to the uploads dest first, then hand that
-            // file to MediaStore.saveMediaStreamed so a second
-            // streaming pass produces the durable mediaRef.
-            nonImageNames.add(attachment.fileName)
+            // Stream-copy to the uploads dest; that file is the only
+            // copy ([FIX-261121-07]).
+            //
+            // [FIX-261121-01] A file over the limit is refused before the
+            // first copy starts; one whose size the source did not report is
+            // stopped by the copy itself once it passes the limit, and the
+            // part written is deleted. A full disk (ENOSPC) fails the copy
+            // the same way: the part is deleted and the file reported, the
+            // message goes on without it.
+            check()
+            if (AttachmentLimits.declaredTooLarge(sizeOf(attachment), isImage = false)) {
+                Log.w(TAG, "attachment too large, left out: ${attachment.fileName}")
+                tooLarge.add(attachment.fileName)
+                continue
+            }
+            // [FIX-261122-03] An edit resending a file its message stored:
+            // that file is the attachment - no copy, no `_1` name, and not in
+            // [written], so Stop leaves it where it is.
+            val reused = EditResendReuse.resolve(attachment, uploadsHostDir, sessionsRoot, sessionId, reuseSource, reuseClaimed)
+            if (reused != null) {
+                nonImageNames.add(reused.original.name)
+                nonImageUris.add(fileUri(reused.original))
+                metas.add(UploadMeta(linuxPath = UploadedFileRef.LINUX_DIR + reused.original.name, size = reused.original.length(), modifiedIso = nowStr))
+                continue
+            }
             val safeName = uniqueUploadFileName(uploadsHostDir, attachment.fileName)
             val dest = java.io.File(uploadsHostDir, safeName)
+            written.add(dest)
             val uploadOk = try {
                 openStream(attachment)?.use { input ->
-                    dest.outputStream().use { output -> input.copyTo(output) }
+                    dest.outputStream().use { output ->
+                        GuardedInputStream(input, AttachmentLimits.MAX_DOCUMENT_BYTES, check).copyTo(output, 64 * 1024)
+                    }
                 } != null
+            } catch (e: AttachmentTooLargeException) {
+                Log.w(TAG, "attachment too large, left out: ${attachment.fileName}")
+                runCatching { dest.delete() }
+                tooLarge.add(attachment.fileName)
+                continue
             } catch (e: Exception) {
+                aborted?.let { throw it }
                 Log.w(TAG, "non-image upload write failed for ${attachment.fileName}: ${e.message}")
                 runCatching { dest.delete() }
                 false
             }
-            if (!uploadOk) continue
+            if (!uploadOk) {
+                unsaved.add(attachment.fileName)
+                continue
+            }
 
-            val ref = try {
-                dest.inputStream().use { input ->
-                    mediaStore.saveMediaStreamed(
-                        source = input,
-                        mimeType = attachment.mimeType,
-                        sessionId = sessionId,
-                        originalFileName = attachment.fileName,
-                    )
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to persist non-image attachment ${attachment.fileName}", e)
-                null
-            }
-            if (ref != null) {
-                nonImageMediaRefPartsJson.add(ChatPartsJson.buildMediaRefPartJson(ref))
-                nonImageUris.add(fileUri(java.io.File(mediaStore.mediaBaseDir, ref.relativePath)))
-            }
+            // [FIX-261121-07] (#593) One copy, as on iOS: the uploads file is
+            // also what the chat's file card opens. Until then it was copied a
+            // second time into the media store here, which doubled the time
+            // and the disk space of every send.
+            // [FIX-261121-10] And, as on iOS, the message stores NO part for
+            // it: the <user-attached-files> text below names the file, and a
+            // reopened chat rebuilds the card from that line
+            // ([AttachedFilesInventory]). The card shows the name on disk,
+            // which is what that line carries. Messages stored before keep
+            // their mediaRef part and are read as before.
+            nonImageNames.add(safeName)
+            nonImageUris.add(fileUri(dest))
 
             val linuxPath = "/var/minis/attachments/uploads/$safeName"
             metas.add(UploadMeta(linuxPath = linuxPath, size = dest.length(), modifiedIso = nowStr))
+        }
+        } catch (t: Throwable) {
+            // [FIX-261121-01] Stopped half way (the chat was left, the user
+            // pressed Stop): nothing of this call stays on disk. The message
+            // was not stored, so these files would belong to nothing - and a
+            // queued prompt is ingested again when it runs.
+            if (aborted != null) {
+                written.forEach { f -> runCatching { f.delete() } }
+                Log.w(TAG, "attachment ingest stopped; removed ${written.size} file(s) it had written")
+            }
+            throw t
         }
 
         // T-imgsize: byte-level budget enforcement. The downscaleForModel pass
@@ -19254,9 +22058,35 @@ internal object ChatAttachmentIngest {
                 else LLMMessage.ImagePart(kept, "image/jpeg", linuxPath = orig.linuxPath)
             }
             val newSize = newImageParts.size
+            // [FIX-261121-11] The stored model copy must be the bytes this
+            // message sends, so a rebuild resends them unchanged: an image the
+            // ladder re-encoded is written again (and its part relabelled),
+            // and the copies of the dropped tail go - the originals stay in
+            // uploads, named in <user-attached-files>, as they always did.
+            newImageParts.forEachIndexed { idx, part ->
+                if (part === imageParts[idx]) return@forEachIndexed
+                val ing = imageIngested[idx]
+                if (ChatAttachmentIngest.writeModelCopy(ing.modelFile, part.data)) {
+                    val ref = com.openminis.app.data.model.MediaRef(
+                        id = ing.ref.id,
+                        relativePath = ing.ref.relativePath,
+                        mimeType = part.mimeType,
+                        originalFileName = ing.ref.originalFileName,
+                    )
+                    imageMediaRefPartsJson[idx] = ChatAttachmentIngest.modelCopyPartJson(ref, ing.linuxPath ?: "", ing.downscaled)
+                } else {
+                    Log.w(TAG, "model copy not rewritten after the byte budget; a rebuild sends the earlier copy")
+                }
+            }
+            for (idx in newSize until imageIngested.size) {
+                // [FIX-261122-03] A reused copy is not this send's to remove.
+                if (imageIngested[idx].reusedModelCopy) continue
+                runCatching { imageIngested[idx].modelFile.delete() }
+            }
             imageParts.clear()
             imageParts.addAll(newImageParts)
             while (imageUris.size > newSize) imageUris.removeAt(imageUris.size - 1)
+            while (imageOriginalUris.size > newSize) imageOriginalUris.removeAt(imageOriginalUris.size - 1)
             while (imageNames.size > newSize) imageNames.removeAt(imageNames.size - 1)
             while (imageMediaRefPartsJson.size > newSize) imageMediaRefPartsJson.removeAt(imageMediaRefPartsJson.size - 1)
             while (imageUploadPaths.size > newSize) imageUploadPaths.removeAt(imageUploadPaths.size - 1)
@@ -19273,26 +22103,38 @@ internal object ChatAttachmentIngest {
         val xml = if (metas.isEmpty()) null else buildString {
             append("<user-attached-files>\n")
             for (m in metas) {
-                val urlPath = m.linuxPath.removePrefix("/var/minis/")
                 append("  <file path=\"")
                 append(m.linuxPath)
-                append("\" url=\"minis://")
-                append(urlPath)
+                append("\" url=\"")
+                // [FIX-261203-02] Percent-encoded, as iOS: a name may now hold
+                // spaces, CJK, emoji, `#`, `?` or `%`.
+                append(ChatAttachmentIngest.minisUrlForLinuxPath(m.linuxPath))
                 append("\" size=\"")
                 append(m.size)
                 append("\" modified=\"")
                 append(m.modifiedIso)
                 append("\" />\n")
             }
+            // One line per image that was attached as a file instead of
+            // being sent as a picture. An XML comment inside the block: the
+            // model reads it, the bubble hides the whole block, and the line
+            // parsers (which look for `<file `) pass over it.
+            for (note in fileNotes) append("  <!-- ").append(note).append(" -->\n")
             append("</user-attached-files>")
         }
+
+        if (unsaved.isNotEmpty()) onUnsaved(unsaved)
+        if (tooLarge.isNotEmpty()) onTooLarge(tooLarge)
+        if (undecodable.isNotEmpty()) onUndecodableImages(undecodable)
 
         // Order matches UserAttachmentList convention: images first, then files.
         return PreparedAttachments(
             imageParts = imageParts,
             imageUris = imageUris,
+            imageOriginalUris = imageOriginalUris,
             attachmentNames = imageNames + nonImageNames,
-            mediaRefPartsJson = imageMediaRefPartsJson + nonImageMediaRefPartsJson,
+            // [FIX-261121-10] Images only: a file has no part.
+            mediaRefPartsJson = imageMediaRefPartsJson,
             imageUploadPaths = imageUploadPaths,
             imageModelNotes = imageModelNotes,
             attachedFilesXml = xml,
@@ -19496,6 +22338,8 @@ internal object RequestContextBuilder {
         val onRequestBudget: (ImageBudget.RequestBudgetPlan) -> Unit = {},
         /** [T-ctx-trim-ladder] The frozen trim, applied after compaction and before orphan repair. */
         val trim: (List<LLMMessage>) -> List<LLMMessage> = { it },
+        /** [FIX-261029-04] This session's image limits: the default, or lowered after a too-large refusal. */
+        val imageLimits: () -> ImageBudget.RequestLimits = { ImageBudget.RequestLimits.DEFAULT },
     )
 
     enum class CompactionMode {
@@ -19534,6 +22378,8 @@ internal object RequestContextBuilder {
         val orphans: OrphanTrace,
         val budget: ImageBudget.RequestBudgetPlan?,
         val audit: List<PayloadFinding>,
+        /** [FIX-261029-04] The images that go out as bytes. */
+        val sentImages: ImageBudget.SentImages = ImageBudget.SentImages.NONE,
     )
 
     data class RequestContext(
@@ -19551,13 +22397,14 @@ internal object RequestContextBuilder {
         val outbound = outbound(input, compactionTrace, orphanTrace)
         onOutbound(outbound)
         var plan: ImageBudget.RequestBudgetPlan? = null
-        val budgeted = applyRequestBudget(outbound, input.resolveAttachmentsRoot) {
+        var sent = ImageBudget.SentImages.NONE
+        val budgeted = applyRequestBudget(outbound, input.resolveAttachmentsRoot, input.imageLimits(), { sent = it }) {
             plan = it
             input.onRequestBudget(it)
         }
         val findings = mutableListOf<PayloadFinding>()
         val messages = auditOutgoingPayload(budgeted, input.contextWindowTokens, findings)
-        return RequestContext(outbound, messages, Diagnostics(compactionTrace, orphanTrace, plan, findings))
+        return RequestContext(outbound, messages, Diagnostics(compactionTrace, orphanTrace, plan, findings, sent))
     }
 
     /** Stages 1+2 (was ChatViewModel.effectiveAgentHistory). */
@@ -19568,9 +22415,12 @@ internal object RequestContextBuilder {
     fun applyRequestBudget(
         messages: List<LLMMessage>,
         resolveAttachmentsRoot: () -> java.io.File?,
+        limits: ImageBudget.RequestLimits = ImageBudget.RequestLimits.DEFAULT,
+        onSent: (ImageBudget.SentImages) -> Unit = {},
         onPlan: (ImageBudget.RequestBudgetPlan) -> Unit,
     ): List<LLMMessage> {
-        val applied = ImageBudget.applyRequestBudget(messages, resolveAttachmentsRoot)
+        val applied = ImageBudget.applyRequestBudget(messages, limits, resolveAttachmentsRoot)
+        onSent(applied.sent)
         val plan = applied.plan ?: return messages
         onPlan(plan)
         return applied.messages
@@ -20337,5 +23187,28 @@ internal object ToolResultWrap {
         if (results.isEmpty()) return null
         val partsJson = ChatPartsJson.toolResultPartsJson(results, durationsMs)
         return append(sessionId(), "user", partsJson)
+    }
+}
+
+/**
+ * [PERF-261126-01] The Claude Code prefix for a provider switch mid-run
+ * (ChatViewModel.systemPromptFor). Only an OAuth provider reads the
+ * required identifier, which still fails closed (throws) when it is not
+ * configured. Any other provider only needs the configured value to strip
+ * a prefix an earlier OAuth attempt added; with none configured there is
+ * nothing to strip, so a build without the identifier no longer throws on
+ * every fallback to a non-OAuth provider.
+ */
+internal object OAuthSystemPrompt {
+    fun forProvider(
+        oauth: Boolean,
+        prompt: String?,
+        configured: () -> String = { com.openminis.app.BuildConfig.ANTHROPIC_OAUTH_IDENTIFIER_PROMPT },
+        required: () -> String = { com.openminis.app.auth.ClaudeOAuthManager.ANTHROPIC_OAUTH_IDENTIFIER_PROMPT },
+    ): String? {
+        val prefix = if (oauth) required() else configured()
+        if (prompt == null || prefix.isEmpty()) return prompt
+        val bare = if (prompt.startsWith(prefix)) prompt.removePrefix(prefix).trimStart('\n') else prompt
+        return if (oauth) "$prefix\n\n$bare" else bare
     }
 }

@@ -55,6 +55,14 @@ internal object ReadingAnchorMath {
      */
     fun shouldHoldGrowth(reported: Int, natural: Int, isAnchor: Boolean, readerAway: Boolean): Boolean =
         readerAway && isAnchor && reported >= 0 && natural != reported
+
+    /**
+     * [FIX-261102-15] Whether scrolling a grown row by [delta] would run past
+     * its old end ([rowHeight]). The list still measures the old height then,
+     * so it moves on to the next row and the content moves with it.
+     */
+    fun passesRowEnd(offset: Int, delta: Int, rowHeight: Int): Boolean =
+        delta > 0 && offset + delta >= rowHeight
 }
 
 /**
@@ -75,6 +83,13 @@ internal class ReadingAnchor(
      * stopScroll requestScrollToItem issues).
      */
     var keepOnResize: () -> Boolean = { false }
+
+    /**
+     * [UI-261101-14] The px of the list hidden behind the composer. The list
+     * runs behind it, so a taller composer no longer shortens the list: the
+     * height to keep the text across is the visible one.
+     */
+    var hiddenBelowPx: () -> Int = { 0 }
     var scope: CoroutineScope? = null
 
     // A card or fold row the user is opening / shutting keeps its own top
@@ -83,8 +98,12 @@ internal class ReadingAnchor(
         readerAway() && !listState.isScrollInProgress && !toggleAnchor.isBusy
     }
 
+    // [FIX-261102-15] The row the list scrolls from, not the first visible one:
+    // visibleItemsInfo also holds rows in the bottom contentPadding, behind the
+    // composer, and such a row's growth moves nothing that needs compensating.
     private fun anchorKey(): Any? = Snapshot.withoutReadObservation {
-        listState.layoutInfo.visibleItemsInfo.firstOrNull()?.key
+        val index = listState.firstVisibleItemIndex
+        listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }?.key
     }
 
     // ── Viewport resize (#472: keyboard / composer height) ──────────────
@@ -99,7 +118,7 @@ internal class ReadingAnchor(
      * shows the conversation moved.
      */
     val viewportModifier: Modifier = Modifier.layout { measurable, constraints ->
-        val height = if (constraints.hasBoundedHeight) constraints.maxHeight else -1
+        val height = if (constraints.hasBoundedHeight) constraints.maxHeight - hiddenBelowPx() else -1
         val old = lastViewportHeight
         lastViewportHeight = height
         val keep = Snapshot.withoutReadObservation { keepOnResize() && !toggleAnchor.isBusy }
@@ -161,7 +180,13 @@ internal class ReadingAnchor(
                     // a toggle, which would stand this down for the next flush.
                     if (anchorKey() == key && away()) {
                         val d = ToggleAnchorMath.keepTopScroll(from, to)
-                        if (d != 0f) listState.dispatchRawDelta(d)
+                        val offset = listState.firstVisibleItemScrollOffset
+                        if (ReadingAnchorMath.passesRowEnd(offset, d.toInt(), from)) {
+                            // Applies at the next measure, with the new height.
+                            listState.requestScrollToItem(listState.firstVisibleItemIndex, offset + d.toInt())
+                        } else if (d != 0f) {
+                            listState.dispatchRawDelta(d)
+                        }
                     }
                     reported = to
                     pending = false

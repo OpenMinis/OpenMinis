@@ -1,5 +1,6 @@
 package com.openminis.app.ui.settings
 
+import androidx.compose.material.icons.outlined.PictureInPictureAlt
 import com.openminis.app.R
 import com.openminis.app.data.repository.AppIconRepository
 import com.openminis.app.ui.components.MinisTextButton
@@ -33,6 +34,8 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardReturn
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.CloseFullscreen
+import androidx.compose.material.icons.outlined.MarkChatUnread
 import androidx.compose.material.icons.outlined.BrightnessAuto
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Folder
@@ -48,12 +51,15 @@ import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.ScreenLockPortrait
 import androidx.compose.material.icons.outlined.UnfoldLess
 import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -79,6 +85,8 @@ import kotlin.math.roundToInt
 // -- Preference Keys --
 const val PREF_APPEARANCE = "appearance_prefs"
 const val KEY_THEME_MODE = "theme_mode"            // 0=System, 1=Light, 2=Dark
+// [UI-261102-08] off / subtle / standard / strong (GlassLevel). Unset is Standard.
+const val KEY_GLASS_STYLE = "appearance.glass_style"
 const val KEY_LAUNCH_SESSION = "launch_session"    // 0=Auto, 1=LastSession, 2=NewChat, 3=Home
 // iOS-aligned key names — match `@AppStorage("returnKeyBehavior")` and
 // `@AppStorage("keepScreenAwakeDuringTasks")` in ContentView.swift so
@@ -86,6 +94,9 @@ const val KEY_LAUNCH_SESSION = "launch_session"    // 0=Auto, 1=LastSession, 2=N
 const val KEY_RETURN_KEY_BEHAVIOR = "returnKeyBehavior"  // Int 0=Newline (default), 1=Send
 const val KEY_KEEP_SCREEN_AWAKE = "keepScreenAwakeDuringTasks"  // Boolean, default false
 const val KEY_TOOL_PREVIEW = "tool_preview"        // Boolean, default true
+// [PAR-261101-09] The thumbnail sits on the trailing side of the tool status
+// bar, swapping places with the pager. Boolean, default false.
+const val KEY_TOOL_PREVIEW_TRAILING = "tool_preview_trailing"
 /**
  * [T-port-fold-tools] Fold consecutive tool calls into one row.
  * [PAR-261022-05] Default ON on every platform; a stored choice is kept.
@@ -108,17 +119,31 @@ const val KEY_SHOW_CHAT_TITLE = "appearance.show_chat_title"  // Boolean, defaul
 // `@AppStorage("chat.autoExpandThinking")` so future config sync reads the same
 // value. Read at block-mount time in ThinkingBlock.
 const val KEY_AUTO_EXPAND_THINKING = "chat.autoExpandThinking"  // Boolean, default true
-// [T-android-auto-grouping] When a chat's title is first generated, also file
-// it into a matching EXISTING group. Rides the title-generation call — no
-// second round-trip. Key name matches iOS `autoGroupingEnabled` so a future
-// config sync reads the same value.
+// [T-android-auto-grouping] [FIX-261108-02] The ONE global auto-grouping
+// switch. When a chat's title is first generated, also file it into a
+// matching EXISTING group - any group ([FEAT-261108-18]: the per-group
+// FolderEntity.autoAssign flag is no longer read). Rides the title-generation call - no
+// second round-trip. Key name matches iOS `autoGroupingEnabled`
+// (AutoGroupingSetting.key) so a future config sync reads the same value.
 //
-// Default ON (both platforms, per product decision 2026-08-16). iOS originally
-// shipped this opt-in on the reasoning that it "moves user data without being
-// asked"; that concern is bounded here because the feature only ever files a
-// chat into a group the user already created, only when the model is confident,
-// only once per chat, and never over a hand-filed session (setFolderIfUnfiled).
-const val KEY_AUTO_GROUPING = "autoGroupingEnabled"  // Boolean, default true
+// Three surfaces read and write this key and nothing else: Settings >
+// Appearance > Global Auto-Grouping, the first row of the group picker's
+// Groups list, and minis-config `chat.autoGrouping`. The two screens observe
+// it ([rememberGlobalAutoGrouping]), so a change from any one shows in the
+// others at once.
+//
+// Default OFF again (FIX-261108-02, matching iOS): filing chats moves user
+// data, so the user opts in. Supersedes the 2026-08-16 default-ON decision.
+const val KEY_AUTO_GROUPING = "autoGroupingEnabled"  // Boolean, default AUTO_GROUPING_DEFAULT
+const val AUTO_GROUPING_DEFAULT = false
+// [PAR-261028-08] The home list's Unread section (iOS FEAT-261024-04). Key
+// names match iOS UnreadSectionModel's UserDefaults keys. On by default; the
+// size counts unread rows (3 / 5 / 10, default 5); the fold is per device.
+const val KEY_UNREAD_SECTION_ENABLED = "unreadSectionEnabled"  // Boolean, default true
+const val KEY_UNREAD_SECTION_MAX_VISIBLE = "unreadSectionMaxVisible"  // Int, default 5
+const val KEY_UNREAD_SECTION_COLLAPSED = "unreadSectionCollapsed"  // Boolean, default false
+val UNREAD_SECTION_SIZES = listOf(3, 5, 10)
+const val UNREAD_SECTION_DEFAULT_SIZE = 5
 const val KEY_FONT_CHAT_INPUT = "font_chat_input"  // Int scale level -2..3
 const val KEY_FONT_MESSAGE = "font_message"        // Int scale level -2..3
 const val KEY_FONT_APP_BASE = "font_app_base"      // Int scale level -2..3
@@ -138,9 +163,14 @@ fun returnKeySendsMessage(context: Context): Boolean =
 fun keepScreenAwakeEnabled(context: Context): Boolean =
     getAppearancePrefs(context).getBoolean(KEY_KEEP_SCREEN_AWAKE, false)
 
-/** [T-android-auto-grouping] Default ON — see [KEY_AUTO_GROUPING]. */
+/** [T-android-auto-grouping] The global switch - see [KEY_AUTO_GROUPING]. */
 fun autoGroupingEnabled(context: Context): Boolean =
-    getAppearancePrefs(context).getBoolean(KEY_AUTO_GROUPING, true)
+    getAppearancePrefs(context).getBoolean(KEY_AUTO_GROUPING, AUTO_GROUPING_DEFAULT)
+
+/** [FIX-261108-02] Writes the global switch; every surface goes through this. */
+fun setAutoGroupingEnabled(context: Context, on: Boolean) {
+    getAppearancePrefs(context).edit().putBoolean(KEY_AUTO_GROUPING, on).apply()
+}
 
 /** Default ON — pill shows up on scroll for everyone unless explicitly disabled. */
 fun showChatTitleEnabled(context: Context): Boolean =
@@ -232,6 +262,10 @@ private val languageOptions = listOf(
     // th: flag \uD83C\uDDF9\uD83C\uDDED (TH), self-name \u0E44\u0E17\u0E22. No naming caveat \u2014 values-th serves
     // both "th" and "th-TH".
     LanguageOption("th", "\uD83C\uDDF9\uD83C\uDDED", "\u0E44\u0E17\u0E22"),
+    // vi: flag \uD83C\uDDFB\uD83C\uDDF3 (VN), self-name Ti\u1EBFng Vi\u1EC7t. values-vi serves
+    // both "vi" and "vi-VN". One plural category (other) [FEAT-261121-01,
+    // OpenMinis/OpenMinis#594].
+    LanguageOption("vi", "\uD83C\uDDFB\uD83C\uDDF3", "Ti\u1EBFng Vi\u1EC7t"),
     // tr: flag \uD83C\uDDF9\uD83C\uDDF7 (TR), self-name T\u00FCrk\u00E7e. Note the
     // dotted/dotless i \u2014 see LocaleAwareCase.uppercaseForDisplay for why the
     // section headers must not use a bare .uppercase() in this language.
@@ -257,9 +291,15 @@ private val languageOptions = listOf(
     // cs: flag \uD83C\uDDE8\uD83C\uDDFF (CZ), self-name \u010Ce\u0161tina.
     LanguageOption("cs", "\uD83C\uDDE8\uD83C\uDDFF", "\u010Ce\u0161tina"),
     // fa: flag \uD83C\uDDEE\uD83C\uDDF7 (IR), self-name \u0641\u0627\u0631\u0633\u06CC (Farsi).
-    // The app's only right-to-left language; its text is Persian but the
-    // layout stays left-to-right - see LocaleWrap.forceLtr.
+    // A right-to-left language. Settings screens are mirrored (SettingsRtl);
+    // chat and everything else stay left-to-right (LocaleWrap.forceLtr).
     LanguageOption("fa", "\uD83C\uDDEE\uD83C\uDDF7", "\u0641\u0627\u0631\u0633\u06CC"),
+    // ar: flag \uD83C\uDDF8\uD83C\uDDE6 (SA), self-name \u0627\u0644\u0639\u0631\u0628\u064A\u0629 (al-Arabiya).
+    // Right-to-left like fa, mirrored on the same settings screens only (SettingsRtl).
+    LanguageOption("ar", "\uD83C\uDDF8\uD83C\uDDE6", "\u0627\u0644\u0639\u0631\u0628\u064A\u0629"),
+    // ug: no flag, self-name \u0626\u06C7\u064A\u063A\u06C7\u0631\u0686\u06D5 (Uyghurche).
+    // Right-to-left like fa/ar, mirrored on the same settings screens only (SettingsRtl).
+    LanguageOption("ug", "", "\u0626\u06C7\u064A\u063A\u06C7\u0631\u0686\u06D5"),
 )
 
 fun getAppearancePrefs(context: Context): SharedPreferences =
@@ -296,7 +336,13 @@ fun AppearanceScreen(
     }
     var autoExpandThinking by remember { mutableStateOf(prefs.getBoolean(KEY_AUTO_EXPAND_THINKING, true)) }
     var showChatTitle by remember { mutableStateOf(prefs.getBoolean(KEY_SHOW_CHAT_TITLE, true)) }
-    var autoGrouping by remember { mutableStateOf(prefs.getBoolean(KEY_AUTO_GROUPING, true)) }
+    // [FIX-261108-02] Observed, not a one-shot read: the group picker and
+    // minis-config write the same key.
+    val autoGrouping by rememberGlobalAutoGrouping()
+    var unreadSection by remember { mutableStateOf(prefs.getBoolean(KEY_UNREAD_SECTION_ENABLED, true)) }
+    var unreadSectionSize by remember {
+        mutableIntStateOf(prefs.getInt(KEY_UNREAD_SECTION_MAX_VISIBLE, UNREAD_SECTION_DEFAULT_SIZE))
+    }
     var chatInputLevel by remember { mutableIntStateOf(prefs.getInt(KEY_FONT_CHAT_INPUT, 0)) }
     var messageLevel by remember { mutableIntStateOf(prefs.getInt(KEY_FONT_MESSAGE, 0)) }
     var appBaseLevel by remember { mutableIntStateOf(prefs.getInt(KEY_FONT_APP_BASE, 0)) }
@@ -348,6 +394,9 @@ fun AppearanceScreen(
                 )
             }
         }
+
+        // -- Glass effect (UI-261102-08) --
+        GlassEffectSection(prefs)
 
         // -- Launch Session --
         // Same per-row icon treatment as the Theme section. Bolt = Auto
@@ -443,6 +492,25 @@ fun AppearanceScreen(
                     keepScreenAwake = it
                     prefs.edit().putBoolean(KEY_KEEP_SCREEN_AWAKE, it).apply()
                 },
+                showDivider = false,
+            )
+        }
+
+        // -- Context --
+        // [PAR-261111-04] The way back from "Compact & Enable Auto-Compact"
+        // (iOS ba25cc829): the chat menu toggles it too, and minis-config
+        // chat.autoCompact; all three read AutoCompactPrefs.enabled.
+        val autoCompact by com.openminis.app.data.AutoCompactPrefs.enabled.collectAsState()
+        SettingsSection(
+            header = stringResource(R.string.appearance_section_context),
+            footer = stringResource(R.string.appearance_auto_compact_footer, stringResource(R.string.context_compact_and_enable_auto)),
+        ) {
+            SettingsSwitchRow(
+                icon = Icons.Outlined.CloseFullscreen,
+                iconColor = tileGreen,
+                title = stringResource(R.string.chat_menu_auto_compact),
+                checked = autoCompact,
+                onCheckedChange = { com.openminis.app.data.AutoCompactPrefs.setEnabled(context, it) },
                 showDivider = false,
             )
         }
@@ -547,6 +615,29 @@ fun AppearanceScreen(
             )
         }
 
+        // -- Widgets (FEAT-WIDGET-V1-ANDROID) --
+        // Privacy switch for the home-screen widgets: titles only, no message
+        // previews. Default OFF. Lives in the widgets' own prefs file.
+        SettingsSection(
+            footer = stringResource(R.string.widget_hide_content_footer),
+        ) {
+            var hideWidgetContent by remember {
+                mutableStateOf(com.openminis.app.widget.WidgetPrefs.hideContent(context))
+            }
+            SettingsSwitchRow(
+                icon = Icons.Outlined.VisibilityOff,
+                iconColor = tileBlue,
+                title = stringResource(R.string.widget_hide_content_title),
+                checked = hideWidgetContent,
+                onCheckedChange = {
+                    hideWidgetContent = it
+                    com.openminis.app.widget.WidgetPrefs.setHideContent(context, it)
+                    com.openminis.app.widget.WidgetRefresher.refreshNow(context)
+                },
+                showDivider = false,
+            )
+        }
+
         // -- Chat Title (T-chat-title-pill) --
         // Sticky session-title pill that appears at the top of the chat
         // when the user scrolls back through history. Default ON; toggle
@@ -569,9 +660,23 @@ fun AppearanceScreen(
             )
         }
 
-        // -- Auto-Grouping (T-android-auto-grouping) --
+        // -- [FEAT-261111-08] Floating Windows (iOS Settings > Appearance) --
+        // Off: every floating item closes, every entry hides, previews open
+        // and close as before.
+        SettingsSection(footer = stringResource(R.string.floating_settings_desc)) {
+            SettingsSwitchRow(
+                icon = Icons.Outlined.PictureInPictureAlt,
+                iconColor = tileBlue,
+                title = stringResource(R.string.floating_settings_title),
+                checked = com.openminis.app.ui.floating.FloatingStore.enabled,
+                onCheckedChange = { com.openminis.app.ui.floating.FloatingStore.updateEnabled(it) },
+                showDivider = false,
+            )
+        }
+
+        // -- Global Auto-Grouping (T-android-auto-grouping, FIX-261108-02) --
         // Rides the title-generation call, so enabling it costs no extra
-        // request. Port of iOS ContentView's "Grouping" section.
+        // request. Port of iOS AppearanceSettingsView's "Grouping" section.
         SettingsSection(
             header = stringResource(R.string.appearance_section_grouping),
             footer = stringResource(R.string.appearance_auto_grouping_footer),
@@ -582,12 +687,45 @@ fun AppearanceScreen(
                 title = stringResource(R.string.appearance_auto_grouping),
                 subtitle = stringResource(R.string.appearance_auto_grouping_subtitle),
                 checked = autoGrouping,
-                onCheckedChange = {
-                    autoGrouping = it
-                    prefs.edit().putBoolean(KEY_AUTO_GROUPING, it).apply()
-                },
+                onCheckedChange = { setAutoGroupingEnabled(context, it) },
                 showDivider = false,
             )
+        }
+
+        // -- Unread section (PAR-261028-08); TEMPORARILY "Recent" (FEAT-261107-09) --
+        SettingsSection(footer = stringResource(if (com.openminis.app.ui.sessions.HomeSection.RECENT) R.string.appearance_recent_section_footer else R.string.appearance_unread_section_footer)) {
+            SettingsSwitchRow(
+                icon = Icons.Outlined.MarkChatUnread,
+                iconColor = Color(0xFFFF3B30),
+                title = stringResource(if (com.openminis.app.ui.sessions.HomeSection.RECENT) R.string.appearance_recent_section else R.string.appearance_unread_section),
+                checked = unreadSection,
+                onCheckedChange = {
+                    unreadSection = it
+                    prefs.edit().putBoolean(KEY_UNREAD_SECTION_ENABLED, it).apply()
+                },
+                showDivider = unreadSection,
+            )
+            if (unreadSection) {
+                SettingsRow(
+                    title = stringResource(if (com.openminis.app.ui.sessions.HomeSection.RECENT) R.string.appearance_recent_section_size else R.string.appearance_unread_section_size),
+                    showDivider = false,
+                    trailing = {
+                        androidx.compose.material3.SingleChoiceSegmentedButtonRow {
+                            UNREAD_SECTION_SIZES.forEachIndexed { i, n ->
+                                SegmentedButton(
+                                    selected = unreadSectionSize == n,
+                                    onClick = {
+                                        unreadSectionSize = n
+                                        prefs.edit().putInt(KEY_UNREAD_SECTION_MAX_VISIBLE, n).apply()
+                                    },
+                                    shape = androidx.compose.material3.SegmentedButtonDefaults.itemShape(i, UNREAD_SECTION_SIZES.size),
+                                    icon = {},
+                                ) { Text("$n") }
+                            }
+                        }
+                    },
+                )
+            }
         }
 
         // -- Font Size --

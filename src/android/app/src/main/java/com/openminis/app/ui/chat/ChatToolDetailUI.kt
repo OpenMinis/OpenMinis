@@ -275,6 +275,59 @@ import com.openminis.app.ui.theme.ChatColors
 import com.openminis.app.ui.DisplayBitmapLimits
 import com.openminis.app.ui.components.MinisTextButton
 
+/**
+ * [FEAT-261114-03] Tapping an image in the tool detail sheet opens it in the
+ * app's image viewer ([com.openminis.app.ui.components.ImageGalleryViewer]:
+ * pinch zoom, pan, copy / share / save), the one a chat image opens in.
+ */
+internal object ToolDetailImageZoom {
+
+    /** A saved image opens as the FILE, so the viewer exports the original bytes. Null when it is not there. */
+    fun fileItem(path: String?, caption: String? = null): com.openminis.app.ui.components.ImageGalleryItem? {
+        if (path.isNullOrEmpty()) return null
+        val f = File(path)
+        if (!f.isFile) return null
+        return com.openminis.app.ui.components.ImageGalleryItem(model = f, caption = caption)
+    }
+
+    /** The file name a read_image call asked for; the saved copy's own name means nothing to the user. */
+    fun readImageCaption(toolArgs: String): String? =
+        runCatching { org.json.JSONObject(toolArgs).optString("path", "") }.getOrNull()
+            ?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+
+    /** The screenshot a browser_use block shows: its own, else the nearest earlier browser_use one that still exists. */
+    fun browserScreenshotPath(block: AssistantBlock, toolBlocks: List<AssistantBlock>): String? {
+        fun existing(p: String?) = p?.takeIf { it.isNotEmpty() && File(it).isFile }
+        existing(block.imageFilePath)?.let { return it }
+        val idx = toolBlocks.indexOfFirst { it.id == block.id }
+        if (idx <= 0) return null
+        return (idx - 1 downTo 0).firstNotNullOfOrNull { i ->
+            toolBlocks[i].takeIf { it.toolName == "browser_use" }?.let { existing(it.imageFilePath) }
+        }
+    }
+}
+
+/** [FEAT-261114-03] Holds the image being viewed; [open] with null does nothing. */
+internal class ToolImageZoomState {
+    var item by mutableStateOf<com.openminis.app.ui.components.ImageGalleryItem?>(null)
+        private set
+    fun open(item: com.openminis.app.ui.components.ImageGalleryItem?) { if (item != null) this.item = item }
+    fun close() { item = null }
+}
+
+/** [FEAT-261114-03] The viewer for one tool image, shown over the sheet while [ToolImageZoomState.item] is set. */
+@Composable
+internal fun rememberToolImageZoom(): ToolImageZoomState {
+    val state = remember { ToolImageZoomState() }
+    state.item?.let { shown ->
+        com.openminis.app.ui.components.ImageGalleryViewer(
+            items = listOf(shown),
+            onDismiss = { state.close() },
+        )
+    }
+    return state
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ToolDetailSheet(
@@ -893,6 +946,11 @@ internal fun ToolDetailSheet(
                             }
                         }
                         val screenshotBitmap = liveBitmap ?: savedBitmap
+                        // [FEAT-261114-03] Tap to view. A saved screenshot opens
+                        // as its file; a live frame (nothing saved yet) opens as
+                        // the frame on screen at the tap.
+                        val zoom = rememberToolImageZoom()
+                        val zoomLabel = stringResource(R.string.webpreview_open_fullscreen)
 
                         Column(
                             modifier = Modifier
@@ -959,7 +1017,11 @@ internal fun ToolDetailSheet(
                                         .padding(horizontal = 12.dp)
                                         .aspectRatio(aspect)
                                         .shadow(8.dp, RoundedCornerShape(10.dp))
-                                        .clip(RoundedCornerShape(10.dp)),
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable(onClickLabel = zoomLabel) { zoom.open(
+                                            if (liveBitmap != null) com.openminis.app.ui.components.ImageGalleryItem(model = liveBitmap)
+                                            else ToolDetailImageZoom.fileItem(ToolDetailImageZoom.browserScreenshotPath(block, toolBlocks)),
+                                        ) },
                                 )
                             } else if (isLive) {
                                 Spacer(modifier = Modifier.height(12.dp))
@@ -1082,6 +1144,8 @@ internal fun ToolDetailSheet(
                                 .padding(16.dp),
                         ) {
                             val bmp = bitmap
+                            val zoom = rememberToolImageZoom()
+                            val zoomLabel = stringResource(R.string.webpreview_open_fullscreen)
                             if (bmp != null) {
                                 // [T-android-read-image-preview] Bind the bitmap's
                                 // intrinsic ratio into the layout. Without
@@ -1099,7 +1163,11 @@ internal fun ToolDetailSheet(
                                         .fillMaxWidth()
                                         .aspectRatio(aspect)
                                         .clip(RoundedCornerShape(10.dp))
-                                        .border(0.5.dp, ChatColors.separator, RoundedCornerShape(10.dp)),
+                                        .border(0.5.dp, ChatColors.separator, RoundedCornerShape(10.dp))
+                                        // [FEAT-261114-03] Tap to view the image full size.
+                                        .clickable(onClickLabel = zoomLabel) { zoom.open(
+                                            ToolDetailImageZoom.fileItem(imgPath, ToolDetailImageZoom.readImageCaption(block.toolArgs)),
+                                        ) },
                                 )
                                 Spacer(modifier = Modifier.height(12.dp))
                             }

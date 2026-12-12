@@ -78,6 +78,9 @@ object DecorativeClock {
     /** ~30 fps. A third of a 90 Hz panel's frames, visually indistinguishable for decoration. */
     const val INTERVAL_NS = 33_333_333L
 
+    /** [PERF-261108-01] The interval in use; debug.anim changes it for the A/B (16.6 ms = 60 fps). */
+    @Volatile var intervalNs: Long = INTERVAL_NS
+
     private val _nanos = mutableLongStateOf(0L)
     val nanos: State<Long> get() = _nanos
 
@@ -109,7 +112,7 @@ object DecorativeClock {
             var last = 0L
             while (true) {
                 withFrameNanos { now ->
-                    if (now - last >= INTERVAL_NS) {
+                    if (now - last >= intervalNs) {
                         last = now
                         _nanos.longValue = now
                     }
@@ -212,6 +215,10 @@ fun DecorativeSpinner(
     sweepFraction: Float = 0.75f,
     periodMs: Int = 900,
 ) {
+    if (DecorativeAnimMode.mode == DecorativeAnimMode.Mode.RENDER_THREAD) {
+        RenderThreadArc(color = color, strokeWidth = strokeWidth, sweepFraction = sweepFraction, modifier = modifier)
+        return
+    }
     val tick = rememberDecorativeTick()
     Canvas(
         modifier = modifier.graphicsLayer {

@@ -45,6 +45,12 @@ data class BrowserActionInput(
      * (Unix seconds). Values are loosely typed (String / Boolean / Number).
      */
     val cookies: List<Map<String, Any?>>? = null,
+    /**
+     * [INV-261121-BROWSER-CACHE-ANDROID] With `navigate`: clear the WebView
+     * resource cache and load the page with no-cache headers. `no_cache` is
+     * accepted as an alias, as on iOS.
+     */
+    val hardReload: Boolean = false,
 ) {
     companion object {
         fun parse(json: String): BrowserActionInput? {
@@ -80,6 +86,7 @@ data class BrowserActionInput(
                     timeoutMs = if (obj.has("timeout")) obj.optInt("timeout") else null,
                     fullPage = obj.optBoolean("full_page", false),
                     cookies = parseCookies(obj),
+                    hardReload = obj.optBoolean("hard_reload", obj.optBoolean("no_cache", false)),
                 )
             } catch (_: Exception) {
                 null

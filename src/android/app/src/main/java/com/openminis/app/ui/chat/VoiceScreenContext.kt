@@ -62,8 +62,10 @@ internal fun captureVoiceScreenSnapshot(
         visible = info.visibleItemsInfo.mapNotNull { v ->
             (v.key as? String)?.let { ScreenContextBuilder.VisibleItem(it, v.offset, v.size) }
         },
-        viewportStart = info.viewportStartOffset,
-        viewportEnd = info.viewportEndOffset,
+        // [UI-261101-14] Not the rows behind the composer.
+        viewportStart = 0,
+        // [UI-261101-07] Not the rows behind the chat's top bar.
+        viewportEnd = info.viewportEndOffset - info.afterContentPadding,
         olderAtLargerOffsets = reverseLayout,
     )
 }

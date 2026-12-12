@@ -5,7 +5,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
-import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.net.Uri
 import androidx.compose.foundation.Image
@@ -15,6 +14,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
@@ -853,18 +853,10 @@ private fun MinisVideoBlock(block: MarkdownParser.Block.Video) {
             return@produceState
         }
         value = withContext(Dispatchers.IO) {
-            val retriever = MediaMetadataRetriever()
-            try {
-                retriever.setDataSource(f.absolutePath)
-                val bmp = retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                android.util.Log.d("MdMedia", "video thumbnail for ${f.name} -> ${bmp?.width}x${bmp?.height}")
-                bmp
-            } catch (t: Throwable) {
-                android.util.Log.w("MdMedia", "video thumbnail failed: ${t.message}")
-                null
-            } finally {
-                try { retriever.release() } catch (_: Throwable) {}
-            }
+            // [FIX-261121-02] Card-sized frame, a few at a time: see VideoThumbnails.
+            val bmp = com.openminis.app.ui.VideoThumbnails.firstFrame(f.absolutePath)
+            android.util.Log.d("MdMedia", "video thumbnail ${f.name} -> ${bmp?.width}x${bmp?.height}")
+            bmp
         }
     }
 
@@ -891,7 +883,12 @@ private fun MinisVideoBlock(block: MarkdownParser.Block.Video) {
                     bitmap = thumb.asImageBitmap(),
                     contentDescription = block.alt.ifEmpty { filename },
                     contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxWidth(),
+                    // [FIX-261121-02] The frame is card-sized now (480 px), smaller than
+                    // the card on most screens: the ratio makes it fill the width as the
+                    // full-size frame did, not sit at its own pixel size in the middle.
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(thumb.width.toFloat() / thumb.height.coerceAtLeast(1)),
                 )
             }
             Icon(

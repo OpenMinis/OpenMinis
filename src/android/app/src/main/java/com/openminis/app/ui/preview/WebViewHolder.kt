@@ -11,7 +11,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import android.net.Uri
 import com.openminis.app.logging.AppLogger
+import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Holds a single WebView instance + the page-state observed from it.
@@ -63,6 +73,22 @@ class WebViewHolder(
         private set
 
     private var mobileUserAgent: String = ""
+
+    private val cacheDir = File(appContext.cacheDir, "web-preview-downloads")
+    private val downloadScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var downloadJob: Job? = null
+
+    /**
+     * [FIX-261103-05] The file the WebView handed off instead of drawing (a
+     * PDF, an attachment). Non-null covers the WebView with
+     * [WebPreviewDownloadPane].
+     */
+    var download by mutableStateOf<WebPreviewDownload?>(null)
+        private set
+
+    /** A page finished loading in this holder, so "Back to page" has somewhere to go. */
+    var hadPage by mutableStateOf(false)
+        private set
 
     @SuppressLint("SetJavaScriptEnabled")
     val webView: WebView = WebView(appContext).apply {
@@ -173,6 +199,9 @@ class WebViewHolder(
 
             override fun onPageFinished(view: WebView, url: String) {
                 isLoading = false
+                if (url != "about:blank") hadPage = true
+                // A download in view keeps its file name as the title.
+                if (download != null) return
                 pageTitle = view.title.orEmpty()
                 AppLogger.debug(TAG, "onPageFinished title=${pageTitle.take(60)}")
                 // T-htmlpreview-resize: WebView commits its first layout
@@ -297,6 +326,12 @@ class WebViewHolder(
                 return true
             }
         }
+        // [FIX-261103-05] WebView cannot show a PDF inline: it hands the URL
+        // here and draws nothing. With no listener the preview stayed blank
+        // with the spinner on (a PDF link on a Huawei tablet, INV-261103-01).
+        setDownloadListener { url, userAgent, contentDisposition, mimeType, contentLength ->
+            onDownloadStart(url, userAgent, contentDisposition, mimeType, contentLength)
+        }
         // T-htmlpreview-resize: sheet→fullscreen toggle, IME open/close,
         // and rotation all change the WebView's height after the page is
         // already loaded. Without a `resize` notification, fixed/vh-based
@@ -315,6 +350,9 @@ class WebViewHolder(
     }
 
     private var hasLoaded = false
+
+    /** Whether the first load was started ([startIfNeeded]). */
+    val isStarted: Boolean get() = hasLoaded
 
     /**
      * Trigger the initial load on first use. Calling repeatedly is a no-op
@@ -370,7 +408,119 @@ class WebViewHolder(
 
     fun reload() {
         AppLogger.info(TAG, "reload")
-        webView.reload()
+        val d = download
+        if (d != null && d.isPdf) {
+            fetchPdf(d.url, lastDownloadUserAgent, d.fileName, d.totalBytes)
+            return
+        }
+        download = null
+        if (hadPage) webView.reload() else webView.loadUrl(currentUrl)
+    }
+
+    private var lastDownloadUserAgent: String? = null
+
+    private fun onDownloadStart(
+        url: String,
+        userAgent: String?,
+        contentDisposition: String?,
+        mimeType: String?,
+        contentLength: Long,
+    ) {
+        val name = android.webkit.URLUtil.guessFileName(url, contentDisposition, mimeType)
+        val isPdf = WebPreviewDownloadRules.isPdf(url, contentDisposition, mimeType)
+        AppLogger.info(TAG, "download handed off: ${url.take(160)} mime=$mimeType len=$contentLength pdf=$isPdf")
+        isLoading = false
+        pageTitle = name
+        // Open in browser and the reuse check in ChatScreen follow the file.
+        if (!url.startsWith("blob:") && !url.startsWith("data:")) currentUrl = url
+        lastDownloadUserAgent = userAgent
+        // blob: URLs exist only inside the page; data: is not worth a decoder here.
+        if (!isPdf || url.startsWith("blob:") || url.startsWith("data:")) {
+            downloadJob?.cancel()
+            download = WebPreviewDownload(url, name, isPdf, WebPreviewDownload.Phase.UNSUPPORTED)
+            return
+        }
+        if (contentLength > WebPreviewDownloadRules.MAX_PDF_BYTES) {
+            download = WebPreviewDownload(
+                url, name, isPdf = true, phase = WebPreviewDownload.Phase.UNSUPPORTED, totalBytes = contentLength,
+            )
+            return
+        }
+        fetchPdf(url, userAgent, name, contentLength)
+    }
+
+    /** Fetches the PDF with the page's cookies and the browser's network route. */
+    private fun fetchPdf(url: String, userAgent: String?, name: String, contentLength: Long) {
+        downloadJob?.cancel()
+        download = WebPreviewDownload(url, name, isPdf = true, phase = WebPreviewDownload.Phase.DOWNLOADING, totalBytes = contentLength)
+        downloadJob = downloadScope.launch {
+            val dest = File(cacheDir, "${System.currentTimeMillis()}-${name.replace(Regex("[^A-Za-z0-9._-]"), "_")}")
+            try {
+                withContext(Dispatchers.IO) {
+                    cacheDir.mkdirs()
+                    // Files outlive a holder only when the app died first.
+                    val stale = System.currentTimeMillis() - 24L * 60 * 60 * 1000
+                    cacheDir.listFiles()?.filter { it.lastModified() < stale }?.forEach { it.delete() }
+                    if (url.startsWith("file:")) {
+                        val src = File(java.net.URLDecoder.decode(Uri.parse(url).path.orEmpty(), "UTF-8"))
+                        src.copyTo(dest, overwrite = true)
+                        return@withContext
+                    }
+                    val headers = buildMap {
+                        userAgent?.takeIf { it.isNotEmpty() }?.let { put("User-Agent", it) }
+                        CookieManager.getInstance().getCookie(url)?.let { put("Cookie", it) }
+                    }
+                    val conn = com.openminis.app.network.NetworkUrlRequest.open(
+                        com.openminis.app.network.NetworkScope.BROWSER.tag, url,
+                        headers = headers, connectTimeoutMs = 15_000, readTimeoutMs = 30_000,
+                    )
+                    conn.use { response ->
+                        val total = if (contentLength > 0) contentLength else response.contentLength
+                        response.body().use { input ->
+                            dest.outputStream().use { out ->
+                                val buf = ByteArray(64 * 1024)
+                                var copied = 0L
+                                var lastReport = 0L
+                                while (true) {
+                                    ensureActive()
+                                    val n = input.read(buf)
+                                    if (n < 0) break
+                                    out.write(buf, 0, n)
+                                    copied += n
+                                    if (copied > WebPreviewDownloadRules.MAX_PDF_BYTES) {
+                                        throw java.io.IOException("larger than ${WebPreviewDownloadRules.MAX_PDF_BYTES / (1024 * 1024)} MB")
+                                    }
+                                    if (copied - lastReport >= 256 * 1024) {
+                                        lastReport = copied
+                                        val c = copied
+                                        withContext(Dispatchers.Main) {
+                                            download = download?.copy(bytesRead = c, totalBytes = total)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                AppLogger.info(TAG, "pdf ready: ${dest.length()} bytes")
+                download = download?.copy(phase = WebPreviewDownload.Phase.READY, file = dest, bytesRead = dest.length())
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                runCatching { dest.delete() }
+                throw e
+            } catch (e: Throwable) {
+                AppLogger.warning(TAG, "pdf download failed: ${e.message}")
+                runCatching { dest.delete() }
+                download = download?.copy(phase = WebPreviewDownload.Phase.FAILED, error = e.message ?: e.javaClass.simpleName)
+            }
+        }
+    }
+
+    /** Back to the page that linked to the file. */
+    fun dismissDownload() {
+        downloadJob?.cancel()
+        download = null
+        webView.url?.let { currentUrl = it }
+        pageTitle = webView.title.orEmpty()
     }
 
     /**
@@ -444,6 +594,8 @@ class WebViewHolder(
      * doesn't linger. Safe to call multiple times.
      */
     fun destroy() {
+        downloadScope.cancel()
+        download?.file?.let { f -> Thread { runCatching { f.delete() } }.start() }
         try {
             detach()
             webView.stopLoading()

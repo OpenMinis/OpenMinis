@@ -86,6 +86,7 @@
     <string name="cfgr_image_output">Image output</string>
     <string name="cfgr_input_font_size">Input font size</string>
     <string name="cfgr_it_is_also_in_x">It is also in: %1$s</string>
+    <string name="cfgr_auto_compact">Auto-Compact</string>
     <string name="cfgr_keep_screen_awake_during_tasks">Keep screen awake during tasks</string>
     <string name="cfgr_llm_models">LLM models</string>
     <string name="cfgr_llm_provider_instances">LLM provider instances</string>
@@ -120,6 +121,8 @@
     <string name="cfgr_primary_model_x">Primary model: %1$s</string>
     <string name="cfgr_privacy_mode">Privacy Mode</string>
     <string name="cfgr_provider_x_x">Provider “%1$s” – %2$s</string>
+    <string name="cfgr_refresh_model_list">Refresh model list</string>
+    <string name="cfgr_refresh_the_model_list_of_provider_x">Refresh the model list of provider “%1$s”</string>
     <string name="cfgr_request_format">Request format</string>
     <string name="cfgr_request_format_x">Request format: %1$s</string>
     <string name="cfgr_return_key_behavior">Return key behavior</string>
@@ -133,6 +136,9 @@
     <string name="cfgr_soul_name">Soul name</string>
     <string name="cfgr_soul_personality_body">Soul personality body</string>
     <string name="cfgr_soul_style">Soul style</string>
+    <string name="cfgr_what_the_assistant_calls_you">What the assistant calls you</string>
+    <string name="cfgr_your_display_name">Your display name</string>
+    <string name="cfgr_your_picture">Your picture</string>
     <string name="cfgr_status">Status</string>
     <string name="cfgr_system">System</string>
     <string name="cfgr_text_input">Text input</string>
@@ -142,6 +148,7 @@
     <string name="cfgr_thinking_rule_x_x">Thinking rule “%1$s” – %2$s</string>
     <string name="cfgr_thinking_rules">Thinking rules</string>
     <string name="cfgr_tool_preview">Tool preview</string>
+    <string name="cfgr_tool_preview_trailing">Tool preview on trailing side</string>
     <string name="cfgr_fold_consecutive_tool_calls">Fold Consecutive Tool Calls</string>
     <string name="cfgr_ultra">Ultra</string>
     <string name="cfgr_use_openai_responses_api">Use OpenAI Responses API</string>
@@ -192,7 +199,7 @@
     <string name="cfgr_reasoning_override">Reasoning override</string>
     <string name="cfgr_sub_agent_order">Sub agent order</string>
     <string name="cfgr_unknown_sub_agent_x">unknown sub agent %1$s</string>
-    <string name="cfgr_auto_grouping">Auto-Grouping</string>
+    <string name="cfgr_auto_grouping">Global Auto-Grouping</string>
     <string name="cfgr_speed">Speed</string>
     <string name="cfgr_standard">Standard</string>
     <string name="cfgr_fast">Fast</string>
@@ -241,4 +248,26 @@
     <string name="cfgr_5_minutes_before">5 minutes before</string>
     <string name="cfgr_15_minutes_before">15 minutes before</string>
     <string name="cfgr_whole_wait">Whole wait</string>
+    <string name="cfgr_glass_effect">Glass Effect</string>
+    <string name="cfgr_subtle">Subtle</string>
+    <string name="cfgr_strong">Strong</string>
+    <!-- [FEAT-261108-01] -->
+    <string name="cfgr_control_server">Control Server</string>
+    <string name="cfgr_tailscale_default">Tailscale (default)</string>
+    <!-- [FEAT-261121-07] -->
+    <string name="cfgr_trash">Trash</string>
+    <string name="cfgr_trash_keep_days">Trash: keep for (days)</string>
+    <string name="cfgr_trash_size_limit_mb">Trash: size limit (MB)</string>
+    <string name="cfgr_trash_max_item_mb">Trash: largest copied file (MB)</string>
+    <string name="cfgr_mcp_servers">MCP Servers</string>
+    <string name="cfgr_mcp_server_x_x">MCP server “%1$s” – %2$s</string>
+    <string name="cfgr_url">URL</string>
+    <string name="cfgr_command">Command</string>
+    <string name="cfgr_arguments">Arguments</string>
+    <string name="cfgr_headers">Headers</string>
+    <string name="cfgr_environment">Environment</string>
+    <string name="cfgr_startup_timeout">Startup Timeout</string>
+    <string name="cfgr_add_mcp_server_x_x">Add MCP server “%1$s” (%2$s)</string>
+    <string name="cfgr_delete_mcp_server_x">Delete MCP server “%1$s”</string>
+    <string name="cfgr_restore_a_removed_mcp_server">Restore a removed MCP server</string>
 </resources>

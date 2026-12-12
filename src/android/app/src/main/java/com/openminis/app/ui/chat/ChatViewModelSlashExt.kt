@@ -109,8 +109,8 @@ internal fun ChatViewModel.filteredSlashCommands(): List<SlashCommand> {
             )
             "memory" -> cmd.copy(
                 subtitle = context.getString(
-                    if (_memoryEnabled.value) R.string.slash_memory_writes_on
-                    else R.string.slash_memory_writes_off,
+                    if (_memoryEnabled.value) R.string.slash_memory_on
+                    else R.string.slash_memory_off,
                 ),
             )
             "thinking" -> cmd.copy(

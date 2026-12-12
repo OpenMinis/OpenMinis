@@ -65,6 +65,23 @@ interface ConfigField {
      */
     fun validate(value: ConfigValue) {}
 
+    /**
+     * [FEAT-261129-01] The copy of [value] that may be shown in the
+     * confirmation sheet and written to the audit log. Default: unchanged.
+     * A field holding secrets inside a structured value (MCP headers / env)
+     * masks them here; the writer still receives the real value.
+     */
+    fun redactForDisplay(value: ConfigValue): ConfigValue = value
+
+    /**
+     * [FEAT-261129-01] What the audit row records as this field's old value,
+     * given [readValue] (what [read] returned just before the write). Default:
+     * [readValue], which audit-revert writes back. A field whose [read] is
+     * redacted returns a restore reference here instead, so a revert can put
+     * the real value back without the secret ever entering the audit log.
+     */
+    fun auditOldValue(readValue: ConfigValue): ConfigValue = readValue
+
     /** Read the current value. May throw [ConfigError] on backend failure. */
     fun read(): ConfigValue
 

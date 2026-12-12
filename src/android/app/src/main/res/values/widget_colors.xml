@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-WIDGET-V1-ANDROID] Home-screen widget colours, light. The table of the shared widget spec (section 7), which is ui/theme/Theme.kt's grouped palette. Android 12+ replaces all but the last two with wallpaper colours (values-v31); warning and danger are never overridden. -->
+<resources>
+    <color name="widget_bg">#F2F2F7</color>
+    <color name="widget_card">#FFFFFF</color>
+    <color name="widget_card_elevated">#F7F7FA</color>
+    <color name="widget_divider">#D1D1D6</color>
+    <color name="widget_text">#000000</color>
+    <color name="widget_text_secondary">#993C3C43</color>
+    <color name="widget_text_tertiary">#4D3C3C43</color>
+    <color name="widget_accent">#528AD2</color>
+    <color name="widget_warning">#F9AB00</color>
+    <color name="widget_danger">#FF3B30</color>
+</resources>

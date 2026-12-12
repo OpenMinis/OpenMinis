@@ -36,7 +36,7 @@ class SafePickerLaunchGuardTest {
         // nothing for it - fail loudly instead.
         val expected = mapOf(
             "ui/chat/ChatScreen.kt" to listOf("mediaPickerLauncher", "filePickerLauncher"),
-            "ui/settings/MountedFoldersScreen.kt" to listOf("pickerLauncher"),
+            "ui/settings/MountedFoldersScreen.kt" to listOf("pickerLauncher", "reselectLauncher"),
             "ui/settings/backup/BackupAndRestoreScreen.kt" to listOf("saveLauncher", "pickLauncher"),
             "ui/settings/backup/RcloneDestinationsScreen.kt" to listOf("folderPicker"),
             "ui/settings/ProviderListScreen.kt" to listOf("importLauncher"),

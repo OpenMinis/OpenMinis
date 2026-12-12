@@ -141,6 +141,15 @@ data class AgentJob(
     val progressLevel: String = "none",
     /** Last "Summary: tools … · turns … · tokens …" line the runner computed. */
     val summaryLine: String? = null,
+    /**
+     * [FEAT-261028-04] A sub agent run's wall-clock budget, ticked by the
+     * runner. On the job (not a local of the runner) so `action=extend` can
+     * move it and a wait-to-background conversion keeps it. A mutable object
+     * shared by every copy of this snapshot.
+     */
+    val budgetClock: SubAgentBudgetClock? = null,
+    /** [FEAT-261028-04] The parent's queued time warning, replaced by a newer one. */
+    val pendingExpiringPromptId: String? = null,
     val createdAtMs: Long = System.currentTimeMillis(),
     val startedAtMs: Long? = null,
     val finishedAtMs: Long? = null,
@@ -271,8 +280,11 @@ object AgentJobRegistry {
             .filter { it.target.parentSessionIdOrNull == parentSessionId && it.isActive }
             .sortedBy { it.createdAtMs }
 
-    fun jobForSession(runSessionId: String): AgentJob? =
-        _jobs.value.values.firstOrNull { it.runSessionId == runSessionId }
+    /** The live job of a session, else a finished one: a run sent on leaves its old job behind. */
+    fun jobForSession(runSessionId: String): AgentJob? {
+        val jobs = _jobs.value.values.filter { it.runSessionId == runSessionId }
+        return jobs.firstOrNull { it.isActive } ?: jobs.firstOrNull()
+    }
 
     /**
      * [T-new-limits] Active child jobs of ONE parent. PENDING counts too: a job
@@ -554,6 +566,19 @@ object AgentJobRegistry {
     fun setModelOrigin(jobId: String, origin: String) { update(jobId) { it.copy(modelOrigin = origin) } }
     fun setProgressLevel(jobId: String, level: String) { update(jobId) { it.copy(progressLevel = level) } }
     fun setSummaryLine(jobId: String, line: String) { update(jobId) { it.copy(summaryLine = line) } }
+    /** [FEAT-261028-04] Attach the run's budget clock (kept across a conversion). */
+    fun setBudgetClock(jobId: String, clock: SubAgentBudgetClock) { update(jobId) { it.copy(budgetClock = clock) } }
+    fun setPendingExpiringPromptId(jobId: String, id: String?) { update(jobId) { it.copy(pendingExpiringPromptId = id) } }
+
+    /**
+     * [FEAT-261028-04] Correct a sub agent's final state once its ending is
+     * classified, before the completion callback reads it (the completion hook
+     * runs ahead of `runThen`): a wrap-up turn that ended inside the grace
+     * without an answer closed the job DONE while its termination said timeout.
+     */
+    fun reclassifyFinished(jobId: String, state: AgentJobState) {
+        update(jobId) { if (it.state == AgentJobState.DONE) it.copy(state = state) else it }
+    }
     fun setCompletionHook(jobId: String, hook: (AgentJob) -> Unit) { completionHooks[jobId] = hook }
     /** A wait-mode helper converts to background when the user follows up. */
     fun setThen(jobId: String, then: AgentJobThen) { update(jobId) { it.copy(then = then) } }
@@ -818,8 +843,13 @@ object AgentJobRegistry {
         } else {
             job.resultText?.takeIf { it.isNotBlank() } ?: HelperRunner.emptyResultNote(job.state.wire)
         }
+        // [FIX-261102-14] A wrap-up that answered is a run the clock ended too. A
+        // cut-off one says this in its result already.
+        val options = termination
+            ?.takeIf { it.timeBudgetEnded && it.reason == SubAgentTermination.Reason.COMPLETED }
+            ?.let(SubAgentResume::continueAdvice)
         val text = then.template?.takeIf { it.isNotEmpty() }?.replace("{{result}}", result)
-            ?: completionCallback(job, result).xml
+            ?: completionCallback(job, result).copy(options = options).xml
         val dispatcher = followUpDispatcher
         if (dispatcher == null) {
             AppLogger.warning(TAG, "then.FollowUpParent ${job.id.take(8)} dropped — no dispatcher installed")

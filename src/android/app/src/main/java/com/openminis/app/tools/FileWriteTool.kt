@@ -4,8 +4,8 @@ import android.content.Context
 import com.openminis.app.data.ContextOffload
 import com.openminis.app.data.model.AgentToolDefinition
 import com.openminis.app.data.model.AgentToolParam
-import com.openminis.app.logging.AppLogger
 import com.openminis.app.sandbox.PRootKernel
+import com.openminis.app.ui.chat.ToolTitleReminder
 import org.json.JSONObject
 
 object FileWriteTool {
@@ -38,7 +38,7 @@ object FileWriteTool {
             val content = args.optString("content", "")
             val append = args.optBoolean("append", false)
             val createDirs = args.optBoolean("create_dirs", false)
-            val toolTitle = args.optString("tool_title", NAME)
+            val toolTitle = ToolTitleReminder.titleOf(args) ?: NAME
 
             if (path.isBlank()) {
                 return ToolExecutionResult("Error: 'path' is required", false, toolTitle = toolTitle)
@@ -52,13 +52,17 @@ object FileWriteTool {
             // AIChatViewModel.offloadPlaceholderRefusal, and the
             // truncated-write refusal in ChatViewModel's dispatch loop: for a
             // write, a wrong artifact is strictly worse than none.
-            if (ContextOffload.isOffloadPlaceholder(content)) {
-                AppLogger.warning(
-                    "FileWrite",
-                    "REFUSED offload-placeholder write path=$path bytes=${content.length}",
-                )
+            // [FIX-261125-37] The shared refusal (logged there), same text as
+            // the dispatch gate's.
+            ContextOffload.placeholderRefusal("file_write", "content", content, "the file at $path")?.let {
+                return ToolExecutionResult(it, false, toolTitle = toolTitle)
+            }
+
+            // [FEAT-261103-02] The Minis manual ships with the app and is
+            // replaced on update: refuse before touching disk, with a hint.
+            if (com.openminis.app.sandbox.MinisManual.isManualPath(path)) {
                 return ToolExecutionResult(
-                    ContextOffload.placeholderWriteRefusal("content", path),
+                    com.openminis.app.sandbox.MinisManual.readOnlyError(path),
                     false, toolTitle = toolTitle,
                 )
             }
@@ -100,24 +104,12 @@ object FileWriteTool {
             // [T-port-filetool-size-guard] The write runs off the caller's
             // thread with a timeout, so a write to an unresponsive mounted
             // folder no longer holds the agent loop forever.
-            try {
-                FileToolIO.run("Writing $path", writes = true) {
-                    val parent = file.parentFile
-                    if (parent != null && (createDirs || !parent.exists())) {
-                        parent.mkdirs()
-                    }
-
-                    if (append) {
-                        file.appendText(content)
-                    } else {
-                        file.writeText(content)
-                    }
-                }
+            val bytes = try {
+                write(file, path, content, append, createDirs)
             } catch (e: FileToolIO.TimedOut) {
                 return ToolExecutionResult("Error: ${e.message}", false, toolTitle = toolTitle, timedOut = true)
             }
 
-            val bytes = file.length()
             // Diagnose "write reported success but nothing on disk" (Android 10
             // legacy-storage FUSE shadow writes): confirm the file is actually
             // there with the expected size right after writing. A mounted-folder
@@ -141,6 +133,39 @@ object FileWriteTool {
             ToolExecutionResult("Wrote to $path ($bytes bytes)", true, toolTitle = toolTitle)
         } catch (e: Exception) {
             ToolExecutionResult("Error writing file: ${e.message}", false)
+        }
+    }
+
+    /**
+     * Create the parent if needed and write or append [content] to the host
+     * [file], off the caller's thread with a timeout. Returns the file's
+     * length afterwards. Throws [FileToolIO.TimedOut].
+     */
+    internal fun write(
+        file: java.io.File,
+        path: String,
+        content: String,
+        append: Boolean,
+        createDirs: Boolean,
+        timeoutMs: Long = FileToolIO.IO_TIMEOUT_MS,
+    ): Long {
+        // [FIX-261124-04] Shares file_edit's per-file turn: a file_write and a
+        // file_edit of one file in the same turn used to interleave too.
+        return FileToolIO.run("Writing $path", writes = true, timeoutMs = timeoutMs, lockFile = file) {
+            val parent = file.parentFile
+            if (parent != null && (createDirs || !parent.exists())) {
+                parent.mkdirs()
+            }
+
+            if (append) {
+                // Appends stay in place: they never truncate, so a reader sees
+                // the old content plus a growing tail.
+                file.appendText(content)
+            } else {
+                FileToolIO.replaceContents(file, content.toByteArray(Charsets.UTF_8))
+            }
+            // Measured inside the turn, so it is this write's size.
+            file.length()
         }
     }
 }

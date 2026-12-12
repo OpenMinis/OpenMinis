@@ -19,11 +19,16 @@ data class RootfsManagementUiState(
     val resultMessage: String? = null,
     val lastOperationSuccess: Boolean = false,
     val rootfsSize: Long = 0L,
+    /** [PAR-261120-01] The Size row: not counted until asked. */
+    val sizeState: RootfsSizeState = RootfsSizeState.UNKNOWN,
     val rootfsPath: String = "",
     val hasBackup: Boolean = false,
     /** Current install phase + 0..1 progress (null when not installing). */
     val installProgress: Float? = null,
 )
+
+/** [PAR-261120-01] What the Size row shows. */
+enum class RootfsSizeState { UNKNOWN, CALCULATING, KNOWN }
 
 class RootfsManagementViewModel : ViewModel() {
 
@@ -32,6 +37,7 @@ class RootfsManagementViewModel : ViewModel() {
 
     private var backupDir: File? = null
     private var progressJob: Job? = null
+    private var sizeJob: Job? = null
 
     /**
      * Subscribe to the manager's installState and mirror progress + status
@@ -69,21 +75,57 @@ class RootfsManagementViewModel : ViewModel() {
         }
     }
 
+    /**
+     * Called when the page opens and after every operation. It used to start
+     * the size count as well: a walk of the whole rootfs that nobody asked
+     * for, that leaving the page did not stop, and that every visit and
+     * every operation started again beside the ones still running.
+     */
     fun refresh(context: Context) {
         val manager = RootfsManager.getInstance(context)
-
+        val installed = manager.isInstalled
+        val current = _uiState.value
+        // An operation changed the rootfs: a size counted before it is stale.
+        val dropSize = current.sizeState == RootfsSizeState.KNOWN || !installed
+        if (dropSize) cancelSizeCalculation()
         _uiState.value = _uiState.value.copy(
-            isInstalled = manager.isInstalled,
+            isInstalled = installed,
             rootfsPath = manager.rootfsDir.absolutePath,
+            sizeState = if (dropSize) RootfsSizeState.UNKNOWN else _uiState.value.sizeState,
+            rootfsSize = if (dropSize) 0L else _uiState.value.rootfsSize,
         )
+    }
 
-        if (manager.isInstalled) {
-            viewModelScope.launch {
-                try {
-                    val size = manager.getRootfsSize()
-                    _uiState.value = _uiState.value.copy(rootfsSize = size)
-                } catch (_: Exception) { }
+    /** [PAR-261120-01] Counts the rootfs' size in the background; one count at a time. */
+    fun calculateSize(context: Context) {
+        val state = _uiState.value
+        if (!state.isInstalled || state.sizeState == RootfsSizeState.CALCULATING) return
+        val manager = RootfsManager.getInstance(context)
+        _uiState.value = state.copy(sizeState = RootfsSizeState.CALCULATING)
+        sizeJob = viewModelScope.launch {
+            val size = try {
+                manager.getRootfsSize()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e // cancelled: the state was already set by whoever cancelled
+            } catch (_: Exception) {
+                null
             }
+            sizeJob = null
+            _uiState.value = if (size == null) {
+                _uiState.value.copy(sizeState = RootfsSizeState.UNKNOWN, rootfsSize = 0L)
+            } else {
+                _uiState.value.copy(sizeState = RootfsSizeState.KNOWN, rootfsSize = size)
+            }
+        }
+    }
+
+    /** Stops a count in progress (the cancel button, leaving the page). */
+    fun cancelSizeCalculation() {
+        val job = sizeJob ?: return
+        sizeJob = null
+        job.cancel()
+        if (_uiState.value.sizeState == RootfsSizeState.CALCULATING) {
+            _uiState.value = _uiState.value.copy(sizeState = RootfsSizeState.UNKNOWN)
         }
     }
 

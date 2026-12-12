@@ -41,6 +41,17 @@ class ConfigCoverageBindingTest {
     }
 
     @Test
+    fun `the glass setting is the Appearance row's store and key, with standard as its default`() {
+        assertBinds(
+            "appearance.glass_style",
+            "prefs = prefs", "key = com.openminis.app.ui.settings.KEY_GLASS_STYLE",
+            "cases = com.openminis.app.ui.chat.GlassLevel.TOKENS",
+            "defaultValue = com.openminis.app.ui.chat.GlassLevel.DEFAULT.token",
+        )
+        assertTrue(source("ui/settings/AppearanceScreen.kt").contains("const val KEY_GLASS_STYLE = \"appearance.glass_style\""))
+    }
+
+    @Test
     fun `user_ask settings use the tool-switch store and the spec keys`() {
         assertBinds("agentTools.userAsk.enabled", "prefs = prefs", "key = spec.ENABLED_KEY", "spec.DEFAULT_ENABLED")
         assertBinds(
@@ -63,7 +74,7 @@ class ConfigCoverageBindingTest {
     fun `appearance-backed switches use the shared KEY constants`() {
         assertBinds("chat.autoExpandThinking", "prefs = appearancePrefs", "KEY_AUTO_EXPAND_THINKING", "defaultValue = true")
         assertBinds("appearance.appFontSize", "KEY_FONT_APP_BASE")
-        assertBinds("chat.autoGrouping", "prefs = appearancePrefs", "KEY_AUTO_GROUPING", "defaultValue = true")
+        assertBinds("chat.autoGrouping", "prefs = appearancePrefs", "KEY_AUTO_GROUPING", "defaultValue = com.openminis.app.ui.settings.AUTO_GROUPING_DEFAULT")
         assertBinds("files.showHidden", "vm.PREFS_NAME", "vm.PREF_KEY_SHOW_HIDDEN", "defaultValue = false")
     }
 
@@ -157,6 +168,30 @@ class ConfigCoverageBindingTest {
         assertTrue(Regex("""access = if \(isBuiltIn\) ConfigAccess\.READONLY""").findAll(subAgents).count() == 2)
         val remove = subAgents.substringAfter("override fun remove(id: String)").substringBefore("override val readableSubjectFormat")
         assertTrue(remove.contains("if (d.isBuiltIn)") && remove.contains("ConfigError.PermissionDenied"))
+    }
+
+    /**
+     * [FEAT-261125-39] `providers.<id>.refreshModels` is listed with every
+     * provider, is an action (never revertable), runs the Settings page's
+     * forced refresh, and the bridge performs it instead of writing it.
+     */
+    @Test
+    fun `the refresh-models action is registered and runs the page's refresh`() {
+        val collection = source("config/collections/ProvidersCollection.kt")
+        val fieldList = collection.substringAfter("override fun fields(forId: String)").substringBefore("override fun add(")
+        assertTrue("fields() must list it", fieldList.contains("refreshModels(forId)"))
+        val reg = collection.substringAfter("path = \"providers.\$id.refreshModels\"").substringBefore("private fun apiKeyField")
+        assertTrue(collection.contains("com.openminis.app.config.ActionField(\n            path = \"providers.\$id.refreshModels\""))
+        assertTrue(reg.contains("ProviderModelRefresh.run(repo.instance(id), secret = repo.loadApiKey(id))"))
+        assertTrue("the same forced refresh as the Refresh tap", reg.contains("repo.refreshModels(inst, forceRefresh = true)"))
+        assertTrue(source("ui/settings/ProviderDetailScreen.kt").contains("providerRepository.refreshModels(instance, forceRefresh = true)"))
+        assertTrue(reg.contains("reader = { ConfigValue.Null }"))
+        val bridge = source("config/ConfigBridge.kt")
+        assertTrue(bridge.contains("} else if (r.field is ConfigActionField) {"))
+        assertTrue(bridge.contains("val result = r.field.perform(r.newValue)"))
+        assertTrue(bridge.contains(".let { ConfigActionResult.finish(it, failedActions) }"))
+        val action = source("config/ConfigAction.kt")
+        assertTrue(action.contains("override val revertable: Boolean get() = false"))
     }
 
     @Test

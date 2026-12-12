@@ -309,7 +309,9 @@ class ScheduledTaskDetailModelTest {
         val runner = ProductionSources.read("scheduled/ScheduledAgentRunner.kt")
         assertTrue(runner.contains("val firedAt = System.currentTimeMillis()"))
         assertTrue(runner.contains("firedAtMs = firedAt,"))
-        assertEquals(2, Regex("""markFired\(task\.id, sessionId, preview, ok = ok, firedAt = firedAt\)""").findAll(runner).count())
+        // [FEAT-261111-05] Recorded once, in runAndRecord, which both paths call.
+        assertEquals(1, Regex("""markFired\(\s*task\.id, sessionId, preview, ok = ok, firedAt = firedAt,""").findAll(runner).count())
+        assertEquals(2, runner.split("runAndRecord(app, task, sessionId, firedAt, scheduledFire)").size - 1)
         val manager = ProductionSources.read("scheduled/ScheduledTaskManager.kt")
         assertTrue(manager.contains("fireCount = t.firesSoFar + 1,"))
         assertTrue(manager.contains("val now = firedAt"))

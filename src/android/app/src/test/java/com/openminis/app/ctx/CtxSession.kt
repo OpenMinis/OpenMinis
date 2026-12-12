@@ -245,7 +245,9 @@ class CtxSession(val name: String, val window: Int? = 200_000) : AutoCloseable {
     fun edit(userRow: MessageEntity, newText: String): MessageEntity {
         val idx = rows.indexOfFirst { it.id == userRow.id }
         require(idx >= 0)
-        val restored = mediaRefs(userRow).map { (file, name, mime) ->
+        // [FIX-261121-11] An image stored once comes back as its original
+        // (AttachmentImageSource), as ChatViewModel.editMessage does.
+        val restored = mediaRefs(userRow, forEdit = true).map { (file, name, mime) ->
             // guessMimeType reads android.webkit.MimeTypeMap (a stub on the JVM); the
             // JDK's extension table gives the same answer for the extensions used here.
             val fallback = if (mime.startsWith("image/")) "image/*" else "application/octet-stream"
@@ -266,27 +268,68 @@ class CtxSession(val name: String, val window: Int? = 200_000) : AutoCloseable {
         restart()
     }
 
-    /** (file, originalFileName, mimeType) of every mediaRef part in [row]. */
-    fun mediaRefs(row: MessageEntity): List<Triple<java.io.File, String, String>> {
+    /**
+     * (file, originalFileName, mimeType) of every mediaRef part in [row]: the
+     * file the part names - for an image stored once ([ModelImageRef]) the
+     * model's copy, or with [forEdit] its original when it is still there.
+     */
+    fun mediaRefs(row: MessageEntity, forEdit: Boolean = false): List<Triple<java.io.File, String, String>> {
         val arr = org.json.JSONArray(row.partsJson)
+        val sessions = java.io.File(filesDir, "minis-sessions")
         return (0 until arr.length()).mapNotNull { i ->
             val o = arr.getJSONObject(i)
             if (o.optString("type") != "mediaRef") return@mapNotNull null
             val v = o.getJSONObject("value")
-            Triple(java.io.File(mediaStore.mediaBaseDir, v.getString("relativePath")), v.optString("originalFileName", "file"), v.getString("mimeType"))
+            val file = if (com.openminis.app.ui.chat.ModelImageRef.isModelCopy(v)) {
+                val copy = com.openminis.app.ui.chat.ModelImageRef.modelFile(v, row.sessionId, sessions)!!
+                val original = com.openminis.app.ui.chat.ModelImageRef.originalFile(v, row.sessionId, sessions)
+                if (forEdit && original != null && original.exists()) original else copy
+            } else java.io.File(mediaStore.mediaBaseDir, v.getString("relativePath"))
+            Triple(file, v.optString("originalFileName", "file"), v.getString("mimeType"))
+        }
+    }
+
+    /** The original in uploads of every image stored once in [row]. */
+    fun originals(row: MessageEntity): List<java.io.File> {
+        val arr = org.json.JSONArray(row.partsJson)
+        val sessions = java.io.File(filesDir, "minis-sessions")
+        return (0 until arr.length()).mapNotNull { i ->
+            val v = arr.getJSONObject(i).optJSONObject("value") ?: return@mapNotNull null
+            com.openminis.app.ui.chat.ModelImageRef.originalFile(v, row.sessionId, sessions)
         }
     }
 
     /**
-     * SessionListViewModel.duplicateSession: rows copied verbatim into a new
-     * session id; no media / uploads copied. Returns the copy (sharing this
-     * filesDir, i.e. the same device).
+     * SessionForkManager.duplicateSession: the session folder copied
+     * (SessionFolderCopy, [FIX-261105-13]) and the rows copied into a new
+     * session id with their `<sid>/` media paths moved
+     * (BackupRecordMapper.rebaseMediaPaths); the dated media store is shared.
+     * Returns the copy, rebuilt on this filesDir (the same device).
      */
     fun duplicate(newName: String): CtxSession {
         val copy = CtxSession(newName, window)
-        copy.rows += rows.mapIndexed { i, r -> r.copy(id = "dup-${i + 1}", sessionId = copy.sid) }
+        val sessions = java.io.File(filesDir, "minis-sessions")
+        java.io.File(sessions, sid).takeIf { it.isDirectory }?.let {
+            com.openminis.app.data.SessionFolderCopy.copyTree(it, java.io.File(sessions, copy.sid))
+        }
+        copy.rows += rows.mapIndexed { i, r ->
+            r.copy(id = "dup-${i + 1}", sessionId = copy.sid,
+                partsJson = com.openminis.app.backup.BackupRecordMapper.rebaseMediaPaths(r.partsJson, sid, copy.sid))
+        }
         copy.restartOn(filesDir)
         return copy
+    }
+
+    /** Deleting this session (ChatRepository.deleteSession): its media dirs and its folder. */
+    fun deleteFiles() {
+        mediaStore.deleteSessionMedia(sid)
+        java.io.File(filesDir, "minis-sessions/$sid").deleteRecursively()
+    }
+
+    /** A backup export: what travels is the session folder (`chats/<sid>/`), never filesDir/media. */
+    fun exportSessionFolderTo(otherFilesDir: java.io.File) {
+        val from = java.io.File(filesDir, "minis-sessions/$sid")
+        if (from.isDirectory) com.openminis.app.data.SessionFolderCopy.copyTree(from, java.io.File(otherFilesDir, "minis-sessions/$sid"))
     }
 
     /** Rebuild this session's history against [mediaFilesDir]'s media store (another device = another dir). */

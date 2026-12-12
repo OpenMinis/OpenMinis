@@ -9,6 +9,8 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextDirection
@@ -161,13 +163,39 @@ fun MinisTheme(
     val colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme
     val typography = scaledTypography(fontScale)
     val chatPalette = if (darkTheme) DarkChatPalette else LightChatPalette
+    val configuration = appThemeConfiguration(LocalConfiguration.current, darkTheme)
 
     MaterialTheme(
         colorScheme = colorScheme,
         shapes = MinisShapes,
         typography = typography,
     ) {
-        CompositionLocalProvider(LocalChatPalette provides chatPalette, content = content)
+        CompositionLocalProvider(
+            LocalConfiguration provides configuration,
+            LocalChatPalette provides chatPalette,
+            com.openminis.app.ui.chat.LocalGlassPolicy provides com.openminis.app.ui.chat.rememberGlassPolicy(),
+            content = content,
+        )
+    }
+}
+
+/**
+ * [UI-261108-01] The composition's Configuration with the night mode of the
+ * theme Minis actually uses. Compose's isSystemInDarkTheme() reads
+ * LocalConfiguration's uiMode, and Material3's ModalBottomSheet uses it to set
+ * its own dialog window's status and navigation bar icons. With the phone in
+ * dark mode and Minis set to Light, every sheet turned the status bar icons
+ * white over a light page (and the reverse with Minis set to Dark), although
+ * the sheet does not cover the status bar. Resources (stringResource,
+ * colorResource) read the Context, not this, so only theme decisions follow.
+ */
+@Composable
+private fun appThemeConfiguration(base: android.content.res.Configuration, darkTheme: Boolean): android.content.res.Configuration {
+    val mask = android.content.res.Configuration.UI_MODE_NIGHT_MASK
+    val night = if (darkTheme) android.content.res.Configuration.UI_MODE_NIGHT_YES else android.content.res.Configuration.UI_MODE_NIGHT_NO
+    return remember(base, darkTheme) {
+        if (base.uiMode and mask == night) base
+        else android.content.res.Configuration(base).apply { uiMode = (uiMode and mask.inv()) or night }
     }
 }
 
@@ -200,11 +228,12 @@ private fun TextStyle.scale(factor: Float): TextStyle =
  *
  * The app keeps a left-to-right layout in every language (LocaleWrap.forceLtr),
  * and under an LTR layout Compose otherwise lays every paragraph out LTR too.
- * Persian text that mixes in Latin words ("کلیدهای API و ورود با OAuth") then
+ * Persian or Arabic text that mixes in Latin words ("کلیدهای API و ورود با OAuth") then
  * comes out in left-to-right word order, which a Persian reader reads
  * scrambled. Content direction fixes the word order; Left (not Start, which
  * would follow an RTL paragraph to the right edge) keeps every label where it
  * sits today. For left-to-right text both are what it already had.
+ * Mirrored settings screens swap Left for Right (SettingsRtl.mirroredTypography).
  */
 private fun TextStyle.bidi(): TextStyle =
     copy(textDirection = TextDirection.Content, textAlign = TextAlign.Left)

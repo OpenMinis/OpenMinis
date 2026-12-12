@@ -99,9 +99,11 @@ class OnboardingModelFetchTest {
         assertTrue(repo.contains("onVendorError: ((String) -> Unit)? = null,"))
         val catch = repo.substringAfter("android.util.Log.e(\"ProviderRepo\", \"refreshModels fetch error:")
             .substringBefore("emptyList()")
-        // The catch reports through reportVendorError, which is the one place
-        // that calls onVendorError (26076413e moved the call there).
-        assertTrue(catch.contains("reportVendorError("))
+        // The catch records the failure; it reaches reportVendorError, the one
+        // place that calls onVendorError (26076413e moved the call there), once
+        // the fetch has been judged.
+        assertTrue(catch.contains("listReport.failed("))
+        assertTrue(repo.contains("reportVendorError(failure ?: \"the provider returned no models\")"))
         val report = repo.substringAfter("reportVendorError(").substringBefore("\n    }")
         assertTrue(repo.contains("onVendorError?.invoke(message)"))
         assertTrue(report.isNotEmpty())

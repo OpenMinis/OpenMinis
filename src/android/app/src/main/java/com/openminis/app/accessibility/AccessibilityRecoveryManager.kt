@@ -1,14 +1,22 @@
 package com.openminis.app.accessibility
 
 import android.content.Context
+import android.os.SystemClock
 import android.provider.Settings
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ProcessLifecycleOwner
 import com.openminis.app.logging.AppLogger
 import com.openminis.app.offload.ShizukuManager
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.resume
@@ -64,6 +72,17 @@ object AccessibilityRecoveryManager {
     const val PROMPT_TIMEOUT_MS: Long = 60_000L
 
     /**
+     * After the user declines (or the prompt times out, or a repair fails), how
+     * long tool calls fail at once instead of asking again. A turn can issue
+     * dozens of a11y calls; without this each one would raise the same dialog.
+     * Cleared as soon as the service connects.
+     */
+    const val PROMPT_COOLDOWN_MS: Long = 5 * 60_000L
+
+    /** A listed service that is not connected may just be binding; give it this long. */
+    private const val BIND_GRACE_MS: Long = 3_000L
+
+    /**
      * After a Shizuku write, how long to wait for the framework to actually
      * rebind the service. The write returns before `onServiceConnected` runs,
      * so a naive "did it work" check immediately after would report false.
@@ -95,15 +114,26 @@ object AccessibilityRecoveryManager {
      *
      * @param shizukuAvailable when true the dialog offers in-place repair;
      *   when false it can only offer a trip to Settings.
+     * @param stuck the service is listed but not running, as opposed to gone
+     *   from the list.
      */
     data class RepairPrompt(
         val shizukuAvailable: Boolean,
+        val stuck: Boolean = false,
     )
 
     private val _pendingPrompt = MutableStateFlow<RepairPrompt?>(null)
     val pendingPrompt: StateFlow<RepairPrompt?> = _pendingPrompt.asStateFlow()
 
     private var continuation: Continuation<Decision>? = null
+
+    /**
+     * One prompt at a time. [continuation] holds a single waiter, so a second
+     * concurrent call must wait its turn rather than replace the first one's.
+     */
+    private val promptLock = Mutex()
+    private val restartLock = Mutex()
+    @Volatile private var promptCooldownUntilMs: Long = 0L
 
     /**
      * Observable "the grant is currently missing" flag for Settings UI, so the
@@ -120,6 +150,45 @@ object AccessibilityRecoveryManager {
 
     private const val PREFS = "a11y_recovery"
     private const val KEY_EVER_GRANTED = "ever_granted"
+    private const val KEY_LOSS_KIND = "last_loss_kind"
+    private const val KEY_LOSS_AT_MS = "last_loss_at_ms"
+
+    private const val KEY_USER_DISABLED = "user_disabled"
+
+    /**
+     * True when the user switched the service off themselves. Minis then stops
+     * offering to repair it: the service stays off until they turn it back on,
+     * and [MinisAccessibilityService.onServiceConnected] clears this when they
+     * do, by whichever route.
+     */
+    fun isUserDisabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_USER_DISABLED, false)
+
+    fun setUserDisabled(context: Context, disabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_USER_DISABLED, disabled)
+            .apply()
+    }
+
+    /** The most recent loss the startup check found. */
+    data class LossRecord(val loss: A11yLoss, val atMs: Long)
+
+    fun recordLoss(context: Context, loss: A11yLoss) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_LOSS_KIND, loss.name)
+            .putLong(KEY_LOSS_AT_MS, System.currentTimeMillis())
+            .apply()
+    }
+
+    fun lastLoss(context: Context): LossRecord? {
+        val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return parseLoss(p.getString(KEY_LOSS_KIND, null), p.getLong(KEY_LOSS_AT_MS, 0L))
+    }
+
+    /** Null for an unset or unknown kind: a value from a newer build is not a record. */
+    internal fun parseLoss(kind: String?, atMs: Long): LossRecord? =
+        A11yLoss.entries.firstOrNull { it.name == kind }?.let { LossRecord(it, atMs) }
 
     /**
      * True once the user has enabled the service at least once on this install.
@@ -148,6 +217,8 @@ object AccessibilityRecoveryManager {
             p.edit().putBoolean(KEY_EVER_GRANTED, true).apply()
             AppLogger.info(TAG, "grant latched (first successful connect)")
         }
+        clearPromptCooldown()
+        if (isUserDisabled(context)) setUserDisabled(context, false)
     }
 
     /**
@@ -158,10 +229,10 @@ object AccessibilityRecoveryManager {
      * `MinisAccessibilityService.getInstance() != null`, because the two mean
      * different things and only one of them is repairable:
      *  - instance == null but grant present → the service is mid-(re)bind, or
-     *    the OEM killed it and the framework will bring it back. Writing the
-     *    setting would be pointless.
+     *    the framework is not running it. Writing the same value back changes
+     *    nothing; [restartNow] handles this case.
      *  - grant absent → the framework has forgotten us entirely. This is the
-     *    force-stop case, and the only one we can repair.
+     *    force-stop case, and it takes adding the entry back.
      *
      * Matching is case-insensitive and also accepts the abbreviated
      * `pkg/.Class` form, because the framework normalizes entries it rewrites
@@ -217,6 +288,54 @@ object AccessibilityRecoveryManager {
         }
     }
 
+    /**
+     * Result of reading ENABLED_ACCESSIBILITY_SERVICES. A null [Value.raw] is a
+     * real answer (the key is unset, so no service is enabled); [Failed] means
+     * the list is unknown. Only the first may be used to rebuild the list.
+     */
+    sealed interface EnabledRead {
+        data class Value(val raw: String?) : EnabledRead
+        data object Failed : EnabledRead
+    }
+
+    /** Runs [read], turning any failure into [EnabledRead.Failed]. */
+    internal inline fun readEnabledServices(read: () -> String?): EnabledRead = try {
+        EnabledRead.Value(read())
+    } catch (t: Throwable) {
+        AppLogger.warning(TAG, "enabled service list read failed: ${t.javaClass.simpleName}")
+        EnabledRead.Failed
+    }
+
+    /** [raw] with [target] appended; every entry already there is kept, in order. */
+    internal fun mergedEnabledList(raw: String?, target: String): String =
+        ((raw ?: "").split(':').map { it.trim() }.filter { it.isNotEmpty() } + target)
+            .distinct()
+            .joinToString(":")
+
+    /**
+     * True when our component is in ENABLED_ACCESSIBILITY_SERVICES, in either
+     * the fully-qualified or the abbreviated form. A fresh read, for UI that
+     * must not lag behind a change; a failed read counts as not listed.
+     */
+    fun isListed(context: Context): Boolean = readListed(context) == true
+
+    /** Like [isListed], with null for a failed read. */
+    fun readListed(context: Context): Boolean? {
+        val read = readEnabledServices {
+            Settings.Secure.getString(
+                context.contentResolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+            )
+        }
+        return (read as? EnabledRead.Value)?.let {
+            !isRevokedIn(
+                enabledValue = it.raw,
+                pkg = context.packageName,
+                serviceClass = MinisAccessibilityService::class.java.name,
+            )
+        }
+    }
+
     /** Drop the debounce so the next [isGrantRevoked] re-reads Settings. */
     fun invalidateCache() {
         cachedRevoked = null
@@ -243,36 +362,52 @@ object AccessibilityRecoveryManager {
      * same privileged path `android-shizuku-cli settings set` uses, so there
      * is one implementation of the write.
      *
+     * Main-safe: the Settings UI calls this from its composition scope, and
+     * each `runProcess` blocks its thread for as long as the shell command
+     * runs (up to its 5 s timeout).
+     *
      * @return true once the service has actually rebound.
      */
-    suspend fun repairWithShizuku(context: Context): Boolean {
+    suspend fun repairWithShizuku(context: Context): Boolean = withContext(Dispatchers.IO) {
+        repairWithShizukuBlocking(context)
+    }
+
+    private suspend fun repairWithShizukuBlocking(context: Context): Boolean {
         if (!ShizukuManager.isReady()) {
             AppLogger.info(TAG, "repair skipped: Shizuku not ready")
             return false
         }
         val target = componentId(context)
 
-        val existing = try {
+        val current = readEnabledServices {
             Settings.Secure.getString(
                 context.contentResolver,
                 Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
-            )?.split(':')?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList()
-        } catch (_: Throwable) { emptyList() }
-
-        val merged = (existing + target).distinct().joinToString(":")
+            )
+        }
+        val merged = when (current) {
+            is EnabledRead.Value -> mergedEnabledList(current.raw, target)
+            // The write below replaces the whole list, so an unknown list must
+            // never reach it: it would disable every other enabled service.
+            EnabledRead.Failed -> {
+                AppLogger.warning(TAG, "repair aborted: could not read the enabled service list")
+                return false
+            }
+        }
 
         val r1 = ShizukuManager.runProcess(
             arrayOf("settings", "put", "secure", Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, merged)
         )
         if (r1.exitCode != 0) {
-            AppLogger.warning(TAG, "repair failed writing service list: exit=${r1.exitCode} ${r1.combined}")
+            // Exit code only: the output can echo the list, which names other apps.
+            AppLogger.warning(TAG, "repair failed writing service list: exit=${r1.exitCode}")
             return false
         }
         val r2 = ShizukuManager.runProcess(
             arrayOf("settings", "put", "secure", Settings.Secure.ACCESSIBILITY_ENABLED, "1")
         )
         if (r2.exitCode != 0) {
-            AppLogger.warning(TAG, "repair failed writing accessibility_enabled: exit=${r2.exitCode} ${r2.combined}")
+            AppLogger.warning(TAG, "repair failed writing accessibility_enabled: exit=${r2.exitCode}")
             return false
         }
 
@@ -302,7 +437,7 @@ object AccessibilityRecoveryManager {
      * pending prompt is always cleared, including on coroutine cancellation,
      * so a stale dialog can never outlive its caller.
      */
-    private suspend fun awaitDecision(prompt: RepairPrompt): Decision {
+    internal suspend fun awaitDecision(prompt: RepairPrompt): Decision {
         val decision = withTimeoutOrNull(PROMPT_TIMEOUT_MS) {
             suspendCancellableCoroutine<Decision> { cont ->
                 continuation = cont
@@ -314,7 +449,8 @@ object AccessibilityRecoveryManager {
             }
         }
         if (decision == null) {
-            // Timed out: tear the dialog down so it doesn't linger on screen.
+            // Timed out: clearing the state is what closes the dialog, because
+            // MainActivity's collector dismisses it when the state goes null.
             _pendingPrompt.value = null
             continuation = null
             AppLogger.info(TAG, "repair prompt timed out after ${PROMPT_TIMEOUT_MS}ms — treating as cancel")
@@ -330,27 +466,281 @@ object AccessibilityRecoveryManager {
         c?.resume(decision)
     }
 
-    /**
-     * Entry point for the a11y tool path: if the grant is gone, offer to fix
-     * it and report whether the caller may proceed.
-     *
-     * @return true if the service is usable (grant was intact, or repair
-     *   succeeded); false if the caller should fail with its normal
-     *   "service not running" error.
-     */
-    suspend fun ensureGrantOrPrompt(context: Context): Boolean {
-        if (!isGrantRevoked(context)) return true
+    /** True once the service connects, false if [timeoutMs] passes first. */
+    internal suspend fun awaitConnected(timeoutMs: Long): Boolean =
+        withTimeoutOrNull(timeoutMs) {
+            AccessibilityStateMonitor.state.first { it == A11yServiceState.ON }
+        } != null
 
-        val shizuku = ShizukuManager.isReady()
-        AppLogger.info(TAG, "grant revoked — prompting (shizukuReady=$shizuku)")
-        _revoked.value = true
+    /** The enabled list through Shizuku's shell. Blocking: call off the main thread. */
+    private fun shizukuListAccess(context: Context) = object : EnabledListAccess {
+        override fun read(): EnabledRead = readEnabledServices {
+            Settings.Secure.getString(
+                context.contentResolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+            )
+        }
 
-        return when (awaitDecision(RepairPrompt(shizukuAvailable = shizuku))) {
-            Decision.REPAIR -> repairWithShizuku(context)
-            // The user was sent to Settings; they may or may not finish. Don't
-            // block the turn waiting — report unusable and let them retry.
-            Decision.OPEN_SETTINGS -> false
-            Decision.CANCEL -> false
+        override fun write(list: String): Boolean {
+            val key = Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+            val listWrite =
+                if (list.isEmpty()) arrayOf("settings", "delete", "secure", key)
+                else arrayOf("settings", "put", "secure", key, list)
+            val master = if (list.isEmpty()) "0" else "1"
+            val wrote = ShizukuManager.runProcess(listWrite).exitCode == 0 &&
+                ShizukuManager.runProcess(
+                    arrayOf("settings", "put", "secure", Settings.Secure.ACCESSIBILITY_ENABLED, master),
+                ).exitCode == 0
+            AppLogger.info(TAG, "shizuku write: entries=${list.split(':').count { it.isNotBlank() }} ok=$wrote")
+            return wrote
         }
     }
+
+    /** How a repair can reach the setting right now. Screens word themselves after this. */
+    enum class RepairRoute { DIRECT, SHIZUKU, MANUAL }
+
+    internal fun repairRouteFor(canWriteDirectly: Boolean, shizukuReady: Boolean): RepairRoute = when {
+        canWriteDirectly -> RepairRoute.DIRECT
+        shizukuReady -> RepairRoute.SHIZUKU
+        else -> RepairRoute.MANUAL
+    }
+
+    /** Our own permission when the user allowed it, otherwise Shizuku, otherwise nothing. */
+    private fun privilegedAccess(context: Context): EnabledListAccess? = when {
+        AccessibilityKeepOnline.canWriteDirectly(context) ->
+            AccessibilityKeepOnline.directAccess(context)
+        ShizukuManager.isReady() -> shizukuListAccess(context)
+        else -> null
+    }
+
+    /**
+     * Get the service running: adds our entry if it is missing, or takes it out
+     * and puts it back if it is listed but not running. Main-safe.
+     *
+     * One at a time, and a no-op once the service is connected: a second run
+     * would unbind a service the first one just got working.
+     *
+     * @return true once the service has connected.
+     */
+    suspend fun restartNow(context: Context): Boolean = withContext(Dispatchers.IO) {
+        restartLock.withLock {
+            if (MinisAccessibilityService.getInstance() != null) return@withLock true
+            val access = privilegedAccess(context)
+            if (access == null) {
+                AppLogger.info(TAG, "restart skipped: no privileged route")
+                return@withLock false
+            }
+            val restarted = AccessibilityStateMonitor.duringOwnWrite {
+                EnabledListRewriter.restart(
+                    access = access,
+                    pkg = context.packageName,
+                    serviceClass = MinisAccessibilityService::class.java.name,
+                    awaitConnected = ::awaitConnected,
+                )
+            }
+            AppLogger.info(TAG, "restart finished; connected=$restarted")
+            invalidateCache()
+            restarted
+        }
+    }
+
+    /** Restore a removed grant by the best route available. Main-safe. */
+    suspend fun repairNow(context: Context): Boolean =
+        if (AccessibilityKeepOnline.canWriteDirectly(context)) restartNow(context)
+        else repairWithShizuku(context)
+
+    /** Outcome of [serializedPrompt]. */
+    internal sealed interface PromptResult {
+        /** The grant came back while this call waited for its turn. */
+        data object NotNeeded : PromptResult
+
+        /** Nobody can answer right now, so no prompt was raised. */
+        data object Skipped : PromptResult
+        data class Answered(val decision: Decision) : PromptResult
+    }
+
+    /**
+     * Whether raising a prompt can be answered at all. Without a visible app or
+     * a mounted dialog host the call would only burn [PROMPT_TIMEOUT_MS], once
+     * per tool call, on a run nobody is watching.
+     */
+    internal fun shouldPrompt(
+        foreground: Boolean,
+        hostAttached: Boolean,
+        nowMs: Long,
+        cooldownUntilMs: Long,
+    ): Boolean = foreground && hostAttached && nowMs >= cooldownUntilMs
+
+    internal suspend fun serializedPrompt(
+        prompt: RepairPrompt,
+        stillNeeded: () -> Boolean,
+        foreground: () -> Boolean,
+        nowMs: () -> Long,
+    ): PromptResult = promptLock.withLock {
+        if (!stillNeeded()) return@withLock PromptResult.NotNeeded
+        val allowed = shouldPrompt(
+            foreground = foreground(),
+            hostAttached = _pendingPrompt.subscriptionCount.value > 0,
+            nowMs = nowMs(),
+            cooldownUntilMs = promptCooldownUntilMs,
+        )
+        if (!allowed) return@withLock PromptResult.Skipped
+        val decision = awaitDecision(prompt)
+        if (decision != Decision.REPAIR) startPromptCooldown(nowMs())
+        PromptResult.Answered(decision)
+    }
+
+    internal fun startPromptCooldown(nowMs: Long) {
+        promptCooldownUntilMs = nowMs + PROMPT_COOLDOWN_MS
+    }
+
+    internal fun clearPromptCooldown() {
+        promptCooldownUntilMs = 0L
+    }
+
+    /** Whether a tool call may use the service, and if not, why. */
+    enum class GrantCheck {
+        USABLE,
+
+        /** Never enabled on this install: nothing was lost, so nothing to repair. */
+        NEVER_ENABLED,
+
+        /** It was enabled once and the grant is gone. */
+        REVOKED,
+
+        /** The user switched it off themselves. Not a fault, so no repair is offered. */
+        USER_DISABLED,
+
+        /** Listed, but Android is not running it. */
+        STUCK,
+
+        /** The repair was written, and the service has not connected yet. */
+        REPAIR_PENDING,
+    }
+
+    /**
+     * The message a failed tool call hands back to the Agent. A flagged install
+     * comes before every "enable it" case, which would send the user to a
+     * greyed-out toggle.
+     */
+    fun failureMessage(check: GrantCheck, restricted: Boolean): String = when {
+        check == GrantCheck.STUCK ->
+            "The accessibility service is enabled, but Android is not running it. " +
+                "Turn Minis off and on again under Settings → Accessibility. With " +
+                "Shizuku, Settings → Permissions → System Permissions can restart it. " +
+                "Some phones also need autostart allowed and no battery restriction."
+        check == GrantCheck.REPAIR_PENDING ->
+            "Accessibility permission was restored, but the service has not " +
+                "connected yet. Try again in a few seconds."
+        restricted ->
+            "Android is blocking the accessibility toggle for this install " +
+                "(\"Restricted setting\" — applies to apps installed from a " +
+                "downloaded APK). Allow it from Android's prompt, or find \"Allow " +
+                "restricted settings\" on the app info page (it may be under the ⋮ " +
+                "menu), then enable Minis under Settings → Accessibility. " +
+                "Settings → Permissions → System Permissions has a one-tap fix " +
+                "when Shizuku is available."
+        check == GrantCheck.NEVER_ENABLED ->
+            "The accessibility service has not been enabled yet. Enable Minis " +
+                "under Settings → Accessibility."
+        check == GrantCheck.USER_DISABLED ->
+            "Accessibility for Minis was turned off in system Settings. Minis " +
+                "leaves that choice alone; turn it back on under Settings → " +
+                "Accessibility to use this command."
+        else ->
+            "Accessibility permission was revoked (this happens after a force-stop). " +
+                "Re-enable Minis under Settings → Accessibility, or use Settings → " +
+                "Permissions → Integrations to repair it with Shizuku."
+    }
+
+    /**
+     * Entry point for the a11y tool path: if the service is unusable, offer to
+     * fix it, wait for the outcome, and report whether the caller may proceed.
+     *
+     * A user who never enabled the service gets no prompt: the prompt explains
+     * a loss that did not happen, and "Repair" would turn on a screen-control
+     * grant they were never asked about.
+     */
+    suspend fun ensureGrantOrPrompt(context: Context): GrantCheck {
+        if (!isGrantRevoked(context)) {
+            return if (MinisAccessibilityService.getInstance() != null) GrantCheck.USABLE
+            else ensureStuckResolved(context)
+        }
+        if (!hasEverBeenGranted(context)) return GrantCheck.NEVER_ENABLED
+        if (isUserDisabled(context)) return GrantCheck.USER_DISABLED
+        // The switch is the user's standing answer, so no prompt. If this
+        // fails, the prompt below is still the way out.
+        if (AccessibilityKeepOnline.autoRepair(context)) return GrantCheck.USABLE
+
+        val shizuku = ShizukuManager.isReady()
+        _revoked.value = true
+
+        val result = serializedPrompt(
+            prompt = RepairPrompt(shizukuAvailable = shizuku),
+            stillNeeded = {
+                invalidateCache()
+                isGrantRevoked(context)
+            },
+            foreground = ::appInForeground,
+            nowMs = SystemClock::elapsedRealtime,
+        )
+        AppLogger.info(TAG, "grant revoked (shizukuReady=$shizuku): $result")
+        return when (result) {
+            PromptResult.NotNeeded -> GrantCheck.USABLE
+            PromptResult.Skipped -> GrantCheck.REVOKED
+            is PromptResult.Answered -> when (result.decision) {
+                Decision.REPAIR -> when {
+                    !repairWithShizuku(context) -> {
+                        startPromptCooldown(SystemClock.elapsedRealtime())
+                        GrantCheck.REVOKED
+                    }
+                    MinisAccessibilityService.getInstance() != null -> GrantCheck.USABLE
+                    else -> GrantCheck.REPAIR_PENDING
+                }
+                // The user was sent to Settings; they may or may not finish.
+                // Don't block the turn waiting — report unusable and let them
+                // retry.
+                Decision.OPEN_SETTINGS -> GrantCheck.REVOKED
+                Decision.CANCEL -> GrantCheck.REVOKED
+            }
+        }
+    }
+
+    /**
+     * The user asked for a repair (the failure notification), so a recent
+     * "not now" does not stand in the way.
+     */
+    suspend fun promptFromUser(context: Context) {
+        clearPromptCooldown()
+        val check = ensureGrantOrPrompt(context)
+        AppLogger.info(TAG, "repair requested by the user: $check")
+    }
+
+    private suspend fun ensureStuckResolved(context: Context): GrantCheck {
+        if (awaitConnected(BIND_GRACE_MS)) return GrantCheck.USABLE
+        if (AccessibilityKeepOnline.autoRepair(context)) return GrantCheck.USABLE
+        if (!ShizukuManager.isReady()) return GrantCheck.STUCK
+        val result = serializedPrompt(
+            prompt = RepairPrompt(shizukuAvailable = true, stuck = true),
+            stillNeeded = { MinisAccessibilityService.getInstance() == null },
+            foreground = ::appInForeground,
+            nowMs = SystemClock::elapsedRealtime,
+        )
+        AppLogger.info(TAG, "service stuck: $result")
+        return when (result) {
+            PromptResult.NotNeeded -> GrantCheck.USABLE
+            PromptResult.Skipped -> GrantCheck.STUCK
+            is PromptResult.Answered -> when {
+                result.decision != Decision.REPAIR -> GrantCheck.STUCK
+                restartNow(context) -> GrantCheck.USABLE
+                else -> {
+                    startPromptCooldown(SystemClock.elapsedRealtime())
+                    GrantCheck.STUCK
+                }
+            }
+        }
+    }
+
+    private fun appInForeground(): Boolean =
+        ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
 }

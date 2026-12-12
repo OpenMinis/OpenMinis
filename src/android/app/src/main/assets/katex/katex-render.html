@@ -6,6 +6,7 @@
 <link rel="stylesheet" href="katex.min.css">
 <script src="katex.min.js"></script>
 <script src="mhchem.min.js"></script>
+<script src="katex-options.js"></script>
 <style>
   /* T208 Layer A: lock font scale so the formula bitmap matches its
      reported CSS-px size on devices where the user has enlarged system
@@ -28,6 +29,9 @@
   }
   body.dark #math { color: #fff; }
   body.light #math { color: #000; }
+  /* [PAR-261111-03] A trusted \href / \url draws its text in the formula's
+     ink, not the browser's blue and underline (iOS FIX-261111-14). */
+  #math a { color: inherit; text-decoration: none; }
 
   /* [T-android-latex-tag-overlap] Equation numbers (\tag, \tag*, and the
      auto-numbering of \begin{align}) render as
@@ -58,24 +62,41 @@
 <body>
 <span id="math"></span>
 <script>
-function renderMath(latex, displayMode, fontSize, isDark) {
+// [FIX-261115-10] The offscreen pool (KatexWebViewPool) passes a request id
+// and gets its answer through onRenderedFor with that id, so an answer that
+// arrives after its request was given up cannot be taken for the next
+// formula's. A measurement whose formula has since been replaced is not
+// reported at all. KaTeXView calls without an id and is answered as before.
+var renderSeq = 0;
+function reportRendered(requestId, width, height, error) {
+  if (requestId === undefined || requestId === null) {
+    AndroidBridge.onRendered(width, height, error);
+  } else {
+    AndroidBridge.onRenderedFor(requestId, width, height, error);
+  }
+}
+function renderMath(latex, displayMode, fontSize, isDark, requestId) {
+  var seq = ++renderSeq;
+  var tracked = !(requestId === undefined || requestId === null);
   try {
     document.body.className = isDark ? 'dark' : 'light';
     var el = document.getElementById('math');
     el.style.fontSize = fontSize + 'px';
-    katex.render(latex, el, {
-      // T208 Layer C: throwOnError=true so render failures land in the
-      // catch block and report as errors to the bridge — the Kotlin side
-      // then falls through to the small-monospace text fallback. With
-      // throwOnError=false, KaTeX rendered the raw source as `\large` red
-      // text inside the bitmap, which displayed at the bitmap's natural
-      // dp size = visually huge.
-      displayMode: displayMode,
-      throwOnError: true,
-      strict: false,
-      trust: true,
-      output: 'html'
-    });
+    // [PAR-261111-03] Options and the failure test come from katex-options.js,
+    // the same file as iOS (FIX-261111-14, OpenMinis/OpenMinis#558) and the
+    // one the unit test runs under node: \href / \url trusted only for
+    // http(s) (was trust: true - javascript: links and \includegraphics
+    // fetching a remote image from model output); \framebox, \bbox and an
+    // inline \tag through macros. T208 Layer C still holds: a formula KaTeX
+    // cannot draw as written (a parse error, or a red command name) is
+    // reported to the bridge as a failure, so the Kotlin side falls back to
+    // the small-monospace text instead of a bitmap with red source in it.
+    var html = katex.renderToString(latex, minisKatex.options(displayMode));
+    if (minisKatex.failed(html)) {
+      reportRendered(requestId, 0, 0, 'katex could not draw it');
+      return;
+    }
+    el.innerHTML = html;
     // [T-android-latex-tag-overlap] Flag rows that carry an equation number so
     // the CSS above can reserve a gutter for it. Done here rather than with a
     // `:has()` selector for WebView-version independence (see the stylesheet).
@@ -95,13 +116,15 @@ function renderMath(latex, displayMode, fontSize, isDark) {
       // a callback after the next paint commit.
       requestAnimationFrame(function() {
         requestAnimationFrame(function() {
+          // A newer formula is in the element now: this size is not ours.
+          if (tracked && seq !== renderSeq) return;
           var rect = el.getBoundingClientRect();
-          AndroidBridge.onRendered(Math.ceil(rect.width), Math.ceil(rect.height), '');
+          reportRendered(requestId, Math.ceil(rect.width), Math.ceil(rect.height), '');
         });
       });
     });
   } catch (e) {
-    AndroidBridge.onRendered(0, 0, e.message || 'render error');
+    reportRendered(requestId, 0, 0, e.message || 'render error');
   }
 }
 </script>

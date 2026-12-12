@@ -2,6 +2,7 @@ package com.openminis.app.ui.components
 
 import androidx.compose.runtime.Composable
 import com.openminis.app.ui.preview.WebPreviewBottomSheet
+import com.openminis.app.ui.preview.WebViewHolder
 import com.openminis.app.ui.preview.rememberWebViewHolder
 
 /**
@@ -14,11 +15,16 @@ import com.openminis.app.ui.preview.rememberWebViewHolder
  *
  * Fullscreen expand is intentionally not exposed here — chat URL preview
  * was a single-sheet flow on iOS too.
+ *
+ * [FEAT-261111-08] [onFloat]: the chat may float the page. It takes the
+ * holder (same WebView, no reload) and returns true when it did; the sheet
+ * then goes away without destroying the holder, which the floating item owns.
  */
 @Composable
 fun UrlPreviewSheet(
     url: String,
     onDismiss: () -> Unit,
+    onFloat: ((WebViewHolder) -> Boolean)? = null,
 ) {
     val holder = rememberWebViewHolder(url)
     WebPreviewBottomSheet(
@@ -26,6 +32,11 @@ fun UrlPreviewSheet(
         onDismiss = {
             holder.destroy()
             onDismiss()
+        },
+        onFloat = onFloat?.let { float ->
+            {
+                if (float(holder)) onDismiss()
+            }
         },
     )
 }

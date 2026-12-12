@@ -331,6 +331,20 @@ class ToolLoopDetectorTest {
             detector.recordToolTitle(org.json.JSONObject(), true))
     }
 
+    /** [FIX-261031-16] A title under `title` gets the wrong-key note every time. */
+    @Test
+    fun `tool title under the wrong key gets its own note on every call`() {
+        val detector = ToolLoopDetector()
+        val wrong = org.json.JSONObject().put("title", "T").put("command", "ls")
+        repeat(5) {
+            assertEquals(com.openminis.app.ui.chat.ToolTitleReminder.WRONG_KEY_TEXT, detector.recordToolTitle(wrong, true))
+        }
+        // Not counted as missing: the first really missing title still fires.
+        assertEquals(com.openminis.app.ui.chat.ToolTitleReminder.TEXT,
+            detector.recordToolTitle(org.json.JSONObject(), true))
+        assertNull(detector.recordToolTitle(wrong, false))
+    }
+
     @Test
     fun `tool title reminder period is configurable`() {
         val detector = ToolLoopDetector(ToolLoopConfig(toolTitleReminderEvery = 3))
@@ -350,4 +364,100 @@ class ToolLoopDetectorTest {
         assertTrue(warned)
     }
 
+    // ─── [FIX-261030-17] regression 4: repeated validation error ─────────────
+    // GH #493: user_ask kept rejecting a confirm's filler `options` and the
+    // model kept rephrasing the payload. Each retry differed a little, so
+    // generic_repeat (identical args, 10 calls) never fired. The same
+    // validation error three times in a row from one tool now gets a stop
+    // warning appended; the existing thresholds are untouched.
+
+    private val confirmTakesNoOptions = "Error: questions[0] is a confirm: it takes no `options` (the card shows " +
+        "Cancel / Allow). Put the exact action in `question` and the consequence in `impact`."
+
+    private fun confirmArgs(i: Int): Map<String, Any?> = mapOf(
+        "questions" to listOf(mapOf(
+            "type" to "confirm", "question" to "Delete build output (attempt $i)?",
+            "options" to listOf(mapOf("label" to "Allow"), mapOf("label" to "Cancel")),
+        )),
+    )
+
+    @Test
+    fun `regression 4 - the same user_ask validation error 3 times in a row brings a stop warning`() {
+        val detector = ToolLoopDetector()
+        val results = (1..3).map { i ->
+            assertEquals(Level.NONE, detector.check("user_ask", confirmArgs(i)).level)
+            detector.record("user_ask", confirmArgs(i), result = null, errorMessage = confirmTakesNoOptions)
+        }
+        assertEquals("1st rejection: no warning", Level.NONE, results[0].level)
+        assertEquals("2nd rejection: no warning", Level.NONE, results[1].level)
+        assertEquals("3rd rejection: warning", Level.WARNING, results[2].level)
+        assertEquals(
+            "[LOOP WARNING] user_ask rejected the same field 3 times in a row; " +
+                "stop rephrasing the payload and report the problem instead.",
+            results[2].message,
+        )
+    }
+
+    @Test
+    fun `regression 4 - the warning repeats every third rejection and counts the same error at another index`() {
+        val detector = ToolLoopDetector()
+        val warnedAt = (1..7).filter { i ->
+            val err = confirmTakesNoOptions.replace("questions[0]", "questions[${i % 2}]")
+            detector.record("user_ask", confirmArgs(i), result = null, errorMessage = err).level == Level.WARNING
+        }
+        assertEquals(listOf(3, 6), warnedAt)
+    }
+
+    @Test
+    fun `regression 4 - different errors, a success in between, or another tool's error reset the streak`() {
+        val other = "Error: questions[0].options needs at least 2 genuinely different choices."
+        val alternating = ToolLoopDetector()
+        val alt = (1..6).map { i ->
+            alternating.record("user_ask", confirmArgs(i), result = null,
+                errorMessage = if (i % 2 == 0) other else confirmTakesNoOptions).level
+        }
+        assertTrue("different errors never form a streak: $alt", alt.all { it == Level.NONE })
+
+        val withSuccess = ToolLoopDetector()
+        withSuccess.record("user_ask", confirmArgs(1), result = null, errorMessage = confirmTakesNoOptions)
+        withSuccess.record("user_ask", confirmArgs(2), result = null, errorMessage = confirmTakesNoOptions)
+        withSuccess.record("user_ask", confirmArgs(3), result = "[{\"status\":\"approved\"}]", errorMessage = null)
+        val afterSuccess = withSuccess.record("user_ask", confirmArgs(4), result = null, errorMessage = confirmTakesNoOptions)
+        assertEquals("a success resets the streak", Level.NONE, afterSuccess.level)
+
+        val otherTool = ToolLoopDetector()
+        otherTool.record("user_ask", confirmArgs(1), result = null, errorMessage = confirmTakesNoOptions)
+        otherTool.record("file_read", mapOf("path" to "/a"), result = "ok", errorMessage = null)
+        otherTool.record("user_ask", confirmArgs(2), result = null, errorMessage = confirmTakesNoOptions)
+        val third = otherTool.record("user_ask", confirmArgs(3), result = null, errorMessage = confirmTakesNoOptions)
+        assertEquals("other tools' calls in between neither count nor reset", Level.WARNING, third.level)
+    }
+
+    @Test
+    fun `regression 4 - offload invalid_args envelopes count, ordinary failures do not`() {
+        val invalid = ToolLoopDetector()
+        val envelope = { cmd: String ->
+            "{\"action\":\"log\",\"error\":{\"code\":\"invalid_args\",\"message\":\"unknown option: --metadata. " +
+                "log accepts --type, --value\"},\"ok\":false,\"tool\":\"apple-healthkit\"} ($cmd)"
+        }
+        val inv = (1..3).map { i ->
+            invalid.record("shell_execute", mapOf("command" to "apple-healthkit log --metadata x$i"),
+                result = envelope("try $i"), errorMessage = null).level
+        }
+        assertEquals(listOf(Level.NONE, Level.NONE, Level.WARNING), inv)
+
+        val failing = ToolLoopDetector()
+        val fails = (1..5).map { i ->
+            failing.record("shell_execute", mapOf("command" to "grep -q needle$i file"),
+                result = null, errorMessage = "Error: command exited with status 1").level
+        }
+        assertTrue("non-validation failures are not this warning: $fails", fails.all { it == Level.NONE })
+    }
+
+    @Test
+    fun `regression 4 - existing thresholds are unchanged`() {
+        val c = ToolLoopConfig()
+        assertEquals(listOf(10, 10, 20, 30, 30), listOf(c.warningThreshold, c.unknownToolThreshold,
+            c.criticalThreshold, c.globalCircuitBreakerThreshold, c.historySize))
+    }
 }

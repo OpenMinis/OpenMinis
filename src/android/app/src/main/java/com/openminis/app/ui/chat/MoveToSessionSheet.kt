@@ -25,6 +25,11 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Favorite
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.BugReport
+import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material.icons.outlined.Hub
+import androidx.compose.material.icons.outlined.Smartphone
+import androidx.compose.material.icons.outlined.Verified
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.Palette
@@ -353,6 +358,13 @@ private fun categoryStyle(category: String?): CategoryStyle {
         "productivity" -> CategoryStyle(Icons.Outlined.CalendarMonth, Color(0xFFFFCC00))
         "support"      -> CategoryStyle(Icons.Outlined.Settings, Color(0xFF8B6914))
         "other"        -> CategoryStyle(Icons.Outlined.GridView, Color(0xFF8E8E93))
+        // [FEAT-261113-06] As iOS sessionCategoryIcon: colours away from the
+        // ones already used twice (orange, blue, pink) and from each other.
+        "bug"          -> CategoryStyle(Icons.Outlined.BugReport, Color(0xFFFF3B30))
+        "review"       -> CategoryStyle(Icons.Outlined.Verified, Color(0xFF34C759))
+        "devops"       -> CategoryStyle(Icons.Outlined.Dns, Color(0xFF30B0C7))
+        "device"       -> CategoryStyle(Icons.Outlined.Smartphone, Color(0xFF00BCD4))
+        "agent"        -> CategoryStyle(Icons.Outlined.Hub, Color(0xFF5856D6))
         else           -> CategoryStyle(Icons.Outlined.Forum, Color(0xFF8E8E93))
     }
 }

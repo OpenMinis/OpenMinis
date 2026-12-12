@@ -58,6 +58,10 @@ internal object ImageInputPreflight {
         // looking at the image. Generic 400s keep the hint: a text-only model's
         // rejection often names nothing at all ("请求参数或所选模型能力不受支持").
         val detail = providerError.detail.lowercase()
+        // [FIX-261029-04] A size refusal ("image exceeds 5 MB maximum", or the
+        // too-large ladder's final error) is not "this model takes no images":
+        // the hint would send the user to the wrong setting.
+        if (com.openminis.app.data.RequestTooLargeGuard.classify(providerError.httpStatus, providerError.detail) != null) return false
         return NOT_IMAGE_RELATED.none { it in detail }
     }
 

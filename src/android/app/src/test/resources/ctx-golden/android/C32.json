@@ -138,6 +138,19 @@
             "text": "Keep this photo"
           },
           {
+            "image": {
+              "base64Len": 47916,
+              "bytes": 35936,
+              "decodable": true,
+              "h": 900,
+              "magic": "image/jpeg",
+              "mime": "image/jpeg",
+              "sha256": "e8584cb9f5b431ba",
+              "w": 1200
+            },
+            "kind": "image"
+          },
+          {
             "kind": "text",
             "text": "<user-attached-files>\n  <file path=\"/var/minis/attachments/uploads/keep.jpg\" url=\"minis://attachments/uploads/keep.jpg\" size=\"35936\" modified=\"2025-10-09T08:53:20Z\" />\n<\/user-attached-files>"
           }
@@ -153,6 +166,19 @@
             "text": "Keep this photo"
           },
           {
+            "image": {
+              "base64Len": 47916,
+              "bytes": 35936,
+              "decodable": true,
+              "h": 900,
+              "magic": "image/jpeg",
+              "mime": "image/jpeg",
+              "sha256": "e8584cb9f5b431ba",
+              "w": 1200
+            },
+            "kind": "image"
+          },
+          {
             "kind": "text",
             "text": "<user-attached-files>\n  <file path=\"/var/minis/attachments/uploads/keep.jpg\" url=\"minis://attachments/uploads/keep.jpg\" size=\"35936\" modified=\"2025-10-09T08:53:20Z\" />\n<\/user-attached-files>"
           }
@@ -165,7 +191,24 @@
         "parts": [
           {
             "kind": "text",
-            "text": "Keep this photo<user-attached-files>\n  <file path=\"/var/minis/attachments/uploads/keep.jpg\" url=\"minis://attachments/uploads/keep.jpg\" size=\"35936\" modified=\"2025-10-09T08:53:20Z\" />\n<\/user-attached-files>"
+            "text": "Keep this photo"
+          },
+          {
+            "image": {
+              "base64Len": 47916,
+              "bytes": 35936,
+              "decodable": true,
+              "h": 900,
+              "magic": "image/jpeg",
+              "mime": "image/jpeg",
+              "sha256": "e8584cb9f5b431ba",
+              "w": 1200
+            },
+            "kind": "image"
+          },
+          {
+            "kind": "text",
+            "text": "<user-attached-files>\n  <file path=\"/var/minis/attachments/uploads/keep.jpg\" url=\"minis://attachments/uploads/keep.jpg\" size=\"35936\" modified=\"2025-10-09T08:53:20Z\" />\n<\/user-attached-files>"
           }
         ],
         "role": "user"
@@ -176,7 +219,24 @@
         "parts": [
           {
             "kind": "text",
-            "text": "Keep this photo<user-attached-files>\n  <file path=\"/var/minis/attachments/uploads/keep.jpg\" url=\"minis://attachments/uploads/keep.jpg\" size=\"35936\" modified=\"2025-10-09T08:53:20Z\" />\n<\/user-attached-files>"
+            "text": "Keep this photo"
+          },
+          {
+            "image": {
+              "base64Len": 47916,
+              "bytes": 35936,
+              "decodable": true,
+              "h": 900,
+              "magic": "image/jpeg",
+              "mime": "image/jpeg",
+              "sha256": "e8584cb9f5b431ba",
+              "w": 1200
+            },
+            "kind": "image"
+          },
+          {
+            "kind": "text",
+            "text": "<user-attached-files>\n  <file path=\"/var/minis/attachments/uploads/keep.jpg\" url=\"minis://attachments/uploads/keep.jpg\" size=\"35936\" modified=\"2025-10-09T08:53:20Z\" />\n<\/user-attached-files>"
           }
         ],
         "role": "user"

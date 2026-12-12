@@ -42,6 +42,9 @@ internal fun VoiceTranscriptEditor(
     value: String,
     onValueChange: (String) -> Unit,
     maxHeight: Dp,
+    // [PAR-261101-08] The transcript's current style, so entering edit mode
+    // does not change the size.
+    textSizeSp: Float = 16f,
     modifier: Modifier = Modifier,
 ) {
     val textColor = MaterialTheme.colorScheme.onSurface.toArgb()
@@ -56,7 +59,7 @@ internal fun VoiceTranscriptEditor(
                 background = null
                 setPadding(0, 0, 0, 0)
                 gravity = Gravity.CENTER_HORIZONTAL or Gravity.TOP
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, textSizeSp)
                 inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
                     InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
                 imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI
@@ -86,6 +89,7 @@ internal fun VoiceTranscriptEditor(
             edit.setTextColor(textColor)
             edit.highlightColor = highlight
             edit.maxHeight = maxHeightPx
+            edit.setTextSize(TypedValue.COMPLEX_UNIT_SP, textSizeSp)
             // An outside change (Clear, backspace button): replace the text,
             // keeping the caret where it was as far as the new text allows.
             if (edit.tag != value) {

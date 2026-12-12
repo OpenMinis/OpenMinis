@@ -341,7 +341,8 @@ fun KaTeXRenderView(
 
                         override fun onPageFinished(view: WebView?, url: String?) {
                             super.onPageFinished(view, url)
-                            val escapedLatex = latex
+                            // [PAR-261111-03] `_` inside \text{} as an underscore.
+                            val escapedLatex = LatexTextUnderscores.escape(latex)
                                 .replace("\\", "\\\\")
                                 .replace("'", "\\'")
                                 .replace("\n", "\\n")

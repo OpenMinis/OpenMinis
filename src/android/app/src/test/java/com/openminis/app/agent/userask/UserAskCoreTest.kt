@@ -44,7 +44,6 @@ class UserAskCoreTest {
         assertTrue(err(args(mapOf("type" to "choice", "question" to "x"))).contains("\"options\" or \"confirm\""))
         assertTrue(err(args(mapOf("type" to "options", "question" to "x", "options" to opts("A")))).contains("at least 2"))
         assertTrue(err(args(mapOf("type" to "options", "question" to "x", "options" to (0..4).map { mapOf("label" to "L$it") }))).contains("at most 4"))
-        assertTrue(err(args(mapOf("type" to "confirm", "question" to "rm x", "options" to opts("Y", "N")))).contains("takes no `options`"))
         assertTrue(err(args(mapOf("type" to "options", "question" to "x", "options" to opts("A", "B"), "default" to 5))).contains("0-based index"))
         assertTrue(err(args(mapOf("type" to "options"))).contains("question is required"))
         assertTrue(err(args(mapOf("type" to "options", "question" to "x", "options" to listOf(mapOf("description" to "no label"), mapOf("label" to "B"))))).contains("options[0].label is required"))
@@ -107,7 +106,29 @@ class UserAskCoreTest {
     }
 
     @Test fun `an explicit type is never overridden by inference`() {
-        assertTrue(err(args(mapOf("type" to "confirm", "question" to "x", "options" to twoOpts))).contains("takes no `options`"))
+        val r = q(mapOf("type" to "confirm", "question" to "x", "options" to twoOpts))
+        assertEquals(UserAskQuestionType.CONFIRM, r.type)
+        assertNull(r.options)
+    }
+
+    // [GH #493] OpenAI Responses (strict-normalized schema) sends every
+    // optional field on a confirm, options included: the call as reported
+    // must still parse, with the option-only fields dropped.
+    @Test fun `a confirm's options, default and multi_select are ignored, not errors`() {
+        val r = q(mapOf(
+            "type" to "confirm", "header" to "Test", "question" to "Confirm this synthetic action?",
+            "impact" to "Test only.", "risk" to "medium",
+            "options" to listOf(mapOf("label" to "Allow", "description" to "Confirm"), mapOf("label" to "Cancel", "description" to "Cancel")),
+            "default" to "0", "multi_select" to false,
+        ))
+        assertEquals(UserAskQuestionType.CONFIRM, r.type)
+        assertNull(r.options)
+        assertFalse(r.multiSelect)
+        assertNull(r.defaultIndex)
+        assertEquals("Test only.", r.impact)
+        // Ignored before any count check, and in Android's string-encoded form too.
+        assertNull(q(mapOf("type" to "confirm", "question" to "rm x", "options" to opts("Y"), "multi_select" to true)).options)
+        assertNull(q(mapOf("type" to "confirm", "question" to "rm x", "options" to "not json")).options)
     }
 
     @Test fun `string-encoded options count as options evidence (Android dialect)`() {
@@ -380,5 +401,76 @@ class UserAskCoreTest {
         assertEquals(0, UserAskSettingsSpec.clampTimeout(-3))
         assertEquals(1440, UserAskSettingsSpec.clampTimeout(99_999))
         assertEquals("agent.tools.userAsk.enabled", UserAskSettingsSpec.ENABLED_KEY)
+    }
+
+    // ── [FIX-261030-17] user_ask regression set (GH #493) ──────────────────
+    // The card a parsed ask shows comes from UserAskNotificationPlan.content,
+    // the same pure plan the notification and the in-app card both follow;
+    // answers go through UserAskNotificationPlan.apply and the resolver.
+
+    private fun card(vararg qs: Map<String, Any?>): PendingAsk =
+        PendingAsk.create("req", "sess", "call", UserAskParser.parse(args(*qs)).getOrThrow().questions, t0, 0)
+
+    private fun statusesAfter(ask: PendingAsk, action: String): List<UserAskResultStatus> {
+        val (answered, outcome) = UserAskNotificationPlan.apply(ask, 0, action, null, t0 + 1)
+        assertEquals(UserAskNotificationPlan.Outcome.COMPLETE, outcome)
+        return UserAskResolver.statuses(answered.resolveAnswered(UserAskAnswerSource.APP)!!.resultJson)
+    }
+
+    // Regression 1: a confirm, sent bare or with the filler fields a
+    // strict-normalized schema forces on it, parses and shows Cancel / Allow;
+    // only Allow approves.
+    @Test fun `regression 1 - a confirm with or without options renders Allow and Cancel`() {
+        val bare = mapOf("type" to "confirm", "question" to "rm -rf build/", "impact" to "Deletes build output; it can be rebuilt.")
+        val strictNormalized = bare + mapOf(
+            "header" to "Delete", "risk" to "medium",
+            "options" to listOf(mapOf("label" to "Allow", "description" to "Confirm"), mapOf("label" to "Cancel", "description" to "Cancel")),
+            "default" to "0", "multi_select" to false,
+        )
+        for ((label, raw) in listOf("bare confirm" to bare, "strict-normalized confirm" to strictNormalized)) {
+            val parsed = UserAskParser.parse(args(raw))
+            assertTrue("$label must parse, got ${parsed.exceptionOrNull()?.message}", parsed.isSuccess)
+            val ask = card(raw)
+            val q = ask.questions[0]
+            assertEquals(label, UserAskQuestionType.CONFIRM, q.type)
+            assertNull("$label: a confirm carries no options", q.options)
+            val c = UserAskNotificationPlan.content(ask)!!
+            assertEquals(label, UserAskNotificationPlan.Layout.CONFIRM, c.layout)
+            assertTrue("$label: approval card", c.isApproval)
+            assertTrue("$label: no option buttons, only Cancel / Allow", c.optionButtons.isEmpty())
+            assertFalse("$label: no text reply on a confirm", c.textReply)
+            assertEquals(label, listOf(UserAskResultStatus.APPROVED), statusesAfter(ask, UserAskNotificationPlan.ACTION_ALLOW))
+            assertEquals(label, listOf(UserAskResultStatus.DENIED), statusesAfter(ask, UserAskNotificationPlan.ACTION_CANCEL))
+            assertEquals("$label: an option tap is not an answer to a confirm",
+                UserAskNotificationPlan.Outcome.REJECTED,
+                UserAskNotificationPlan.apply(ask, 0, UserAskNotificationPlan.optionActionId(0), null, t0 + 1).second)
+        }
+    }
+
+    // Regression 2: options questions keep their options - the confirm
+    // leniency must not leak into them.
+    @Test fun `regression 2 - an options question renders its options`() {
+        val ask = card(mapOf("type" to "options", "question" to "Which database?", "options" to opts("Postgres", "SQLite")))
+        assertEquals(UserAskQuestionType.OPTIONS, ask.questions[0].type)
+        assertEquals(listOf("Postgres", "SQLite"), ask.questions[0].options?.map { it.label })
+        val c = UserAskNotificationPlan.content(ask)!!
+        assertEquals(UserAskNotificationPlan.Layout.OPTIONS, c.layout)
+        assertEquals(listOf(0, 1), c.optionButtons)
+        assertFalse(c.isApproval)
+        assertEquals(listOf(UserAskResultStatus.ANSWERED), statusesAfter(ask, UserAskNotificationPlan.optionActionId(1)))
+
+        // Labels that look like a confirm's buttons, plus every strict filler
+        // field: still an options question with both options.
+        val lookalike = card(mapOf("type" to "options", "question" to "Proceed how?", "header" to "Next",
+            "options" to opts("Allow", "Cancel"), "default" to "0", "multi_select" to false, "impact" to "", "risk" to "medium"))
+        assertEquals(UserAskQuestionType.OPTIONS, lookalike.questions[0].type)
+        assertEquals(listOf("Allow", "Cancel"), lookalike.questions[0].options?.map { it.label })
+        assertEquals(UserAskNotificationPlan.Layout.OPTIONS, UserAskNotificationPlan.content(lookalike)!!.layout)
+
+        // A missing type with options still infers options; the option-count
+        // rules still apply to options questions.
+        assertEquals(UserAskQuestionType.OPTIONS, card(mapOf("question" to "x", "options" to opts("A", "B"))).questions[0].type)
+        assertTrue(err(args(mapOf("type" to "options", "question" to "x", "options" to opts("A")))).contains("at least 2"))
+        assertTrue(err(args(mapOf("type" to "options", "question" to "x", "options" to opts("A", "B", "C", "D", "E")))).contains("at most 4"))
     }
 }

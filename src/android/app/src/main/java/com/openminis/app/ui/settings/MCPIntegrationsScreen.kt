@@ -18,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import com.openminis.app.ui.components.SecretKeyboardOptions
 import kotlinx.coroutines.launch
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Language
@@ -683,6 +684,8 @@ private fun MCPFormTab(
                     onValueChange = { oauthClientSecret = it },
                     placeholder = stringResource(R.string.mcp_form_oauth_client_secret_placeholder),
                     singleLine = true,
+                    keyboardOptions = SecretKeyboardOptions,
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
                 )
                 FieldLabel(stringResource(R.string.mcp_form_oauth_auth_endpoint))
                 DialogTextField(

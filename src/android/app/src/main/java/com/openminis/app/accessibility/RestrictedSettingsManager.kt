@@ -1,10 +1,14 @@
 package com.openminis.app.accessibility
 
+import android.app.AppOpsManager
 import android.content.Context
 import android.content.pm.PackageInstaller
 import android.os.Build
+import android.os.Process
 import com.openminis.app.logging.AppLogger
 import com.openminis.app.offload.ShizukuManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * [T-android-restricted-settings] Detects Android 13+ "restricted settings"
@@ -40,12 +44,17 @@ import com.openminis.app.offload.ShizukuManager
  * — see `PackageInstallerService.createSession`, which passes
  * `params.packageSource` into `InstallSource.create` unchecked. So:
  *
- * - `adb install` / `pm install` leaves it `PACKAGE_SOURCE_UNSPECIFIED` (0) →
- *   never restricted. This is why the problem is invisible to us in
- *   development and why every internal test build enables fine.
+ * - A first `adb install` / `pm install` leaves it `PACKAGE_SOURCE_UNSPECIFIED`
+ *   (0) and no flag. This is why the problem is invisible in development.
  * - A file manager or browser installing a downloaded APK declares 3/4 →
  *   restricted.
  * - A store declares `PACKAGE_SOURCE_STORE` (2) → not restricted.
+ *
+ * The flag belongs to the app, not to the latest install, so source 0 proves
+ * nothing on its own. Measured on a Pixel 4a (Android 13): `adb install -r` over
+ * a sideloaded copy reported `packageSource=0` while the system still blocked
+ * the toggle, with the op reading `ignore` and a recent `rejectTime`. Both
+ * `deny` and `ignore` therefore mean blocked.
  *
  * Confirmed on a Pixel 4a (Android 13) across 25 installed third-party
  * packages: every `packageSource=3`/`4` package reads `deny` (= MODE_ERRORED)
@@ -88,70 +97,127 @@ object RestrictedSettingsManager {
 
     private const val TAG = "RestrictedSettings"
 
-    /**
-     * Set once [clearWithShizuku] has verifiably lifted the flag. Deliberately
-     * in-memory only: it is a display latch, not persisted state, and a fresh
-     * process re-derives the truth from the install source (plus, if the user
-     * has by then enabled the service, the guidance is gated off anyway).
-     */
-    @Volatile
-    private var cleared = false
+    /** The app op's value, when something can read it. */
+    internal enum class OpState { ALLOWED, BLOCKED, UNKNOWN }
 
     /**
-     * True when the OS has flagged this install and will therefore block the
-     * accessibility toggle.
-     *
-     * ### Why we do NOT read the appop directly
-     *
-     * The obvious probe — `unsafeCheckOpNoThrow("android:access_restricted_settings", …)`
-     * on our own uid — does not work, and fails in a way that is easy to miss:
-     * it throws SecurityException rather than returning a mode. The op is
-     * declared `.setRestrictRead(true)` in AppOpsManager's op table, and
-     * `AppOpsService.verifyIncomingOp` turns that into
-     * `enforcePermission(MANAGE_APPOPS)` for EVERY caller — reading your own
-     * op is not exempt. Verified on a Pixel 4a (Android 13): with the op set
-     * to `deny` via `cmd appops`, the in-app probe logged
-     * "SecurityException" once per poll and the guidance never appeared.
-     *
-     * ### What we read instead
-     *
-     * The same input the framework itself keys the decision on: the
-     * `packageSource` our installer declared. `InstallPackageHelper` applies
-     * the flag for exactly `PACKAGE_SOURCE_LOCAL_FILE` (3) and
-     * `PACKAGE_SOURCE_DOWNLOADED_FILE` (4), and
-     * `InstallSourceInfo.getPackageSource()` is public API readable for our
-     * own package with no permission. So this is not a heuristic — it is the
-     * same condition, read from the other side.
-     *
-     * `getPackageSource()` was added in Android 14 (U). On Android 13 the flag
-     * exists but the value is unreadable, so we return false there and leave
-     * today's behaviour: the reported device is Android 14, and guessing on 13
-     * risks showing the banner to users whose install is fine.
-     *
-     * Returns false on anything unexpected. A false negative just leaves the
-     * pre-existing behaviour; a false positive would send every user chasing a
-     * setting that isn't there.
+     * The op as last read through Shizuku's shell. Deliberately in-memory: a
+     * fresh process reads it again, and the user can change it at any time.
      */
-    fun isRestricted(context: Context): Boolean {
-        // Once we have actually cleared the op this session, stop reporting
-        // restricted. The install source (what isRestricted reads) does not
-        // change when the flag is lifted, and the op itself is unreadable to
-        // us, so without this latch the guidance would never go away.
-        if (cleared) return false
-        // getPackageSource() is UPSIDE_DOWN_CAKE+ (Android 14).
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return false
+    @Volatile
+    private var shellOp = OpState.UNKNOWN
+
+    /** What the Settings screens should say about the restricted-settings gate. */
+    enum class Guidance {
+        NONE,
+
+        /** The op or the install source says the OS blocks this install. */
+        FLAGGED,
+
+        /**
+         * Nothing readable settles it, so the screen asks instead of asserting.
+         * Android 13 has no readable install source, and on later versions
+         * source 0 does not rule out a flag kept from an earlier sideload.
+         */
+        POSSIBLE,
+    }
+
+    /**
+     * True when the OS is known to block the accessibility toggle for this
+     * install. Unlike [guidance] this never guesses: it is what the Agent is
+     * told as fact.
+     */
+    fun isRestricted(context: Context): Boolean = guidance(context) == Guidance.FLAGGED
+
+    fun guidance(context: Context): Guidance = guidanceFor(
+        sdkInt = Build.VERSION.SDK_INT,
+        op = readOp(context),
+        packageSource = readPackageSource(context),
+    )
+
+    /**
+     * The op is the real gate, so it decides whenever it is readable. Only then
+     * does the install source count: a flagged source is the same condition the
+     * framework applies, a store source is exempt, and anything else is open.
+     *
+     * @param packageSource null when the platform cannot report it.
+     */
+    internal fun guidanceFor(sdkInt: Int, op: OpState, packageSource: Int?): Guidance = when {
+        sdkInt < Build.VERSION_CODES.TIRAMISU -> Guidance.NONE
+        op == OpState.ALLOWED -> Guidance.NONE
+        op == OpState.BLOCKED -> Guidance.FLAGGED
+        packageSource == null -> Guidance.POSSIBLE
+        isRestrictedSource(packageSource) -> Guidance.FLAGGED
+        packageSource == PackageInstaller.PACKAGE_SOURCE_UNSPECIFIED -> Guidance.POSSIBLE
+        else -> Guidance.NONE
+    }
+
+    /**
+     * ### Why this rarely has an answer
+     *
+     * The op is declared `.setRestrictRead(true)`, and `AppOpsService` turns
+     * that into `enforcePermission(MANAGE_APPOPS)` for every caller, reading
+     * your own op included: verified on a Pixel 4a (Android 13), where the
+     * probe throws SecurityException. It is still tried, once per call and
+     * never in a loop, because the rule is the platform's to relax. Shizuku's
+     * shell can read the op, and [syncWithShizuku] records that.
+     */
+    private fun readOp(context: Context): OpState {
+        if (shellOp != OpState.UNKNOWN) return shellOp
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return OpState.UNKNOWN
         return try {
-            val source = context.packageManager
-                .getInstallSourceInfo(context.packageName)
-                .packageSource
-            val restricted = isRestrictedSource(source)
-            if (restricted) {
-                AppLogger.info(TAG, "install flagged restricted (packageSource=$source)")
-            }
-            restricted
+            opStateOfMode(
+                context.getSystemService(AppOpsManager::class.java).unsafeCheckOpNoThrow(
+                    "android:access_restricted_settings",
+                    Process.myUid(),
+                    context.packageName,
+                ),
+            )
+        } catch (t: Throwable) {
+            OpState.UNKNOWN
+        }
+    }
+
+    internal fun opStateOfMode(mode: Int): OpState = when (mode) {
+        AppOpsManager.MODE_ALLOWED, AppOpsManager.MODE_DEFAULT -> OpState.ALLOWED
+        AppOpsManager.MODE_ERRORED, AppOpsManager.MODE_IGNORED -> OpState.BLOCKED
+        else -> OpState.UNKNOWN
+    }
+
+    /** `getPackageSource()` was added in Android 14; null before that or on failure. */
+    private fun readPackageSource(context: Context): Int? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return null
+        return try {
+            context.packageManager.getInstallSourceInfo(context.packageName).packageSource
         } catch (t: Throwable) {
             AppLogger.info(TAG, "install-source probe unavailable: ${t.javaClass.simpleName}")
-            false
+            null
+        }
+    }
+
+    /**
+     * Read the op through Shizuku, which also notices a manual "Allow restricted
+     * settings". Without Shizuku nothing in the app can see that change, so the
+     * guidance stays until the service is enabled, and its footer says so.
+     */
+    suspend fun syncWithShizuku(context: Context) = withContext(Dispatchers.IO) {
+        if (!ShizukuManager.isReady()) return@withContext
+        val get = ShizukuManager.runProcess(
+            arrayOf("appops", "get", context.packageName, "ACCESS_RESTRICTED_SETTINGS"),
+        )
+        if (get.exitCode == 0) shellOp = opStateOfShell(get.combined)
+    }
+
+    /**
+     * `cmd appops get` prints "ACCESS_RESTRICTED_SETTINGS: ignore; rejectTime=…"
+     * or "No operations." when the op was never set, which leaves it allowed.
+     */
+    internal fun opStateOfShell(output: String): OpState {
+        if (output.contains("No operations", ignoreCase = true)) return OpState.ALLOWED
+        return when (Regex("ACCESS_RESTRICTED_SETTINGS:\\s*(\\w+)").find(output)?.groupValues?.get(1)) {
+            "allow", "default" -> OpState.ALLOWED
+            "deny", "ignore" -> OpState.BLOCKED
+            else -> OpState.UNKNOWN
         }
     }
 
@@ -176,9 +242,17 @@ object RestrictedSettingsManager {
      * Equivalent to the command the reporting user ran by hand:
      * `appops set com.openminis.app ACCESS_RESTRICTED_SETTINGS allow`.
      *
+     * Main-safe, for the same reason as
+     * [AccessibilityRecoveryManager.repairWithShizuku]: both shell commands
+     * block their thread and the callers are composition scopes.
+     *
      * @return true once the op reads back as allowed.
      */
-    suspend fun clearWithShizuku(context: Context): Boolean {
+    suspend fun clearWithShizuku(context: Context): Boolean = withContext(Dispatchers.IO) {
+        clearBlocking(context)
+    }
+
+    private fun clearBlocking(context: Context): Boolean {
         if (!ShizukuManager.isReady()) {
             AppLogger.info(TAG, "clear skipped: Shizuku not ready")
             return false
@@ -193,17 +267,14 @@ object RestrictedSettingsManager {
             AppLogger.warning(TAG, "appops set failed: exit=${set.exitCode} ${set.combined}")
             return false
         }
-        // Verify rather than trust the exit code. Note we must re-read through
-        // Shizuku too: [isRestricted] reads the INSTALL SOURCE, which never
-        // changes, and the appop itself is read-restricted to MANAGE_APPOPS
-        // holders — so the in-process probe cannot observe this write at all.
+        // Verify rather than trust the exit code. It has to be read back through
+        // Shizuku too: the op is read-restricted to MANAGE_APPOPS holders, so
+        // the in-process probe cannot observe this write.
         val get = ShizukuManager.runProcess(
             arrayOf("appops", "get", context.packageName, "ACCESS_RESTRICTED_SETTINGS"),
         )
-        // `cmd appops get` prints e.g. "ACCESS_RESTRICTED_SETTINGS: allow".
-        // "deny" is how the shell renders MODE_ERRORED.
-        val ok = get.exitCode == 0 && get.combined.contains("allow")
-        if (ok) cleared = true
+        val ok = get.exitCode == 0 && opStateOfShell(get.combined) == OpState.ALLOWED
+        if (ok) shellOp = OpState.ALLOWED
         AppLogger.info(TAG, "cleared restricted settings via Shizuku; ok=$ok (${get.combined.trim()})")
         return ok
     }

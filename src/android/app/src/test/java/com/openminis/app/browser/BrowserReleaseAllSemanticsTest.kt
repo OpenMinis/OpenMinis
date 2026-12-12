@@ -180,10 +180,15 @@ class BrowserReleaseAllSemanticsTest {
             vm.contains("_browserTabPoolRef?.destroyAllTabs()"),
         )
         val sheet = src("src/main/java/com/openminis/app/ui/browser/BrowserSheet.kt")
+        // [UI-261102-01 Android] Takeover now pauses the agent until Hand Back
+        // (takeOverFromUI); it must still leave every WebView alive.
         assertTrue(
-            "takeover must not",
-            sheet.contains("onTakeover = { tabPool.releaseAllTabsToUser() }"),
+            "takeover must not destroy",
+            sheet.contains("onTakeover = { tabPool.takeOverFromUI() }"),
         )
+        val takeover = poolSrc.substringAfter("fun takeOverFromUI()").substringBefore("\n    }")
+        assertFalse("takeover must not destroy", takeover.contains("releaseTabResources"))
+        assertFalse("takeover must not destroy", takeover.contains("destroyAllTabs"))
         // The ambiguous name must be gone, or the next caller picks blind.
         // `releaseAllTabsToUser(` must not match, so require the paren to
         // follow the old name immediately, and ignore comment lines (the

@@ -52,6 +52,8 @@ object FastModePrefs {
     private const val KEY_TIER = "codexSpeedTier"
     /** [T-android-ultrafast-align] iOS `catalogUltrafastKey`. */
     private const val KEY_CATALOG_ULTRAFAST = "codexCatalogUltrafastModels"
+    /** [FIX-261118-02] Ids the last catalogue listed with service tiers at all. */
+    private const val KEY_CATALOG_TIERED = "codexCatalogTieredModels"
 
     @Volatile
     private var appContext: Context? = null
@@ -61,6 +63,9 @@ object FastModePrefs {
 
     @Volatile
     private var cachedCatalogUltrafast: List<String> = emptyList()
+
+    @Volatile
+    private var cachedCatalogTiered: List<String> = emptyList()
 
     private fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -83,6 +88,8 @@ object FastModePrefs {
         val tier = resolveStoredTier(stored, legacy)
         cachedTier = tier
         cachedCatalogUltrafast = p.getString(KEY_CATALOG_ULTRAFAST, null).orEmpty()
+            .split(',').filter { it.isNotBlank() }
+        cachedCatalogTiered = p.getString(KEY_CATALOG_TIERED, null).orEmpty()
             .split(',').filter { it.isNotBlank() }
         if (stored == null) {
             p.edit().putString(KEY_TIER, tier.storageValue).apply()
@@ -116,12 +123,31 @@ object FastModePrefs {
      */
     fun catalogUltrafastIds(): List<String> = cachedCatalogUltrafast
 
-    /** Written by every Codex discovery (network or cache hit): the whole list, replacing the last one. */
-    fun recordCatalogUltrafast(context: Context?, ids: List<String>) {
+    /**
+     * [FIX-261118-02] Lowercased ids the last successful discovery listed WITH
+     * service tiers (whatever they were). An id here and not in
+     * [catalogUltrafastIds] is one the catalogue describes without Ultrafast.
+     * Kept across launches and across a failed discovery (a failure records
+     * nothing), so the last good answer stands. Empty on an install that has
+     * not discovered since this was added - then only the whitelist speaks.
+     */
+    fun catalogTieredIds(): List<String> = cachedCatalogTiered
+
+    /**
+     * Written by every successful Codex discovery (network or cache hit): the
+     * whole lists, replacing the last ones. [tiered] null leaves that list as
+     * it is.
+     */
+    fun recordCatalogUltrafast(context: Context?, ids: List<String>, tiered: List<String>? = null) {
         val lowered = ids.map { it.lowercase() }.distinct()
         cachedCatalogUltrafast = lowered
+        val loweredTiered = tiered?.map { it.lowercase() }?.distinct()
+        if (loweredTiered != null) cachedCatalogTiered = loweredTiered
         val ctx = context ?: appContext ?: return
-        prefs(ctx).edit().putString(KEY_CATALOG_ULTRAFAST, lowered.joinToString(",")).apply()
+        prefs(ctx).edit().apply {
+            putString(KEY_CATALOG_ULTRAFAST, lowered.joinToString(","))
+            if (loweredTiered != null) putString(KEY_CATALOG_TIERED, loweredTiered.joinToString(","))
+        }.apply()
     }
 
     /**
@@ -149,18 +175,18 @@ object FastModePrefs {
 object SpeedTiers {
     /**
      * FALLBACK Ultrafast whitelist, matched as a lowercased id prefix (iOS
-     * `ultrafastModelPrefixes`).
+     * `ultrafastModelPrefixes`). Consulted only when no catalogue describes
+     * the model (see [supportsUltrafast]).
      *
-     * [T-android-ultrafast-align] GPT-6 Astra only. OpenAI's Codex speed docs
-     * list Ultrafast as "GPT-6 Astra only" (Pro and eligible Enterprise/Edu
-     * plans); gpt-6.1-sol was on this list from DevDay coverage alone and is not
-     * offered. An account without the entitlement still gets a 200 and is served
-     * at Standard; the echoed service_tier cannot tell the two apart.
+     * [FIX-261118-02] GPT-6.2 Sol only (dotted, or dashed by a relay): it is
+     * the one model the Codex catalogue declares "ultrafast" for. gpt-6-astra
+     * was here from the speed docs; the catalogue lists it with "priority"
+     * alone, so it is gone.
      *
      * Callers must also be on the Responses path (Codex OAuth or a
      * useResponsesAPI instance); xAI never gets Ultrafast (Priority only).
      */
-    internal val ULTRAFAST_MODEL_PREFIXES = listOf("gpt-6-astra")
+    internal val ULTRAFAST_MODEL_PREFIXES = listOf("gpt-6.2-sol", "gpt-6-2-sol")
 
     /** The whitelist check alone (by id). Prefer the [LLMModel] overload. */
     fun supportsUltrafast(modelId: String): Boolean {
@@ -169,32 +195,46 @@ object SpeedTiers {
     }
 
     /**
-     * Whether the Codex catalogue declares "ultrafast" for [model]: its own
-     * catalogue entry ([LLMModel.serviceTiers]), or the account-wide list the
-     * last discovery recorded ([catalogIds], iOS `catalogUltrafastKey`), which
-     * also covers the same id reached through another instance.
+     * [FIX-261118-02] What the Codex catalogue says about Ultrafast for
+     * [model]: true / false when it describes the model, null when it does not.
+     *  1. the model's own catalogue entry ([LLMModel.serviceTiers]) is final;
+     *  2. else the lists the last successful discovery recorded - declared
+     *     ([catalogIds]) or listed with other tiers only ([tieredIds]). They
+     *     outlive a failed discovery and cover the same id on another instance;
+     *  3. else null: nothing describes it.
      */
+    fun catalogVerdict(
+        model: com.openminis.app.data.model.LLMModel,
+        catalogIds: Collection<String> = FastModePrefs.catalogUltrafastIds(),
+        tieredIds: Collection<String> = FastModePrefs.catalogTieredIds(),
+    ): Boolean? {
+        model.serviceTiers?.let { own -> return own.any { it == SpeedTier.ULTRAFAST.wireValue } }
+        val id = model.id.lowercase()
+        if (id in catalogIds) return true
+        if (id in tieredIds) return false
+        return null
+    }
+
+    /** Whether the Codex catalogue declares "ultrafast" for [model] (see [catalogVerdict]). */
     fun catalogDeclaresUltrafast(
         model: com.openminis.app.data.model.LLMModel,
         catalogIds: Collection<String> = FastModePrefs.catalogUltrafastIds(),
-    ): Boolean =
-        model.serviceTiers?.any { it == SpeedTier.ULTRAFAST.wireValue } == true ||
-            model.id.lowercase() in catalogIds
+        tieredIds: Collection<String> = FastModePrefs.catalogTieredIds(),
+    ): Boolean = catalogVerdict(model, catalogIds, tieredIds) == true
 
     /**
-     * Whether [model] may use Ultrafast: the catalogue declares it, OR the id is
-     * whitelisted (iOS `supportsUltrafast`).
+     * Whether [model] may use Ultrafast (same rule as iOS `supportsUltrafast`).
      *
-     * [T-android-ultrafast-align] User decision, replacing the catalogue-first
-     * rule of T-ultrafast-catalog-tiers (where a catalogue that described the
-     * model without "ultrafast" was final): the whitelist applies even then.
-     * The account's catalogue today lists only "priority" for every model, and
-     * Astra is still to offer Ultrafast.
+     * [FIX-261118-02] The catalogue decides when it describes the model: no
+     * "ultrafast" there means no Ultrafast, whitelisted or not. The whitelist
+     * answers only for a model no catalogue describes. This replaces the
+     * union rule of T-android-ultrafast-align.
      */
     fun supportsUltrafast(
         model: com.openminis.app.data.model.LLMModel,
         catalogIds: Collection<String> = FastModePrefs.catalogUltrafastIds(),
-    ): Boolean = catalogDeclaresUltrafast(model, catalogIds) || supportsUltrafast(model.id)
+        tieredIds: Collection<String> = FastModePrefs.catalogTieredIds(),
+    ): Boolean = catalogVerdict(model, catalogIds, tieredIds) ?: supportsUltrafast(model.id)
 
     /**
      * The tier to send (and to show) for [chosen] on [model]. Ultrafast on a
@@ -208,8 +248,9 @@ object SpeedTiers {
         model: com.openminis.app.data.model.LLMModel,
         ultrafastPathAllowed: Boolean = true,
         catalogIds: Collection<String> = FastModePrefs.catalogUltrafastIds(),
+        tieredIds: Collection<String> = FastModePrefs.catalogTieredIds(),
     ): SpeedTier =
-        if (chosen == SpeedTier.ULTRAFAST && !(ultrafastPathAllowed && supportsUltrafast(model, catalogIds))) {
+        if (chosen == SpeedTier.ULTRAFAST && !(ultrafastPathAllowed && supportsUltrafast(model, catalogIds, tieredIds))) {
             SpeedTier.FAST
         } else {
             chosen
@@ -233,15 +274,16 @@ object SpeedTiers {
         chosen: SpeedTier,
         model: com.openminis.app.data.model.LLMModel,
         catalogIds: Collection<String> = FastModePrefs.catalogUltrafastIds(),
+        tieredIds: Collection<String> = FastModePrefs.catalogTieredIds(),
     ): String? {
         if (chosen != SpeedTier.ULTRAFAST || !model.id.contains("gpt", ignoreCase = true)) return null
         val declared = catalogIds.toList()
-        val sent = effective(chosen, model, catalogIds = catalogIds).wireValue ?: "none"
-        if (!supportsUltrafast(model, catalogIds)) {
+        val sent = effective(chosen, model, catalogIds = catalogIds, tieredIds = tieredIds).wireValue ?: "none"
+        if (!supportsUltrafast(model, catalogIds, tieredIds)) {
             return "Ultrafast not supported for model=${model.id} (whitelist=$ULTRAFAST_MODEL_PREFIXES, " +
                 "catalogue declares=$declared); sending service_tier=$sent"
         }
-        if (!catalogDeclaresUltrafast(model, catalogIds)) {
+        if (!catalogDeclaresUltrafast(model, catalogIds, tieredIds)) {
             return "Ultrafast for model=${model.id} comes from the fallback whitelist only; the account catalogue " +
                 "declares it for $declared - an account without the entitlement is likely served at Standard " +
                 "(service_tier=$sent)"

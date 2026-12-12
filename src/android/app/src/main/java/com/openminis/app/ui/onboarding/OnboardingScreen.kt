@@ -49,6 +49,7 @@ import com.openminis.app.data.model.ProviderType
 import com.openminis.app.data.repository.ProviderRepository
 import com.openminis.app.ui.components.MinisButton
 import com.openminis.app.ui.components.MinisTextButton
+import com.openminis.app.ui.components.SecretKeyboardOptions
 
 /**
  * Multi-step onboarding flow shown on first launch.
@@ -163,6 +164,8 @@ private fun ApiKeyStep(
                 label = { Text(stringResource(R.string.onboarding_provider_api_key_label, selectedType.displayName)) },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
+                keyboardOptions = SecretKeyboardOptions,
+                visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
             )
 
             Spacer(Modifier.height(16.dp))

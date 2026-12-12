@@ -30,6 +30,7 @@ import android.view.Menu
 import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.View
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
@@ -117,10 +118,12 @@ class TerminalNativeView @JvmOverloads constructor(
         onResize: (Int, Int) -> Unit,
         onTap: () -> Unit,
     ) {
+        val changed = this.emulator !== emulator
         this.emulator = emulator
         this.onResize = onResize
         this.onTap = onTap
         invalidate()
+        if (changed && isAttachedToWindow) watchEmulator()
     }
 
     fun setFontSizeSp(sp: Float) {
@@ -139,30 +142,57 @@ class TerminalNativeView @JvmOverloads constructor(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        post(blinkRunnable)
-        // Subscribe to emulator version state — invalidate() each tick.
-        // Compose-version callback is awkward here; cheap polling on the
-        // animator pulse covers it. Render diffs are cheap (whole-view
-        // invalidate, GPU just re-rasters cells).
-        post(emulatorTick)
+        watchEmulator()
+        setBlinking(windowVisibility == VISIBLE)
     }
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
-        removeCallbacks(blinkRunnable)
-        removeCallbacks(emulatorTick)
+        setBlinking(false)
+        versionWatch?.cancel()
+        versionWatch = null
         actionMode?.finish()
     }
 
-    private var lastEmulatorVersion: Long = -1L
-    private val emulatorTick = object : Runnable {
-        override fun run() {
-            val v = emulator?.version?.value ?: -1L
-            if (v != lastEmulatorVersion) {
-                lastEmulatorVersion = v
-                invalidate()
-            }
-            postDelayed(this, 16)  // ~60 fps redraw poll
+    /**
+     * [PERF-261210-03] The cursor blinks only while the window is visible.
+     * The view stays attached when Minis goes to the background, and the
+     * blink (with the redraw poll that used to sit next to it) kept the main
+     * thread at about 5 % of a core there (Pixel 4a, debug build).
+     */
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (isAttachedToWindow) setBlinking(visibility == VISIBLE)
+    }
+
+    private var blinking = false
+    private fun setBlinking(on: Boolean) {
+        if (on == blinking) return
+        blinking = on
+        removeCallbacks(blinkRunnable)
+        if (on) {
+            cursorVisible = true
+            invalidate()
+            postDelayed(blinkRunnable, 500)
+        }
+    }
+
+    /**
+     * [PERF-261210-03] Redraw when the emulator's version changes, instead of
+     * asking for it every 16 ms. The poll ran for as long as the view was
+     * attached: 9 % of a core with an idle terminal on screen and still 5 %
+     * with Minis in the background. The version is Compose snapshot state, so
+     * snapshotFlow reports each change (writes from the PTY reader thread
+     * included); invalidate() already coalesces to one draw per frame.
+     */
+    private var versionWatch: kotlinx.coroutines.Job? = null
+    private fun watchEmulator() {
+        versionWatch?.cancel()
+        val e = emulator ?: return
+        versionWatch = kotlinx.coroutines.CoroutineScope(
+            kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main.immediate,
+        ).launch {
+            androidx.compose.runtime.snapshotFlow { e.version.value }.collect { invalidate() }
         }
     }
 

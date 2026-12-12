@@ -243,10 +243,10 @@ object CrashFrequencyDetector {
                 pendingShareFiles = null
                 return
             }
-            val all = logsDir.listFiles { f ->
+            val all = withoutCoveredEarlyRecords(logsDir.listFiles { f ->
                 val n = f.name
                 (n.startsWith("crash-") || n.startsWith("native-crash-")) && n.endsWith(".log")
-            } ?: return
+            } ?: return)
             val now = System.currentTimeMillis()
             // Dismiss is now window-scoped, not permanent. While the
             // dismiss timestamp is still inside the 1-hour window we keep
@@ -404,11 +404,10 @@ object CrashFrequencyDetector {
         // the "older crashes" bucket — if the user wants those they can
         // dig into Settings → Logs; this dialog is for the immediate
         // "you just crashed, here's what to send" workflow.
-        val crashes = (logsDir.listFiles { f ->
+        val crashes = withoutCoveredEarlyRecords(logsDir.listFiles { f ->
             val n = f.name
             (n.startsWith("crash-") || n.startsWith("native-crash-")) && n.endsWith(".log")
         } ?: emptyArray<File>())
-            .toList()
             .filter {
                 it.absolutePath in triggerSet || now - it.lastModified() <= PICK_CRASH_WINDOW_MS
             }
@@ -938,5 +937,16 @@ object CrashFrequencyDetector {
         bytes < 1024 -> "${bytes}B"
         bytes < 1024 * 1024 -> "${bytes / 1024}KB"
         else -> "${"%.1f".format(bytes / (1024.0 * 1024.0))}MB"
+    }
+
+    /**
+     * [GH #426] One crash, counted once: MinisApp writes an early record
+     * (EarlyCrashRecord) on the crashing thread and ACRA then writes the full
+     * report. The early one only counts when no full report sits next to it -
+     * the case where ACRA itself could not run.
+     */
+    internal fun withoutCoveredEarlyRecords(files: Array<File>): List<File> {
+        val list = files.toList()
+        return list.filterNot { it.name.endsWith(EarlyCrashRecord.SUFFIX) && EarlyCrashRecord.isCoveredBy(it, list) }
     }
 }

@@ -32,6 +32,7 @@ class SessionSearchSqlTest {
         session("sig", "Backup plan review", listOf(listOf(toolUse("t1", """{"command":"pwd"}""", sig = "CiQB0e2Kbgpt7Hx"))))
         session("input", "Shell work", listOf(listOf(toolUse("t2", """{"command":"grep -r gpt-5 src"}"""))))
         session("output", "Model list", listOf(listOf(toolResult("t3", "gpt-5.1-codex\nclaude"))))
+        session("toolname", "Model picker", listOf(listOf(toolUse("t4", """{"q":"x"}""", name = "gpt_lookup"))))
         session("title", "GPT pricing notes", listOf(listOf(text("nothing here"))))
         session("reminder", "Runtime", listOf(listOf(text("<system-reminder>model: gpt-5</system-reminder>"))))
         session("newest", "Two hits", listOf(listOf(text("old GPT line")), listOf(text("unrelated")), listOf(text("new GPT line")), listOf(text("tail"))))
@@ -40,8 +41,8 @@ class SessionSearchSqlTest {
     @After fun close() = db.close()
 
     private fun text(v: String) = """{"type":"text","value":${JSONObject.quote(v)}}"""
-    private fun toolUse(id: String, input: String, sig: String? = null): String {
-        val o = JSONObject().put("toolUseId", id).put("name", "shell_execute").put("input", input)
+    private fun toolUse(id: String, input: String, sig: String? = null, name: String = "shell_execute"): String {
+        val o = JSONObject().put("toolUseId", id).put("name", name).put("input", input)
         if (sig != null) o.put("thoughtSignature", sig)
         return """{"type":"toolUse","value":$o}"""
     }
@@ -85,7 +86,11 @@ class SessionSearchSqlTest {
         val ids = rows.map { it.first }.toSet()
         assertFalse("a hit only in a tool-call id is not a result", "toolid" in ids)
         assertFalse("a hit only in a thought signature is not a result", "sig" in ids)
-        assertTrue(ids.containsAll(listOf("text", "input", "output", "title", "newest")))
+        assertTrue(ids.containsAll(listOf("text", "input", "toolname", "title", "newest")))
+        // [FIX-261112-11] A tool's output is not searched (memory_get returns
+        // whole memory files); a tool's name is.
+        assertFalse("a hit only in a tool's output is not a result", "output" in ids)
+        assertEquals("🔧 gpt_lookup", SessionSearch.searchSnippet(rows.first { it.first == "toolname" }.second!!, "GPT"))
         assertNull("a title-only result carries no message", rows.first { it.first == "title" }.second)
         assertTrue("the NEWEST visible hit is returned", rows.first { it.first == "newest" }.second!!.contains("new GPT line"))
         // A reminder hit passes SQL; searchSnippet finds no visible line and the repository drops it.
@@ -115,7 +120,7 @@ class SessionSearchSqlTest {
 
     @Test fun `an oversized hit row comes back as a window around the hit, not whole`() {
         val filler = "x".repeat(SessionSearch.MAX_HIT_JSON_CHARS)
-        session("huge", "Big tool output", listOf(listOf(toolResult("t9", filler + "\nfound the NEEDLE here\n" + filler))))
+        session("huge", "Big pasted text", listOf(listOf(text(filler + "\nfound the NEEDLE here\n" + filler))))
         for (sql in listOf(VISIBLE, LEGACY)) {
             val hit = run(sql, "needle").single { it.first == "huge" }.second!!
             assertTrue(hit.startsWith(SessionSearch.WINDOW_MARK))

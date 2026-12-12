@@ -130,4 +130,49 @@ class InterruptedTailDetectorTest {
         assertTrue(InterruptedTailDetector.isInterrupted(assistant(toolUse())))
         assertFalse(InterruptedTailDetector.isInterrupted(assistant(text("done"))))
     }
+
+    // MARK: - [PAR-261101-05] One rule for the chat and the list
+
+    @Test
+    fun `a message holding its text in content is an unanswered turn, not an empty one`() {
+        val m = LLMMessage(role = LLMMessage.Role.USER, content = "hello")
+        assertEquals(InterruptedTailShape.UNANSWERED_USER_TURN, InterruptedTailDetector.classify(m))
+    }
+
+    @Test
+    fun `an empty assistant carrier stays resumable, an assistant reply does not`() {
+        assertEquals(InterruptedTailShape.EMPTY_ASSISTANT, InterruptedTailDetector.classify(assistant()))
+        assertEquals(InterruptedTailShape.EMPTY_ASSISTANT, InterruptedTailDetector.classify(assistant(text("  "))))
+        assertEquals(InterruptedTailShape.NONE, InterruptedTailDetector.classify(assistant(text("done"))))
+    }
+
+    @Test
+    fun `a stored row gets the same answer as the live message`() {
+        fun stored(role: String, json: String) = InterruptedTailDetector.classifyStored(role, json)
+        val cases = listOf(
+            Triple(user(toolResult()), "USER", """[{"type":"toolResult","toolUseId":"t1"}]"""),
+            Triple(user(text("The user stopped the previous response. Continue.")), "user", """[{"type":"text","value":"The user stopped the previous response. Continue."}]"""),
+            Triple(user(text("hi")), "USER", """[{"type":"text","value":"hi"}]"""),
+            Triple(assistant(toolUse()), "ASSISTANT", """[{"type":"toolUse","id":"t1"}]"""),
+            Triple(assistant(), "ASSISTANT", "[]"),
+            Triple(assistant(text("done")), "assistant", """[{"type":"text","value":"done"}]"""),
+            Triple(user(), "USER", "[]"),
+        )
+        for ((message, role, json) in cases) {
+            assertEquals(json, InterruptedTailDetector.classify(message), stored(role, json))
+        }
+        assertEquals("a user image alone", InterruptedTailShape.UNANSWERED_USER_TURN, stored("USER", """[{"type":"mediaRef"}]"""))
+        assertEquals(InterruptedTailShape.NONE, stored("SYSTEM", "[]"))
+        assertEquals(InterruptedTailShape.NONE, stored("USER", "not json"))
+    }
+
+    @Test
+    fun `both readers use the shared rule and keep no copy`() {
+        val vm = com.openminis.app.ProductionSources.read("ui/chat/ChatViewModel.kt")
+        val repo = com.openminis.app.ProductionSources.read("data/repository/ChatRepository.kt")
+        assertTrue(vm.contains("InterruptedTailDetector.classify(lastEntry)"))
+        assertFalse(vm.contains("isUnansweredUserTurn"))
+        assertTrue(repo.contains("InterruptedTailDetector.classifyStored(row.role, row.partsJson)"))
+        assertFalse(repo.contains("private fun isInterruptedTail"))
+    }
 }

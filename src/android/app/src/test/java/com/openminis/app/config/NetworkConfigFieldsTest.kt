@@ -60,7 +60,7 @@ class NetworkConfigFieldsTest {
                 "network.status",
                 "network.tailscale.enabled", "network.tailscale.hostname", "network.tailscale.acceptRoutes",
                 "network.tailscale.exitNodeDNS", "network.tailscale.exitNodeFailClosed",
-                "network.tailscale.exitNode", "network.tailscale.loggedIn", "network.tailscale.authKey",
+                "network.tailscale.exitNode", "network.tailscale.loggedIn", "network.tailscale.controlURL", "network.tailscale.authKey",
                 "network.tailscale.signOutAndClear", "network.tailscale.status",
             ),
             paths,

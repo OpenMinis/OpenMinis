@@ -133,10 +133,12 @@ class BackgroundTaskNotifier(
         // Pre-Tiramisu: we don't need the runtime permission, just post.
         // Tiramisu+: NotificationManagerCompat.areNotificationsEnabled
         // is the right gate — POST_NOTIFICATIONS is requested at toggle-on
-        // time in Settings (separate flow), and if it was denied we silently
-        // skip rather than crash.
+        // time in Settings (separate flow). This runs with the app away, where
+        // no permission dialog can appear, so a refusal is reported, not asked
+        // about (PAR-261102-03).
         val nm = NotificationManagerCompat.from(context)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !nm.areNotificationsEnabled()) {
+            NotificationPermissionFlow.noteBlocked("task-finished", sessionId.take(8))
             return
         }
 
@@ -170,9 +172,9 @@ class BackgroundTaskNotifier(
         try {
             nm.notify(tag, sessionId.hashCode(), notification)
         } catch (se: SecurityException) {
-            // POST_NOTIFICATIONS not granted — silently no-op rather
+            // POST_NOTIFICATIONS not granted — no notification rather
             // than crashing the agent-completion path.
-            AppLogger.info(TAG, "notify denied (POST_NOTIFICATIONS not granted)")
+            NotificationPermissionFlow.noteBlocked("task-finished", sessionId.take(8))
         }
     }
 

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-WIDGET-V1-ANDROID] The widget's outer corner. Android 12+ uses the system's own (values-v31). -->
+<resources>
+    <dimen name="widget_outer_radius">16dp</dimen>
+</resources>

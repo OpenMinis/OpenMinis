@@ -104,9 +104,7 @@ fun AddModelsToGroupScreen(
                         Text(stringResource(R.string.add_models_to_group_add_count, selectedIds.size))
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                ),
+                colors = com.openminis.app.ui.components.glassTopBarColors(),
             )
         },
         containerColor = MaterialTheme.colorScheme.background,
@@ -124,11 +122,8 @@ fun AddModelsToGroupScreen(
             excludeIds = existingIds,
             systemProviderLabel = systemProviderLabel,
         )
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-        ) {
+        // [UI-261113-16] The list runs behind the see-through top bar.
+        com.openminis.app.ui.components.GlassBarLazyColumn(padding = padding) {
             modelEntryPickerItems(
                 instances = config.instances,
                 availableEntries = availableEntries,

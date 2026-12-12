@@ -18,6 +18,8 @@ data class ToolCallRecord(
     val unknownToolName: String? = null,
     val toolCallId: String? = null,
     val timestamp: Long = System.currentTimeMillis(),
+    /** [FIX-261030-17] Class of an argument-validation error, or null. */
+    val validationSignature: String? = null,
 )
 
 enum class Level { NONE, WARNING, CRITICAL }
@@ -49,9 +51,16 @@ data class ToolLoopConfig(
      * (N+1)th, (2N+1)th… missing-title call. Mirrors iOS.
      */
     val toolTitleReminderEvery: Int = 10,
+    /**
+     * [FIX-261030-17] repeated_validation_error: the same argument-validation
+     * error from one tool this many times in a row (arguments may differ)
+     * appends a stop warning, again on every further multiple.
+     */
+    val repeatedValidationErrorThreshold: Int = 3,
 ) {
     init {
         require(warningThreshold > 0) { "warningThreshold must be positive" }
+        require(repeatedValidationErrorThreshold > 0) { "repeatedValidationErrorThreshold must be positive" }
         require(toolTitleReminderEvery > 0) { "toolTitleReminderEvery must be positive" }
         require(warningThreshold < criticalThreshold) {
             "warningThreshold ($warningThreshold) must be < criticalThreshold ($criticalThreshold)"
@@ -74,6 +83,8 @@ data class ToolLoopConfig(
  *   2. global_circuit_breaker    — same args + same result, ≥30 across any tool.
  *   3. known_poll_no_progress    — poll-style tool with frozen results.
  *   4. generic_repeat            — same args ≥10, regardless of result.
+ *   5. repeated_validation_error — [FIX-261030-17] the same validation error
+ *      3 times in a row from one tool, arguments varying (record() only).
  *
  * One detector instance per Session.
  *
@@ -133,9 +144,16 @@ class ToolLoopDetector(private val config: ToolLoopConfig = ToolLoopConfig()) {
      * appends it to the model-facing tool result exactly like a loop warning.
      * Same lock, same [warningBuckets] throttle, same [reset] lifecycle.
      * Mirrors iOS `ToolLoopDetector.recordToolTitle`.
+     *
+     * [FIX-261031-16] A call that put its title under `title` gets the
+     * wrong-key note every time instead, and is not counted as missing.
      */
     fun recordToolTitle(args: JSONObject, titleDeclared: Boolean): String? {
         if (!titleDeclared || !com.openminis.app.ui.chat.ToolTitleReminder.isMissingTitle(args)) return null
+        if (com.openminis.app.ui.chat.ToolTitleReminder.usesWrongKey(args)) {
+            AppLogger.info("ToolLoopDetector", "loop-detector: tool_title under the wrong key (title) — reminder due")
+            return com.openminis.app.ui.chat.ToolTitleReminder.WRONG_KEY_TEXT
+        }
         return synchronized(lock) {
             missingTitleCount += 1
             if (!shouldEmitEvery("title:missing", missingTitleCount, config.toolTitleReminderEvery)) {
@@ -266,6 +284,7 @@ class ToolLoopDetector(private val config: ToolLoopConfig = ToolLoopConfig()) {
         val argsHash = argsHashFor(toolName, params)
         val resultHash = resultHashFor(result, errorMessage)
         val unknownToolName = extractUnknownToolName(errorMessage)
+        val validationSignature = validationSignatureFor(toolName, result, errorMessage)
 
         history.addLast(ToolCallRecord(
             toolName = toolName,
@@ -273,8 +292,26 @@ class ToolLoopDetector(private val config: ToolLoopConfig = ToolLoopConfig()) {
             resultHash = resultHash,
             unknownToolName = unknownToolName,
             toolCallId = toolCallId,
+            validationSignature = validationSignature,
         ))
         while (history.size > config.historySize) history.removeFirst()
+
+        // [FIX-261030-17] repeated_validation_error. GH #493: user_ask rejected
+        // a confirm's filler `options` and the model rephrased the payload
+        // again and again; every retry differed a little, so generic_repeat
+        // (identical arguments) never fired.
+        if (validationSignature != null) {
+            val streak = countValidationStreakFromTail(toolName, validationSignature)
+            if (streak % config.repeatedValidationErrorThreshold == 0) {
+                AppLogger.info("ToolLoopDetector", "loop-detector: repeated_validation_error tool=$toolName streak=$streak")
+                return LoopCheckResult(
+                    Level.WARNING,
+                    "[LOOP WARNING] $toolName rejected the same field $streak times in a row; " +
+                        "stop rephrasing the payload and report the problem instead.",
+                    "validation:$toolName:${sha256(validationSignature).take(16)}",
+                )
+            }
+        }
 
         // Re-evaluate poll/generic warnings on the post-record window so the
         // warning text reflects the current count (including the call we just
@@ -345,6 +382,45 @@ class ToolLoopDetector(private val config: ToolLoopConfig = ToolLoopConfig()) {
             }
         }
         return streak
+    }
+
+    /**
+     * [FIX-261030-17] Consecutive tail records of [toolName] carrying
+     * [signature]. Other tools' records are skipped (concurrent calls
+     * interleave); a record of this tool with no or another signature (a
+     * success, a different error) ends the streak.
+     */
+    private fun countValidationStreakFromTail(toolName: String, signature: String): Int {
+        var streak = 0
+        for (rec in history.reversed()) {
+            if (rec.toolName != toolName) continue
+            if (rec.validationSignature != signature) break
+            streak++
+        }
+        return streak
+    }
+
+    /**
+     * [FIX-261030-17] The class of an argument-validation error, or null for
+     * any other outcome. Only errors that are validation by construction:
+     *  - an offload's `"code":"invalid_args"` envelope (any tool, e.g. a
+     *    shell_execute running apple-healthkit), classed by its message;
+     *  - a user_ask failure, which is always its parser rejecting the call.
+     * Array indices and numbers are folded so `questions[0]` and
+     * `questions[1]` hitting the same rule are one class; names (fields,
+     * options) are kept, so a different field is a different class. Ordinary
+     * failures (a non-zero exit, a missing file) never match.
+     */
+    private fun validationSignatureFor(toolName: String, result: String?, errorMessage: String?): String? {
+        val text = errorMessage ?: result ?: return null
+        val message = if (INVALID_ARGS_RE.containsMatchIn(text)) {
+            "invalid_args:" + (ENVELOPE_MESSAGE_RE.find(text)?.groupValues?.get(1) ?: "")
+        } else if (toolName == "user_ask" && errorMessage != null && errorMessage.startsWith("Error: ")) {
+            "user_ask:" + errorMessage.removePrefix("Error: ")
+        } else {
+            return null
+        }
+        return message.replace(INDEX_RE, "[]").replace(DIGITS_RE, "#")
     }
 
     private fun isPollTool(toolName: String, params: Map<String, Any?>): Boolean {
@@ -513,5 +589,11 @@ class ToolLoopDetector(private val config: ToolLoopConfig = ToolLoopConfig()) {
             RegexOption.IGNORE_CASE,
         )
         private val HEX = "0123456789abcdef".toCharArray()
+
+        // [FIX-261030-17] validationSignatureFor
+        private val INVALID_ARGS_RE = Regex(""""code"\s*:\s*"invalid_args"""")
+        private val ENVELOPE_MESSAGE_RE = Regex(""""message"\s*:\s*"((?:[^"\\]|\\.)*)"""")
+        private val INDEX_RE = Regex("""\[\d+]""")
+        private val DIGITS_RE = Regex("""\d+""")
     }
 }

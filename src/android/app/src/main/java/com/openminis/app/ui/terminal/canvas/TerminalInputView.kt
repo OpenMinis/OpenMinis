@@ -1,7 +1,6 @@
 package com.openminis.app.ui.terminal.canvas
 
 import android.content.Context
-import android.text.InputType
 import android.util.AttributeSet
 import android.view.KeyEvent
 import android.view.inputmethod.BaseInputConnection
@@ -32,9 +31,10 @@ import androidx.compose.ui.viewinterop.AndroidView
  *                       sticky Ctrl); see [TerminalKeyMapper]
  *   - F1-F12, Ctrl/Alt/Shift+arrows → xterm sequences
  *
- * Uses a custom BaseInputConnection that refuses to buffer text — every
- * `commitText()` is flushed immediately so the PTY sees keystrokes in the
- * same order the user typed them.
+ * Uses a custom BaseInputConnection: every `commitText()` is flushed
+ * immediately so the PTY sees keystrokes in the same order the user typed
+ * them. IME composition (pinyin and the like) is held by
+ * [TerminalImeComposer] and only the committed text is sent [OpenMinis#623].
  */
 @Composable
 fun TerminalInputView(
@@ -94,15 +94,12 @@ private fun createHiddenEditText(context: Context): TerminalInputEditText =
         setSingleLine()
         isFocusable = true
         isFocusableInTouchMode = true
-        inputType = InputType.TYPE_CLASS_TEXT or
-            InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or
-            InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+        // [OpenMinis#623] No password variation: see TerminalInputAttrs.
+        inputType = TerminalInputAttrs.INPUT_TYPE
         // [T-android-terminal-enter-keeps-focus] Kept in step with the
         // onCreateInputConnection override below — see the note there for why
         // the action must be NONE rather than DONE.
-        imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN or
-            EditorInfo.IME_FLAG_NO_EXTRACT_UI or
-            EditorInfo.IME_ACTION_NONE
+        imeOptions = TerminalInputAttrs.IME_OPTIONS
         setBackgroundColor(0x00000000)
     }
 
@@ -119,9 +116,9 @@ class TerminalInputEditText @JvmOverloads constructor(
     }
 
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection {
-        outAttrs.inputType = InputType.TYPE_CLASS_TEXT or
-            InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or
-            InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+        // [OpenMinis#623] A password variation here made MIUI / HyperOS force
+        // its ASCII-only secure keyboard, so Chinese could not be typed.
+        outAttrs.inputType = TerminalInputAttrs.INPUT_TYPE
         // [T-android-terminal-enter-keeps-focus] IME_ACTION_NONE, not
         // IME_ACTION_DONE.
         //
@@ -137,23 +134,19 @@ class TerminalInputEditText @JvmOverloads constructor(
         // NONE declares "this field has no completion action", so Enter is just
         // another key: it reaches the key handler below, is translated to CR,
         // and focus stays put.
-        outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN or
-            EditorInfo.IME_FLAG_NO_EXTRACT_UI or
-            EditorInfo.IME_ACTION_NONE
+        outAttrs.imeOptions = TerminalInputAttrs.IME_OPTIONS
 
+        // [OpenMinis#623] Composition is buffered by `composer` and only
+        // committed text reaches the PTY - see TerminalImeComposer for the
+        // per-call rules. The hidden EditText itself never holds text.
         return object : BaseInputConnection(this, false) {
-            // Most IME keys are routed through commitText. Forward verbatim
-            // and immediately clear any buffered composing state so the
-            // hidden EditText never accumulates characters.
             override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
-                if (text == null || text.isEmpty()) return true
-                send(text.toString().toByteArray(Charsets.UTF_8))
+                composer.commitText(text)
                 return true
             }
 
             override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
-                if (text == null || text.isEmpty()) return true
-                send(text.toString().toByteArray(Charsets.UTF_8))
+                composer.setComposingText(text)
                 return true
             }
 
@@ -164,13 +157,18 @@ class TerminalInputEditText @JvmOverloads constructor(
             }
 
             override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
-                repeat(beforeLength) { send(byteArrayOf(0x7F)) }
+                composer.deleteBefore(beforeLength)
                 return true
             }
 
-            override fun finishComposingText(): Boolean = true
+            override fun finishComposingText(): Boolean {
+                composer.finishComposingText()
+                return true
+            }
         }
     }
+
+    private val composer = TerminalImeComposer { send(it) }
 
     /**
      * [OpenMinis#277] Key codes whose ACTION_DOWN this view consumed. Their
@@ -197,6 +195,10 @@ class TerminalInputEditText @JvmOverloads constructor(
     }
 
     private fun handleKeyEvent(event: KeyEvent): Boolean {
+        // [OpenMinis#623] Backspace inside a composition edits it; any other
+        // key that produces bytes first flushes the composition (below), so
+        // text and key reach the PTY in order.
+        if (event.keyCode == KeyEvent.KEYCODE_DEL && composer.consumeBackspace()) return true
         val appCursor = getAppCursorMode()
         val ctrl = event.isCtrlPressed
         val alt = event.isAltPressed
@@ -253,7 +255,10 @@ class TerminalInputEditText @JvmOverloads constructor(
                 }
             }
         }
-        return if (bytes != null) { send(bytes); true } else false
+        if (bytes == null) return false
+        composer.flushBeforeKey()
+        send(bytes)
+        return true
     }
 
     private fun send(bytes: ByteArray) {
