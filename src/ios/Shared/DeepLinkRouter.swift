@@ -22,6 +22,7 @@ extension Notification.Name {
 ///   minis://open?session=<sid>&path=<scope-prefixed-path>  (openminis.app launcher round-trip)
 ///   minis://session/<id>      (legacy singular alias)
 ///   minis://sessions/<id>     (canonical — matches minis-sessions-cli)
+///   minis://action/new_chat | voice_chat | camera_chat   (= app-icon Quick Actions)
 ///   minis://settings
 ///   minis://settings/providers[/<instanceId>]
 ///   minis://settings/model-groups[/<groupId>]   (alias: model_groups)
@@ -38,6 +39,10 @@ extension Notification.Name {
 ///   minis://settings/permissions
 ///   minis://settings/environments[?create_key=…&create_value=…&create_note=…]
 ///   minis://settings/rootfs                     (alias: mirrors, rootfs-management, rootfs_management)
+///   minis://settings/network                    (Network Routing: master switch, Diagnose, Default Route, Used By)
+///   minis://settings/tailscale
+///   minis://settings/proxy[?id=…]               (alias: proxies; id opens that proxy's editor)
+///   minis://settings/dns                        (Shell Container DNS; alias: container-dns, container_dns)
 ///
 /// Unknown settings paths fall back to the Settings home rather than
 /// failing — same as Android — so an LLM-generated link can never
@@ -92,6 +97,18 @@ enum DeepLinkRouter {
 
         case "settings":
             handleSettings(url: url, coord: coord)
+
+        case "action":
+            // [T-deeplink-quick-action] OpenMinis#446: the app-icon Quick
+            // Actions as URLs, for Shortcuts' "Open URL" and other apps. Same
+            // flow as the long-press menu, including its cold-launch state
+            // machine. Locked app: onOpenURL already parked the URL and replays
+            // it here after unlock.
+            guard let action = MinisQuickAction.fromActionPath(url.path) else {
+                deepLinkLog.info("unknown action '\(url.path)': \(url.absoluteString)")
+                return
+            }
+            QuickActionRouter.shared.perform(action, source: "deeplink")
 
         default:
             deepLinkLog.info("unknown host '\(host)': \(url.absoluteString)")
@@ -183,6 +200,22 @@ enum DeepLinkRouter {
 
         case "about":
             coord.pendingSettingsTarget = .about
+
+        // [T-net-ios-phase2] Built-in Tailscale + proxies.
+        // [T-ios-network-section] Each opens its own row of Settings > Network.
+        case "network":
+            coord.pendingSettingsTarget = .network
+        case "tailscale":
+            coord.pendingSettingsTarget = .tailscale
+        case "proxy", "proxies":
+            // [FIX-261019-30] ?id=<proxy id> opens that proxy's editor.
+            if let id = components?.queryItems?.first(where: { $0.name == "id" })?.value, !id.isEmpty {
+                coord.pendingSettingsTarget = .proxyDetail(proxyId: id)
+            } else {
+                coord.pendingSettingsTarget = .proxies
+            }
+        case "dns", "container-dns", "container_dns":
+            coord.pendingSettingsTarget = .containerDns
 
         case "permissions":
             coord.pendingSettingsTarget = .permissions
@@ -311,6 +344,115 @@ enum DeepLinkRouter {
                 object: nil,
                 userInfo: ["shortcut": shortcut]
             )
+        }
+    }
+}
+
+// MARK: - One entry for every opened URL  [T-deeplink-dedupe-lock]
+
+// BEGIN IncomingURLGate
+/// Where an opened URL came from. On iOS 26 both deliver the SAME open:
+/// SwiftUI's `.onOpenURL` and the custom scene delegate's URL contexts
+/// (`connectionOptions.urlContexts` cold, `scene(_:openURLContexts:)` warm).
+/// The scene path exists because some launches (iPad AirDrop, 5f1f6eb28)
+/// reached only the scene delegate, so neither path can be dropped.
+enum IncomingURLSource: Hashable, Sendable {
+    case swiftUI
+    case scene
+}
+
+/// Decides, per delivery, whether an opened URL is handled now, parked until
+/// the app lock is lifted, or dropped as the other path's copy of an open that
+/// was already taken.
+///
+/// Duplicate = the same URL from the OTHER source within `duplicateWindow`.
+/// Each source counts once per open, so two real taps on the same link are two
+/// opens even when both paths deliver each of them (tap 1: scene + swiftUI,
+/// tap 2: scene + swiftUI → handled twice), and a system that delivers through
+/// only one path never sees anything dropped.
+struct IncomingURLGate {
+    enum Decision: Equatable {
+        case handle
+        case park
+        case dropDuplicate
+    }
+
+    /// The two copies of one open arrived 1-7 ms apart on device (vphone,
+    /// iOS 26.6, cold and warm). 2 s leaves room for a busy cold launch.
+    static let duplicateWindow: TimeInterval = 2
+
+    private struct Seen {
+        var at: TimeInterval
+        var sources: Set<IncomingURLSource>
+    }
+    private var seen: [String: Seen] = [:]
+    /// URLs that arrived while the app was locked, oldest first, each once.
+    private(set) var parked: [URL] = []
+
+    mutating func receive(_ url: URL, from source: IncomingURLSource,
+                          now: TimeInterval, locked: Bool) -> Decision {
+        seen = seen.filter { now - $0.value.at < Self.duplicateWindow }
+        let key = url.absoluteString
+        if var entry = seen[key], !entry.sources.contains(source) {
+            entry.sources.insert(source)
+            seen[key] = entry
+            return .dropDuplicate
+        }
+        seen[key] = Seen(at: now, sources: [source])
+        guard locked else { return .handle }
+        // Opening the same link twice behind the lock still means "open it"
+        // once the user is in.
+        if !parked.contains(url) { parked.append(url) }
+        return .park
+    }
+
+    /// The parked URLs, to be handled once now that the app is unlocked.
+    mutating func takeParked() -> [URL] {
+        defer { parked.removeAll() }
+        return parked
+    }
+}
+// END IncomingURLGate
+
+/// The single entry for URLs opened into the app, from both delivery paths.
+/// Owns de-duplication and the app-lock hold, then routes exactly as
+/// `.onOpenURL` always did: a .minisbak to restore, a file to the importer,
+/// everything else to `DeepLinkRouter`.
+@MainActor
+final class IncomingURLRouter {
+    static let shared = IncomingURLRouter()
+    private var gate = IncomingURLGate()
+    private init() {}
+
+    func receive(_ url: URL, from source: IncomingURLSource) {
+        let locked = SessionLockStore.shared.appIsLocked
+        let decision = gate.receive(url, from: source,
+                                    now: ProcessInfo.processInfo.systemUptime, locked: locked)
+        deepLinkLog.info("[IncomingURL] \(decision) source=\(source) url=\(url.absoluteString)")
+        if decision == .handle { dispatch(url) }
+    }
+
+    /// Call whenever the app-lock state changes; handles what was parked once
+    /// the app is unlocked.
+    func appLockChanged(locked: Bool) {
+        guard !locked else { return }
+        let urls = gate.takeParked()
+        for url in urls {
+            deepLinkLog.info("[IncomingURL] handle (after unlock) url=\(url.absoluteString)")
+            dispatch(url)
+        }
+    }
+
+    private func dispatch(_ url: URL) {
+        let coordinator = ShareCoordinator.shared
+        // A .minisbak must reach the restore flow, not the attachment pipeline —
+        // canIngest() accepts any file URL, so it is checked first.
+        if BackupOpenRouter.handle(url) {
+            return
+        } else if ExternalFileImporter.canIngest(url) {
+            ExternalFileImporter.ingest(url, into: coordinator)
+        } else {
+            DeepLinkRouter.handle(url: url, shareCoordinator: coordinator)
         }
     }
 }

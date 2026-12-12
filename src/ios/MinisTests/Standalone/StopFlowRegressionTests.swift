@@ -199,8 +199,14 @@ check("cancel() still restarts the drain when prompts are queued",
 check("drain still: cleanup → flag reset → canResume=false → isProcessing=true → drain",
       vm.contains("self.handleUserCancelledCleanup()\n            self.userDidCancel = false")
       && vm.contains("self.canResume = false\n            self.isProcessing = true\n            self.beginBackgroundProcessing()\n            logger.info(\"📨[DRAIN] Resuming queue in new task"))
+// [FEAT-261107-08] 2334ab1d6 put a diagnostics line (NetCancelLog.note) between the two;
+// the order - flag first, then the cancel - is what matters.
+let switchSeam = vm.range(of: "func cancelWorkBoundToPreviousModel(reason: String)").map { String(vm[$0.lowerBound...].prefix(4000)) } ?? ""
 check("model switch still marks the cancel as user-initiated",
-      vm.contains("userDidCancel = true\n            currentTask?.cancel()"))
+      { () -> Bool in
+          guard let f = switchSeam.range(of: "userDidCancel = true\n"), let c = switchSeam.range(of: "currentTask?.cancel()") else { return false }
+          return f.upperBound <= c.lowerBound && !switchSeam[f.upperBound..<c.lowerBound].contains("currentTask")
+      }())
 check("iteration commit still advances the rollback mark",
       vm.contains("self.prevCommittedBlockCount = self.committedBlockCount\n            committedBlockCount = allBlocks.count"))
 check("Resume/Retry into an existing row keeps its mark (reset only when existingMsgIdx == nil)",

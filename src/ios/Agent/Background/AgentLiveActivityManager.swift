@@ -55,7 +55,62 @@ final class AgentLiveActivityManager {
     /// next foreground return ends it (`dismissFinishedActivityOnForeground`).
     /// Cleared by start/end so a fresh task never inherits a stale "finished" flag.
     private var awaitingDismissal = false
-    private var isFinishing = false
+
+    /// [T-la-finish-single-flight] The finish in progress. A second caller
+    /// (the keep-alive manager and the session's own end both finish at run
+    /// end) awaits it and then runs its own pass, instead of returning at once
+    /// - returning early let that caller release its background task while the
+    /// first finish was still awaiting, and the app could be suspended before
+    /// the completed state was ever sent.
+    private var finishChain: Task<Void, Never>?
+
+    /// [T-la-finish-single-flight] What each session's own end said about it:
+    /// its reply summary and how it ended. Recorded synchronously when that
+    /// caller enters `finishActivity` / `markSessionCompleted`, so a finish
+    /// already in flight (started by the keep-alive manager, which knows
+    /// neither) can pick it up; consumed once pushed.
+    private struct FinishDetail {
+        var message: String?
+        var outcome: LiveSessionEndOutcome?
+        /// Details are only about the run that is ending now: an entry older
+        /// than `finishDetailTTL` (a finish that never ran) is ignored, so it
+        /// cannot relabel a later run of the same conversation.
+        var recordedAt = Date()
+    }
+    private var finishDetails: [String: FinishDetail] = [:]
+    private static let finishDetailTTL: TimeInterval = 60
+
+    private func freshFinishDetail(_ sid: String) -> FinishDetail? {
+        guard let d = finishDetails[sid] else { return nil }
+        guard Date().timeIntervalSince(d.recordedAt) <= Self.finishDetailTTL else {
+            finishDetails[sid] = nil
+            return nil
+        }
+        return d
+    }
+
+    /// [T-la-final-state] True while an activity ended with `.default`
+    /// (stopped / paused runs) still lingers on the Lock Screen. A later
+    /// finish with no current activity must not tear it down with `.immediate`.
+    private var endedLingering = false
+
+    /// [T-la-completion-bypass] The next `_updateActivity` skips the throttle:
+    /// set by completion events, which are discrete and must not wait out a
+    /// 5s deferral the app may not survive in the background.
+    private var forceNextPush = false
+
+    /// [T-la-stale] Running states carry `staleDate = now + staleWindow`, so a
+    /// card frozen by a suspended app says it may be out of date instead of
+    /// showing "running" for hours. An unchanged state is re-pushed after
+    /// `staleRefreshAfter` so a long, quiet tool run never looks stale.
+    nonisolated static let staleWindow: TimeInterval = 120
+    nonisolated static let staleRefreshAfter: TimeInterval = 60
+
+    /// [T-la-finish-hold] How long the final update keeps its own background
+    /// task, and how long the keep-alive manager keeps location / the
+    /// continued task running after it, so the Lock Screen renders the final
+    /// state before the app stops being allowed to update it.
+    nonisolated static let finishHold: TimeInterval = 4
 
     private static let isActivityKitAvailable: Bool = {
         #if targetEnvironment(macCatalyst)
@@ -155,10 +210,13 @@ final class AgentLiveActivityManager {
     /// completed while other sessions are still running. Updates the Live
     /// Activity in place — the completed session shows a checkmark + last
     /// message, while remaining sessions continue refreshing normally.
-    func markSessionCompleted(sessionId: String, lastMessage: String) {
+    /// [T-la-final-state] `outcome` marks a session that failed, was stopped or
+    /// was paused, so its card does not show the green check.
+    func markSessionCompleted(sessionId: String, lastMessage: String,
+                              outcome: LiveSessionEndOutcome = .completed) {
         guard Self.isActivityKitAvailable, Self.isUserEnabled else { return }
         if #available(iOS 16.2, *) {
-            _markSessionCompleted(sessionId: sessionId, lastMessage: lastMessage)
+            _markSessionCompleted(sessionId: sessionId, lastMessage: lastMessage, outcome: outcome)
         }
     }
 
@@ -168,7 +226,24 @@ final class AgentLiveActivityManager {
     /// the Lock Screen / Dynamic Island. It's dismissed later — when the user taps
     /// it and Minis comes to the foreground (see `dismissFinishedActivityOnForeground`).
     /// Falls back to a hard end if there's no prior running snapshot to complete.
-    func finishActivity(lastMessages: [String: String] = [:]) async {
+    ///
+    /// [T-la-finish-single-flight] Every caller gets a finish that has actually
+    /// pushed by the time this returns: a call made while another finish is in
+    /// flight waits for it, then runs its own pass (which refines the card with
+    /// this caller's summary / outcome). `lastMessages` and `outcomes` are
+    /// recorded before waiting so the finish already in flight can use them.
+    ///
+    /// [T-la-final-state] When every session ended stopped or paused the card
+    /// shows that state and the activity ENDS with `.default` (it stays on the
+    /// Lock Screen until the system clears it or the user returns), instead of
+    /// a green "completed" card or an `.immediate` end that showed nothing.
+    ///
+    /// - Parameter awaitCallerDetails: the keep-alive manager's finish knows no
+    ///   summary or outcome; it waits briefly for the session's own end to
+    ///   supply them before falling back to the stored last message.
+    func finishActivity(lastMessages: [String: String] = [:],
+                        outcomes: [String: LiveSessionEndOutcome] = [:],
+                        awaitCallerDetails: Bool = false) async {
         guard Self.isActivityKitAvailable else { return }
         // Disabled → no soft-finish card; fall through to a hard end so any
         // activity left over from before the switch was flipped is removed.
@@ -176,9 +251,22 @@ final class AgentLiveActivityManager {
             if #available(iOS 16.2, *) { _endActivity() }
             return
         }
-        if #available(iOS 16.2, *) {
-            await _finishActivity(lastMessages: lastMessages)
+        guard #available(iOS 16.2, *) else { return }
+        for sid in Set(lastMessages.keys).union(outcomes.keys) {
+            var detail = freshFinishDetail(sid) ?? FinishDetail()
+            if let m = lastMessages[sid], !m.isEmpty { detail.message = m }
+            if let o = outcomes[sid] { detail.outcome = o }
+            detail.recordedAt = Date()
+            finishDetails[sid] = detail
         }
+        let previous = finishChain
+        let task = Task { @MainActor [weak self] in
+            await previous?.value
+            await self?._finishActivity(awaitCallerDetails: awaitCallerDetails)
+        }
+        finishChain = task
+        await task.value
+        if finishChain == task { finishChain = nil }
     }
 
     /// [T-ios-delete-session-live-activity] Called when a session is deleted.
@@ -218,8 +306,13 @@ final class AgentLiveActivityManager {
     /// the Live Activity alive even with zero Agent sessions.
     struct AudioState {
         var isPlaying: Bool
+        /// Show the speaker button: a reply is being read, or read-aloud is on
+        /// but muted (so the user can un-mute from the Live Activity, as from
+        /// the in-app capsule, which also stays visible while muted).
         var isLoaded: Bool
         var title: String
+        /// [T-la-mute-sync] `VoiceOutputState.isMuted`.
+        var isMuted: Bool = false
     }
 
     static func currentAudioState() -> AudioState {
@@ -231,7 +324,10 @@ final class AgentLiveActivityManager {
         // isPlaying/isLoaded never change during read-aloud, which is why the
         // toggle previously never appeared (root-cause fix for b0f3f884).
         let v = VoiceOutputState.shared
-        return AudioState(isPlaying: !v.speechPaused, isLoaded: v.isReadingAloud, title: "")
+        return AudioState(isPlaying: !v.speechPaused,
+                          isLoaded: v.isReadingAloud || (v.isEnabled && v.isMuted),
+                          title: "",
+                          isMuted: v.isMuted)
     }
 
     /// True when a reply is being read aloud (playing or paused) — the condition,
@@ -267,11 +363,14 @@ final class AgentLiveActivityManager {
         let bypassRateLimit = (source == Self.userAudioToggleSource)
         let audio = Self.currentAudioState()
         let sessions = SessionActivityTracker.shared.liveActivitySessions
-        logger.info("[LiveActivity][audio] src=\(source) isPlaying=\(audio.isPlaying) isLoaded=\(audio.isLoaded) sessions=\(sessions.count) hasActivity=\(self.currentActivity != nil)")
+        logger.info("[LiveActivity][audio] src=\(source) isPlaying=\(audio.isPlaying) isLoaded=\(audio.isLoaded) muted=\(audio.isMuted) sessions=\(sessions.count) hasActivity=\(self.currentActivity != nil)")
 
         // Audio gone AND no sessions → let the standard end path run (unless a
         // soft-finished/awaiting-dismissal activity is deliberately lingering).
-        if !audio.isLoaded && sessions.isEmpty {
+        // [T-la-mute-sync] Keyed on a reply actually being read, not on
+        // `isLoaded`: muted-but-idle shows the button on an activity that is
+        // already up, but must not start (or keep) an audio-only one.
+        if !Self.isAudioActive() && sessions.isEmpty {
             if currentActivity != nil && !awaitingDismissal {
                 logger.info("[LiveActivity][audio] audio stopped + no sessions — ending activity")
                 _endActivity()
@@ -323,26 +422,31 @@ final class AgentLiveActivityManager {
         case "read_image":                      return "photo"
         case "memory":                          return "brain.head.profile"
         case "text":                            return "bubble.left"
-        case "thinking":                        return "lightbulb.max"
+        // [T-la-thinking-icon] Not lightbulb.max: its rays make it ~18pt tall at
+        // .caption against ~14pt for the rest of this table, and the thin
+        // outline read as a different icon set. ellipsis.bubble has
+        // bubble.left's exact footprint and stroke, and "dots in a bubble"
+        // still says thinking without reusing memory's brain or the soul's
+        // sparkles.
+        case "thinking":                        return "ellipsis.bubble"
         case "code_interpret":                  return "chevron.left.forwardslash.chevron.right"
         default:                                return "ellipsis.circle"
         }
     }
 
+    /// Untranslated catalog key; the status line itself is built by
+    /// ContinuedCardStatus.text, shared with the continued-processing card.
     static func displayName(forTool toolName: String) -> String {
-        switch toolName {
-        case "browser", "browser_use":          return "Browser"
-        case "shell", "shell_execute":          return "Shell"
-        case "file_read":                       return "Read File"
-        case "file_write":                      return "Write File"
-        case "file_edit":                       return "Edit File"
-        case "read_image":                      return "Read Image"
-        case "memory":                          return "Memory"
-        case "text":                            return "Responding"
-        case "thinking":                        return "Thinking"
-        case "code_interpret":                  return "Code"
-        default:                                return "Working"
-        }
+        ContinuedCardStatus.toolLabel(toolName)
+    }
+
+    /// [T-la-stale] Content for a state being shown: running states expire
+    /// `staleWindow` from now (the widget then reads `context.isStale` and says
+    /// the card may be out of date); finished states never go stale.
+    @available(iOS 16.2, *)
+    private func liveContent(_ state: AgentActivityAttributes.ContentState) -> ActivityContent<AgentActivityAttributes.ContentState> {
+        let stale: Date? = state.allCompleted ? nil : Date().addingTimeInterval(Self.staleWindow)
+        return ActivityContent(state: state, staleDate: stale, relevanceScore: Self.relevanceScore)
     }
 
     // MARK: - @available implementations
@@ -426,6 +530,9 @@ final class AgentLiveActivityManager {
             return
         }
         logger.info("[LiveActivity][cleanup src=\(source)] ending \(stale.count) stale activity(ies) from previous session")
+        // [T-la-final-state] This includes a stopped / paused card left on the
+        // Lock Screen by a `.default` end: the user is back, so it goes now.
+        endedLingering = false
         let finalState = AgentActivityAttributes.ContentState(
             activeSessionCount: 0,
             sessions: [],
@@ -450,9 +557,18 @@ final class AgentLiveActivityManager {
             logger.info("[LiveActivity][start] skipped: Activities not enabled in Settings")
             return
         }
+        // [T-la-final-state] A stopped / paused card ended `.default` stays
+        // until the user is back. In the background a new request fails
+        // anyway ("Target is not foreground") - but only after the sweep below
+        // had already removed that card with `.immediate`. (A suspended run
+        // still counts as busy, so the keep-alive keeps asking for a restart.)
+        if endedLingering, UIApplication.shared.applicationState == .background {
+            logger.info("[LiveActivity][start] skipped: a final card is lingering and the app is in the background")
+            return
+        }
         // A fresh task supersedes any lingering completed activity.
         awaitingDismissal = false
-        isFinishing = false
+        endedLingering = false
 
         let currentId = (currentActivity as? Activity<AgentActivityAttributes>)?.id ?? "nil"
         let stale = Activity<AgentActivityAttributes>.activities
@@ -521,7 +637,7 @@ final class AgentLiveActivityManager {
             minimalShowsTool: minimalShowsTool
         ))
         let attributes = AgentActivityAttributes(startDate: now)
-        let content = ActivityContent(state: state, staleDate: nil, relevanceScore: Self.relevanceScore)
+        let content = liveContent(state)
 
         do {
             let activity = try Activity.request(
@@ -617,27 +733,60 @@ final class AgentLiveActivityManager {
     }
 
     @available(iOS 16.2, *)
-    private func _markSessionCompleted(sessionId: String, lastMessage: String) {
+    private func _markSessionCompleted(sessionId: String, lastMessage: String,
+                                       outcome: LiveSessionEndOutcome) {
         guard !deletedSessionIds.contains(sessionId) else {
             logger.info("[LiveActivity][markCompleted] sid=\(sessionId.prefix(8)) — session was deleted, skipping")
             return
         }
         let prev = (lastPushedState as? AgentActivityAttributes.ContentState)?
             .sessions.first { $0.sessionId == sessionId }
-        var snap = prev ?? LiveSessionSnapshot(
+        let base = prev ?? LiveSessionSnapshot(
             sessionId: sessionId, title: AppLocalized("Agent Task"),
             toolIcon: "checkmark.circle.fill", toolStatus: "", loopIteration: 0
         )
-        snap.isCompleted = true
-        snap.scheduledWaiting = nil
-        snap.nextRunAt = nil
-        snap.runCounter = nil
-        snap.toolIcon = "checkmark.circle.fill"
-        snap.toolStatus = AppLocalized("Completed")
-        snap.lastMessage = Self.collapseLastMessage(lastMessage)
+        let snap = Self.finishedSnapshot(base, message: Self.collapseLastMessage(lastMessage), outcome: outcome)
         completedSessionSnapshots[sessionId] = snap
-        logger.info("[LiveActivity][markCompleted] sid=\(sessionId.prefix(8)) — other sessions still active, updating in-place")
+        // [T-la-completion-bypass] A completion is one discrete event: push it
+        // now, not after a background 5s deferral the app may not live through.
+        forceNextPush = true
+        logger.info("[LiveActivity][markCompleted] sid=\(sessionId.prefix(8)) outcome=\(outcome.rawValue) — other sessions still active, updating in-place")
         BackgroundKeepAliveManager.shared.updateLiveActivityIfNeeded(source: "sessionCompleted")
+    }
+
+    /// [T-la-final-state] One finished card, the same for a single session's
+    /// end (`markSessionCompleted`) and the whole run's (`_finishActivity`).
+    private static func finishedSnapshot(_ base: LiveSessionSnapshot, message: String,
+                                         outcome: LiveSessionEndOutcome) -> LiveSessionSnapshot {
+        var c = base
+        c.isCompleted = true
+        // [T-live-activity-scheduled] A waiting card that ends up finished
+        // stops counting down.
+        c.scheduledWaiting = nil
+        c.nextRunAt = nil
+        c.runCounter = nil
+        c.toolIcon = finishedIcon(outcome)
+        c.toolStatus = finishedStatus(outcome)
+        c.endOutcome = outcome == .completed ? nil : outcome.rawValue
+        c.lastMessage = message
+        return c
+    }
+
+    static func finishedIcon(_ outcome: LiveSessionEndOutcome) -> String {
+        outcome.symbolName
+    }
+
+    /// Also the continued-processing card's final line (BackgroundKeepAliveManager).
+    static func finishedStatus(_ outcome: LiveSessionEndOutcome) -> String {
+        // [T-bka-continued-killed-card] The widget's own keys, not the shared
+        // "Failed" / "Paused": those read 加载失败 (load failed) and 已停用
+        // (disabled) in Chinese, which is wrong on a run's result.
+        switch outcome {
+        case .completed: return AppLocalized("live_activity.outcome.completed")
+        case .failed: return AppLocalized("live_activity.outcome.failed")
+        case .stopped: return AppLocalized("live_activity.outcome.stopped")
+        case .paused: return AppLocalized("live_activity.outcome.paused")
+        }
     }
 
     @available(iOS 16.2, *)
@@ -713,10 +862,19 @@ final class AgentLiveActivityManager {
             minimalShowsTool: minimalShowsTool
         ))
 
-        if let prev = lastPushedState as? AgentActivityAttributes.ContentState, prev == state {
+        // [T-la-stale] An unchanged state is still re-pushed once it is
+        // `staleRefreshAfter` old: the push moves its staleDate on, so a long
+        // quiet step (one shell command for minutes) never reads as stale while
+        // the app is alive and updating.
+        let sinceLastPush = Date().timeIntervalSince(lastPushDate)
+        if let prev = lastPushedState as? AgentActivityAttributes.ContentState, prev == state,
+           sinceLastPush < Self.staleRefreshAfter {
             logger.info("[LiveActivity][update] #\(self.updateCount) DEDUP-SKIP (state unchanged)")
             return
         }
+        // [T-la-completion-bypass] A session just finished: no throttle.
+        let bypassRateLimit = bypassRateLimit || forceNextPush
+        forceNextPush = false
 
         // [T-live-activity-audio-toggle-latency] A push triggered by the user
         // TAPPING the audio button skips the throttle: the whole point of the
@@ -750,7 +908,7 @@ final class AgentLiveActivityManager {
         }
 
         if bypassRateLimit, elapsed < minInterval {
-            logger.info("[LiveActivity][update] #\(self.updateCount) RATE-LIMIT BYPASS (user audio toggle, elapsed=\(String(format: "%.1f", elapsed))s < \(String(format: "%.1f", minInterval))s)")
+            logger.info("[LiveActivity][update] #\(self.updateCount) RATE-LIMIT BYPASS (audio toggle / completion, elapsed=\(String(format: "%.1f", elapsed))s < \(String(format: "%.1f", minInterval))s)")
         }
         // Cancelling any queued work item + clearing pendingState here is what
         // keeps the bypass from double-pushing: a deferred push that was already
@@ -775,6 +933,7 @@ final class AgentLiveActivityManager {
         s.isAudioPlaying = audio.isPlaying
         s.isAudioLoaded = audio.isLoaded
         s.audioTitle = audio.title
+        s.isAudioMuted = audio.isMuted
         return withPrivacyRedaction(s)
     }
 
@@ -803,7 +962,7 @@ final class AgentLiveActivityManager {
         // everything conversation-derived.
         // Neutral icon for the Dynamic Island trailing/expanded glyphs, and never
         // let the minimal icon flip to a tool glyph (it would leak which tool ran).
-        s.latestToolIcon = s.allCompleted ? "checkmark.circle.fill" : Self.privacyNeutralIcon
+        s.latestToolIcon = s.allCompleted ? Self.finishedIcon(s.sharedEndOutcome ?? .completed) : Self.privacyNeutralIcon
         s.minimalShowsTool = false
         s.sessions = s.sessions.map { snap in
             var redacted = snap
@@ -814,8 +973,11 @@ final class AgentLiveActivityManager {
             // show a content-free "Completed" beside the checkmark (the slot
             // where the reply summary appears outside Privacy Mode).
             redacted.toolStatus = snap.isCompleted ? "" : Self.privacyWorkingStatus
-            redacted.toolIcon = snap.isCompleted ? "checkmark.circle.fill" : Self.privacyNeutralIcon
-            redacted.lastMessage = snap.isCompleted ? Self.privacyCompletedStatus : ""
+            // [T-la-final-state] A failed / stopped / paused row keeps its own
+            // glyph and no text: the widget labels it from `endOutcome`, which
+            // carries no conversation content.
+            redacted.toolIcon = snap.isCompleted ? Self.finishedIcon(snap.endKind) : Self.privacyNeutralIcon
+            redacted.lastMessage = snap.isCompleted && snap.endKind == .completed ? Self.privacyCompletedStatus : ""
             return redacted
         }
         return s
@@ -835,7 +997,7 @@ final class AgentLiveActivityManager {
         lastPushDate = Date()
         updateCount += 1
         let count = updateCount
-        let content = ActivityContent(state: state, staleDate: nil, relevanceScore: Self.relevanceScore)
+        let content = liveContent(state)
         // [T-bka-loc-pulse] Location / lifecycle state with every push, to line
         // up a push with whether the Lock Screen actually changed.
         logger.info("[LiveActivity][push] #\(count) active=\(state.activeSessionCount) sessions=\(state.sessions.count) \(BackgroundKeepAliveManager.shared.liveActivityPushDiag)")
@@ -876,7 +1038,7 @@ final class AgentLiveActivityManager {
             logger.info("[LiveActivity][islandRestart] skip (\(reason)) - no activity / state yet")
             return
         }
-        let content = ActivityContent(state: state, staleDate: nil, relevanceScore: Self.relevanceScore)
+        let content = liveContent(state)
         do {
             let fresh = try Activity.request(
                 attributes: AgentActivityAttributes(startDate: startTime ?? Date()),
@@ -931,7 +1093,7 @@ final class AgentLiveActivityManager {
             logger.info("[LiveActivity][renew] old id=\(oldId) ended")
 
             let attributes = AgentActivityAttributes(startDate: self.startTime ?? Date())
-            let content = ActivityContent(state: state, staleDate: nil, relevanceScore: Self.relevanceScore)
+            let content = liveContent(state)
             do {
                 let newActivity = try Activity.request(
                     attributes: attributes,
@@ -969,7 +1131,7 @@ final class AgentLiveActivityManager {
             return
         }
         let attributes = AgentActivityAttributes(startDate: startTime ?? Date())
-        let content = ActivityContent(state: state, staleDate: nil, relevanceScore: Self.relevanceScore)
+        let content = liveContent(state)
         do {
             let activity = try Activity.request(attributes: attributes, content: content, pushType: nil)
             currentActivity = activity
@@ -984,18 +1146,56 @@ final class AgentLiveActivityManager {
         }
     }
 
-    @available(iOS 16.2, *)
-    private func _finishActivity(lastMessages provided: [String: String] = [:]) async {
-        guard !isFinishing else {
-            logger.info("[LiveActivity][finish] already finishing — skip duplicate call")
-            return
+    /// [T-la-finish-own-bgtask] Begin a short background task covering this
+    /// finish: the stored-message lookup, the update, and `finishHold` after
+    /// it. It must not depend on the caller still holding one - at run end the
+    /// keep-alive is being torn down and the session's own task may already be
+    /// gone. Ended once, by whichever comes first: the hold or expiry.
+    private func beginFinishBackgroundTask() -> FinishBackgroundTask {
+        let task = FinishBackgroundTask()
+        task.id = UIApplication.shared.beginBackgroundTask(withName: "LiveActivityFinish") { [task] in
+            logger.warning("[LiveActivity][finish] own background task expired")
+            task.end()
         }
-        isFinishing = true
-        defer { isFinishing = false }
+        logger.info("[LiveActivity][finish] own background task \(task.id == .invalid ? "REFUSED" : "begun id=\(task.id.rawValue)")")
+        return task
+    }
+
+    /// Ends its background task once, from the hold or from expiry.
+    private final class FinishBackgroundTask: @unchecked Sendable {
+        var id: UIBackgroundTaskIdentifier = .invalid
+        private var ended = false
+        func end() {
+            DispatchQueue.main.async { [self] in
+                guard !ended else { return }
+                ended = true
+                if id != .invalid { UIApplication.shared.endBackgroundTask(id) }
+                id = .invalid
+            }
+        }
+    }
+
+    @available(iOS 16.2, *)
+    private func _finishActivity(awaitCallerDetails: Bool) async {
+        let finishTask = beginFinishBackgroundTask()
+        // Ends after the hold, not when this returns: callers (the session end
+        // posting its notification) need not wait the hold out.
+        defer {
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: UInt64(Self.finishHold * 1_000_000_000))
+                finishTask.end()
+            }
+        }
 
         guard let activity = currentActivity as? Activity<AgentActivityAttributes> else {
-            logger.info("[LiveActivity][finish] no current activity — falling back to end")
-            _endActivity()
+            // [T-la-final-state] A stopped / paused card ended with `.default`
+            // stays on the Lock Screen on purpose; never wipe it here.
+            if endedLingering {
+                logger.info("[LiveActivity][finish] no current activity — a final card is lingering, leaving it")
+            } else {
+                logger.info("[LiveActivity][finish] no current activity — falling back to end")
+                _endActivity()
+            }
             return
         }
         guard let running = lastPushedState as? AgentActivityAttributes.ContentState,
@@ -1019,28 +1219,40 @@ final class AgentLiveActivityManager {
         }
         awaitingDismissal = true
 
-        let soul = Self.currentSoulName()
-        var resolvedMessages: [String: String] = [:]
-        for s in runningSessions {
-            let raw: String
-            if let msg = provided[s.sessionId], !msg.isEmpty {
-                raw = msg
-            } else {
-                raw = await ChatStore.shared.getSession(s.sessionId)?.lastMessage ?? ""
+        // [T-la-finish-single-flight] The keep-alive manager's finish starts as
+        // the last session leaves the busy set - usually a moment before that
+        // session's own end supplies its summary and outcome. Wait briefly for
+        // them rather than painting a guess (a green "completed" for a stopped
+        // run) that the next pass would have to correct.
+        if awaitCallerDetails {
+            let deadline = Date().addingTimeInterval(1.5)
+            while Date() < deadline,
+                  !runningSessions.allSatisfy({ $0.isCompleted || freshFinishDetail($0.sessionId) != nil }) {
+                try? await Task.sleep(nanoseconds: 100_000_000)
             }
-            resolvedMessages[s.sessionId] = Self.collapseLastMessage(raw)
         }
-        let completedSessions = runningSessions.map { s -> LiveSessionSnapshot in
-            var c = s
-            c.isCompleted = true
-            c.toolStatus = AppLocalized("Completed")
-            // [T-live-activity-scheduled] A waiting card that ends up in the
-            // finished state stops counting down.
-            c.scheduledWaiting = nil
-            c.nextRunAt = nil
-            c.runCounter = nil
-            c.lastMessage = resolvedMessages[s.sessionId] ?? ""
-            return c
+
+        let soul = Self.currentSoulName()
+        var completedSessions: [LiveSessionSnapshot] = []
+        for s in runningSessions {
+            let detail = freshFinishDetail(s.sessionId)
+            // A card already finished (marked by `markSessionCompleted`, or by
+            // an earlier pass) keeps its outcome and text unless this caller
+            // says otherwise.
+            let outcome = detail?.outcome ?? (s.isCompleted ? s.endKind : .completed)
+            let message: String
+            if let m = detail?.message, !m.isEmpty {
+                message = Self.collapseLastMessage(m)
+            } else if s.isCompleted, !s.lastMessage.isEmpty {
+                message = s.lastMessage
+            } else if outcome.isInterrupted {
+                // The widget labels a stopped / paused row itself; the stored
+                // last reply is not what happened.
+                message = ""
+            } else {
+                message = Self.collapseLastMessage(await ChatStore.shared.getSession(s.sessionId)?.lastMessage ?? "")
+            }
+            completedSessions.append(Self.finishedSnapshot(s, message: message, outcome: outcome))
         }
         // [T-ios-live-activity-audio-toggle] Keep the audio control alive into the
         // completed resting state — the TTS narration of the just-finished reply
@@ -1055,24 +1267,49 @@ final class AgentLiveActivityManager {
             minimalShowsTool: false,
             allCompleted: true
         )
+        finishedRaw.latestToolIcon = Self.finishedIcon(finishedRaw.sharedEndOutcome ?? .completed)
         // [T-ios-live-activity-privacy-duration] Stamp the finish moment so the
-        // widget can show the static total run time in the resting state.
-        finishedRaw.finishedAt = Date()
+        // widget can show the static total run time in the resting state. A
+        // second pass keeps the first pass's moment.
+        finishedRaw.finishedAt = running.allCompleted ? (running.finishedAt ?? Date()) : Date()
         let finished = withAudioState(finishedRaw)
         guard self.awaitingDismissal,
-              self.currentActivity as? Activity<AgentActivityAttributes> != nil else {
-            logger.info("[LiveActivity][finish] dropped completed push — activity already dismissed")
+              (self.currentActivity as? Activity<AgentActivityAttributes>)?.id == activity.id else {
+            logger.info("[LiveActivity][finish] dropped completed push — activity already dismissed or replaced")
             return
         }
+        for s in runningSessions { finishDetails[s.sessionId] = nil }
         let content = ActivityContent(state: finished, staleDate: nil, relevanceScore: Self.relevanceScore)
+        let outcomes = completedSessions.map { $0.endKind.rawValue }.joined(separator: ",")
+
+        // [T-la-final-state] Every session stopped or paused: nothing to come
+        // back to a "completed" card for. Show the final state, then END with
+        // `.default` - the card stays on the Lock Screen (up to the system's
+        // limit, or until the user returns), where `.immediate` made it vanish
+        // with no word of what happened.
+        if completedSessions.allSatisfy({ $0.endKind.isInterrupted }) {
+            await activity.update(content)
+            await activity.end(content, dismissalPolicy: .default)
+            if (currentActivity as? Activity<AgentActivityAttributes>)?.id == activity.id {
+                currentActivity = nil
+                startTime = nil
+                awaitingDismissal = false
+                lastPushedState = nil
+                completedSessionSnapshots = [:]
+                endedLingering = true
+            }
+            logger.info("[LiveActivity][finish] activity id=\(activity.id) ended with final state [\(outcomes)] dismissal=.default")
+            return
+        }
+
         await activity.update(content)
         self.lastPushedState = finished
         self.lastPushDate = Date()
-        logger.info("[LiveActivity][finish] activity id=\(activity.id) flipped to completed (\(completedSessions.count) session(s)) — awaiting foreground dismissal")
+        logger.info("[LiveActivity][finish] activity id=\(activity.id) flipped to finished [\(outcomes)] (\(completedSessions.count) session(s)) — awaiting foreground dismissal")
     }
 
     /// Collapse a stored last-message body to a single trimmed line, capped.
-    private static func collapseLastMessage(_ raw: String) -> String {
+    static func collapseLastMessage(_ raw: String) -> String {
         // [T-bgnotif-internal-text-leak] Never display an internal bridge turn.
         // Every Live Activity text path funnels through here, including the
         // `_finishActivity` fallback that reads `ChatStore.getSession()?.lastMessage`
@@ -1092,7 +1329,7 @@ final class AgentLiveActivityManager {
     @available(iOS 16.2, *)
     private func _endActivity() {
         awaitingDismissal = false
-        isFinishing = false
+        endedLingering = false
         lastPushedState = nil
         pendingPushWorkItem?.cancel()
         pendingPushWorkItem = nil

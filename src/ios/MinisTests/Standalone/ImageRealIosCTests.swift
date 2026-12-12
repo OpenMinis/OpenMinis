@@ -119,7 +119,7 @@ check("toAgentMessage rebuilds a user image through rebuiltImagePart",
 check("toAgentMessage rebuilds a tool image through rebuiltToolResultImage",
       conversion.contains("let (imgData, imgMime) = Self.rebuiltToolResultImage(tr.mediaRef, mediaResolver: mediaResolver)"))
 check("applyRequestImageBudget is budgetedRequestImages plus log and toast",
-      budget.contains("guard let budgeted = Self.budgetedRequestImages(messages, sessionId: sessionId) else { return messages }"))
+      budget.contains("guard let budgeted = Self.budgetedRequestImages(messages, sessionId: sessionId, maxBytes: caps?.total ?? Self.kRequestImageMaxBytes,"))
 check("the takeover wait injects takeoverScreenshotMessage",
       background.contains("let msg = Self.takeoverScreenshotMessage(data, sessionId: sessionId, timestamp: timestamp)"))
 

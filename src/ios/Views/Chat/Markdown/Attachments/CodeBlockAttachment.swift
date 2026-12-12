@@ -69,16 +69,27 @@ final class CodeBlockAttachment: NSTextAttachment {
     /// Target object for the fallback tap gesture on the copy button —
     /// UITapGestureRecognizer needs an @objc target/action pair.
     final class CodeCopyTapHandler: NSObject {
-        private let perform: () -> Void
-        init(perform: @escaping () -> Void) { self.perform = perform }
-        @objc func handleTap() { perform() }
+        private let perform: (String) -> Void
+        init(perform: @escaping (String) -> Void) { self.perform = perform }
+        @objc func handleTap() { perform("gesture") }
     }
 
     /// [T-ios17-codeblock-copy-dead] Reference box for the double-fire guard:
     /// with both the control event AND the fallback gesture bound (see
     /// makeView), a version where the control path still works would invoke
     /// the copy twice per tap without it.
-    final class CopyDebounce { var last = Date.distantPast }
+    ///
+    /// [FIX-261107-18] Measured on the monotonic clock. A `Date` stamp moves
+    /// with the wall clock, which can be stepped backwards (network time sync,
+    /// manual change, time zone travel) - typically right as the app comes
+    /// back to the foreground. A stamp left in the "future" made every later
+    /// tap look like a double fire and silently skipped the copy until the
+    /// clock caught up again.
+    final class CopyDebounce { var last: TimeInterval = -.infinity }
+
+    /// [FIX-261107-18] Copy-button diagnostics ("the copy button sometimes does
+    /// nothing after switching apps"). Logged per tap only, never on a hot path.
+    static let copyLogger = AppLogger(category: "CodeCopy")
 
     /// Cached content height from sizeThatFits, keyed by code hash + width.
     private var cachedContentHeight: (hash: Int, height: CGFloat)?
@@ -169,7 +180,7 @@ final class CodeBlockAttachment: NSTextAttachment {
     }
 
     func makeView(width: CGFloat) -> UIView {
-        let wrapper = UIView()
+        let wrapper = CodeBlockWrapperView()
         wrapper.backgroundColor = .clear
 
         let inset = leftInset
@@ -268,22 +279,36 @@ final class CodeBlockAttachment: NSTextAttachment {
 
         // Copy button — 44x44 hit area per Apple HIG, icon stays small visually
         let iconConfig = UIImage.SymbolConfiguration(pointSize: 9, weight: .medium)
-        let copyButton = UIButton(type: .system)
+        let copyButton = CodeCopyButton(type: .system)
         copyButton.setImage(UIImage(systemName: "doc.on.doc", withConfiguration: iconConfig), for: .normal)
         copyButton.tintColor = .white.withAlphaComponent(0.5)
         copyButton.frame = CGRect(x: contentWidth - 44, y: 0, width: 44, height: 44)
         let debounce = CopyDebounce()
-        let performCopy: () -> Void = { [weak codeTextView, weak copyButton] in
+        let performCopy: (String) -> Void = { [weak codeTextView, weak copyButton] path in
             // [T-ios17-codeblock-copy-dead] Double-fire guard: on versions
             // where the control event still works, a single tap now arrives
             // through BOTH the control path and the fallback gesture below.
             // The copy itself is idempotent, but guard anyway so the action
             // runs exactly once per physical tap.
-            guard Date().timeIntervalSince(debounce.last) > 0.3 else { return }
-            debounce.last = Date()
+            let now = ProcessInfo.processInfo.systemUptime
+            guard now - debounce.last > 0.3 else {
+                Self.copyLogger.info("[CodeCopy] \(path) ignored as the second half of one tap")
+                return
+            }
+            debounce.last = now
             // Read directly from the UITextView so we always copy the latest
             // content, even after updateExistingView replaced the attributed text.
-            UIPasteboard.general.string = codeTextView?.text
+            guard let text = codeTextView?.text else {
+                // Never write nil: that would empty the user's clipboard.
+                Self.copyLogger.warning("[CodeCopy] \(path) fired but the code text view is gone - nothing copied")
+                return
+            }
+            let pasteboard = UIPasteboard.general
+            let before = pasteboard.changeCount
+            pasteboard.string = text
+            let after = pasteboard.changeCount
+            let state = UIApplication.shared.applicationState.rawValue
+            Self.copyLogger.info("[CodeCopy] \(path) copied \(text.count) chars changeCount \(before)->\(after) appState=\(state) inWindow=\(copyButton?.window != nil)")
             copyButton?.setImage(UIImage(systemName: "checkmark", withConfiguration: iconConfig), for: .normal)
             copyButton?.tintColor = .systemGreen
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
@@ -291,7 +316,7 @@ final class CodeBlockAttachment: NSTextAttachment {
                 copyButton?.tintColor = .white.withAlphaComponent(0.5)
             }
         }
-        copyButton.addAction(UIAction { _ in performCopy() }, for: .touchUpInside)
+        copyButton.addAction(UIAction { _ in performCopy("control") }, for: .touchUpInside)
         // [T-ios16-codeblock-copy-regression] [T-ios17-codeblock-copy-dead]
         // ALWAYS also bind an independent tap gesture on the button, on every
         // OS version. History of this line:
@@ -317,6 +342,7 @@ final class CodeBlockAttachment: NSTextAttachment {
         copyButton.addGestureRecognizer(tap)
         objc_setAssociatedObject(copyButton, &Self.copyTapHandlerKey, tapHandler, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
         container.addSubview(copyButton)
+        wrapper.copyButton = copyButton
 
         container.frame.origin.y = Self.topMargin
         wrapper.addSubview(container)
@@ -389,5 +415,51 @@ final class CodeBlockAttachment: NSTextAttachment {
         if bottomY > 0 {
             scrollView.contentOffset = CGPoint(x: scrollView.contentOffset.x, y: bottomY)
         }
+    }
+}
+
+// MARK: - Copy button diagnostics [FIX-261107-18]
+
+/// The view `CodeBlockAttachment.makeView` returns. Behaves exactly like a
+/// plain UIView; it only adds a log line when a touch lands on the copy
+/// button's rect but hit-testing resolves to some other view, i.e. something
+/// inside the block is covering the button.
+///
+/// Read together with `CodeCopyButton`'s touch logs, a dead tap in a field
+/// log then falls into one of three cases:
+///   - no CodeCopy line at all: the touch never reached this block (blocked
+///     above it, by the host text view, the cell or an overlay);
+///   - a "covered" line: the touch reached the block but not the button;
+///   - "touch began" then "touch cancelled" without a copy line: the button got
+///     the touch and a gesture elsewhere cancelled it (the T-ios16/T-ios17 shape).
+final class CodeBlockWrapperView: UIView {
+    weak var copyButton: UIButton?
+    /// hitTest runs more than once per touch; log each touch once.
+    private var lastLoggedTimestamp: TimeInterval = -1
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        guard let button = copyButton, let event, event.type == .touches else { return hit }
+        guard button.convert(button.bounds, to: self).contains(point) else { return hit }
+        if let hit, hit === button || hit.isDescendant(of: button) { return hit }
+        guard event.timestamp != lastLoggedTimestamp else { return hit }
+        lastLoggedTimestamp = event.timestamp
+        let hitName = hit.map { String(describing: type(of: $0)) } ?? "nil"
+        CodeBlockAttachment.copyLogger.warning("[CodeCopy] touch on the copy button resolved to \(hitName) - button hidden=\(button.isHidden) enabled=\(button.isEnabled) interaction=\(button.isUserInteractionEnabled) alpha=\(button.alpha) wrapperW=\(Int(bounds.width)) buttonMaxX=\(Int(button.convert(button.bounds, to: self).maxX))")
+        return hit
+    }
+}
+
+/// The code block's copy button. Logs touch delivery so a dead tap can be told
+/// apart from a tap that reached the button and was then cancelled.
+final class CodeCopyButton: UIButton {
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        CodeBlockAttachment.copyLogger.info("[CodeCopy] touch began on the copy button")
+        super.touchesBegan(touches, with: event)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        CodeBlockAttachment.copyLogger.warning("[CodeCopy] touch on the copy button cancelled by another gesture")
+        super.touchesCancelled(touches, with: event)
     }
 }

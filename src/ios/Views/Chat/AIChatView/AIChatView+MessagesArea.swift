@@ -12,7 +12,6 @@
 import AVFoundation
 import AVKit
 import Combine
-import GameController
 import PhotosUI
 import QuickLook
 import QuickLook
@@ -33,34 +32,35 @@ extension AIChatView {
     }
 
     var messagesArea: some View {
-        ZStack {
+        // [T-ios-crash-objectdestroy-sendbutton-uaf] The list stores every
+        // closure below. Written as `{ vm.retry() }` each one captured the
+        // whole AIChatView (`vm` is a property of it), and iOS 16 crashed
+        // destroying that stale copy (`destroy for CollectionViewMessageListV3`).
+        // Now they capture one class reference each: `vm`, or the channel for
+        // the four that need this view's state.
+        let vm = vm
+        return ZStack {
             CollectionViewMessageListV3(
                 vm: vm,
                 inputFocused: inputFocused,
-                onRetryMessage: { vm.retryFromMessage($0); vm.forceScrollToBottom.send() },
-                onRetryLast: { vm.retry(); vm.forceScrollToBottom.send() },
+                onRetryMessage: { [vm] in vm.retryFromMessage($0); vm.forceScrollToBottom.send() },
+                onRetryLast: { [vm] in vm.retry(); vm.forceScrollToBottom.send() },
                 // [T-ios-assistant-header-open-soul] Routed through the same
                 // handler every `minis://` link in the transcript uses, so the
                 // identity row and an agent-authored
                 // `[Soul](minis://settings/soul)` link land identically —
                 // no second navigation path to keep in sync.
-                onOpenSoulSettings: {
-                    guard let url = URL(string: "minis://settings/soul") else { return }
-                    _ = handleMinisURLTap(url)
-                },
-                onEdit: { [self] msgId in
-                    vm.editMessage(msgId)
-                    inputFocused = true
-                },
-                onDeleteFrom: { vm.deleteFromMessage($0) },
-                onWithdraw: { vm.withdrawQueuedMessage($0) },
-                onResume: { vm.resume(); vm.forceScrollToBottom.send() },
-                onStop: { vm.stopCurrentCommand() },
-                onBrowserTakeover: { vm.browserTakeoverActive = true },
-                onTakeoverDone: { vm.resumeFromBrowserTakeover() },
-                onCompact: { msgId in compactConfirmMessageId = msgId },
-                onRevertCompact: { Task { await vm.revertCompact() } },
-                onForceSync: { [self] in
+                onOpenSoulSettings: { [composerActions] in _ = composerActions.send(.openSoulSettings) },
+                onEdit: { [composerActions] msgId in _ = composerActions.send(.editMessage(msgId)) },
+                onDeleteFrom: { [vm] in vm.deleteFromMessage($0) },
+                onWithdraw: { [vm] in vm.withdrawQueuedMessage($0) },
+                onResume: { [vm] in vm.resume(); vm.forceScrollToBottom.send() },
+                onStop: { [vm] in vm.stopCurrentCommand() },
+                onBrowserTakeover: { [vm] in vm.browserTakeoverActive = true },
+                onTakeoverDone: { [vm] in vm.resumeFromBrowserTakeover() },
+                onCompact: { [composerActions] msgId in _ = composerActions.send(.compactMessage(msgId)) },
+                onRevertCompact: { [vm] in Task { await vm.revertCompact() } },
+                onForceSync: { [vm] in
                     guard let sid = vm.sessionId else { return }
                     Task {
                         let count = await ChatStore.shared.forceSyncSession(sid)
@@ -69,13 +69,34 @@ extension AIChatView {
                         }
                     }
                 },
-                onShareMessages: { messageId in openSharePicker(selecting: messageId) },
+                onShareMessages: { [composerActions] messageId in _ = composerActions.send(.shareMessage(messageId)) },
                 maxContentWidth: maxContentWidth ?? 0,
                 floatingBarHeight: floatingBarHeight,
                 inputBarHeight: inputBarHeight,
+                // [FIX-261025-06] The composer's vertical-bar drop (0 when none).
+                composerDrop: verticalBarComposerOffset,
+                // [FEAT-261025-03] The trailing thumbnail, in the list's space.
+                previewDock: toolPreviewDock?.shifted(byX: -messageListGlobalMinX),
                 extraTopInset: Self.listTopInset(forTopBanners: topBannersHeight),
-                composerLiveHeight: composerLiveHeight
+                composerLiveHeight: composerLiveHeight,
+                // [PERF-261103-01] Rows are on screen: the loading dots go.
+                // No fade: the rows are already drawn under the card, and a
+                // 0.28 s fade left the dots over the text (vphone frames).
+                onFirstFill: { sid in
+                    guard listFilledSessionId != sid else { return }
+                    var t = Transaction()
+                    t.disablesAnimations = true
+                    withTransaction(t) { listFilledSessionId = sid }
+                },
+                // [FIX-261104-14] The fill starts: a reopen may show its dots
+                // if rows are still missing after the grace.
+                onFirstFillDue: { sid in armReopenDots(sid) }
             )
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                proxy.frame(in: .global).minX
+            } action: { minX in
+                messageListGlobalMinX = minX
+            }
             // Empty/loading overlay for tap-to-dismiss-keyboard.
             // Placed BEFORE the directory timeline in the ZStack so the
             // timeline can sit on top and receive its own taps (folder-card
@@ -108,7 +129,8 @@ extension AIChatView {
             // conditions. Otherwise an in-between state (e.g. far from top but
             // within one screen of the bottom, at rest) would mount an empty
             // VStack.
-            if !vm.messages.isEmpty && !vm.isNearBottom {
+            // [UI-261025-03] In the vertical bar these are bar items instead.
+            if !chatUsesVerticalBar && !vm.messages.isEmpty && !vm.isNearBottom {
                 VStack(spacing: 10) {
                     // Up-button: walk back one user turn at a time. Visible when
                     // off the bottom AND there's still an earlier turn to jump to
@@ -137,6 +159,9 @@ extension AIChatView {
                     }
                     .transition(.opacity.combined(with: .scale(scale: 0.8)))
                 }
+                // [FEAT-261108-03 G6] The buttons' own frame for the floating
+                // bubble (the capsule's "scrollButtons" below spans the width).
+                .floatingBubbleObstacle("scrollButtons")
                 .padding(.trailing, 4)
                 .frame(maxWidth: maxContentWidth ?? .infinity, alignment: .trailing)
                 .padding(.horizontal, 12)
@@ -157,10 +182,13 @@ extension AIChatView {
             BrowserDownloadFloatingButton(sessionId: vm.sessionId ?? "") {
                 showDownloadsPanel = true
             }
+            // [FEAT-261108-03 G6] Its own frame for the floating bubble.
+            .floatingBubbleObstacle("downloadButton")
             .padding(.trailing, 4)
             .frame(maxWidth: maxContentWidth ?? .infinity, alignment: .trailing)
             .padding(.horizontal, 12)
-            .padding(.bottom, inputBarHeight + (hasFloatingPreview ? 80 : 12) + 92)
+            // [FIX-261025-06] Follows the composer down in the vertical bar.
+            .padding(.bottom, max(0, inputBarHeight - verticalBarComposerOffset) + (hasFloatingPreview ? 80 : 12) + 92)
             .animation(.easeInOut(duration: 0.2), value: hasFloatingPreview)
             .capsuleProtectedFrame("downloadButton")
         }
@@ -207,8 +235,13 @@ extension AIChatView {
                 } action: { newH in
                     floatingBarHeight = newH
                 }
+                // [FEAT-261025-03] Where the thumbnail rests, when trailing.
+                .onPreferenceChange(ToolPreviewDockKey.self) { dock in
+                    toolPreviewDock = dock
+                }
                 .onDisappear {
                     floatingBarHeight = 0
+                    toolPreviewDock = nil
                 }
         }
     }
@@ -255,4 +288,58 @@ extension AIChatView {
     var maxContentWidth: CGFloat? {
         hSizeClass == .regular ? 900 : nil
     }
+
+    /// [PERF-261103-01] The loading dots wait for the list's first fill
+    /// (`listFilledSessionId`). Should that report never come - a session
+    /// whose messages all filter out of the list, say - the dots go 3 s after
+    /// the messages arrived instead of covering the page for good. A list
+    /// busy filling holds the main thread, so this cannot fire in the middle
+    /// of a fill.
+    func armListFillFallback() {
+        guard sessionId != nil, !vm.messages.isEmpty else { return }
+        let sid = vm.sessionId ?? "nil-session"
+        guard listFilledSessionId != sid else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [vm] in
+            guard !vm.messages.isEmpty, (vm.sessionId ?? "nil-session") == sid,
+                  listFilledSessionId != sid else { return }
+            AppLogger(category: "MessageList").warning("[FirstFill] no fill report 3 s after messages arrived sid=\(sid.prefix(8)) msgs=\(vm.messages.count) - dots off")
+            listFilledSessionId = sid
+        }
+    }
+
+    /// [FIX-261104-14] A reopened chat (`CachedViewModel.openedWithMessagesSid`)
+    /// keeps its dots back while its first fill waits for the push; they show
+    /// only if the list still has no rows `SessionLoadingDots.reopenGrace`
+    /// after the fill started (or a reload began). A fill holds the main
+    /// thread, so the check is queued one more turn: a report queued during
+    /// the fill runs first and the dots never flash before the rows. Called
+    /// from inside the list's apply: it only schedules.
+    func armReopenDots(_ sid: String) {
+        guard cached.openedWithMessagesSid == sid else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + SessionLoadingDots.reopenGrace) {
+            DispatchQueue.main.async {
+                guard listFilledSessionId != sid, reopenDotsDueSessionId != sid,
+                      (vm.sessionId ?? "nil-session") == sid else { return }
+                AppLogger(category: "MessageList").info("[FirstFill] reopen still has no rows \(Int(SessionLoadingDots.reopenGrace * 1000)) ms after its fill started sid=\(sid.prefix(8)) loading=\(vm.isLoadingSession) - dots on")
+                reopenDotsDueSessionId = sid
+            }
+        }
+    }
 }
+
+// BEGIN SessionLoadingDots
+/// [FIX-261104-14] When a chat that has messages, but no rows on screen yet,
+/// may show the loading dots. A first open (messages just loaded) shows them
+/// at once and keeps them until the rows are drawn (PERF-261103-01). A reopen
+/// from the view model cache does not: its fill only waits for the push, and
+/// dots there read as a reload of a chat that was already loaded. It shows
+/// them only once the fill has gone `reopenGrace` without rows, or a reload
+/// began; from then on they stay until the rows are drawn, like a first open.
+enum SessionLoadingDots {
+    static let reopenGrace: TimeInterval = 0.3
+
+    static func reopenMayShow(sid: String, openedWithMessagesSid: String?, dueSid: String?) -> Bool {
+        openedWithMessagesSid != sid || dueSid == sid
+    }
+}
+// END SessionLoadingDots

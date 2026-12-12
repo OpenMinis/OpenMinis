@@ -76,6 +76,22 @@ p("missingBlank", ToolTitleReminder.isMissingTitle(["tool_title": "  \n", "comma
 p("missingNonString", ToolTitleReminder.isMissingTitle(["tool_title": 42]))
 p("presentOK", !ToolTitleReminder.isMissingTitle(["tool_title": "List files", "command": "ls"]))
 p("declares", ToolTitleReminder.declaresTitle(["tool_title", "command"]))
+// [FIX-261031-16] `title` is read as a fallback and gets its own note.
+p("titlePrefersToolTitle", ToolTitleReminder.title(in: ["tool_title": "A", "title": "B"]) == "A")
+p("titleFallsBack", ToolTitleReminder.title(in: ["title": "List files", "command": "ls"]) == "List files")
+p("titleBlankFallsBack", ToolTitleReminder.title(in: ["tool_title": " ", "title": "B"]) == "B")
+p("titleNone", ToolTitleReminder.title(in: ["title": "  ", "command": "ls"]) == nil)
+p("wrongKey", ToolTitleReminder.usesWrongKey(["title": "List files", "command": "ls"]))
+p("notWrongKeyWhenBoth", !ToolTitleReminder.usesWrongKey(["tool_title": "A", "title": "B"]))
+p("notWrongKeyWhenNeither", !ToolTitleReminder.usesWrongKey(["command": "ls"]))
+p("wrongKeyText", ToolTitleReminder.wrongKeyText == "<system-reminder>[minis:tool-title-reminder] This tool call put its title in `title`, but the parameter is named `tool_title`. Please use `tool_title` next time.</system-reminder>")
+p("wrongKeyStripped", ToolTitleReminder.stripForDisplay(ToolTitleReminder.appending(ToolTitleReminder.wrongKeyText, to: "out")) == "out")
+let wk = ToolLoopDetector()
+var wkFired = 0
+for _ in 1...5 where wk.recordToolTitle(params: ["title": "T", "command": "ls"], titleDeclared: true) == ToolTitleReminder.wrongKeyText { wkFired += 1 }
+p("wrongKeyEveryCall", wkFired == 5)
+p("wrongKeyNotCountedAsMissing", wk.recordToolTitle(params: ["command": "ls"], titleDeclared: true) == ToolTitleReminder.text)
+p("wrongKeyUndeclaredQuiet", wk.recordToolTitle(params: ["title": "T"], titleDeclared: false) == nil)
 p("mcpNoTitle", !ToolTitleReminder.declaresTitle(["query", "limit"]))
 p("exactText", ToolTitleReminder.text == "<system-reminder>[minis:tool-title-reminder] This is a soft reminder. This tool call has no `tool_title`; please include a short one next time.</system-reminder>")
 let out = "total 3\nfoo\nbar"
@@ -137,6 +153,13 @@ check("missing: absent / blank / not a string; a real title is not missing",
       ok("missingAbsent") && ok("missingBlank") && ok("missingNonString") && ok("presentOK"))
 check("only tools whose schema declares tool_title count (MCP tools do not)", ok("declares") && ok("mcpNoTitle"))
 check("exact short wording", ok("exactText"))
+print("▶️  title under the wrong key (FIX-261031-16)")
+check("shown title: tool_title first, else title; blank counts as absent",
+      ok("titlePrefersToolTitle") && ok("titleFallsBack") && ok("titleBlankFallsBack") && ok("titleNone"))
+check("wrong key = no tool_title but a title", ok("wrongKey") && ok("notWrongKeyWhenBoth") && ok("notWrongKeyWhenNeither"))
+check("wrong-key note: exact wording, stripped from the card like the other note", ok("wrongKeyText") && ok("wrongKeyStripped"))
+check("wrong-key note on every such call, not counted as missing, only for titled tools",
+      ok("wrongKeyEveryCall") && ok("wrongKeyNotCountedAsMissing") && ok("wrongKeyUndeclaredQuiet"))
 check("appended after the real output (or alone when there is none)", ok("appendKeepsOutputFirst") && ok("appendEmpty"))
 print("▶️  cadence (real ToolLoopDetector)")
 check("fires on the 1st, 11th and 21st missing-title call only (titled / undeclared calls don't count)",
@@ -150,8 +173,8 @@ check("stripping restores the exact output and leaves other reminders alone",
 
 print("▶️  wiring")
 check("appended next to the loop warning, via the detector",
-      tools.contains("if toolLoopDetector.recordToolTitle(params: toolArgs, titleDeclared: titleDeclared) != nil {")
-      && tools.contains("finalOutput = ToolTitleReminder.appending(to: finalOutput)")
+      tools.contains("if let note = toolLoopDetector.recordToolTitle(params: toolArgs, titleDeclared: titleDeclared) {")
+      && tools.contains("finalOutput = ToolTitleReminder.appending(note, to: finalOutput)")
       && tools.range(of: "let postCheck = toolLoopDetector.record(")!.lowerBound
           < tools.range(of: "toolLoopDetector.recordToolTitle(")!.lowerBound)
 check("counter lives in the detector, cleared by reset()",
@@ -166,6 +189,14 @@ check("reload strips it from the card (both reload paths) and the list preview",
       && store.contains("blocks[blockIdx].content = ToolTitleReminder.stripForDisplay(tr.output)")
       && store.contains("textContent += ToolTitleReminder.stripForDisplay(tr.output)")
       && store.contains("let preview = ToolTitleReminder.stripForDisplay(tr.output).prefix(200)"))
+
+check("the card, the reload path, the list preview and the sub agent title read title as a fallback",
+      src("Agent/Chat/AIChatViewModel+SSEStream.swift").contains("if let desc = ToolTitleReminder.title(in: args) {")
+      && src("Agent/Chat/AIChatViewModel+SSEStream.swift").contains("?? extractPartialStringValue(\"title\", from: json)")
+      && persistence.contains("description: ToolTitleReminder.title(in: input),")
+      && store.contains("let stored = extractStringParam(\"title\", from: tu.input)")
+      && store.contains("if let title = str(\"tool_title\") ?? str(\"title\") {")
+      && src("Agent/Jobs/HelperRunner.swift").contains("let title = ToolTitleReminder.title(in: args)"))
 
 print(failures == 0 ? "\n🎉 all checks passed" : "\n❌ \(failures) FAILURE(S)")
 exit(failures == 0 ? 0 : 1)

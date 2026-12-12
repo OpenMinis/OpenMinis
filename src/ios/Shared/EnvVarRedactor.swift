@@ -124,6 +124,11 @@ enum EnvVarRedactor {
         // [T-envvar-redactor-fill-race] Publish only if no invalidate raced
         // this load. The caller still gets `loaded`; a racing invalidate just
         // means the next call reloads fresh values.
+        // [FIX-261019-19] Before the first unlock the file and the Keychain
+        // read as empty; caching that left every secret unmasked for the
+        // rest of the process. Cache only once protected data is readable
+        // (EnvVarStore also invalidates when it reads the list after unlock).
+        guard ProtectedDataGate.isAvailable else { return loaded }
         cacheLock.withLock {
             if cacheGeneration == generationAtStart { cachedValues = loaded }
         }
@@ -131,7 +136,7 @@ enum EnvVarRedactor {
     }
 
     private static func loadAllValuesUncached() -> [String] {
-        let libraryURL = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first!
+        let libraryURL = AppDirectories.library
         let fileURL = libraryURL.appendingPathComponent("MinisChat/env-vars.json")
         guard let data = try? Data(contentsOf: fileURL),
               let entries = try? JSONDecoder().decode([EnvVarEntry].self, from: data) else {

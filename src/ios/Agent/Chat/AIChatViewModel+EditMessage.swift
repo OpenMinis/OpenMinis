@@ -15,7 +15,6 @@ import CryptoKit
 import Foundation
 import ImageIO
 import SQLite3
-import UIKit
 import os.log
 
 private let logger = AppLogger(category: "AIChatVM")
@@ -124,7 +123,7 @@ extension AIChatViewModel {
                 let fileURL = uploadsDir.appendingPathComponent(fileName)
                 guard FileManager.default.fileExists(atPath: fileURL.path) else { continue }
                 // Copy to Caches so the normal send() flow works
-                let cacheDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+                let cacheDir = AppDirectories.caches
                     .appendingPathComponent("InputAttachments")
                 try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
                 let cacheURL = cacheDir.appendingPathComponent(fileName)

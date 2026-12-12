@@ -223,6 +223,15 @@ final class BackgroundKeepAliveManager: NSObject, ObservableObject, CLLocationMa
     /// Identifier of a submitted request whose task has not started yet.
     private var continuedPendingId: String?
     private var continuedProgressTimer: Timer?
+    /// [T-bka-continued-card-title] Which session the card shows, and the
+    /// text last pushed to it.
+    private var continuedCardRotator = ContinuedCardRotator()
+    private var continuedLastCard: String?
+    /// [T-bka-continued-card-final] Sessions that ended while the task card
+    /// was up: their final card (end glyph + title, last message or status),
+    /// shown through the finish hold and pushed once more before the task
+    /// completes, instead of falling back to "… is Processing…".
+    private var continuedFinished: [String: (card: ContinuedCard, at: Date)] = [:]
     /// Released when the continued task is completed; the launch handler's
     /// thread waits on it, so the handler does not return while the task runs.
     private var continuedHandlerHold: DispatchSemaphore?
@@ -279,6 +288,11 @@ final class BackgroundKeepAliveManager: NSObject, ObservableObject, CLLocationMa
     private var audioEngine: AVAudioEngine?
     private var silentPlayerNode: AVAudioPlayerNode?
     private var silentAudioActive = false
+    /// [T-bka-engine-config-uaf] The configuration-change observer of the
+    /// current `audioEngine`, and that engine's generation. See
+    /// `observeConfigurationChanges(of:)`.
+    private var engineConfigObserver: NSObjectProtocol?
+    private var engineGeneration = 0
 
     /// [T-bg-keepalive-debounce] Pending debounced stop of silent audio. When
     /// the app receives a transient `foreground` signal (e.g. a call ending →
@@ -400,6 +414,50 @@ final class BackgroundKeepAliveManager: NSObject, ObservableObject, CLLocationMa
     // locationd blocks the watchdog's 10s budget. See `configureLocationManager()`.
     private override init() {
         super.init()
+        // [FIX-261019-19] Started before the first unlock after a reboot, the
+        // property initializers above read an empty UserDefaults: every switch
+        // off, default voices. Read them again once it can be read.
+        if !ProtectedDataGate.isAvailable {
+            ProtectedDataGate.whenAvailable("background keep-alive settings") { [weak self] in
+                self?.reloadSettingsAfterUnlock()
+            }
+        }
+    }
+
+    /// [FIX-261019-19] Re-read the stored switches and speech settings; assign
+    /// only what differs (each assignment writes the value back, now the real
+    /// one, and runs its side effects).
+    private func reloadSettingsAfterUnlock() {
+        let ud = UserDefaults.standard
+        var changed: [String] = []
+        func take<T: Equatable>(_ name: String, _ current: T, _ stored: T, _ apply: (T) -> Void) {
+            guard current != stored else { return }
+            changed.append(name)
+            apply(stored)
+        }
+        // Background Speak before the master switch: turning the master on
+        // also turns Speak on, which must not override the stored choice.
+        take("backgroundSpeak", backgroundSpeakEnabled, ud.bool(forKey: "backgroundSpeakEnabled")) { backgroundSpeakEnabled = $0 }
+        take("enhancedBackground", enhancedBackgroundEnabled, ud.bool(forKey: "enhancedBackgroundExecution")) { enhancedBackgroundEnabled = $0 }
+        if backgroundSpeakEnabled != ud.bool(forKey: "backgroundSpeakEnabled") {
+            backgroundSpeakEnabled = ud.bool(forKey: "backgroundSpeakEnabled")
+        }
+        take("locationTracking", locationTrackingEnabled, ud.bool(forKey: "locationTrackingEnabled")) { locationTrackingEnabled = $0 }
+        take("liveActivity", liveActivityEnabled, (ud.object(forKey: "liveActivityEnabled") as? Bool) ?? true) { liveActivityEnabled = $0 }
+        take("backgroundNotifications", backgroundNotificationsEnabled,
+             ud.object(forKey: "backgroundNotificationsEnabled") == nil ? true : ud.bool(forKey: "backgroundNotificationsEnabled")) {
+            backgroundNotificationsEnabled = $0
+        }
+        take("liveActivityPrivacy", liveActivityPrivacyMode, ud.bool(forKey: "liveActivityPrivacyMode")) { liveActivityPrivacyMode = $0 }
+        take("continuedProcessing", continuedProcessingPreferred,
+             (ud.object(forKey: Self.continuedPreferredKey) as? Bool) ?? false) { continuedProcessingPreferred = $0 }
+        take("speechRate", speechRate, ud.object(forKey: "speechRate") as? Float ?? AVSpeechUtteranceDefaultSpeechRate) { speechRate = $0 }
+        take("speechPitch", speechPitch, ud.object(forKey: "speechPitch") as? Float ?? 1.0) { speechPitch = $0 }
+        take("speechVolume", speechVolume, ReadAloudVolume.read(ud)) { speechVolume = $0 }
+        take("speechVoiceZh", speechVoiceZh, ud.string(forKey: "speechVoiceZh") ?? "") { speechVoiceZh = $0 }
+        take("speechVoiceEn", speechVoiceEn, ud.string(forKey: "speechVoiceEn") ?? "") { speechVoiceEn = $0 }
+        logger.info("[BKA] settings read again after the unlock; changed: \(changed.isEmpty ? "none" : changed.joined(separator: ", "))")
+        if didSetup && !changed.isEmpty { evaluateBackgroundActivitySession() }
     }
 
     private var didSetup = false
@@ -428,6 +486,7 @@ final class BackgroundKeepAliveManager: NSObject, ObservableObject, CLLocationMa
         didSetup = true
         configureLocationManager()
         logger.info("[BackgroundKeepAlive] Setup: enabled=\(self.enhancedBackgroundEnabled), locationTracking=\(self.locationTrackingEnabled)")
+        reportContinuedTaskLeftRunning()
 
         if #available(iOS 17.0, *), !Self.debugAutoRetractDisabled {
             let probe = CLBackgroundActivitySession()
@@ -473,8 +532,7 @@ final class BackgroundKeepAliveManager: NSObject, ObservableObject, CLLocationMa
                 self.backgroundEnteredAt = Date()
                 // [T-ish-bg-cpu-governor] Closed-loop governor replaces the
                 // old fixed 80% duty cycle (which sat exactly on the iOS
-                // background kill line and still measured 91% — see
-                // docs/internal/ish-bg-cpu-governor-design.md).
+                // background kill line and still measured 91%).
                 ISHKernel.shared.beginBackgroundCPUGovernor()
                 logger.info("[BKA] iSH background CPU governor STARTED")
                 self.logLifecycleSnapshot("Background")
@@ -575,20 +633,29 @@ final class BackgroundKeepAliveManager: NSObject, ObservableObject, CLLocationMa
         }
         .store(in: &cancellables)
 
-        // App-icon badge: running-task count (gated by
-        // `backgroundNotificationsEnabled`, the same toggle that controls
-        // task-completion banners) plus unseen notifications. Coming back
-        // clears the unseen part: `MinisApp.handleScenePhaseChange` on
-        // iPhone/iPad, the Mac frontmost observer on a Mac.
-        Publishers.CombineLatest(
+        // App-icon badge: unread conversations plus running ones (the running
+        // part gated by `backgroundNotificationsEnabled`, the toggle that
+        // controls task-completion banners). [FIX-261027-33] Recomputed when
+        // either set changes - a new unread, a chat read, Mark All as Read, a
+        // deleted chat - and once on subscribing, so a relaunch starts right.
+        Publishers.CombineLatest3(
+            SessionBadgeStore.shared.$badgeStates.map(SessionBadgeStore.unreadIds(in:)).removeDuplicates(),
             SessionActivityTracker.shared.$busySessions,
             $backgroundNotificationsEnabled
         )
         .receive(on: DispatchQueue.main)
-        .sink { [weak self] sessions, enabled in
-            self?.refreshActiveTaskBadge(sessions: sessions, enabled: enabled)
+        .sink { [weak self] unread, sessions, enabled in
+            self?.refreshActiveTaskBadge(unread: unread, sessions: sessions, enabled: enabled)
         }
         .store(in: &cancellables)
+        // [FIX-261028-01] A sub agent's run session can be learnt after its view
+        // model already made it active: recount when the set changes.
+        SessionActivityTracker.shared.$subAgentSessions
+            .removeDuplicates()
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.refreshActiveTaskBadge() }
+            .store(in: &cancellables)
         observeMacFrontmost()
 
         // Re-evaluate location when location toggle changes
@@ -615,15 +682,20 @@ final class BackgroundKeepAliveManager: NSObject, ObservableObject, CLLocationMa
         // audio-only activity down. `removeDuplicates` avoids redundant pushes.
         // (Root-cause fix for b0f3f884: GlobalAudioPlayer.isPlaying/isLoaded
         // never change during read-aloud, so the toggle never appeared.)
-        Publishers.CombineLatest(
+        // [T-la-mute-sync] Mute and read-replies on/off too: the Live Activity's
+        // speaker button shows the mute, so the in-app speaker button must flip
+        // it there as well.
+        Publishers.CombineLatest4(
             VoiceOutputState.shared.$isReadingAloud,
-            VoiceOutputState.shared.$speechPaused
+            VoiceOutputState.shared.$speechPaused,
+            VoiceOutputState.shared.$isMuted,
+            VoiceOutputState.shared.$isEnabled
         )
         .removeDuplicates { $0 == $1 }
         .dropFirst() // skip the initial replay on subscribe
         .receive(on: DispatchQueue.main)
-        .sink { [weak self] reading, paused in
-            self?.audioPlaybackStateChanged(source: "voiceOut(reading=\(reading),paused=\(paused))")
+        .sink { [weak self] reading, paused, muted, enabled in
+            self?.audioPlaybackStateChanged(source: "voiceOut(reading=\(reading),paused=\(paused),muted=\(muted),enabled=\(enabled))")
         }
         .store(in: &cancellables)
 
@@ -689,19 +761,65 @@ final class BackgroundKeepAliveManager: NSObject, ObservableObject, CLLocationMa
             }
             .store(in: &cancellables)
 
-        // [T-bka-audio-dead-watchdog] The engine posts this when the system
-        // changed its I/O under it (a call ending, a route change) - and it
-        // has STOPPED by then. Look a moment later, once the route settled.
-        NotificationCenter.default.publisher(for: .AVAudioEngineConfigurationChange)
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] note in
-                guard let self, let engine = note.object as? AVAudioEngine, engine === self.audioEngine else { return }
-                logger.info("[BKA][EngineConfigChange] keep-alive engine reconfigured — running=\(engine.isRunning)")
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-                    self?.reviveSilentAudioIfDead(source: "engineConfigChange")
-                }
-            }
-            .store(in: &cancellables)
+        // [T-bka-audio-dead-watchdog] AVAudioEngineConfigurationChange is
+        // observed per engine, in observeConfigurationChanges(of:).
+    }
+
+    /// [T-bka-audio-dead-watchdog] The engine posts AVAudioEngineConfigurationChange
+    /// when the system changed its I/O under it (a call ending, a route change),
+    /// and it has STOPPED by then. Look a moment later, once the route settled.
+    ///
+    /// [T-bka-engine-config-uaf] Observed per engine, and the notification
+    /// itself is never kept or read. The first version subscribed through
+    /// Combine with `.receive(on: .main)` and matched `note.object ===
+    /// audioEngine`. That crashed 1.16(1)/(3) in the background
+    /// (`-[_NSTimerBlockTarget isRunning]: unrecognized selector`, or
+    /// SIGSEGV in objc_msgSend / objc_retain, at `audioEngine?.isRunning` in
+    /// reviveSilentAudioIfDead and at `note.object` in the sink). The sink
+    /// crash proves the delivered notification's `object` was already freed.
+    /// The likely sequence (inferred, not reproduced): the restart path
+    /// drops the old engine, a notification naming it is posted while it is
+    /// being freed (a retain taken on a deallocating object does not count),
+    /// and the main-queue hop holds that notification past the free. Once the
+    /// new engine is allocated at the same address the identity check passes,
+    /// and the notification's eventual release over-releases the LIVE engine,
+    /// which `audioEngine` then still points at. A device log (2026-10-15 04:18)
+    /// shows exactly that run: reclaim restart, a config change for "the
+    /// current engine" with running=true 26 ms after the new one started,
+    /// then the process gone. Here the block keeps nothing from the
+    /// notification, filters by the engine itself, carries a generation
+    /// number instead of a pointer, and is removed before its engine is
+    /// released (`releaseSilentEngine`).
+    private func observeConfigurationChanges(of engine: AVAudioEngine) {
+        engineGeneration &+= 1
+        let generation = engineGeneration
+        engineConfigObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
+        ) { [weak self] _ in
+            DispatchQueue.main.async { self?.engineConfigurationChanged(generation: generation) }
+        }
+    }
+
+    private func engineConfigurationChanged(generation: Int) {
+        guard generation == engineGeneration, let engine = audioEngine else { return }
+        logger.info("[BKA][EngineConfigChange] keep-alive engine reconfigured — running=\(engine.isRunning)")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            self?.reviveSilentAudioIfDead(source: "engineConfigChange")
+        }
+    }
+
+    /// Stop and drop the keep-alive engine. The configuration observer goes
+    /// first, so nothing the engine posts while it is torn down reaches us.
+    private func releaseSilentEngine() {
+        if let observer = engineConfigObserver {
+            NotificationCenter.default.removeObserver(observer)
+            engineConfigObserver = nil
+        }
+        engineGeneration &+= 1
+        silentPlayerNode?.stop()
+        audioEngine?.stop()
+        silentPlayerNode = nil
+        audioEngine = nil
     }
 
     /// [T-bg-keepalive-debounce] Common handler for route-change /
@@ -754,10 +872,7 @@ final class BackgroundKeepAliveManager: NSObject, ObservableObject, CLLocationMa
             // pulled the session out from under us. Tear down and restart.
             logger.warning("[BKA][\(source)] silentAudioActive but engine NOT running — session reclaimed, restarting")
             recordBKAEvent("Session reclaimed (\(source))")
-            silentPlayerNode?.stop()
-            audioEngine?.stop()
-            silentPlayerNode = nil
-            audioEngine = nil
+            releaseSilentEngine()
             silentAudioActive = false
             cancelPendingSilentAudioStop(reason: "\(source) reclaim")
             startSilentAudio(reason: "\(source)Reclaim")
@@ -784,10 +899,7 @@ final class BackgroundKeepAliveManager: NSObject, ObservableObject, CLLocationMa
         // `evaluateSilentAudio` from restarting it. Tear down the stale engine
         // unconditionally so evaluate can cleanly re-start.
         if silentAudioActive {
-            silentPlayerNode?.stop()
-            audioEngine?.stop()
-            silentPlayerNode = nil
-            audioEngine = nil
+            releaseSilentEngine()
             silentAudioActive = false
         }
         // [T-bg-keepalive-debounce] An interruption ending mid-task (e.g. a
@@ -918,6 +1030,9 @@ final class BackgroundKeepAliveManager: NSObject, ObservableObject, CLLocationMa
         if shouldBeActive && !isActive {
             logger.info("[BackgroundKeepAlive] Activating keep-alive (sessions=\(sessions.count))")
             isActive = true
+            // [T-la-finish-hold] A run that starts during the previous run's
+            // hold owns the keep-alive now; the pending teardown must not fire.
+            cancelFinishHold(reason: "activate")
             AgentLiveActivityManager.shared.startActivity(sessions: buildSessionSnapshots())
             startUpdateTimer()
             evaluateContinuedProcessing(caller: "activate")
@@ -928,22 +1043,19 @@ final class BackgroundKeepAliveManager: NSObject, ObservableObject, CLLocationMa
             logger.info("[BackgroundKeepAlive] Deactivating keep-alive")
             stopUpdateTimer()
             isActive = false
-            evaluateContinuedProcessing(caller: "deactivate")
-            // [T-ios-live-activity-soft-finish] STOP LOCATION FIRST, fully, before
-            // touching the Live Activity. The old order (end Live Activity, then
-            // tear down location) let the probe-retract race surface a "ghost"
-            // location arrow right as the task ended — it appeared and couldn't be
-            // dismissed even though nothing was locating. Quiescing location first
-            // closes that window. [T-ios-bgactivitysession-leak]
-            disarmBackgroundLocation()
-            evaluateLocationUpdates()
-            evaluateBackgroundActivitySession()
-            retractOrphanedLocationSession(caller: "deactivate")
+            // [T-la-finish-hold] Finish the Live Activity FIRST, then tear the
+            // keep-alive down. On iOS 26/27 the Lock Screen only renders a
+            // background update while a location session or a running
+            // continued task holds the app; stopping both before the final
+            // update (the old order) left the card frozen on "running" while
+            // update() still "returned". Location and the continued task now
+            // stay up through the final update and `finishHold` after it;
+            // `endFinishHold` then runs the original teardown, in the original
+            // order (location quiesced before the retract, so the ghost arrow
+            // of [T-ios-live-activity-soft-finish] cannot come back).
+            beginFinishHold(reason: "deactivate", finishLiveActivity: true)
+            // Silent audio has its own 60s idle grace.
             evaluateSilentAudio(caller: "reevaluate-deactivate")
-            // THEN soft-finish the Live Activity: flip to a completed state
-            // (checkmark + last message) and leave it on screen; it's dismissed
-            // when the user taps it and Minis foregrounds.
-            Task { await AgentLiveActivityManager.shared.finishActivity() }
         }
 
         // [T-bka-la-before-task] Evaluated after the activate branch: when
@@ -952,72 +1064,122 @@ final class BackgroundKeepAliveManager: NSObject, ObservableObject, CLLocationMa
         // there; it does the submit when no Live Activity starts (Enhanced
         // Background off) and the completion at run end.
         if busyChanged {
+            if busy {
+                cancelFinishHold(reason: "runStart")
+            } else {
+                // [T-la-finish-hold] Also with Enhanced Background off, where
+                // the continued task alone holds the app: it stays up while the
+                // session's own end pushes the final state. No-op when the
+                // deactivate branch above already began the hold.
+                beginFinishHold(reason: "runEnd", finishLiveActivity: false)
+            }
             evaluateContinuedProcessing(caller: busy ? "runStart" : "runEnd")
         }
     }
 
+    // MARK: - [T-la-finish-hold] Keep-alive held through the final update
+
+    /// True from run end until the final Live Activity state was pushed and
+    /// `AgentLiveActivityManager.finishHold` has passed. While set, the
+    /// location session / updates and the continued task that are ALREADY
+    /// running stay up (nothing new starts); `endFinishHold` tears them down.
+    private var finishHolding = false
+    /// Invalidates a pending `endFinishHold` when a new run starts.
+    private var finishHoldGeneration = 0
+
+    private func beginFinishHold(reason: String, finishLiveActivity: Bool) {
+        guard !finishHolding else { return }
+        finishHolding = true
+        finishHoldGeneration += 1
+        let generation = finishHoldGeneration
+        logger.info("[BKA][FinishHold] begin (\(reason)) gen=\(generation) finishLA=\(finishLiveActivity) location=\(self.locationUpdating || self.liveUpdatesTask != nil) continued=\(self.continuedTask != nil)")
+        Task { @MainActor [weak self] in
+            if finishLiveActivity {
+                // The session's own end supplies the summary and outcome; this
+                // call waits briefly for them (awaitCallerDetails).
+                await AgentLiveActivityManager.shared.finishActivity(awaitCallerDetails: true)
+            }
+            try? await Task.sleep(nanoseconds: UInt64(AgentLiveActivityManager.finishHold * 1_000_000_000))
+            self?.endFinishHold(generation: generation)
+        }
+    }
+
+    private func cancelFinishHold(reason: String) {
+        guard finishHolding else { return }
+        finishHolding = false
+        finishHoldGeneration += 1
+        logger.info("[BKA][FinishHold] cancelled (\(reason)) — a new run keeps the keep-alive")
+    }
+
+    private func endFinishHold(generation: Int) {
+        guard finishHolding, generation == finishHoldGeneration else { return }
+        finishHolding = false
+        guard !isActive, !continuedBusy else {
+            logger.info("[BKA][FinishHold] end gen=\(generation) — work resumed, nothing to tear down")
+            return
+        }
+        logger.info("[BKA][FinishHold] end gen=\(generation) — tearing down keep-alive")
+        evaluateContinuedProcessing(caller: "deactivate")
+        // [T-ios-live-activity-soft-finish] Location fully quiesced before the
+        // probe-retract. [T-ios-bgactivitysession-leak]
+        disarmBackgroundLocation()
+        evaluateLocationUpdates()
+        evaluateBackgroundActivitySession()
+        retractOrphanedLocationSession(caller: "deactivate")
+    }
+
     // MARK: - App Icon Badge
 
-    /// Update the app-icon badge: the live count of running agent sessions
-    /// plus the notifications posted while the user was away (see
-    /// `AppBadge.total`). When the user has turned the task-notifications
-    /// toggle off, running sessions are not counted — Apple HIG treats badge
-    /// as a notification affordance, so it inherits that gate. Coming back
-    /// to the app clears the unseen part (`clearUnseenBadge`).
+    /// Update the app-icon badge from the two sets it counts (`AppBadge.total`):
+    /// the sidebar's unread conversations and the ones running now. Called
+    /// whenever either set or the task-notifications toggle changes, and once
+    /// at launch from the persisted unread set.
+    ///
+    /// [FIX-261027-33] It used to be the running count plus a counter of
+    /// notifications posted while away, cleared on return. That counter had
+    /// nothing to do with the sidebar: a task finished in the foreground posted
+    /// nothing, a scheduled task's repeat runs counted once, and the counter
+    /// reset when the app opened while the chats stayed unread - Unread 3 in
+    /// the sidebar beside a 1 on the icon.
+    /// [FIX-261028-10] The number last put on the icon, for debug.unread.list.
+    private(set) var lastBadgeTotal = 0
+
     func refreshActiveTaskBadge() {
         refreshActiveTaskBadge(
+            unread: SessionBadgeStore.shared.unreadSessionIds,
             sessions: SessionActivityTracker.shared.busySessions,
             enabled: backgroundNotificationsEnabled
         )
     }
 
-    private func refreshActiveTaskBadge(sessions: Set<String>, enabled: Bool) {
-        let total = AppBadge.total(runningSessions: sessions.count, notificationsEnabled: enabled,
-                                   unseenNotifications: unseenBadgeCount)
+    @discardableResult
+    private func refreshActiveTaskBadge(unread: Set<String>, sessions: Set<String>, enabled: Bool) -> Int {
+        // [FIX-261028-01] Read now, not with the published sets: by the time
+        // this runs, a draft->real move has registered its alias.
+        let total = AppBadge.total(unreadSessions: unread, runningSessions: sessions, notificationsEnabled: enabled,
+                                   draftAliases: SessionActivityTracker.shared.draftAliases,
+                                   subAgentSessions: SessionActivityTracker.shared.subAgentSessions)
+        lastBadgeTotal = total
         UNUserNotificationCenter.current().setBadgeCount(total) { err in
             if let err {
                 logger.error("[Badge] setBadgeCount failed: \(err.localizedDescription)")
             }
         }
-    }
-
-    // [T-mac-dock-badge] The badge used to be written two ways: this refresh
-    // SET it to the running count, and each notification ADDED one to whatever
-    // the icon showed. The next refresh (any busy-set change) overwrote the
-    // additions, so finished tasks fell off the count. On iPhone the app is
-    // usually suspended right after a task ends, which hid it; on a Mac it keeps
-    // running. One ledger now: the badge is always recomputed from both parts.
-
-    private static let unseenBadgeKey = "appBadgeUnseenNotificationCount"
-
-    /// Notifications posted while the user was away, not yet seen. Persisted so
-    /// a relaunch in the background does not reset the icon to the running count.
-    private var unseenBadgeCount: Int {
-        get { UserDefaults.standard.integer(forKey: Self.unseenBadgeKey) }
-        set { UserDefaults.standard.set(newValue, forKey: Self.unseenBadgeKey) }
-    }
-
-    /// Count one more notification the user has not seen. Returns the new badge
-    /// total for the notification's `content.badge`.
-    @discardableResult
-    func noteUnseenNotification() -> Int {
-        unseenBadgeCount += 1
-        refreshActiveTaskBadge()
-        let total = AppBadge.total(runningSessions: SessionActivityTracker.shared.busySessions.count,
-                                   notificationsEnabled: backgroundNotificationsEnabled,
-                                   unseenNotifications: unseenBadgeCount)
-        logger.info("[Badge] unseen notification -> unseen=\(unseenBadgeCount) total=\(total)")
         return total
     }
 
-    /// The user is back in the app: what was posted while away has been seen.
-    /// The running count stays.
-    func clearUnseenBadge() {
-        if unseenBadgeCount != 0 {
-            logger.info("[Badge] user returned -> clearing unseen=\(unseenBadgeCount)")
-        }
-        unseenBadgeCount = 0
-        refreshActiveTaskBadge()
+    /// The badge as of now, applied to the icon and returned for a
+    /// notification's own `badge` (the system sets the icon from it on
+    /// delivery, so it must be the same number). A finished turn marks its
+    /// conversation unread before its notification is posted, so the count
+    /// already includes it.
+    @discardableResult
+    func appBadgeTotal() -> Int {
+        let unread = SessionBadgeStore.shared.unreadSessionIds
+        let running = SessionActivityTracker.shared.busySessions
+        let total = refreshActiveTaskBadge(unread: unread, sessions: running, enabled: backgroundNotificationsEnabled)
+        logger.info("[Badge] total=\(total) unread=\(unread.count) running=\(running.count) notifications=\(backgroundNotificationsEnabled)")
+        return total
     }
 
     // MARK: - User Attention (Mac frontmost)
@@ -1050,10 +1212,11 @@ final class BackgroundKeepAliveManager: NSObject, ObservableObject, CLLocationMa
     private func macFrontmostChanged(_ frontmost: Bool) {
         guard frontmost != macAppIsFrontmost else { return }
         macAppIsFrontmost = frontmost
-        logger.info("[Badge] mac frontmost=\(frontmost) running=\(SessionActivityTracker.shared.busySessions.count) unseen=\(unseenBadgeCount)")
-        // Coming back to the window is the Mac's "opened the app": scenePhase
-        // never turns .active again there, so MinisApp's clear does not run.
-        if frontmost { clearUnseenBadge() }
+        logger.info("[Badge] mac frontmost=\(frontmost) running=\(SessionActivityTracker.shared.busySessions.count) unread=\(SessionBadgeStore.shared.unreadSessionIds.count)")
+        // [FIX-261027-33] Nothing to clear on return: the badge counts unread
+        // conversations, which only reading them clears. Recomputed so it is
+        // current when the window comes back.
+        if frontmost { refreshActiveTaskBadge() }
     }
 
     // MARK: - Background Task Notifications
@@ -1146,27 +1309,12 @@ final class BackgroundKeepAliveManager: NSObject, ObservableObject, CLLocationMa
         let identifier = BackgroundTaskNotificationID.make(sessionId: sessionId, scheduledJobId: scheduledJobId, now: Date())
         logger.info("[BackgroundNotification] posting notification title=\(content.title.debugDescription) bodyLength=\(content.body.count) sessionId=\(sessionId) id=\(identifier)")
 
-        guard scheduledJobId != nil else {
-            deliverBackgroundTaskNotification(content, identifier: identifier, isNewEntry: true, center: center)
-            return
-        }
-        // Updating the entry this task already has in Notification Center is not
-        // a new notification: the badge counts it once, not once per run.
-        Task { @MainActor in
-            let delivered = await center.deliveredNotifications()
-            let isNewEntry = !delivered.contains { $0.request.identifier == identifier }
-            self.deliverBackgroundTaskNotification(content, identifier: identifier, isNewEntry: isNewEntry, center: center)
-        }
-    }
-
-    private func deliverBackgroundTaskNotification(_ content: UNMutableNotificationContent, identifier: String,
-                                                   isNewEntry: Bool, center: UNUserNotificationCenter) {
-        if isNewEntry {
-            // [T-mac-dock-badge] Through the badge ledger, not "icon + 1".
-            content.badge = NSNumber(value: noteUnseenNotification())
-        } else {
-            logger.info("[BackgroundNotification] updating the delivered notification in place id=\(identifier)")
-        }
+        // [T-sched-notif-in-place] A scheduled task's repeat run reuses the
+        // identifier, so it replaces its entry in Notification Center.
+        // [FIX-261027-33] The badge as it stands - not "icon + 1": the
+        // conversation was marked unread before this post, and a repeat run is
+        // still one conversation, counted once.
+        content.badge = NSNumber(value: appBadgeTotal())
 
         let request = UNNotificationRequest(
             identifier: identifier,
@@ -1252,7 +1400,8 @@ final class BackgroundKeepAliveManager: NSObject, ObservableObject, CLLocationMa
     // MARK: - Location Updates
 
     private func evaluateLocationUpdates() {
-        let shouldUpdate = isActive
+        // [T-la-finish-hold] During the hold, updates already running continue.
+        let shouldUpdate = (isActive || (finishHolding && locationUpdating))
             && Self.locationLAMode == .continuous
             && !continuedReplacesLocation
             && locationTrackingEnabled
@@ -1297,7 +1446,8 @@ final class BackgroundKeepAliveManager: NSObject, ObservableObject, CLLocationMa
         // in the foreground. This gives a grace window so brief background blips
         // don't flash the indicator, and keeps the foreground free of location.
         let mode = Self.locationLAMode
-        let shouldRun = isActive && mode != .off && !continuedReplacesLocation && enhancedBackgroundEnabled && hasPermission
+        // [T-la-finish-hold] During the hold, a session already running stays.
+        let shouldRun = (isActive || (finishHolding && liveUpdatesTask != nil)) && mode != .off && !continuedReplacesLocation && enhancedBackgroundEnabled && hasPermission
             && appIsInBackground && backgroundLocationArmed
 
         // Singleton by construction: this manager is a `.shared` instance and
@@ -1782,6 +1932,7 @@ final class BackgroundKeepAliveManager: NSObject, ObservableObject, CLLocationMa
             player.play()
             audioEngine = engine
             silentPlayerNode = player
+            observeConfigurationChanges(of: engine)
             silentAudioActive = true
             startAudioUpdateTimer()
             logger.info("[BKA][Start] engine running — silent audio keep-alive ACTIVE")
@@ -1878,10 +2029,7 @@ final class BackgroundKeepAliveManager: NSObject, ObservableObject, CLLocationMa
         logger.info("[BKA][Stop] reason=\(reason) sessions=\(sessions)")
         recordBKAEvent("Stop(reason=\(reason))")
         stopAudioUpdateTimer()
-        silentPlayerNode?.stop()
-        audioEngine?.stop()
-        silentPlayerNode = nil
-        audioEngine = nil
+        releaseSilentEngine()
         silentAudioActive = false
         // End the keep-alive intent — the coordinator re-applies the next-highest
         // intent's profile (reply TTS / capture) or deactivates the session,
@@ -1952,15 +2100,10 @@ final class BackgroundKeepAliveManager: NSObject, ObservableObject, CLLocationMa
             let toolName = info?.toolName ?? ""
             let toolStatus = info?.toolStatus ?? ""
             let icon = AgentLiveActivityManager.sfSymbol(forTool: toolName)
-            let displayName = AgentLiveActivityManager.displayName(forTool: toolName)
-            let statusText: String
-            if toolName.isEmpty {
-                statusText = AppLocalized("Working...")
-            } else if toolStatus.isEmpty {
-                statusText = displayName
-            } else {
-                statusText = "\(displayName) · \(toolStatus)"
-            }
+            // [T-status-copy-unify] Same line as the continued-processing card,
+            // localized here: the widget shows the string as given.
+            let statusText = ContinuedCardStatus.text(toolName: toolName, toolStatus: toolStatus,
+                                                      localize: { AppLocalized(String.LocalizationValue($0)) })
             logger.info("[LiveActivity][snapshot] sid=\(sid.prefix(8)) toolName=\(toolName) icon=\(icon) status=\(statusText) title=\(title.prefix(20))")
             return LiveSessionSnapshot(
                 sessionId: sid,
@@ -2041,134 +2184,6 @@ final class BackgroundKeepAliveManager: NSObject, ObservableObject, CLLocationMa
             startUpdateTimer()
             logger.info("[BackgroundKeepAlive] audioUpdateTimer stopped — fgTimer resumed")
         }
-    }
-}
-
-// MARK: - Background Interruption Tracker
-
-@MainActor
-final class BackgroundInterruptionTracker: ObservableObject {
-    static let shared = BackgroundInterruptionTracker()
-
-    @Published var showBanner = false
-
-    /// [T-bka-continued-hint] Why the banner is up. `.interrupted`: the system
-    /// suspended a run that had no keep-alive. `.ranSlowly`: the run stayed
-    /// alive in the background, but on iOS 26's continued-processing task -
-    /// the fallback keep-alive, which gets about a fifth of the CPU the
-    /// background-audio keep-alive does - so the banner suggests that one.
-    enum Reason { case interrupted, ranSlowly }
-    @Published private(set) var reason: Reason = .interrupted
-
-    /// Deep-link focus for "Enable": the switches that make the audio
-    /// keep-alive effective, plus Location Tracking - the standing location
-    /// session is what keeps the Live Activity refreshing - unless location
-    /// is switched off by the DEBUG override (LocationLAMode).
-    static var enableFocusQuery: String {
-        var q = "enhancedBackgroundExecution:true,backgroundSpeakEnabled:true"
-        if BackgroundKeepAliveManager.locationKeepAliveUsed { q += ",locationTrackingEnabled:true" }
-        return q
-    }
-
-    /// How many interruptions must accumulate before the banner is shown again.
-    /// Starts at 1 (remind on every interruption). Each "Remind me later" tap
-    /// doubles it, clamped to [minInterval, maxInterval] — true exponential
-    /// back-off: 1 → 2 → 4 → 8 → 10 (capped).
-    private static let minInterval = 1
-    private static let maxInterval = 10
-    private static let intervalKey = "enhancedBackgroundRemindInterval"
-    private static let countKey = "enhancedBackgroundInterruptionCount"
-
-    /// Current reminder frequency (show the banner once every `remindInterval`
-    /// interruptions). Defaults to 1 when unset.
-    var remindInterval: Int {
-        get {
-            let stored = UserDefaults.standard.integer(forKey: Self.intervalKey)
-            return stored <= 0 ? 1 : stored
-        }
-        set { UserDefaults.standard.set(newValue, forKey: Self.intervalKey) }
-    }
-
-    /// Accumulated interruptions since the last time the banner was shown or
-    /// the user tapped "Remind me later".
-    private var interruptionCount: Int {
-        get { UserDefaults.standard.integer(forKey: Self.countKey) }
-        set { UserDefaults.standard.set(newValue, forKey: Self.countKey) }
-    }
-
-    private var wasInterrupted = false
-    private var ranOnContinuedTask = false
-    private var cancellables: Set<AnyCancellable> = []
-
-    // [T-ios-scene-create-watchdog-corelocation] This singleton is first touched
-    // from a SwiftUI view body (BackgroundInterruptionBanner, mounted at the app
-    // root), so its init runs on the main thread during scene-create. Reaching
-    // for `BackgroundKeepAliveManager.shared` HERE is what dragged that manager's
-    // own dispatch_once — and, before the fix, its CoreLocation IPC — onto that
-    // critical path. Keep this init free of cross-singleton work and subscribe
-    // lazily instead.
-    private init() {}
-
-    /// Auto-dismiss the banner once enhanced background is turned on, so the
-    /// user isn't left wondering what else they need to enable after tapping
-    /// "Enable" and flipping the switch. Deferred out of `init()` (see above);
-    /// idempotent, and only forces the keep-alive manager once the banner is
-    /// actually being observed.
-    private var didSubscribe = false
-    func startObservingIfNeeded() {
-        guard !didSubscribe else { return }
-        didSubscribe = true
-        BackgroundKeepAliveManager.shared.$enhancedBackgroundEnabled
-            .removeDuplicates()
-            .sink { [weak self] enabled in
-                guard let self, enabled, self.showBanner else { return }
-                self.showBanner = false
-            }
-            .store(in: &cancellables)
-    }
-
-    func recordInterruption() {
-        wasInterrupted = true
-    }
-
-    /// [T-bka-continued-hint] The continued-processing task held the app in
-    /// the background (called from its progress ticks). Counted like an
-    /// interruption on the next foreground return, same reminder back-off.
-    func recordContinuedFallback() {
-        ranOnContinuedTask = true
-    }
-
-    /// Called when app returns to foreground. Counts the interruption (or the
-    /// slow continued-task period) and only surfaces the banner once the
-    /// running count reaches `remindInterval`. A real interruption wins over
-    /// a slow period: it is the worse outcome.
-    func checkOnForeground() {
-        let interrupted = wasInterrupted
-        let slow = ranOnContinuedTask
-        wasInterrupted = false
-        ranOnContinuedTask = false
-        guard interrupted || slow,
-              !BackgroundKeepAliveManager.shared.enhancedBackgroundEffective else { return }
-
-        interruptionCount += 1
-        guard interruptionCount >= remindInterval else { return }
-        // Threshold reached — reset the counter and show the banner.
-        interruptionCount = 0
-        reason = interrupted ? .interrupted : .ranSlowly
-        showBanner = true
-    }
-
-    func dismiss() {
-        showBanner = false
-    }
-
-    /// "Remind me later" — back off the reminder frequency (double it, clamped
-    /// to [minInterval, maxInterval]), clear the accumulated count, and dismiss.
-    func remindLaterAndDismiss() {
-        let doubled = remindInterval * 2
-        remindInterval = min(max(doubled, Self.minInterval), Self.maxInterval)
-        interruptionCount = 0
-        showBanner = false
     }
 }
 
@@ -2275,39 +2290,6 @@ struct BackgroundInterruptionBanner: View {
     }
 }
 
-// [T-sched-notif-in-place] BEGIN bg-task-notification-id
-/// Identity of the "task finished in the background" notification.
-///
-/// iOS replaces a delivered notification in place when a new request reuses its
-/// identifier. A scheduled task fires again and again in the same conversation,
-/// and with a fresh identifier per completion every run added another entry - a
-/// loop every 10 minutes left a column of identical banners in Notification
-/// Center. A run opened by a scheduled firing now uses one identifier per
-/// (conversation, scheduled task), so each run updates that task's notification;
-/// any other completion keeps its own entry, as before.
-enum BackgroundTaskNotificationID {
-    static func make(sessionId: String, scheduledJobId: String?, now: Date) -> String {
-        if let scheduledJobId, !scheduledJobId.isEmpty {
-            return "bg-task-\(sessionId)-job-\(scheduledJobId)"
-        }
-        return "bg-task-\(sessionId)-\(now.timeIntervalSince1970)"
-    }
-
-    /// The scheduled task whose firing opened a turn, from the text parts of the
-    /// user message that opened it: a firing arrives as a `kind="scheduled"`
-    /// agent callback envelope, on its own or next to other parts (a queued
-    /// injection adds its reminder as a separate part).
-    static func scheduledJobId(inTurnTexts texts: [String]) -> String? {
-        for text in texts {
-            guard let callback = AgentCallback.parse(text.trimmingCharacters(in: .whitespacesAndNewlines)),
-                  callback.kind == .scheduled else { continue }
-            return callback.jobId
-        }
-        return nil
-    }
-}
-// [T-sched-notif-in-place] END bg-task-notification-id
-
 // MARK: - Continued processing (iOS 26+) [T-bka-continued-processing]
 
 /// iOS 26's BGContinuedProcessingTask as the FALLBACK keep-alive.
@@ -2346,6 +2328,30 @@ extension BackgroundKeepAliveManager {
 
     static let continuedModeKey = "bka.continuedProcessingMode"
     static let continuedIdPrefix = "com.openminis.app.continued."
+
+    /// [T-bka-continued-killed-card] The id of the continued task this process
+    /// is running, cleared when it completes. Still set at the next launch =
+    /// the process died with the task running (an app update, a crash, a
+    /// force-quit, jetsam).
+    ///
+    /// The system then shows that task's card as "Task failed" (zh-Hans
+    /// 任务失败) on the Lock Screen and in the Dynamic Island, and it stays
+    /// until the user swipes it away. The app cannot clear it - tried on an
+    /// iPhone 11 / iOS 27.2 (2026-10-15) after killing a run by reinstalling:
+    /// pendingTaskRequests() is empty, cancel(taskRequestWithIdentifier:),
+    /// cancelAllTaskRequests(), registering the old id, and submitting and
+    /// completing a new request with the old id (its handler ran) all left
+    /// the card in place; a new run's task gets a card of its own. So this
+    /// only logs it: a user report of a lingering "Task failed" card maps to
+    /// this line.
+    static let continuedRunningIdKey = "bka.continuedRunningTaskId"
+
+    func reportContinuedTaskLeftRunning() {
+        let d = UserDefaults.standard
+        guard let id = d.string(forKey: Self.continuedRunningIdKey) else { return }
+        d.removeObject(forKey: Self.continuedRunningIdKey)
+        logger.warning("[BKA][Continued] the previous process ended with task \(id) still running - iOS shows its card as \"Task failed\" until the user swipes it away (the app cannot clear it)")
+    }
 
     /// The settings switch wins: off (the default) means never. When it is on,
     /// a DEBUG override (bka.continuedProcessingMode) may pick another mode;
@@ -2417,31 +2423,48 @@ extension BackgroundKeepAliveManager {
     }
 
     /// [T-bka-continued-card-copy] What the system's task card shows.
-    /// [T-bka-continued-card-status] Title stays fixed; the subtitle now says
-    /// what the most recently active session is doing, like the Live Activity:
-    /// "Thinking deeply…", "Replying…", or the tool and its title ("Shell ·
-    /// Build the project"), prefixed with the session count when more than one
-    /// runs. Task Status Privacy keeps the old content-free text (session count
-    /// and "please don't stop"), as it redacts the Live Activity. Refreshed with
-    /// every progress tick (2s), so it follows the run.
-    private func continuedCardText() -> (title: String, subtitle: String) {
+    /// [T-bka-continued-card-status] The subtitle is the Live Activity's
+    /// status line (ContinuedCardStatus.text), prefixed with the session count
+    /// when more than one runs.
+    /// [T-bka-continued-card-title] The title is "<assistant> is Processing…"
+    /// until the run's first tool call or reply, then the conversation's
+    /// title. Several sessions take turns (ContinuedCardRotator: a card holds
+    /// for at least 3s, then the next one that changed). Task Status Privacy
+    /// keeps the content-free text (session count and "please don't stop"),
+    /// as it redacts the Live Activity.
+    private func continuedCardText(now: Date = Date()) -> (title: String, subtitle: String) {
         let tracker = SessionActivityTracker.shared
         let n = max(1, tracker.busySessions.count)
-        let title = AppLocalized("Minis is Processing…")
+        let localize: (String) -> String = { AppLocalized(String.LocalizationValue($0)) }
+        let assistant = AgentLiveActivityManager.currentSoulName()
+        let processing = String(format: AppLocalized("%@ is Processing…"), assistant)
+        // [T-bka-continued-card-final] Ended sessions, unless they run again.
+        let finished = continuedFinished.filter { !tracker.activeSessions.contains($0.key) }
+        if tracker.activeSessions.isEmpty, let last = finished.values.max(by: { $0.at < $1.at }) {
+            return (last.card.title, ContinuedCardStatus.subtitle(status: last.card.subtitle, sessionCount: finished.count, localize: localize))
+        }
         if liveActivityPrivacyMode {
             // Kept short: the card truncates long subtitles (seen on device).
             let subtitle = n == 1
                 ? AppLocalized("1 session running, please don't stop")
                 : String(format: AppLocalized("%lld sessions running, please don't stop"), n)
-            return (title, subtitle)
+            return (processing, subtitle)
         }
-        let latest = tracker.sessionToolInfo
-            .filter { tracker.activeSessions.contains($0.key) }
-            .max { $0.value.lastActivity < $1.value.lastActivity }?.value
-        let status = ContinuedCardStatus.text(toolName: latest?.toolName ?? "",
-                                              toolStatus: latest?.toolStatus ?? "",
-                                              localize: { AppLocalized(String.LocalizationValue($0)) })
-        return (title, ContinuedCardStatus.subtitle(status: status, sessionCount: n, localize: { AppLocalized(String.LocalizationValue($0)) }))
+        let cards = tracker.activeSessions.sorted().map { sid -> ContinuedCard in
+            let info = tracker.sessionToolInfo[sid]
+            return ContinuedCard(
+                sessionId: sid,
+                title: ContinuedCardStatus.title(sessionTitle: info?.title ?? "", started: info?.hasStarted ?? false,
+                                                 assistantName: assistant, localize: localize),
+                subtitle: ContinuedCardStatus.text(toolName: info?.toolName ?? "", toolStatus: info?.toolStatus ?? "",
+                                                   localize: localize))
+        } + finished.values.sorted { $0.at < $1.at }.map(\.card)
+        guard let card = continuedCardRotator.next(cards: cards, now: now) else {
+            // Busy without a running loop (waiting for a scheduled run or a
+            // delegated job).
+            return (processing, ContinuedCardStatus.subtitle(status: AppLocalized("Working..."), sessionCount: n, localize: localize))
+        }
+        return (card.title, ContinuedCardStatus.subtitle(status: card.subtitle, sessionCount: n, localize: localize))
     }
 
     var continuedTaskRunning: Bool { continuedTask != nil }
@@ -2481,6 +2504,10 @@ extension BackgroundKeepAliveManager {
         // An iPad app on a Mac is never suspended in the background.
         if ProcessInfo.processInfo.isiOSAppOnMac || ProcessInfo.processInfo.isMacCatalystApp { return }
         let mode = Self.continuedMode
+        // [T-la-finish-hold] Run over but the final Live Activity update not
+        // yet shown: keep a running task (completing it stops the Lock Screen
+        // from rendering), and submit nothing new. endFinishHold re-evaluates.
+        if finishHolding && !continuedBusy { return }
         guard continuedBusy, continuedWanted else {
             finishContinuedTask(success: true, reason: "\(caller) mode=\(mode.rawValue) busy=\(continuedBusy) wanted=\(continuedWanted)")
             return
@@ -2529,6 +2556,7 @@ extension BackgroundKeepAliveManager {
         }
         let card = continuedCardText()
         let request = BGContinuedProcessingTaskRequest(identifier: id, title: card.title, subtitle: card.subtitle)
+        continuedLastCard = card.title + "\n" + card.subtitle
         request.strategy = .fail
         do {
             try BGTaskScheduler.shared.submit(request)
@@ -2552,6 +2580,7 @@ extension BackgroundKeepAliveManager {
         continuedPendingId = nil
         continuedTask = task
         continuedHandlerHold = hold
+        UserDefaults.standard.set(id, forKey: Self.continuedRunningIdKey)
         task.progress.totalUnitCount = 100
         task.progress.completedUnitCount = 0
         logger.info("[BKA][Continued] task STARTED id=\(id) appState=\(UIApplication.shared.applicationState.rawValue)")
@@ -2559,7 +2588,10 @@ extension BackgroundKeepAliveManager {
             AgentLiveActivityManager.shared.restartForIslandPriority(reason: "continuedTaskStarted")
         }
         continuedProgressTimer?.invalidate()
-        continuedProgressTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+        // 1s so a card held for ContinuedCardRotator.minHold (3s) is replaced
+        // close to 3s, not on the next 2s boundary; the card itself is only
+        // pushed when it changes.
+        continuedProgressTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in self?.tickContinuedProgress() }
         }
         // Preferred mode: location stands down while the task runs.
@@ -2574,15 +2606,54 @@ extension BackgroundKeepAliveManager {
         // Unknown length: keep moving, never reaching the end.
         if p.totalUnitCount - p.completedUnitCount < 10 { p.totalUnitCount += 100 }
         p.completedUnitCount += 1
-        let card = continuedCardText()
-        task.updateTitle(card.title, subtitle: card.subtitle)
+        refreshContinuedCard(task)
         if UIApplication.shared.applicationState != .active {
             continuedLastBackgroundTick = Date()
             BackgroundInterruptionTracker.shared.recordContinuedFallback()
         }
-        if p.completedUnitCount % 5 == 0 {
+        if p.completedUnitCount % 10 == 0 {
             logger.info("[BKA][Continued] tick \(p.completedUnitCount)/\(p.totalUnitCount) appState=\(UIApplication.shared.applicationState.rawValue) bgRemaining=\(Int(min(UIApplication.shared.backgroundTimeRemaining, 99999)))")
         }
+    }
+
+    /// Push the card's text when it changed.
+    @available(iOS 26.0, *)
+    private func refreshContinuedCard(_ task: BGContinuedProcessingTask) {
+        let card = continuedCardText()
+        guard card.title + "\n" + card.subtitle != continuedLastCard else { return }
+        continuedLastCard = card.title + "\n" + card.subtitle
+        task.updateTitle(card.title, subtitle: card.subtitle)
+    }
+
+    /// [T-bka-continued-card-final] A run ended (not one only waiting for its
+    /// scheduled follow-up): keep its result on the card - the Live
+    /// Activity's end glyph and the conversation title, with the last
+    /// message, or the end status when there is none. Task Status Privacy
+    /// shows the assistant name and the status only.
+    func continuedSessionEnded(sessionId: String, fallbackTitle: String, message: String,
+                               outcome: LiveSessionEndOutcome) {
+        guard #available(iOS 26.0, *), let task = continuedTask as? BGContinuedProcessingTask else { return }
+        let localize: (String) -> String = { AppLocalized(String.LocalizationValue($0)) }
+        let assistant = AgentLiveActivityManager.currentSoulName()
+        let status = AgentLiveActivityManager.finishedStatus(outcome)
+        let name: String
+        let line: String
+        if liveActivityPrivacyMode {
+            name = assistant
+            line = status
+        } else {
+            name = ContinuedCardStatus.usableTitle(SessionActivityTracker.shared.knownTitles[sessionId] ?? "", localize: localize)
+                ?? ContinuedCardStatus.usableTitle(fallbackTitle, localize: localize)
+                ?? assistant
+            let m = AgentLiveActivityManager.collapseLastMessage(message)
+            line = m.isEmpty ? status : m
+        }
+        let card = ContinuedCard(sessionId: "done:" + sessionId,
+                                 title: ContinuedCardStatus.finishedTitle(name, outcome: outcome.rawValue),
+                                 subtitle: line)
+        continuedFinished[sessionId] = (card, Date())
+        logger.info("[BKA][Continued] session \(sessionId.prefix(8)) ended outcome=\(outcome.rawValue) - card shows its result")
+        refreshContinuedCard(task)
     }
 
     private func continuedTaskExpired(id: String) {
@@ -2601,6 +2672,11 @@ extension BackgroundKeepAliveManager {
         continuedEndCallbacks = []
         guard #available(iOS 26.0, *), let task = continuedTask as? BGContinuedProcessingTask else { return }
         continuedTask = nil
+        UserDefaults.standard.removeObject(forKey: Self.continuedRunningIdKey)
+        // [T-bka-continued-card-final] The system keeps the last text on the
+        // finished card: make it the result, not a stale status.
+        if !continuedFinished.isEmpty { refreshContinuedCard(task) }
+        continuedFinished = [:]
         task.progress.completedUnitCount = task.progress.totalUnitCount
         task.setTaskCompleted(success: success)
         continuedHandlerHold?.signal()
@@ -2634,13 +2710,46 @@ enum UserAttention {
     }
 }
 
-/// The app-icon badge (the Dock badge on a Mac): running tasks plus
-/// notifications posted while the user was away and not yet seen.
+// BEGIN AppBadge
+/// The app-icon badge (the Dock badge of the iPad app on a Mac).
+/// [FIX-261027-33] The sidebar's unread conversations and the conversations
+/// running now, counted together: each conversation once, so one that is
+/// still unread from its last turn and running again counts one, not two
+/// (the sidebar shows it once too). Running conversations count only while
+/// task notifications are on (Apple HIG: the badge is a notification
+/// affordance); unread ones always do - they are the sidebar's red dots, not
+/// notifications, and stay until read.
+///
+/// [FIX-261028-01] "Each once" holds only if both sets name a conversation the
+/// same way, and they do not always: a new chat's first send marks it running
+/// under its draft id until `ensureSession` moves it to the real id (the two
+/// can be published together for a moment), and a sub agent's view model puts
+/// its own conversation in the running set beside its parent. So both sets
+/// are first reduced to the conversations the sidebar shows
+/// (`conversations`): draft ids through the tracker's aliases, sub agents out.
 enum AppBadge {
-    static func total(runningSessions: Int, notificationsEnabled: Bool, unseenNotifications: Int) -> Int {
-        (notificationsEnabled ? runningSessions : 0) + max(0, unseenNotifications)
+    static func total(unreadSessions: Set<String>, runningSessions: Set<String>, notificationsEnabled: Bool,
+                      draftAliases: [String: String] = [:], subAgentSessions: Set<String> = []) -> Int {
+        let unread = conversations(unreadSessions, draftAliases: draftAliases, subAgentSessions: subAgentSessions)
+        let running = conversations(runningSessions, draftAliases: draftAliases, subAgentSessions: subAgentSessions)
+        return (notificationsEnabled ? unread.union(running) : unread).count
+    }
+
+    /// The conversations behind `ids`: a draft id with a known alias becomes
+    /// its real id; a sub agent's conversation is dropped. An id with no alias
+    /// stays as it is (at worst a chat counts twice for a moment, never less).
+    static func conversations(_ ids: Set<String>, draftAliases: [String: String],
+                              subAgentSessions: Set<String>) -> Set<String> {
+        var out: Set<String> = []
+        for id in ids {
+            let real = draftAliases[id] ?? id
+            guard !subAgentSessions.contains(id), !subAgentSessions.contains(real) else { continue }
+            out.insert(real)
+        }
+        return out
     }
 }
+// END AppBadge
 // [T-mac-dock-badge] END user-attention-badge
 
 // MARK: - Background behaviour profile (DEBUG) [T-bka-debug-profile]
@@ -2751,91 +2860,36 @@ extension BackgroundKeepAliveManager {
 }
 #endif
 
-// BEGIN SilentAudioWatchdog
-/// [T-bka-audio-dead-watchdog] What to do about the keep-alive audio right now.
-enum SilentAudioWatchdog {
-    enum Action: Equatable {
-        /// Nothing to do: not wanted, or really playing.
-        case none
-        /// Marked active but the engine is not running: tear down and restart.
-        case restart
-        /// Wanted but not started: run the normal evaluation.
-        case evaluate
-    }
-
-    /// - wantsKeepAlive: backgrounded, sessions busy, background audio allowed
-    ///   and not suspended for reply speech or media.
-    /// - markedActive: our own flag (`silentAudioActive`).
-    /// - engineRunning: what the engine reports (`AVAudioEngine.isRunning`).
-    static func decide(wantsKeepAlive: Bool, markedActive: Bool, engineRunning: Bool) -> Action {
-        guard wantsKeepAlive else { return .none }
-        if markedActive { return engineRunning ? .none : .restart }
-        return .evaluate
-    }
-}
-
-/// [T-bka-audio-dead-expiry] What the finite UIKit background task's expiry
-/// handler does.
-enum BGTaskExpiryPolicy {
-    enum Action: Equatable {
-        /// A continued-processing task holds the app: end this task, keep running.
-        case endOnly
-        /// Keep-alive audio is really playing: take a fresh task, keep running.
-        case rearm
-        /// Nothing holds the app: stop the shell, end the task, resume in the
-        /// foreground. The only safe answer - the system kills an app that is
-        /// still holding a task when the time runs out.
-        case suspend
-    }
-
-    /// - keepAliveConfigured: the settings allow background audio keep-alive.
-    /// - silentAudioPlaying: the engine is running NOW. The setting alone is
-    ///   not enough: with the audio dead, the "re-armed" task is granted only
-    ///   the seconds that were left.
-    static func decide(continuedTaskRunning: Bool, keepAliveConfigured: Bool, silentAudioPlaying: Bool) -> Action {
-        if continuedTaskRunning { return .endOnly }
-        if keepAliveConfigured && silentAudioPlaying { return .rearm }
-        return .suspend
-    }
-}
-// END SilentAudioWatchdog
-
 // BEGIN ContinuedCardStatus
-/// [T-bka-continued-card-status] The continued-processing card's subtitle,
-/// from one session's tool info (SessionActivityTracker.SessionToolInfo).
-/// Foundation only, with localization injected, so the standalone test can
-/// compile this block.
+/// [T-bka-continued-card-status] The status line for one session's tool info
+/// (SessionActivityTracker.SessionToolInfo), shared by the Live Activity and
+/// the continued-processing card so both say the same thing.
+/// [T-status-copy-unify] One wording, the Live Activity's: "Working..." before
+/// the first step, "Thinking", "Responding", or the tool's name and its title
+/// ("Shell · Build the project"). Foundation only, with localization injected,
+/// so the standalone test can compile this block.
 enum ContinuedCardStatus {
     /// Longest tool title kept; the card truncates anyway, this just keeps the
     /// tool name in view and the update small.
     static let maxDetailLength = 60
 
     static func text(toolName: String, toolStatus: String, localize: (String) -> String) -> String {
+        guard !toolName.isEmpty else { return localize("Working...") }
+        let label = localize(toolLabel(toolName))
+        // Thinking has no title, and a text block's status is the token
+        // "streaming", never prose.
+        if toolName == "thinking" || toolName == "text" { return label }
         let detail = toolStatus
             .components(separatedBy: .newlines).joined(separator: " ")
             .trimmingCharacters(in: .whitespaces)
+        guard !detail.isEmpty else { return label }
         let shortDetail = detail.count > maxDetailLength ? String(detail.prefix(maxDetailLength)) + "…" : detail
-        switch toolName {
-        case "": return localize("Working…")
-        case "thinking": return localize("Thinking deeply…")
-        // The status of a text block is the token "streaming", never prose.
-        case "text": return localize("Replying…")
-        default:
-            guard let label = toolLabel(toolName) else {
-                return shortDetail.isEmpty ? localize("Working…") : shortDetail
-            }
-            return shortDetail.isEmpty ? localize(label) : "\(localize(label)) · \(shortDetail)"
-        }
+        return "\(label) · \(shortDetail)"
     }
 
-    static func subtitle(status: String, sessionCount: Int, localize: (String) -> String) -> String {
-        guard sessionCount > 1 else { return status }
-        return String(format: localize("%lld sessions · %@"), sessionCount, status)
-    }
-
-    /// Catalog keys for the tools the Live Activity names
-    /// (AgentLiveActivityManager.displayName); nil = show the title alone.
-    static func toolLabel(_ toolName: String) -> String? {
+    /// Catalog key naming a tool; AgentLiveActivityManager.displayName reads
+    /// this table too.
+    static func toolLabel(_ toolName: String) -> String {
         switch toolName {
         case "browser", "browser_use": return "Browser"
         case "shell", "shell_execute": return "Shell"
@@ -2844,9 +2898,95 @@ enum ContinuedCardStatus {
         case "file_edit": return "Edit File"
         case "read_image": return "Read Image"
         case "memory": return "Memory"
+        case "text": return "Responding"
+        case "thinking": return "Thinking"
         case "code_interpret": return "Code"
-        default: return nil
+        default: return "Working"
         }
+    }
+
+    /// [T-bka-continued-card-title] The card's title for one session: the
+    /// assistant's name ("Minis is Processing…") until the run's first tool
+    /// call or reply, then the conversation's title. An untitled conversation
+    /// (or one still called "New Chat") keeps the assistant line.
+    static func title(sessionTitle: String, started: Bool, assistantName: String,
+                      localize: (String) -> String) -> String {
+        if started, let t = usableTitle(sessionTitle, localize: localize) { return t }
+        return String(format: localize("%@ is Processing…"), assistantName)
+    }
+
+    /// A conversation title worth showing: one line, not empty, not "New Chat".
+    static func usableTitle(_ raw: String, localize: (String) -> String) -> String? {
+        let t = raw.components(separatedBy: .newlines).joined(separator: " ")
+            .trimmingCharacters(in: .whitespaces)
+        guard !t.isEmpty, t != "New Chat", t != localize("New Chat") else { return nil }
+        return t
+    }
+
+    /// [T-bka-continued-card-final] A finished session's title: the Live
+    /// Activity's end glyph (as text - the card shows no images), then the
+    /// title. `outcome` is a LiveSessionEndOutcome raw value.
+    static func finishedTitle(_ title: String, outcome: String) -> String {
+        let glyph: String
+        switch outcome {
+        case "failed": glyph = "❌"
+        case "stopped": glyph = "⏹️"
+        case "paused": glyph = "⏸️"
+        default: glyph = "✅"
+        }
+        return "\(glyph) \(title)"
+    }
+
+    static func subtitle(status: String, sessionCount: Int, localize: (String) -> String) -> String {
+        guard sessionCount > 1 else { return status }
+        return String(format: localize("%lld sessions · %@"), sessionCount, status)
+    }
+}
+
+/// [T-bka-continued-card-title] One session's card, before the session-count
+/// prefix (a count change must not count as every session changing).
+struct ContinuedCard: Equatable {
+    var sessionId: String
+    var title: String
+    var subtitle: String
+}
+
+/// [T-bka-continued-card-title] Picks which session the card shows when
+/// several run. A card stays up for at least `minHold` seconds, so a fast
+/// tool sequence cannot replace it before it can be read; after that the
+/// next session whose card changed since it was last shown takes over, in
+/// round-robin order. Nothing changed = the card stays put. One session is
+/// the same rule: its updates are spaced `minHold` apart.
+struct ContinuedCardRotator {
+    static let minHold: TimeInterval = 3
+    private(set) var shown: ContinuedCard?
+    private var shownAt: Date = .distantPast
+    /// The card last displayed per session.
+    private var lastShown: [String: ContinuedCard] = [:]
+
+    /// `cards` in a stable order (the round-robin order).
+    mutating func next(cards: [ContinuedCard], now: Date) -> ContinuedCard? {
+        guard !cards.isEmpty else {
+            shown = nil
+            lastShown = [:]
+            return nil
+        }
+        let ids = Set(cards.map(\.sessionId))
+        lastShown = lastShown.filter { ids.contains($0.key) }
+        let shownIdx = shown.flatMap { s in cards.firstIndex { $0.sessionId == s.sessionId } }
+        if let s = shown, shownIdx != nil, now.timeIntervalSince(shownAt) < Self.minHold { return s }
+        // Round-robin from the one after the shown session; it comes last.
+        let start = shownIdx.map { $0 + 1 } ?? 0
+        let order = (0..<cards.count).map { cards[(start + $0) % cards.count] }
+        let pick = order.first { lastShown[$0.sessionId] != $0 }
+            ?? shownIdx.map { cards[$0] }
+            ?? cards[0]
+        if pick != shown {
+            shown = pick
+            shownAt = now
+        }
+        lastShown[pick.sessionId] = pick
+        return pick
     }
 }
 // END ContinuedCardStatus

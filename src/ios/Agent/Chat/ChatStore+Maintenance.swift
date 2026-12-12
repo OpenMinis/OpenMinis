@@ -11,7 +11,6 @@
 import Foundation
 import SQLite3
 import SwiftAnthropic
-import UIKit
 import os.log
 
 private let logger = AppLogger(category: "ChatStore")
@@ -171,9 +170,9 @@ extension ChatStore {
         exec("BEGIN TRANSACTION")
 
         // Step 1: reload messages by a stable composite key to drive sortOrder rewrite.
-        // Order by (created_at, id) ignoring the current sort_order entirely — this gives
-        // us a canonical sequence independent of any existing duplicates.
-        let selectSql = "SELECT id, sort_order FROM messages WHERE session_id = ? ORDER BY created_at ASC, id ASC"
+        // Canonical order is created_at first; see SessionOrderRules.repairSelectSQL for
+        // why ties go to the current sort_order before the id.
+        let selectSql = SessionOrderRules.repairSelectSQL
         var rows: [(id: String, oldSortOrder: Int)] = []
         var selStmt: OpaquePointer?
         if sqlite3_prepare_v2(db, selectSql, -1, &selStmt, nil) == SQLITE_OK {
@@ -365,13 +364,27 @@ enum SessionOrderRules {
     /// merges are slotted by (created_at, id) rank). Gaps are not an anomaly:
     /// pruning and tail deletes leave them, and nothing depends on sort_orders
     /// being dense or starting at 0. Bind 1: session_id.
+    ///
+    /// [FIX-261105-09] Equal created_at values tie-break on sort_order, then
+    /// id. With id alone, rows that share a time (a backup restores whole
+    /// seconds; a same-second user, toolUse, toolResult, reply turn is common)
+    /// were reported as inverted and renumbered in random-UUID order, which
+    /// put a tool result before its call. sort_order is the order they were
+    /// written in, so it is the right tie-break; a real time inversion is
+    /// still found.
     static let inversionProbeSQL = """
         SELECT 1 FROM (
           SELECT ROW_NUMBER() OVER (ORDER BY sort_order ASC, created_at ASC, id ASC) AS by_sort,
-                 ROW_NUMBER() OVER (ORDER BY created_at ASC, id ASC) AS by_time
+                 ROW_NUMBER() OVER (ORDER BY created_at ASC, sort_order ASC, id ASC) AS by_time
           FROM messages WHERE session_id = ?
         ) WHERE by_sort != by_time LIMIT 1
         """
+
+    /// repairSession's canonical order: the same key as inversionProbeSQL's
+    /// by_time, so a repair leaves nothing for the probe to find. Bind 1:
+    /// session_id.
+    static let repairSelectSQL =
+        "SELECT id, sort_order FROM messages WHERE session_id = ? ORDER BY created_at ASC, sort_order ASC, id ASC"
 
     /// First sort_order a repair assigns. Rows are renumbered densely in
     /// canonical order so they END at the old maximum (or at n-1 when

@@ -661,7 +661,7 @@ final class SelectableMarkdownTextView: UITextView, UIGestureRecognizerDelegate 
 
         // Show "Copied" toast near the code
         let toast = UILabel()
-        toast.text = "Copied"
+        toast.text = AppLocalized("Copied")
         toast.font = .systemFont(ofSize: 11, weight: .medium)
         toast.textColor = .white
         toast.backgroundColor = UIColor.black.withAlphaComponent(0.75)
@@ -844,6 +844,11 @@ final class SelectableMarkdownTextView: UITextView, UIGestureRecognizerDelegate 
     /// [T-in-chat-search] "Search in Chat" from the selection menu; receives
     /// the selected text (nil when nothing is selected) as the query.
     var onSearchInChat: ((String?) -> Void)?
+    /// [FIX-261029-12] "Copy Full Reply": the block shown here and, read at
+    /// tap time, every block of its message, so a reply split into several
+    /// text blocks is copied whole.
+    var copyBlockId: UUID?
+    var fullReplyBlocks: (() -> [FullReplyCopy.Block])?
 
     // Used by SelectableMarkdownTextView+SearchHighlight.swift.
     /// [T-in-chat-search] The search highlight of the block shown here, the

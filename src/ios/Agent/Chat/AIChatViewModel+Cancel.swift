@@ -15,12 +15,43 @@ import CryptoKit
 import Foundation
 import ImageIO
 import SQLite3
-import UIKit
 import os.log
 
 private let logger = AppLogger(category: "AIChatVM")
 
+/// [T-stop-scope] What a user Stop takes down.
+enum StopScope: String {
+    /// The streaming reply, its running tools and anything waiting on the
+    /// user. Sub agents (background, queued, and a wait-mode one the turn was
+    /// waiting on) and scheduled tasks keep running and report back here.
+    case currentTurn
+    /// Everything this conversation has in flight — the Stop of old.
+    case everything
+}
+
+/// [T-stop-scope] What else this conversation has running besides its own
+/// turn, as the stop-scope dialog lists it. Read once when the dialog opens.
+struct BackgroundWorkSnapshot: Equatable {
+    var runningSubAgents = 0
+    var queuedSubAgents = 0
+    var scheduledTasks = 0
+
+    var isEmpty: Bool { runningSubAgents == 0 && queuedSubAgents == 0 && scheduledTasks == 0 }
+}
+
 extension AIChatViewModel {
+    /// [T-stop-scope] Sub agents and timers that a "Stop Current Turn Only"
+    /// would leave running. Same sources `cancel(scope: .everything)` stops.
+    @MainActor
+    func backgroundWorkSnapshot() -> BackgroundWorkSnapshot {
+        guard let sid = sessionId, !isHelper else { return BackgroundWorkSnapshot() }
+        let registry = AgentJobRegistry.shared
+        return BackgroundWorkSnapshot(
+            runningSubAgents: registry.activeChildren(parent: sid).filter { $0.isWorking && !$0.looksStuck }.count,
+            queuedSubAgents: registry.queuedCount(parent: sid),
+            scheduledTasks: registry.liveScheduledJobs(createdBy: sid).count)
+    }
+
     /// [T-ios-switch-model-ghost-retry] Stop everything still aimed at the
     /// PREVIOUS model when the user switches model mid-conversation.
     ///
@@ -95,11 +126,15 @@ extension AIChatViewModel {
             // The loop is ending, so there is no next request to apply a
             // pending switch to; the next turn resolves the new binding anyway.
             pendingModelSwitch = false
+            // [T-stop-scope] Not a turn-only Stop: keep the old muting.
+            stopKeepsBackgroundWork = false
             // Mark as user-initiated so the loop's error handler treats the
             // CancellationError as an interruption (message marked resumable)
             // rather than surfacing the old model's error — the whole point is
             // that the user has already moved on from it.
             userDidCancel = true
+            NetCancelLog.note(.userStop, site: "AIChatViewModel.cancelForModelSwitch",   // [FIX-261107-01] Diagnostics only.
+                              id: "sid=\(sessionId?.prefix(8) ?? "nil")", detail: "model-switch=\(reason)")
             currentTask?.cancel()
             currentTask = nil
             dropPresetsOfStoppedTurn()  // [T-preset-cleared-on-stop]
@@ -117,6 +152,11 @@ extension AIChatViewModel {
             titleGenEpoch &+= 1
             isTitleGenerating = false
         }
+        // [FIX-261103-11] Breadcrumb only: the network teardown this leads to
+        // queues in LLMCancelGate.
+        if hadLoop || hadTitleGen {
+            LLMCancelGate.shared.trigger("model-switch \(reason)")
+        }
     }
 
     /// [T-ios-switch-model-next-request] The model-specific part of the system
@@ -130,10 +170,26 @@ extension AIChatViewModel {
         return s
     }
 
-    func cancel() {
+    /// Stop this conversation. `.everything` (the default, and what every
+    /// programmatic caller gets) is the Stop of old. `.currentTurn` is the
+    /// stop-scope dialog's "Stop Current Turn Only" [T-stop-scope]: the reply,
+    /// its tools and a pending user_ask end exactly as before, but the sub
+    /// agent backlog, the running sub agents and the scheduled tasks are left
+    /// alone, and their results keep reaching this conversation.
+    func cancel(scope: StopScope = .everything) {
         let lastBlocks = (messages.last?.role == .assistant) ? messages.last!.blocks.count : -1
         let lastRole = messages.last.map { $0.role == .assistant ? "assistant" : "user" } ?? "nil"
-        logger.info("⏹️ cancel() START session=\(self.sessionId ?? "nil") isProcessing=\(self.isProcessing) lastRole=\(lastRole) lastBlocks=\(lastBlocks) currentTask=\(self.currentTask != nil)")
+        logger.info("⏹️ cancel() START scope=\(scope.rawValue) session=\(self.sessionId ?? "nil") isProcessing=\(self.isProcessing) lastRole=\(lastRole) lastBlocks=\(lastBlocks) currentTask=\(self.currentTask != nil)")
+        // [FIX-261103-11] Breadcrumb only: the UI and the loop stop right
+        // here; the network teardown this leads to queues in LLMCancelGate.
+        LLMCancelGate.shared.trigger("cancel.\(scope.rawValue) sid=\(self.sessionId?.prefix(8) ?? "nil")")
+        // [FIX-261107-01] Diagnostics only: the Stop that ends this chat's requests.
+        NetCancelLog.note(.userStop, site: "AIChatViewModel.cancel(scope:)", id: "sid=\(sessionId?.prefix(8) ?? "nil")",
+                          detail: "scope=\(scope.rawValue) processing=\(isProcessing ? 1 : 0) task=\(currentTask != nil ? 1 : 0)")
+        // [T-stop-scope] Before anything below can wake the loop: the
+        // wait-mode subagent_task poll reads it the moment its Task is
+        // cancelled, to move the agent to the background instead of killing it.
+        stopKeepsBackgroundWork = scope == .currentTurn
         dumpCandidateState("cancel-START")
         // [T-ios-queued-candidate-not-onscreen] Snapshot the queue + on-screen
         // messages at Stop time, and again 500ms later, so we can see whether a
@@ -145,6 +201,17 @@ extension AIChatViewModel {
         isSuspended = false
         if let sid = sessionId {
             SessionConcurrencyManager.shared.cancelWait(sessionId: sid)
+        }
+        if let sid = sessionId, scope == .everything {
+            // [T-stop-scope] A full stop mutes sub agent results explicitly.
+            // They used to be muted only implicitly, through `userDidCancel`,
+            // which a turn-only Stop also sets but must not mute with — so
+            // that rule now excludes it (`delegationResultsAreMuted`), and
+            // this keeps [T-stop-sibling-subagent]'s protection for the full
+            // stop: a sibling finishing in the stop window cannot restart it.
+            if !isHelper {
+                muteDelegationResults(reason: "user stopped the conversation")
+            }
             // [T-sub-agents-busy] Stop means stop everything this conversation
             // has in flight, including sub agents delegated in the background.
             // The composer now shows Stop while only they are running, so it
@@ -203,6 +270,9 @@ extension AIChatViewModel {
             NotificationCenter.default.removeObserver(obs)
             foregroundObserver = nil
         }
+        // [FIX-261031-04] Record only: the streams this Stop ends. The router
+        // no longer falls back or retries after a Stop (StopRouting).
+        StreamTraceRegistry.shared.noteUserStop(fallback: "suppressed", at: "stop")
         // [T-user-ask] A question waiting on the user ends with the run.
         cancelPendingUserAsk()
         userDidCancel = true
@@ -249,7 +319,10 @@ extension AIChatViewModel {
                 for queued in promptQueue {
                     messages.removeAll { $0.queuedPromptId == queued.id }
                 }
-                if let last = promptQueue.last {
+                // [FIX-261018-07] Only a prompt the user typed goes back into
+                // the composer; a parked job/scheduled/CLI prompt would
+                // overwrite the user's current draft with text they never wrote.
+                if let last = promptQueue.last(where: { $0.fromComposer }) {
                     inputText = last.text
                     attachments = last.attachments
                 }

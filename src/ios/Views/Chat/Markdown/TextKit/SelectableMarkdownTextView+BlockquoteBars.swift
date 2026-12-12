@@ -39,6 +39,8 @@ extension SelectableMarkdownTextView {
         struct BarSpan {
             let depth: Int
             var rect: CGRect
+            /// [FEAT-261105-13] A right-to-left quote draws its bars on the right.
+            var rightToLeft: Bool = false
         }
         var spans: [BarSpan] = []
 
@@ -49,6 +51,8 @@ extension SelectableMarkdownTextView {
         // when a blockquote is followed by a paragraph containing inline code
         // that wraps, the bar overshoots into the next paragraph.
         func addBarSpan(depth: Int, range: NSRange) {
+            let style = textStorage.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle
+            let rightToLeft = style?.baseWritingDirection == .rightToLeft
             let glyphRange = layoutManager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
             guard glyphRange.length > 0 else { return }
 
@@ -58,11 +62,11 @@ extension SelectableMarkdownTextView {
             }
             guard !spanRect.isNull, spanRect.height > 0 else { return }
 
-            if let last = spans.last, last.depth == depth,
+            if let last = spans.last, last.depth == depth, last.rightToLeft == rightToLeft,
                spanRect.minY <= last.rect.maxY + 2 {
                 spans[spans.count - 1].rect = last.rect.union(spanRect)
             } else {
-                spans.append(BarSpan(depth: depth, rect: spanRect))
+                spans.append(BarSpan(depth: depth, rect: spanRect, rightToLeft: rightToLeft))
             }
         }
 
@@ -104,7 +108,14 @@ extension SelectableMarkdownTextView {
             context.saveGState()
             context.setFillColor(theme.blockquoteBarColor.cgColor)
             for d in 1...span.depth {
-                let x = CGFloat(d - 1) * 13 + 1
+                let fromLeading = CGFloat(d - 1) * 13 + 1
+                // [FEAT-261105-13] Mirror the same offset from the container's
+                // right edge for a right-to-left quote.
+                let containerWidth = min(textContainer.size.width,
+                                         bounds.width - textContainerInset.left - textContainerInset.right)
+                let x = span.rightToLeft
+                    ? textContainerInset.left + containerWidth - fromLeading - 3
+                    : fromLeading
                 let barRect = CGRect(x: x, y: span.rect.minY, width: 3, height: height)
                 context.addPath(UIBezierPath(roundedRect: barRect, cornerRadius: 2).cgPath)
             }

@@ -39,7 +39,7 @@ extension Array where Element == InlineNode {
             switch node {
             case .text(let t): return t
             case .code(let c): return c
-            case .emphasis(let ch), .strong(let ch), .strikethrough(let ch): return ch.plainText
+            case .emphasis(let ch), .strong(let ch), .strikethrough(let ch), .htmlStyle(_, let ch): return ch.plainText
             case .link(_, let ch), .image(_, let ch): return ch.plainText
             case .softBreak: return " "
             case .lineBreak: return "\n"

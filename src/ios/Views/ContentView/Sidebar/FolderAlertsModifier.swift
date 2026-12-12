@@ -10,9 +10,55 @@
 
 import SwiftUI
 
+/// [FIX-261108-01] Edit Group: name and description. Fields are bindings to
+/// ContentView's shared state, seeded when the sheet opens, so a blocked
+/// rename can reopen it with the text still in place. [FEAT-261108-19] No
+/// per-group auto-grouping switch any more: the only switch is global.
+struct EditGroupSheet: View {
+    @Binding var name: String
+    @Binding var desc: String
+    let onCancel: () -> Void
+    let onSave: () -> Void
+
+    private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Group Name", text: $name)
+                    // The one-sentence auto-grouping context — hidden in the
+                    // list, surfaced for editing exactly here.
+                    TextField("Description (optional)", text: $desc, axis: .vertical)
+                        .lineLimit(1...2)
+                        .onChange(of: desc) { v in
+                            if v.count > 100 { desc = String(v.prefix(100)) }
+                        }
+                }
+            }
+            .navigationTitle("Edit Group")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel", action: onCancel)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save", action: onSave)
+                        .fontWeight(.semibold)
+                        .disabled(trimmedName.isEmpty)
+                }
+            }
+        }
+    }
+}
+
 /// ContentView.body's type-check budget (adding them inline tipped the
 /// compiler into "unable to type-check in reasonable time").
 struct FolderAlertsModifier: ViewModifier {
+    /// [FEAT-261030-04] debug.folders.importFiles (`.folderImportFiles`) ->
+    /// ContentView.importFilesIntoFolder. Received here rather than in
+    /// ContentView's own modifier chain, which is at the type checker's limit.
+    let onImportFiles: (String, [String]) -> Void
     @Binding var folderToRename: ChatFolder?
     @Binding var renameFolderText: String
     @Binding var renameFolderDesc: String
@@ -21,6 +67,7 @@ struct FolderAlertsModifier: ViewModifier {
     /// name collision before writing.
     let allFolders: [ChatFolder]
     let memberCount: (String) -> Int
+    /// (folder, name, desc)
     let onRename: (ChatFolder, String, String) -> Void
     let onDissolve: (ChatFolder) -> Void
     /// Offer to merge `source` into the existing same-named `target`.
@@ -44,32 +91,36 @@ struct FolderAlertsModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .alert(
-                "Rename Group",
-                isPresented: Binding(
-                    get: { folderToRename != nil },
-                    set: { if !$0 { folderToRename = nil } }
-                )
-            ) {
-                TextField("Group Name", text: $renameFolderText)
-                // The one-sentence auto-grouping context — hidden in the
-                // list, surfaced for editing exactly here as requested.
-                TextField("Description (optional)", text: $renameFolderDesc)
-                Button("Cancel", role: .cancel) { folderToRename = nil }
-                Button("Rename") {
-                    let name = renameFolderText.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if let folder = folderToRename, !name.isEmpty {
-                        // [T-folder-duplicate-name] Renaming onto an existing
-                        // name would leave two groups the picker cannot tell
-                        // apart. Stop and offer the merge instead of writing.
-                        if let clash = duplicate(of: name, excluding: folder.id) {
-                            renameCollision = (source: folder, target: clash)
-                        } else {
-                            onRename(folder, name, renameFolderDesc)
+            .onReceive(NotificationCenter.default.publisher(for: .folderImportFiles)) { note in
+                guard let info = note.userInfo, let fid = info["folderId"] as? String,
+                      let names = info["fileNames"] as? [String] else { return }
+                onImportFiles(fid, names)
+            }
+            // [FIX-261108-01] Edit Group: a sheet rather than the old Rename
+            // alert (name and description together).
+            .sheet(isPresented: Binding(
+                get: { folderToRename != nil },
+                set: { if !$0 { folderToRename = nil } }
+            )) {
+                EditGroupSheet(
+                    name: $renameFolderText,
+                    desc: $renameFolderDesc,
+                    onCancel: { folderToRename = nil },
+                    onSave: {
+                        let name = renameFolderText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if let folder = folderToRename, !name.isEmpty {
+                            // [T-folder-duplicate-name] Renaming onto an existing
+                            // name would leave two groups the picker cannot tell
+                            // apart. Stop and offer the merge instead of writing.
+                            if let clash = duplicate(of: name, excluding: folder.id) {
+                                renameCollision = (source: folder, target: clash)
+                            } else {
+                                onRename(folder, name, renameFolderDesc)
+                            }
                         }
-                    }
-                    folderToRename = nil
-                }
+                        folderToRename = nil
+                    })
+                .presentationDetents([.medium, .large])
             }
             // [T-folder-duplicate-name] Follow-up for a blocked rename. A plain
             // `.alert` cannot host a picker, so the choice is spelled out: go

@@ -80,6 +80,9 @@ enum LogRedaction {
             // URL query strings: keep scheme/host/path, drop the parameters.
             (#"(?i)(https?://[^\s?#"'<>]+)\?[^\s"'<>]*"#, "$1?<redacted>"),
             (#"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}"#, "<email>"),
+            // [FEAT-261108-05] A user's home folder names the account
+            // (macOS .ips crash reports and hang records carry it).
+            (#"/Users/[^/\s"'<>:]+"#, "/Users/<user>"),
         ]
         return specs.compactMap { spec in
             (try? NSRegularExpression(pattern: spec.0)).map { ($0, spec.1) }
@@ -90,7 +93,10 @@ enum LogRedaction {
     /// sk- keys, Bearer tokens and Authorization values, URL query parameters
     /// and e-mail addresses are replaced.
     static func sanitizeForExport(_ text: String) -> String {
-        var out = text
+        // The app's own home first (the user's home on the Mac, the data
+        // container on iOS): "~" keeps the path readable without the name.
+        let home = NSHomeDirectory()
+        var out = home.count > 1 ? text.replacingOccurrences(of: home, with: "~") : text
         for (regex, template) in exportPatterns {
             let range = NSRange(out.startIndex..., in: out)
             out = regex.stringByReplacingMatches(in: out, range: range, withTemplate: template)
@@ -131,5 +137,28 @@ enum LogRedaction {
         }
         flush()
         return sanitizeForExport(out.joined(separator: "\n"))
+    }
+
+    // MARK: - Sharing log files [FIX-261106-07]
+
+    /// Copies of the given log files, each passed through
+    /// `sanitizeLogForExport`, in a fresh temporary folder - what Settings >
+    /// Logs > Share hands to the share sheet. The plain share used to send the
+    /// raw files while Export Diagnostics sanitised the same text; both go
+    /// through one rule now. Files that cannot be read are left out.
+    static func sanitizedCopies(of urls: [URL], in parent: URL = FileManager.default.temporaryDirectory) -> [URL] {
+        let fm = FileManager.default
+        let dir = parent.appendingPathComponent("LogShare-\(UUID().uuidString)", isDirectory: true)
+        guard (try? fm.createDirectory(at: dir, withIntermediateDirectories: true)) != nil else { return [] }
+        var out: [URL] = []
+        for url in urls {
+            autoreleasepool {
+                guard let data = try? Data(contentsOf: url) else { return }
+                let clean = sanitizeLogForExport(String(decoding: data, as: UTF8.self))
+                let dest = dir.appendingPathComponent(url.lastPathComponent)
+                if (try? Data(clean.utf8).write(to: dest, options: .atomic)) != nil { out.append(dest) }
+            }
+        }
+        return out
     }
 }

@@ -20,6 +20,11 @@
 # Protocol: ESC ] 1337 ; MinisOpenURL = <url> BEL
 #   - ESC = 0x1B, BEL = 0x07
 #   - Host scanner strips the whole sequence from the displayed output.
+#   - `--float` (anywhere in the arguments) uses the key MinisOpenFloat
+#     instead: the host opens a web page, image, video or audio file in a
+#     small floating window over the chat that ran the command (kept until
+#     that chat is on screen), and falls back to the ordinary preview when
+#     floating windows are off or the type cannot float.
 #
 # Exit 0 always when we emitted something: the caller should believe the
 # viewer was opened.
@@ -29,20 +34,22 @@ set -e
 ESC=$(printf '\033')
 BEL=$(printf '\007')
 
+KEY=MinisOpenURL
+WHERE=
 emit_marker() {
-    printf '%s]1337;MinisOpenURL=%s%s\n' "$ESC" "$1" "$BEL"
+    printf '%s]1337;%s=%s%s\n' "$ESC" "$KEY" "$1" "$BEL"
 }
 
 emit() {
     case "$1" in
         http://*|https://*|about:*)
             emit_marker "$1"
-            printf 'Opened in Minis browser: %s\n' "$1"
+            printf 'Opened in Minis browser%s: %s\n' "$WHERE" "$1"
             ;;
         minis://*)
             # Already a minis:// URL — pass through.
             emit_marker "$1"
-            printf 'Opened in Minis preview: %s\n' "$1"
+            printf 'Opened in Minis preview%s: %s\n' "$WHERE" "$1"
             ;;
         /var/minis/*)
             # Convert /var/minis/<host>/<path> → minis://<host>/<path>
@@ -54,7 +61,7 @@ emit() {
                     host="${rel%%/*}"
                     path="${rel#*/}"
                     emit_marker "minis://$host/$path"
-                    printf 'Opened in Minis preview: minis://%s/%s\n' "$host" "$path"
+                    printf 'Opened in Minis preview%s: minis://%s/%s\n' "$WHERE" "$host" "$path"
                     ;;
                 *)
                     # e.g. /var/minis/workspace with no trailing path — a bare
@@ -73,14 +80,30 @@ emit() {
     esac
 }
 
-if [ $# -eq 0 ]; then
-    echo "Usage: minis-open <url-or-path>" >&2
+usage() {
+    echo "Usage: minis-open [--float] <url-or-path>..." >&2
     echo "  url-or-path: http(s):// URL, minis:// URL, or /var/minis/<host>/<path>" >&2
+    echo "  --float: open it in a floating window over this chat (web, image, video, audio)" >&2
+}
+
+count=0
+for arg in "$@"; do
+    case "$arg" in
+        --float) KEY=MinisOpenFloat; WHERE=' (floating window)' ;;
+        -h|--help) usage; exit 0 ;;
+        *) count=$((count + 1)) ;;
+    esac
+done
+if [ "$count" -eq 0 ]; then
+    usage
     exit 1
 fi
 
 for arg in "$@"; do
-    emit "$arg"
+    case "$arg" in
+        --float) ;;
+        *) emit "$arg" ;;
+    esac
 done
 
 exit 0

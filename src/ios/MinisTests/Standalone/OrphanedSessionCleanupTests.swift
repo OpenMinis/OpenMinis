@@ -241,7 +241,7 @@ check("the page's scan calls a directory orphaned by the same test the clean-up 
       && scan.contains("orphaned += size"))
 check("skills / memory / shared are their own bucket, not 'orphaned', and still add up in the total",
       scan.contains("sharedData += size")
-      && scan.contains("let classified = shell + staleRootfs + db + logsCaches + tmpTotal + orphaned + sharedData + sessionsTotal")
+      && scan.contains("let classified = shell + shellTmp + staleRootfs + db + logsCaches + tmpTotal + orphaned + sharedData + sessionsTotal")
       && view.contains("label: \"Skills, Memory & Shared Files\", value: vm.format(vm.sharedDataSize)"))
 check("the button exists only while there is something to clean, and is disabled while cleaning or scanning",
       view.contains("if vm.orphanedSessionSize > 0 || vm.isCleaningOrphans {\n            Section {")
@@ -261,7 +261,7 @@ check("a loading state while it runs, and a result afterwards",
       view.contains("if vm.isCleaningOrphans {\n            HStack {\n                ProgressView()")
       && view.contains("Text(orphanResultMessage(result))"))
 check("pull-to-refresh waits for a running clean-up",
-      view.contains("guard !isSelecting, vm.processingIds.isEmpty, !vm.isCleaningOrphans else { return }"))
+      view.contains("guard !isSelecting, vm.processingIds.isEmpty, !vm.isCleaningOrphans, !vm.isClearingTemporaryFiles else { return }"))
 
 // Every new string has zh-Hans and zh-Hant.
 let catalog = source("Localizable.xcstrings")

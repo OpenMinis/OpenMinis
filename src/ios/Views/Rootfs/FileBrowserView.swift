@@ -6,9 +6,11 @@
 //
 
 import SwiftUI
+#if os(iOS)
 import UIKit
 import QuickLook
 import WebKit
+#endif
 import FileProvider
 
 enum FileSortKey: String, CaseIterable, Identifiable {
@@ -29,6 +31,9 @@ enum FileSortKey: String, CaseIterable, Identifiable {
     }
 }
 
+// The browser's views are iOS's; the Mac draws its own over the same view
+// model (src/macos/FileBrowser, task Y2).
+#if os(iOS)
 struct FileBrowserView: View {
     @Environment(\.dismiss) private var dismiss
     @StateObject private var viewModel: FileBrowserViewModel
@@ -70,28 +75,13 @@ struct FileBrowserView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Path breadcrumb
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
-                    ForEach(viewModel.pathComponents.indices, id: \.self) { index in
-                        Button(action: {
-                            viewModel.navigateToPathComponent(at: index)
-                        }) {
-                            Text(viewModel.pathComponents[index])
-                                .font(.caption)
-                                .foregroundColor(.blue)
-                        }
-                        if index < viewModel.pathComponents.count - 1 {
-                            Image(systemName: "chevron.right")
-                                .font(.caption2)
-                                .foregroundColor(.secondary)
-                        }
-                    }
-                }
-                .padding(.horizontal)
-                .padding(.vertical, 8)
-            }
-            .background(Color(UIColor.secondarySystemBackground))
+            // Path breadcrumb [T-file-path-capsules]
+            PathBreadcrumbBar(
+                components: viewModel.pathComponents,
+                canGoUp: viewModel.canGoBack,
+                onUp: { viewModel.goBack() },
+                onTap: { viewModel.navigateToPathComponent(at: $0) }
+            )
 
             // File list
             if viewModel.isLoading {
@@ -115,6 +105,9 @@ struct FileBrowserView: View {
                             FileBrowserRow(item: item, viewModel: viewModel, itemToDelete: $itemToDelete) {
                                 if item.isDirectory {
                                     viewModel.navigateTo(item)
+                                } else if item.isRemote {
+                                    // [T-netmount-p2] Fetched into a local copy first.
+                                    viewModel.fetchRemote(item) { previewingFile = $0 }
                                 } else {
                                     previewingFile = item
                                 }
@@ -315,12 +308,14 @@ struct FileBrowserView: View {
                 }
                 Divider()
             }
-            Button {
-                showImportPicker = true
-            } label: {
-                Label("Import File", systemImage: "plus")
+            if viewModel.networkLocation == nil {  // [T-netmount-p2] read-only
+                Button {
+                    showImportPicker = true
+                } label: {
+                    Label("Import File", systemImage: "plus")
+                }
+                Divider()
             }
-            Divider()
             Picker(selection: $sortKeyRaw) {
                 ForEach(FileSortKey.allCases) { key in
                     Text(key.label).tag(key.rawValue)
@@ -750,53 +745,15 @@ private struct FileBrowserRow: View {
     }
 
     var body: some View {
-        FileItemRow(item: item, onTap: onTap, onExport: onExport)
-            .contextMenu {
-                Button {
-                    // [T-ios-file-context-copy-abs-path] Copy the file's guest
-                    // absolute path (e.g. /var/minis/workspace/.../L3_0001.png)
-                    // to the system clipboard. displayPath() is the same
-                    // host-URL → guest-path mapping the breadcrumb uses, so we
-                    // reuse it instead of reconstructing the path by hand.
-                    UIPasteboard.general.string = viewModel.displayPath(for: item.url)
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    onCopiedPath()
-                } label: {
-                    Label(AppLocalized("Copy Absolute Path"), systemImage: "document.on.clipboard")
-                }
-                Button { onCopy() } label: {
-                    Label("Copy to…", systemImage: "doc.on.doc")
-                }
-                Button { onMove() } label: {
-                    Label("Move to…", systemImage: "folder")
-                }
-                Divider()
-                if !item.isDirectory {
-                    Button { onExport() } label: {
-                        Label("Export", systemImage: "square.and.arrow.up")
-                    }
-                    if isHTML {
-                        // WebApp entry point — file browser surfaces both
-                        // shared and mounted folders, so this single hook
-                        // covers two of the three required entry points.
-                        Button {
-                            showAddWebApp = true
-                        } label: {
-                            Label("Add to Home Screen", systemImage: "rectangle.stack.badge.plus")
-                        }
-                    }
-                }
-                Button(role: .destructive) {
-                    itemToDelete = item
-                } label: {
-                    Label("Delete", systemImage: "trash")
-                }
-            }
+        FileItemRow(item: item, onTap: onTap, onExport: onExport) { actions }
+            .contextMenu { actions }
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                Button(role: .destructive) {
-                    itemToDelete = item
-                } label: {
-                    Label("Delete", systemImage: "trash")
+                if !item.isRemote {
+                    Button(role: .destructive) {
+                        itemToDelete = item
+                    } label: {
+                        Label("Delete", systemImage: "trash")
+                    }
                 }
             }
             .sheet(isPresented: $showAddWebApp) {
@@ -806,36 +763,83 @@ private struct FileBrowserRow: View {
                 WebAppAddToHomeSheet(htmlURL: item.url, sourceSessionId: nil)
             }
     }
+
+    /// The row's actions: the long-press menu, and the same list behind the
+    /// row's "More" (ellipsis) button. [T-file-row-polish]
+    @ViewBuilder
+    private var actions: some View {
+        Button {
+            // [T-ios-file-context-copy-abs-path] Copy the file's guest
+            // absolute path (e.g. /var/minis/workspace/.../L3_0001.png)
+            // to the system clipboard. displayPath() is the same
+            // host-URL → guest-path mapping the breadcrumb uses, so we
+            // reuse it instead of reconstructing the path by hand.
+            UIPasteboard.general.string = viewModel.displayPath(for: item.url)
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            onCopiedPath()
+        } label: {
+            Label(AppLocalized("Copy Absolute Path"), systemImage: "document.on.clipboard")
+        }
+        // [T-netmount-p2] A network disk is read-only, and its files
+        // have no local URL to copy, move, export or open as a WebApp.
+        if !item.isRemote {
+            Button { onCopy() } label: {
+                Label("Copy to…", systemImage: "doc.on.doc")
+            }
+            Button { onMove() } label: {
+                Label("Move to…", systemImage: "folder")
+            }
+            Divider()
+            if !item.isDirectory {
+                Button { onExport() } label: {
+                    Label("Export", systemImage: "square.and.arrow.up")
+                }
+                if isHTML {
+                    // WebApp entry point — file browser surfaces both
+                    // shared and mounted folders, so this single hook
+                    // covers two of the three required entry points.
+                    Button {
+                        showAddWebApp = true
+                    } label: {
+                        Label("Add to Home Screen", systemImage: "rectangle.stack.badge.plus")
+                    }
+                }
+            }
+            Button(role: .destructive) {
+                itemToDelete = item
+            } label: {
+                Label("Delete", systemImage: "trash")
+            }
+        }
+    }
 }
 
 // MARK: - File Item Row
 
-struct FileItemRow: View {
+/// One row of the file browser. [T-file-row-polish] Laid out like Minis's
+/// other lists: a tinted rounded-square icon in the file type's color, the
+/// name over a caption line, and on the trailing edge either a chevron
+/// (folders) or two round buttons (files) - "More", the same actions as the
+/// long-press menu made discoverable, and Export.
+struct FileItemRow<Actions: View>: View {
     let item: FileItem
     let onTap: () -> Void
     let onExport: () -> Void
+    @ViewBuilder let actions: () -> Actions
+
+    /// Icon tile edge (pt) and the hit size of each trailing button.
+    static var iconSize: CGFloat { 34 }
+    static var buttonHitSize: CGFloat { 44 }
 
     var body: some View {
         HStack(spacing: 12) {
-            // Icon
-            ZStack(alignment: .bottomLeading) {
-                Image(systemName: item.iconName)
-                    .font(.title2)
-                    .foregroundColor(item.isDirectory ? .blue : .secondary)
-                if item.isSymlink {
-                    Image(systemName: "arrow.turn.right.down")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundColor(.orange)
-                        .offset(x: -4, y: 2)
-                }
-            }
-            .frame(width: 32)
+            icon
 
-            // Name and info
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 3) {
                 Text(item.name)
                     .font(.body)
                     .lineLimit(1)
+                    .truncationMode(.middle)
 
                 HStack(spacing: 6) {
                     if !item.isDirectory {
@@ -849,31 +853,84 @@ struct FileItemRow: View {
                     }
                 }
                 .font(.caption)
-                .foregroundColor(.secondary)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
             }
+            // The separator starts under the name, not under the icon.
+            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
 
-            Spacer()
+            Spacer(minLength: 8)
 
-            // Export button for files
-            if !item.isDirectory {
-                Button(action: onExport) {
-                    Image(systemName: "square.and.arrow.up")
-                        .foregroundColor(.blue)
-                }
-                .buttonStyle(.borderless)
-            }
-
-            // Chevron for directories
             if item.isDirectory {
                 Image(systemName: "chevron.right")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            } else {
+                HStack(spacing: 0) {
+                    Menu { actions() } label: {
+                        roundButtonLabel("ellipsis")
+                    }
+                    .menuStyle(.button)
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel(AppLocalized("More"))
+
+                    // A network-disk file has no local copy to export (the
+                    // long-press menu leaves Export out for it too).
+                    if !item.isRemote {
+                        Button(action: onExport) {
+                            roundButtonLabel("square.and.arrow.up")
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel(AppLocalized("Export"))
+                    }
+                }
+                // Pull the 44pt hit areas into the row's trailing inset so the
+                // visible circles line up with the folders' chevrons.
+                .padding(.trailing, -7)
             }
         }
+        .padding(.vertical, 4)
         .contentShape(Rectangle())
         .onTapGesture {
             onTap()
         }
+    }
+
+    private var icon: some View {
+        let kind = item.iconKind
+        return Image(systemName: kind.symbol)
+            .font(.system(size: 16, weight: .semibold))
+            .foregroundStyle(kind.tint)
+            .frame(width: Self.iconSize, height: Self.iconSize)
+            .background(
+                kind.tint.opacity(0.15),
+                in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+            )
+            .overlay(alignment: .bottomTrailing) {
+                if item.isSymlink {
+                    Image(systemName: "arrow.turn.right.down")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 15, height: 15)
+                        .background(Color.orange, in: Circle())
+                        .overlay(Circle().stroke(Color(UIColor.systemBackground), lineWidth: 1.5))
+                        .offset(x: 4, y: 4)
+                }
+            }
+    }
+
+    /// A round, lightly filled button face; the hit area stays 44x44.
+    private func roundButtonLabel(_ systemName: String) -> some View {
+        Image(systemName: systemName)
+            .font(.subheadline.weight(.medium))
+            // Color.secondary, not the hierarchical `.secondary`: inside a
+            // borderless button the latter resolves against the button's
+            // tint and the glyph comes out accent-blue.
+            .foregroundStyle(Color.secondary)
+            .frame(width: 30, height: 30)
+            .background(Color(UIColor.tertiarySystemFill), in: Circle())
+            .frame(width: Self.buttonHitSize, height: Self.buttonHitSize)
+            .contentShape(Rectangle())
     }
 }
 
@@ -904,6 +961,8 @@ struct DocumentExportView: UIViewControllerRepresentable {
 
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
+
+#endif
 
 // MARK: - View Model
 
@@ -946,8 +1005,97 @@ class FileBrowserViewModel: ObservableObject {
         loadItems()
     }
 
+    // MARK: Network disks [T-netmount-p2]
+
+    /// The network disk (and the path inside it) being browsed, if any. Its
+    /// folder in the rootfs is only an empty mount point, so it is listed
+    /// through the mount's Go object instead of FileManager.
+    var networkLocation: (entry: NetworkMountEntry, path: String)? {
+        Self.networkLocation(forHostURL: currentPath)
+    }
+
+    static func networkLocation(forHostURL url: URL) -> (entry: NetworkMountEntry, path: String)? {
+        let base = RootfsManager.shared.dataPath.standardized.path + "/var/minis/mounts/"
+        let p = url.standardized.path
+        guard p.hasPrefix(base) else { return nil }
+        guard case .remote(let entry, let inner) = NetworkMountRoute.route(forGuestPath: "/var/minis/mounts/" + p.dropFirst(base.count)) else {
+            return nil
+        }
+        return (entry, inner)
+    }
+
+    private func loadNetworkItems(_ loc: (entry: NetworkMountEntry, path: String)) {
+        let dir = currentPath
+        let showHiddenLocal = showHidden
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = NetworkMountIO.list(loc.entry, path: loc.path)
+            let status = NetworkMountIO.status(loc.entry)
+            DispatchQueue.main.async {
+                guard let self, self.currentPath == dir else { return }
+                switch result {
+                case .success(let list):
+                    self.rawItems = list.compactMap { it in
+                        if !showHiddenLocal && it.name.hasPrefix(".") { return nil }
+                        return FileItem(remoteURL: dir.appendingPathComponent(it.name), isDirectory: it.isDir,
+                                        size: it.size, modificationDate: it.mtime)
+                    }
+                    self.applySort()
+                case .failure(let f):
+                    self.rawItems = []
+                    self.applySort()
+                    self.errorMessage = Self.networkErrorMessage(loc.entry, f, status)
+                    self.showError = true
+                }
+                self.isLoading = false
+            }
+        }
+    }
+
+    static func networkErrorMessage(_ entry: NetworkMountEntry, _ f: NetworkMountFailure, _ status: NetworkMountStatus?) -> String {
+        let detail = (status?.lastError.isEmpty == false ? status?.lastError : nil) ?? f.message
+        let base: String
+        switch (status?.state, f.cause) {
+        case ("auth-failed", _), (_, "auth"):
+            base = String(format: AppLocalized("“%@” rejected the login. Update it in Settings › Mount External Folders."), entry.name)
+        case (_, "certificate"):
+            base = String(format: AppLocalized("“%@” presented a certificate that isn't trusted. Check it in Settings › Mount External Folders."), entry.name)
+        case ("offline", _):
+            base = String(format: AppLocalized("“%@” is offline."), entry.name)
+        default:
+            base = String(format: AppLocalized("“%@” couldn't be read."), entry.name)
+        }
+        return detail.isEmpty ? base : base + "\n" + detail
+    }
+
+    /// Opens a network file: copies it into the cache, then hands back a
+    /// local item to preview.
+    func fetchRemote(_ item: FileItem, completion: @escaping (FileItem) -> Void) {
+        guard let loc = Self.networkLocation(forHostURL: item.url) else { return }
+        isLoading = true
+        Task { @MainActor [weak self] in
+            let copy = await AIChatViewModel.localCopyOfNetworkFile(loc.entry, path: loc.path,
+                                                                   toolPath: "/var/minis/mounts/\(loc.entry.name)\(loc.path)",
+                                                                   limit: Self.networkPreviewLimit)
+            guard let self else { return }
+            self.isLoading = false
+            if let url = copy.url, let local = FileItem(url: url) {
+                completion(local)
+            } else {
+                self.errorMessage = copy.error.map { $0.replacingOccurrences(of: "Error: ", with: "") }
+                    ?? AppLocalized("The file couldn't be opened.")
+                self.showError = true
+            }
+        }
+    }
+
+    static let networkPreviewLimit = 64 << 20
+
     func loadItems() {
         isLoading = true
+        if let loc = networkLocation {
+            loadNetworkItems(loc)
+            return
+        }
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
@@ -1040,18 +1188,36 @@ class FileBrowserViewModel: ObservableObject {
 
     func deleteItem(_ item: FileItem) {
         let fm = FileManager.default
+        // Use the path relative to currentPath to ensure we hit the right file
+        // in case the URL was resolved differently.
+        let logicalURL = currentPath.resolvingSymlinksInPath().appendingPathComponent(item.name)
+        let logicalLinux = linuxPath(for: logicalURL)
+        // [T-filebrowser-delete-symlink-target] Deleting a symlink used to also
+        // delete what it pointed to. Every bind mount is a symlink in data/, so
+        // deleting the row of a writable external mount under
+        // /var/minis/mounts erased the user's real folder in the Files app
+        // (and /var/minis/shared etc. the same way). A symlink now loses only
+        // the link, and the mount points themselves cannot be deleted here.
+        let action = FileBrowserDeletePolicy.action(linuxPath: logicalLinux, isSymlink: item.isSymlink)
+        if action == .refuseMountPoint {
+            errorMessage = String(format: String(localized: "\"%@\" is a folder Minis mounts here, so it can't be deleted from the file browser. Nothing was deleted. To remove an external folder, use Settings › Mount External Folders."), item.name)
+            showError = true
+            return
+        }
         do {
-            // For symlinks, also try removing the resolved target
-            if item.isSymlink {
-                let resolved = item.url.resolvingSymlinksInPath()
-                try? MountedFolderCoordinator.remove(at: resolved)
-            }
-            // Remove the item (or symlink) at the logical path.
-            // Use the path relative to currentPath to ensure we hit the right file
-            // in case the URL was resolved differently.
-            let logicalURL = currentPath.resolvingSymlinksInPath().appendingPathComponent(item.name)
             let removedURL: URL
-            if fm.fileExists(atPath: logicalURL.path) {
+            if action == .deleteLinkOnly {
+                // removeItem does not follow the final symlink, so this removes
+                // the link itself. MountedFolderCoordinator is not used: its
+                // mount checks resolve the path, i.e. would look at the target.
+                // A link that lives inside an external mount still honours that
+                // mount's read-only flag, checked on its (real) parent folder.
+                if logicalLinux == nil {
+                    try MountedFolderCoordinator.requireWritable(logicalURL.deletingLastPathComponent())
+                }
+                try fm.removeItem(at: logicalURL)
+                removedURL = logicalURL
+            } else if fm.fileExists(atPath: logicalURL.path) {
                 try MountedFolderCoordinator.remove(at: logicalURL)
                 removedURL = logicalURL
             } else {
@@ -1423,6 +1589,20 @@ struct FileItem: Identifiable {
     /// not a link). Precomputed in `init?` so `iconName` — evaluated in `body`
     /// for every visible row — never has to resolve the link again.
     let resolvedPathExtension: String
+    /// [T-netmount-p2] On a network disk: `url` names its place under the
+    /// mount point (for paths and navigation), not a readable local file.
+    var isRemote = false
+
+    init(remoteURL: URL, isDirectory: Bool, size: Int64, modificationDate: Date) {
+        self.url = remoteURL
+        self.name = remoteURL.lastPathComponent
+        self.isDirectory = isDirectory
+        self.isSymlink = false
+        self.size = size
+        self.modificationDate = modificationDate
+        self.resolvedPathExtension = remoteURL.pathExtension.lowercased()
+        self.isRemote = true
+    }
 
     init?(url: URL) {
         self.url = url
@@ -1467,35 +1647,12 @@ struct FileItem: Identifiable {
         }
     }
 
-    var iconName: String {
-        if isDirectory {
-            return "folder.fill"
-        }
-
-        let ext = resolvedPathExtension
-        switch ext {
-        case "txt", "md", "json", "xml", "yaml", "yml":
-            return "doc.text"
-        case "sh", "bash", "zsh":
-            return "terminal"
-        case "py":
-            return "chevron.left.forwardslash.chevron.right"
-        case "js", "ts", "swift", "c", "cpp", "h", "m":
-            return "curlybraces"
-        case "png", "jpg", "jpeg", "gif", "bmp", "svg":
-            return "photo"
-        case "mp3", "wav", "aac", "flac":
-            return "music.note"
-        case "mp4", "mov", "avi", "mkv":
-            return "film"
-        case "zip", "tar", "gz", "bz2", "xz":
-            return "doc.zipper"
-        case "pdf":
-            return "doc.richtext"
-        default:
-            return "doc"
-        }
+    /// [T-file-row-polish] What the row's icon shows; `iconName` is its glyph.
+    var iconKind: FileIconKind {
+        FileIconKind.of(pathExtension: resolvedPathExtension, isDirectory: isDirectory)
     }
+
+    var iconName: String { iconKind.symbol }
 
     var formattedSize: String {
         let formatter = ByteCountFormatter()
@@ -1540,6 +1697,8 @@ struct FileItem: Identifiable {
 }
 
 // MARK: - File Import Picker
+
+#if os(iOS)
 
 private struct FileImportPicker: UIViewControllerRepresentable {
     var onPick: ([URL]) -> Void
@@ -1602,26 +1761,13 @@ private struct DirectoryPickerView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Breadcrumb
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
-                    ForEach(pathComponents.indices, id: \.self) { index in
-                        Button { navigateTo(index: index) } label: {
-                            Text(pathComponents[index])
-                                .font(.caption)
-                                .foregroundColor(.blue)
-                        }
-                        if index < pathComponents.count - 1 {
-                            Image(systemName: "chevron.right")
-                                .font(.caption2)
-                                .foregroundColor(.secondary)
-                        }
-                    }
-                }
-                .padding(.horizontal)
-                .padding(.vertical, 8)
-            }
-            .background(Color(UIColor.secondarySystemBackground))
+            // Breadcrumb [T-file-path-capsules] - the same bar as the browser.
+            PathBreadcrumbBar(
+                components: pathComponents,
+                canGoUp: pathComponents.count > 1,
+                onUp: { navigateTo(index: pathComponents.count - 2) },
+                onTap: { navigateTo(index: $0) }
+            )
 
             // Directory list
             if items.isEmpty {
@@ -1745,5 +1891,312 @@ private struct DirectoryPickerView: View {
 #Preview {
     NavigationStack {
         FileBrowserView()
+    }
+}
+#endif
+
+// BEGIN FileBrowserDeletePolicy
+/// [T-filebrowser-delete-symlink-target] What deleting a row in the file
+/// browser may do, decided from the row's path in the Linux view of the rootfs
+/// (nil when the row lives outside it, e.g. inside an external folder).
+enum FileBrowserDeletePolicy {
+    enum Action: Equatable {
+        /// A regular file or folder: delete it.
+        case deleteItem
+        /// A symlink: delete the link only, never what it points to.
+        case deleteLinkOnly
+        /// A mount point Minis manages (a bind mount is a symlink in data/
+        /// pointing at real storage). Removing the link would only unmount it
+        /// until the next refresh, and the old behaviour deleted the storage.
+        case refuseMountPoint
+    }
+
+    /// Bind mounts set up at every boot (ISHExecutionCoordinator.performMount
+    /// and ISHKernel's resolv.conf bind).
+    static let fixedMountPoints: Set<String> = [
+        "/var/minis/memory",
+        "/var/minis/skills",
+        "/var/minis/shared",
+        "/var/minis/mcp-servers",
+        "/etc/resolv.conf",
+    ]
+
+    static func action(linuxPath: String?, isSymlink: Bool) -> Action {
+        if let path = linuxPath, isMountPoint(path) { return .refuseMountPoint }
+        return isSymlink ? .deleteLinkOnly : .deleteItem
+    }
+
+    /// A fixed bind, or an external folder's root: /var/minis/mounts/<name>.
+    static func isMountPoint(_ linuxPath: String) -> Bool {
+        let parts = linuxPath.split(separator: "/", omittingEmptySubsequences: true)
+        let normalized = "/" + parts.joined(separator: "/")
+        if fixedMountPoints.contains(normalized) { return true }
+        return parts.count == 4 && parts[0] == "var" && parts[1] == "minis" && parts[2] == "mounts"
+    }
+}
+// END FileBrowserDeletePolicy
+
+// MARK: - Path breadcrumb bar [T-file-path-capsules] (Issue #451)
+
+#if os(iOS)
+
+/// The path bar above a folder listing, shared by the file browser and the
+/// Move / Copy folder picker. The old bar was caption-size text buttons: about
+/// 16pt tall and as wide as the name, so a short folder name ("a", "/") was
+/// nearly impossible to hit.
+///
+/// - Each component is a capsule whose hit area is at least 44x44pt (Apple's
+///   minimum); the visible capsule stays smaller.
+/// - The last component is the current folder: bold, tinted, not a button.
+/// - A leading "↑ Up" capsule goes to the parent folder (the menu's "Go to
+///   Parent Folder", now on the surface); disabled at the root.
+/// - The bar scrolls itself to the end whenever the path changes, so the
+///   current folder is always visible.
+/// - A deep path (more than `maxFullCount` components) folds its middle:
+///   root › ··· › parent › current, where "···" is a menu listing the folded
+///   folders in order, each one a jump straight there. [T-path-ellipsis]
+///
+/// No swipe-to-go-up: in the push presentation (Storage → files) the left-edge
+/// swipe is the system's back gesture, and the list's own drag recognizers
+/// would compete with a custom drag (see the Issue #451 analysis).
+struct PathBreadcrumbBar: View {
+    let components: [String]
+    let canGoUp: Bool
+    let onUp: () -> Void
+    let onTap: (Int) -> Void
+
+    /// Minimum hit size (pt) of every capsule.
+    static let minHitSize: CGFloat = 44
+    /// Widest a single component's capsule may grow before its name is cut.
+    static let maxComponentWidth: CGFloat = 180
+
+    static func isCurrent(_ index: Int, count: Int) -> Bool { index == count - 1 }
+
+    // BEGIN path-breadcrumb-slots
+    /// One position in the bar: a path component, or the "···" capsule that
+    /// stands for the folded components (indices into `components`, in order).
+    enum Slot: Hashable {
+        case component(Int)
+        case folded([Int])
+    }
+
+    /// Paths up to this many components are shown in full.
+    static let maxFullCount = 4
+
+    /// The bar's layout for a path of `count` components: every component up
+    /// to `maxFullCount`; beyond that, root, "···" (everything between root
+    /// and the parent), parent, current.
+    static func slots(count: Int) -> [Slot] {
+        guard count > maxFullCount else { return (0..<max(count, 0)).map { .component($0) } }
+        return [.component(0), .folded(Array(1..<(count - 2))), .component(count - 2), .component(count - 1)]
+    }
+    // END path-breadcrumb-slots
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 2) {
+                    Button(action: onUp) {
+                        Label(AppLocalized("Up"), systemImage: "arrow.up")
+                            .labelStyle(.titleAndIcon)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(canGoUp ? Color.accentColor : Color.secondary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Color(UIColor.tertiarySystemFill), in: Capsule())
+                            .frame(minWidth: Self.minHitSize, minHeight: Self.minHitSize)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canGoUp)
+                    .accessibilityLabel(AppLocalized("Go to Parent Folder"))
+
+                    Divider().frame(height: 20).padding(.horizontal, 4)
+
+                    let slots = Self.slots(count: components.count)
+                    ForEach(slots, id: \.self) { slot in
+                        switch slot {
+                        case .component(let index):
+                            componentCapsule(index)
+                        case .folded(let indices):
+                            foldedCapsule(indices)
+                        }
+                        if slot != slots.last {
+                            Image(systemName: "chevron.right")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                }
+                .padding(.horizontal, 12)
+            }
+            .onAppear { scrollToEnd(proxy, animated: false) }
+            .onChange(of: components) { _ in scrollToEnd(proxy, animated: true) }
+        }
+        .background(Color(UIColor.secondarySystemBackground))
+    }
+
+    /// A path component's capsule; the current folder is tinted and inert.
+    private func componentCapsule(_ index: Int) -> some View {
+        let current = Self.isCurrent(index, count: components.count)
+        return Button { onTap(index) } label: {
+            // [T-path-capsule-long-name] A horizontal ScrollView proposes no
+            // width, so `.frame(maxWidth:)` never reached the Text: a long
+            // name (a session's UUID folder, a long mount name) drew at full
+            // width and spilled over its neighbours. CappedWidth gives the
+            // Text a real width, so the middle truncation happens.
+            CappedWidth(maxWidth: Self.maxComponentWidth - 20) {
+                Text(components[index])
+                    .font(.subheadline.weight(current ? .semibold : .regular))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .foregroundStyle(current ? Color.primary : Color.accentColor)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(
+                current ? Color.accentColor.opacity(0.15) : Color(UIColor.tertiarySystemFill),
+                in: Capsule()
+            )
+            .frame(minWidth: Self.minHitSize, minHeight: Self.minHitSize)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(current)
+        .accessibilityAddTraits(current ? .isHeader : [])
+        .id(index)
+    }
+
+    /// The "···" capsule: a menu of the folded folders, root side first.
+    /// [T-path-ellipsis]
+    private func foldedCapsule(_ indices: [Int]) -> some View {
+        Menu {
+            ForEach(indices, id: \.self) { index in
+                Button { onTap(index) } label: {
+                    Label(components[index], systemImage: "folder")
+                }
+            }
+        } label: {
+            // A hidden subheadline glyph gives the capsule the text capsules'
+            // line height (Dynamic Type included); the ellipsis alone is
+            // only a few points tall.
+            Text(verbatim: "M")
+                .font(.subheadline)
+                .hidden()
+                .overlay {
+                    Image(systemName: "ellipsis")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Color(UIColor.tertiarySystemFill), in: Capsule())
+                .frame(minWidth: Self.minHitSize, minHeight: Self.minHitSize)
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .accessibilityLabel(AppLocalized("More"))
+    }
+
+    private func scrollToEnd(_ proxy: ScrollViewProxy, animated: Bool) {
+        guard let last = components.indices.last else { return }
+        if animated {
+            withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(last, anchor: .trailing) }
+        } else {
+            proxy.scrollTo(last, anchor: .trailing)
+        }
+    }
+}
+
+/// Lays its one child out at its natural width, but never wider than
+/// `maxWidth` - also where the parent proposes no width at all (a horizontal
+/// ScrollView), which `.frame(maxWidth:)` cannot do. [T-path-capsule-long-name]
+struct CappedWidth: Layout {
+    let maxWidth: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let child = subviews.first else { return .zero }
+        let natural = child.sizeThatFits(.unspecified)
+        let width = min(natural.width, maxWidth, proposal.width ?? .infinity)
+        return child.sizeThatFits(ProposedViewSize(width: width, height: proposal.height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
+    }
+}
+
+#endif
+
+// MARK: - File type icons [T-file-row-polish]
+
+// BEGIN file-icon-kind
+/// The kind of icon a file browser row shows, from the file's extension (the
+/// symlink target's, for a link). Each kind has one filled glyph; its color is
+/// `FileIconKind.tint` (SwiftUI, outside this block so the Standalone test can
+/// compile the mapping alone).
+enum FileIconKind: Equatable, CaseIterable {
+    case folder, code, shell, image, audio, video, text, pdf, archive, other
+
+    static func of(pathExtension ext: String, isDirectory: Bool) -> FileIconKind {
+        if isDirectory { return .folder }
+        switch ext.lowercased() {
+        case "swift", "py", "js", "mjs", "ts", "tsx", "jsx", "c", "cc", "cpp", "h", "hpp", "m", "mm",
+             "go", "rs", "java", "kt", "rb", "php", "lua", "html", "htm", "css",
+             "json", "xml", "yaml", "yml", "toml":
+            return .code
+        case "sh", "bash", "zsh", "fish":
+            return .shell
+        case "png", "jpg", "jpeg", "gif", "bmp", "svg", "webp", "heic", "tiff", "ico":
+            return .image
+        case "mp3", "wav", "aac", "flac", "m4a", "ogg", "opus":
+            return .audio
+        case "mp4", "mov", "avi", "mkv", "webm", "m4v":
+            return .video
+        case "txt", "md", "markdown", "log", "csv", "rtf":
+            return .text
+        case "pdf":
+            return .pdf
+        case "zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "zst":
+            return .archive
+        default:
+            return .other
+        }
+    }
+
+    /// SF Symbol, the filled variant where one exists.
+    var symbol: String {
+        switch self {
+        case .folder: return "folder.fill"
+        case .code: return "chevron.left.forwardslash.chevron.right"
+        case .shell: return "terminal.fill"
+        case .image: return "photo.fill"
+        case .audio: return "music.note"
+        case .video: return "film.fill"
+        case .text: return "doc.text.fill"
+        case .pdf: return "doc.richtext.fill"
+        case .archive: return "doc.zipper"
+        case .other: return "doc.fill"
+        }
+    }
+}
+// END file-icon-kind
+
+extension FileIconKind {
+    /// The kind's color: folders take the app accent, files a semantic color.
+    var tint: Color {
+        switch self {
+        case .folder: return .accentColor
+        case .code: return .purple
+        case .shell: return .green
+        case .image: return .orange
+        case .audio: return .pink
+        case .video: return .red
+        case .text, .pdf: return .blue
+        case .archive: return .brown
+        case .other: return .gray
+        }
     }
 }

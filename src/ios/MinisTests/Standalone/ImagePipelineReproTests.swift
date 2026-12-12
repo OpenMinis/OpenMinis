@@ -237,7 +237,7 @@ for (f, a) in [
     (OFF, "private static func imagePixelSize("),
     (OFF, "private static let byteFormatter"),
     (RB, "private struct BudgetImage"),
-    (RB, "private struct RequestBudgetPlan"),
+    (RB, "struct RequestBudgetPlan"),
     (RB, "private static func planRequestBudget("),
     (RB, "func applyRequestImageBudget("),
     (RB, "static func elidedImagePlaceholder("),
@@ -380,7 +380,6 @@ for a in ["static let encryptedReasoningMarker", "static let responsesAPIProvide
           "private static func globallyDedupeToolCallIds(",
           "private static func sanitizeToolCallAdjacency(",
           "private static func splitResponsesAPIIds(",
-          "private static func capChatId(",
           "private static func capResponsesId(",
           "private static let maxChatCompletionsIdLength", "private static let maxResponsesAPIIdLength"] { emit(decl(OAI, a)) }
 emit("}")

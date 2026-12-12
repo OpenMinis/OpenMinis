@@ -153,6 +153,8 @@ final class ThinkingWireGeminiAnthropicSnapshotTests: XCTestCase {
     /// (GeminiProvider.minimalThinkingConfig/elevatedThinkingConfig,
     /// AnthropicAgentProvider.thinkingBudget/thinkingEffort +
     /// AnthropicProvider.modelUsesAdaptiveThinking).
+    /// One deliberate change since: [OpenMinis#470] gemini-3-pro-preview/medium
+    /// sends "high" (that model offers only low and high).
     static let expected = #"""
 gemini/gemini-2.5-pro/off -> {thinkingBudget:128}
 gemini/gemini-2.5-pro/low -> {includeThoughts:true,thinkingBudget:2048}
@@ -177,7 +179,7 @@ gemini/gemini-2.5-flash-lite/max -> {includeThoughts:true,thinkingBudget:16384}
 gemini/gemini-2.5-flash-lite/ultra -> {includeThoughts:true,thinkingBudget:16384}
 gemini/gemini-3-pro-preview/off -> {thinkingLevel:"low"}
 gemini/gemini-3-pro-preview/low -> {includeThoughts:true,thinkingLevel:"low"}
-gemini/gemini-3-pro-preview/medium -> {includeThoughts:true,thinkingLevel:"medium"}
+gemini/gemini-3-pro-preview/medium -> {includeThoughts:true,thinkingLevel:"high"}
 gemini/gemini-3-pro-preview/high -> {includeThoughts:true,thinkingLevel:"high"}
 gemini/gemini-3-pro-preview/xhigh -> {includeThoughts:true,thinkingLevel:"high"}
 gemini/gemini-3-pro-preview/max -> {includeThoughts:true,thinkingLevel:"high"}
@@ -260,8 +262,8 @@ anthropic/claude-opus-4-8/medium/mt8192 -> {effort:"medium"}
 anthropic/claude-opus-4-8/medium/mt65536 -> {effort:"medium"}
 anthropic/claude-opus-4-8/high/mt8192 -> {effort:"high"}
 anthropic/claude-opus-4-8/high/mt65536 -> {effort:"high"}
-anthropic/claude-opus-4-8/xhigh/mt8192 -> {effort:"max"}
-anthropic/claude-opus-4-8/xhigh/mt65536 -> {effort:"max"}
+anthropic/claude-opus-4-8/xhigh/mt8192 -> {effort:"xhigh"}
+anthropic/claude-opus-4-8/xhigh/mt65536 -> {effort:"xhigh"}
 anthropic/claude-opus-4-8/max/mt8192 -> {effort:"max"}
 anthropic/claude-opus-4-8/max/mt65536 -> {effort:"max"}
 anthropic/claude-opus-4-8/ultra/mt8192 -> {effort:"max"}
@@ -274,8 +276,8 @@ anthropic/claude-opus-4.8/medium/mt8192 -> {effort:"medium"}
 anthropic/claude-opus-4.8/medium/mt65536 -> {effort:"medium"}
 anthropic/claude-opus-4.8/high/mt8192 -> {effort:"high"}
 anthropic/claude-opus-4.8/high/mt65536 -> {effort:"high"}
-anthropic/claude-opus-4.8/xhigh/mt8192 -> {effort:"max"}
-anthropic/claude-opus-4.8/xhigh/mt65536 -> {effort:"max"}
+anthropic/claude-opus-4.8/xhigh/mt8192 -> {effort:"xhigh"}
+anthropic/claude-opus-4.8/xhigh/mt65536 -> {effort:"xhigh"}
 anthropic/claude-opus-4.8/max/mt8192 -> {effort:"max"}
 anthropic/claude-opus-4.8/max/mt65536 -> {effort:"max"}
 anthropic/claude-opus-4.8/ultra/mt8192 -> {effort:"max"}

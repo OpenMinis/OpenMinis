@@ -243,15 +243,17 @@ check("the reach is how far the pin is about to scroll, and base and inset move 
 check("every send opens the window (the force-scroll signal)",
       bindings.contains("self.composerShrinkAbsorbDeadline = CFAbsoluteTimeGetCurrent() + 2.0\n")
       && index(bindings, "self.composerShrinkAbsorbDeadline = ") > index(bindings, "vm.forceScrollToBottom"))
+// [FIX-261025-06] ...and the composer's vertical-bar drop, clamped at 0.
+// [FEAT-261025-03] ...and the preview tuck.
 check("the base inset has the absorbed part taken out, and the committed height is noted first",
-      representable.contains("coord.composerShrink.noteCommitted(inputBarHeight)\n        let bottomPad: CGFloat = inputBarHeight + floatingBarHeight + 8 - coord.composerShrink.absorbed"))
+      representable.contains("coord.composerShrink.noteCommitted(inputBarHeight)\n        let bottomPad: CGFloat = max(0, inputBarHeight + floatingBarHeight + 8 - composerDrop - coord.composerShrink.absorbed - coord.previewTuck.applied)"))
 check("a composer that grows back is given its space at once",
       representable.contains("composerLiveHeight?.onChange = { [weak coord] in coord?.composerLiveHeightDidChange() }")
       && scroll.contains("let give = composerShrink.release(live: live)"))
 check("a pinned shrink is glided, a growth is not",
-      representable.contains("if !wasSmaller {\n                    coord.glideContentDown(fromOffsetY: offsetBeforeBaseChange)\n                }")
+      representable.contains("if !wasSmaller {\n                    coord.glideContentDown(fromOffsetY: offsetBeforeBaseChange, duration: glideDuration)\n                }")
       && representable.contains("let offsetBeforeBaseChange = cv.contentOffset.y"))
-let glideFn = scroll.components(separatedBy: "func glideContentDown(fromOffsetY oldY: CGFloat) {").dropFirst().first?
+let glideFn = scroll.components(separatedBy: "func glideContentDown(fromOffsetY oldY: CGFloat, duration: CFTimeInterval = 0.25) {").dropFirst().first?
     .components(separatedBy: "\n        func ").first ?? ""
 check("the glide is additive, presentation-only and honours Reduce Motion",
       glideFn.contains("glide.isAdditive = true") && glideFn.contains("CABasicAnimation(keyPath: \"bounds.origin\")")
@@ -262,6 +264,40 @@ check("the chat's list gets the live height; the debounce itself is untouched",
       messagesArea.contains("composerLiveHeight: composerLiveHeight")
       && inputBar.contains("try? await Task.sleep(for: .milliseconds(380))")
       && inputBar.contains("inputBarHeight = committed"))
+
+// [FIX-261027-32] A base inset that shrank because the vertical-bar drop
+// changed glides with the composer (0.2 s ease-in-out); a composer resize
+// keeps 0.25 s. The rule is cut out of the shipping file and run.
+print("\n3. [FIX-261027-32] The list's glide follows the composer's drop")
+check("the glide takes its duration from the call, presentation-only as before",
+      glideFn.contains("glide.duration = duration") && !glideFn.contains("glide.duration = 0.25"))
+check("the duration is read before the applied drop is overwritten, and the drop is recorded every pass",
+      index(representable, "let glideDuration = Coordinator.composerDropGlideDuration(") >= 0
+      && index(representable, "let glideDuration = Coordinator.composerDropGlideDuration(")
+         < index(representable, "coord.appliedComposerDrop = composerDrop"))
+let ruleText = scroll.components(separatedBy: "static func composerDropGlideDuration(previousDrop: CGFloat, newDrop: CGFloat) -> CFTimeInterval {").dropFirst().first?
+    .components(separatedBy: "\n        }").first ?? ""
+let ruleHarness = """
+import Foundation
+import CoreGraphics
+func rule(_ previousDrop: CGFloat, _ newDrop: CGFloat) -> Double {\(ruleText)
+}
+print("R grow=\\(rule(0, 22)) shrink=\\(rule(22, 0)) same0=\\(rule(0, 0)) same22=\\(rule(22, 22)) jitter=\\(rule(22, 22.4)) edge=\\(rule(0, 0.6))")
+"""
+let ruleDir = FileManager.default.temporaryDirectory.appendingPathComponent("glide_\(UUID().uuidString)")
+try? FileManager.default.createDirectory(at: ruleDir, withIntermediateDirectories: true)
+defer { try? FileManager.default.removeItem(at: ruleDir) }
+let ruleFile = ruleDir.appendingPathComponent("main.swift")
+try? ruleHarness.write(to: ruleFile, atomically: true, encoding: .utf8)
+let rp = Process(); rp.executableURL = URL(fileURLWithPath: "/usr/bin/env"); rp.arguments = ["swift", ruleFile.path]
+let rpipe = Pipe(); rp.standardOutput = rpipe; rp.standardError = rpipe
+try? rp.run(); let rout = String(decoding: rpipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self); rp.waitUntilExit()
+check("the rule compiles and runs (\(rout.trimmingCharacters(in: .whitespacesAndNewlines)))", rp.terminationStatus == 0 && rout.hasPrefix("R "))
+check("drop grows or shrinks (inset smaller or larger): 0.2 s with the composer",
+      rout.contains("grow=0.2 ") && rout.contains("shrink=0.2 "))
+check("drop unchanged (a composer resize): 0.25 s as before", rout.contains("same0=0.25 ") && rout.contains("same22=0.25 "))
+check("sub-half-point jitter is not a drop change; just over it is",
+      rout.contains("jitter=0.25 ") && rout.contains("edge=0.2"))
 
 print(failures == 0 ? "\n✅ ALL PASSED" : "\n❌ \(failures) FAILED")
 exit(failures == 0 ? 0 : 1)

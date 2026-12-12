@@ -348,11 +348,17 @@ final class MarkdownRenderView: UIView, UIGestureRecognizerDelegate {
                         stale = !existingView.subviews.contains(where: { $0 is UIImageView || ($0.subviews.contains(where: { $0 is UIImageView })) })
                     }
                 } else if let mathAttach = attachment as? MathAttachment {
+                    // The overlay holds the bitmap it was built with: the text
+                    // version until KaTeX answers, or the other interface style.
+                    if mathAttach.needsViewRebuild {
+                        stale = true
+                        mathAttach.needsViewRebuild = false
+                    }
                     mathAttach.onLoad = { [weak self] in
                         self?.scheduleCoalescedMathRefresh()
                     }
                     mathAttach.beginRenderingIfNeeded()
-                    if mathAttach.renderedImage != nil {
+                    if !stale, mathAttach.renderedImage != nil {
                         stale = !existingView.subviews.contains(where: { $0 is UIImageView || ($0.subviews.contains(where: { $0 is UIImageView })) })
                     }
                 } else if let codeBlock = attachment as? CodeBlockAttachment {
@@ -582,7 +588,7 @@ final class MarkdownRenderView: UIView, UIGestureRecognizerDelegate {
         addSubview(flash)
 
         let toast = UILabel()
-        toast.text = "Copied"
+        toast.text = AppLocalized("Copied")
         toast.font = .systemFont(ofSize: 11, weight: .medium)
         toast.textColor = .white
         toast.backgroundColor = UIColor.black.withAlphaComponent(0.75)

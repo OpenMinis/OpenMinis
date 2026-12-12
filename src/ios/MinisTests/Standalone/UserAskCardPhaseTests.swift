@@ -4,7 +4,7 @@
 // to the "Waiting for your answer…" placeholder and stay there, above the
 // answered card of the model's retry, both live and after a reload.
 //
-//   [1] the shipping UserAskCardPhase (BEGIN/END block in UserAskCardView.swift)
+//   [1] the shipping UserAskCardPhase (BEGIN/END block in Agent/Chat/UserAskStores.swift)
 //       compiled with the real UserAskParser (UserAskCore block) and the real
 //       ToolBlockStatus (ChatModels.swift), driven by block states taken from
 //       the live preflight path and from a reload of the stored rows
@@ -30,7 +30,8 @@ func between(_ s: String, _ a: String, _ b: String) -> String? {
     return String(s[r0.upperBound..<r1.lowerBound])
 }
 
-let card = source("Views/Chat/UserAskCardView.swift")
+// The card view, plus the model and stores it uses (moved to Agent/Chat/UserAskStores.swift).
+let card = source("Views/Chat/UserAskCardView.swift") + "\n" + source("Agent/Chat/UserAskStores.swift")
 let core = source("Agent/Chat/UserAskCore.swift")
 let models = source("Agent/Chat/ChatModels.swift")
 guard let phaseBlock = between(card, "// BEGIN UserAskCardPhase", "// END UserAskCardPhase"),

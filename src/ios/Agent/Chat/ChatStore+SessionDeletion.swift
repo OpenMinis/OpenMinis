@@ -13,10 +13,21 @@
 import Foundation
 import SQLite3
 import SwiftAnthropic
-import UIKit
 import os.log
 
 private let logger = AppLogger(category: "ChatStore")
+
+extension Notification.Name {
+    /// [FEAT-261108-03] Posted on the main queue after a session's local rows
+    /// are deleted (every delete funnel: list, RPC, inbound iCloud tombstone).
+    /// `object` is the session id. Things kept per chat in memory (floating
+    /// windows, deferred `minis-open` URLs) drop theirs.
+    static let chatSessionDidDelete = Notification.Name("ChatStore.chatSessionDidDelete")
+    /// [FEAT-261108-03] Posted on the main queue when a chat is cleared
+    /// (`clearChat`). `object` is the session id.
+    static let chatSessionDidClear = Notification.Name("ChatStore.chatSessionDidClear")
+}
+
 private let memDiagLogger = AppLogger(category: "MemDiag")
 private let iCloudLogger = AppLogger(category: "iCloud")
 
@@ -287,6 +298,10 @@ extension ChatStore {
             AgentJobRegistry.shared.cancelAll(session: id, reason: "sessionDeleted")
             // [T-scheduled-active-session] …and the timers it created.
             AgentJobRegistry.shared.cancelScheduled(createdBy: id, reason: "sessionDeleted", silent: true)
+            #if os(iOS)
+            // [FEAT-261108-05] Its browser tabs leave the hidden window anchor.
+            WebViewPlacement.shared.chatDeleted(sessionId: id)
+            #endif
         }
         deleteMessages(sessionId: id)
         deleteCompactMarkers(sessionId: id)
@@ -317,7 +332,12 @@ extension ChatStore {
         // the on-screen activity.
         Task { @MainActor in
             SessionActivityTracker.shared.setInactive(id, source: "sessionDeleted")
-            AgentLiveActivityManager.shared.handleSessionDeleted(id)
+            KeepAlive.LiveActivity.handleSessionDeleted(id)
+        }
+        // [FEAT-261108-03] Same funnel: the chat's floating windows and its
+        // deferred minis-open URLs go with it.
+        Task { @MainActor in
+            NotificationCenter.default.post(name: .chatSessionDidDelete, object: id)
         }
     }
 

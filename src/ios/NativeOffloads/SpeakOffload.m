@@ -7,8 +7,8 @@
 //
 
 #import <Foundation/Foundation.h>
+#import <stdatomic.h>
 #import <AVFoundation/AVFoundation.h>
-#import <UIKit/UIKit.h>
 #import "NativeOffloadUtils.h"
 #include "kernel/native_offload.h"
 #include <unistd.h>
@@ -145,6 +145,19 @@ static AVSpeechSynthesisVoice *resolveVoice(NSString *lang) {
     return [AVSpeechSynthesisVoice voiceWithLanguage:lang];
 }
 
+// [T-offload-serialize] See cmd_speak. Up to three queued 60 s utterances.
+static const NSTimeInterval kSpeakQueueWait = 180;
+static atomic_long speakStopGeneration = 0;
+static NSLock *speakLock(void) {
+    static NSLock *lock = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        lock = [[NSLock alloc] init];
+        lock.name = @"com.openminis.speak.utterance";
+    });
+    return lock;
+}
+
 static int cmd_speak(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd, BOOL compact, BOOL quiet) {
     // Get text from --text arg or stdin
     NSString *text = noff_find_arg(argc, argv, "--text");
@@ -228,42 +241,73 @@ static int cmd_speak(int argc, char **argv, int stdin_fd, int stdout_fd, int std
     // `apple-speak speak` invocations cannot interleave their session setup.
     // The wait below is what actually sequences the command, so dispatching
     // async here does not let the CLI return early.
-    dispatch_async(speak_session_queue(), ^{
-        // Activate audio session for playback (matches BackgroundKeepAliveManager)
-        AVAudioSession *session = [AVAudioSession sharedInstance];
-        NSError *sessionErr = nil;
-        [session setCategory:AVAudioSessionCategoryPlayback
-                        mode:AVAudioSessionModeDefault
-                     options:AVAudioSessionCategoryOptionMixWithOthers
-                       error:&sessionErr];
-        if (sessionErr) {
-            NSLog(@"apple-speak: failed to set audio session category: %@", sessionErr);
-            sessionErr = nil;
+    // [T-offload-serialize] One utterance at a time, start to finish.
+    //
+    // The synthesizer has ONE delegate. `speak_session_queue` orders the
+    // session setup but does not wait for the utterance, so a second
+    // `apple-speak speak` replaced the delegate while the first was still
+    // speaking: the first one's "finished" went to the second call's
+    // delegate, the second returned early, and the first sat out the 60 s
+    // wait and answered `timeout`. Measured on iPadOS 26 with 4 parallel
+    // speaks: one returned in 1 s, three took 60 s each and said `timeout`.
+    // Holding the lock until this call's utterance ends makes parallel speaks
+    // play one after another, each with its own delegate.
+    //
+    // `stop` does not take the lock (it must interrupt). It bumps
+    // `speakStopGeneration`, so calls still queued here when the user said
+    // stop do not start talking afterwards.
+    NSInteger generationAtEntry = atomic_load(&speakStopGeneration);
+    __block long result = 0;
+    __block BOOL cancelledWhileQueued = NO;
+    int lockRc = noff_run_serialized(speakLock(), kSpeakQueueWait, TOOL_NAME, @"speak", stdout_fd, compact, quiet,
+        @"Other apple-speak commands have been speaking for over 3 minutes. Send one `apple-speak speak` with the whole text, or run `apple-speak stop` first.",
+        ^int{
+        if (atomic_load(&speakStopGeneration) != generationAtEntry) {
+            cancelledWhileQueued = YES;
+            return NOFF_EXIT_SUCCESS;
         }
-        [session setActive:YES error:&sessionErr];
-        if (sessionErr) {
-            NSLog(@"apple-speak: failed to activate audio session: %@", sessionErr);
-        }
+        dispatch_async(speak_session_queue(), ^{
+#if TARGET_OS_IOS  // macOS has no audio session to configure
+            // Activate audio session for playback (matches BackgroundKeepAliveManager)
+            AVAudioSession *session = [AVAudioSession sharedInstance];
+            NSError *sessionErr = nil;
+            [session setCategory:AVAudioSessionCategoryPlayback
+                            mode:AVAudioSessionModeDefault
+                         options:AVAudioSessionCategoryOptionMixWithOthers
+                           error:&sessionErr];
+            if (sessionErr) {
+                NSLog(@"apple-speak: failed to set audio session category: %@", sessionErr);
+                sessionErr = nil;
+            }
+            [session setActive:YES error:&sessionErr];
+            if (sessionErr) {
+                NSLog(@"apple-speak: failed to activate audio session: %@", sessionErr);
+            }
+#endif
 
-        // [T-ios-tts-delegate-uaf] Publish the delegate from THIS queue, so the
-        // release of the one it replaces is ordered against every other
-        // synthesizer access. Retiring the outgoing delegate one generation
-        // (instead of dropping it here) leaves a live object for any callback
-        // still in flight for the previous utterance.
-        _retiredDelegate = _activeDelegate;
-        _activeDelegate = delegate;
+            // [T-ios-tts-delegate-uaf] Publish the delegate from THIS queue, so the
+            // release of the one it replaces is ordered against every other
+            // synthesizer access. Retiring the outgoing delegate one generation
+            // (instead of dropping it here) leaves a live object for any callback
+            // still in flight for the previous utterance.
+            _retiredDelegate = _activeDelegate;
+            _activeDelegate = delegate;
 
-        // Must happen after the session is live, and before the semaphore wait
-        // below can be satisfied — the delegate signals it from these callbacks.
-        sharedSynthesizer().delegate = delegate;
-        [sharedSynthesizer() speakUtterance:utterance];
+            // Must happen after the session is live, and before the semaphore wait
+            // below can be satisfied — the delegate signals it from these callbacks.
+            sharedSynthesizer().delegate = delegate;
+            [sharedSynthesizer() speakUtterance:utterance];
+        });
+
+        // Wait for completion with 60 second timeout
+        result = dispatch_semaphore_wait(delegate.semaphore,
+                                               dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_SEC));
+
+        return NOFF_EXIT_SUCCESS;
     });
+    if (lockRc != NOFF_EXIT_SUCCESS) return lockRc;
 
-    // Wait for completion with 60 second timeout
-    long result = dispatch_semaphore_wait(delegate.semaphore,
-                                           dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_SEC));
-
-    NSString *status = (result == 0) ? @"completed" : @"timeout";
+    NSString *status = cancelledWhileQueued ? @"cancelled" : ((result == 0) ? @"completed" : @"timeout");
 
     // Truncate text for response
     NSString *truncatedText = text;
@@ -283,7 +327,8 @@ static int cmd_speak(int argc, char **argv, int stdin_fd, int stdout_fd, int std
 }
 
 static int cmd_voices(int argc, char **argv, int stdout_fd, BOOL compact, BOOL quiet) {
-    NSString *languageFilter = noff_find_arg(argc, argv, "--language");
+    // [FEAT-261030-05] --lang: the spelling the CLI spec documents.
+    NSString *languageFilter = noff_find_arg(argc, argv, "--language") ?: noff_find_arg(argc, argv, "--lang");
     NSString *qualityFilter = noff_find_arg(argc, argv, "--quality");
 
     NSArray<AVSpeechSynthesisVoice *> *allVoices = [AVSpeechSynthesisVoice speechVoices];
@@ -351,6 +396,8 @@ static int cmd_stop(int argc, char **argv, int stdout_fd, BOOL compact, BOOL qui
     // Synchronous (unlike speak, which is sequenced by its own semaphore wait)
     // so the command does not report "stopped" before the synthesizer is told
     // to stop. This blocks the offload thread, never the main thread.
+    // [T-offload-serialize] Also cancels speaks still waiting their turn.
+    atomic_fetch_add(&speakStopGeneration, 1);
     dispatch_sync(speak_session_queue(), ^{
         [sharedSynthesizer() stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
     });
@@ -362,6 +409,18 @@ static int cmd_stop(int argc, char **argv, int stdout_fd, BOOL compact, BOOL qui
 
 // ── Main handler ──
 
+// BEGIN KnownOptions
+/// [FEAT-261030-05] Every option this tool reads, from its noff_find_arg /
+/// noff_has_flag call sites (helper wrappers and option tables included); "="
+/// marks one that takes a value. The handler rejects anything else
+/// (noff_reject_unknown_options): add an option here when the tool starts
+/// reading one.
+static NSArray<NSString *> *known_options(void) {
+    return @[@"--lang=", @"--language=", @"--pitch=", @"--quality=", @"--rate=", @"--text=",
+        @"--voice=", @"--volume="];
+}
+// END KnownOptions
+
 static int speak_handler(int argc, char **argv,
                           int stdin_fd, int stdout_fd, int stderr_fd) {
     if (noff_has_flag(argc, argv, "--help") || noff_has_flag(argc, argv, "-h")) {
@@ -371,6 +430,12 @@ static int speak_handler(int argc, char **argv,
 
     BOOL compact = noff_has_flag(argc, argv, "--compact");
     BOOL quiet = noff_has_flag(argc, argv, "-q") || noff_has_flag(argc, argv, "--quiet");
+    // [FEAT-261030-05] An option this tool does not read is an error, not ignored.
+    {
+        int bad = noff_reject_unknown_options(argc, argv, TOOL_NAME, noff_get_subcommand(argc, argv) ?: @"unknown",
+                                              known_options(), stdout_fd, compact, quiet);
+        if (bad >= 0) return bad;
+    }
 
     NSString *subcmd = noff_get_subcommand(argc, argv);
     if (!subcmd) {

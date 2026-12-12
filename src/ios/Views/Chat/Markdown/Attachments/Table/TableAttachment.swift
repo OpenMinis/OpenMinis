@@ -790,6 +790,16 @@ final class TableAttachment: NSTextAttachment {
             return NSAttributedString(string: code, attributes: codeAttrs)
         case .html(let h):
             return NSAttributedString(string: h, attributes: attrs)
+        case .htmlStyle(let style, let children):
+            // [FEAT-261019-02] Same look as body text (underline, 75% raised /
+            // lowered font).
+            let styled = MarkdownNSRenderer.htmlStyleAttributes(style, attrs)
+            let cellFont = (styled[.font] as? UIFont) ?? font
+            let result = NSMutableAttributedString(attributedString: renderCellInlines(children, baseFont: cellFont))
+            let range = NSRange(location: 0, length: result.length)
+            if let underline = styled[.underlineStyle] { result.addAttribute(.underlineStyle, value: underline, range: range) }
+            if let offset = styled[.baselineOffset] { result.addAttribute(.baselineOffset, value: offset, range: range) }
+            return result
         case .emphasis(let children):
             let italicFont = font.withTraits(.traitItalic)
             return renderCellInlines(children, baseFont: italicFont)
@@ -874,7 +884,7 @@ final class TableAttachment: NSTextAttachment {
         for node in inlines {
             switch node {
             case .link: return true
-            case .emphasis(let ch), .strong(let ch), .strikethrough(let ch), .image(_, let ch):
+            case .emphasis(let ch), .strong(let ch), .strikethrough(let ch), .image(_, let ch), .htmlStyle(_, let ch):
                 if containsLinks(ch) { return true }
             default: break
             }

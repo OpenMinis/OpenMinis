@@ -1,6 +1,10 @@
 import Foundation
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 /// [T-soul-custom-icon] Encode/decode for the Soul identity icon when the
 /// user picks an image rather than an emoji.
@@ -41,7 +45,7 @@ enum SoulIconImage {
     /// decode. Re-encoding to PNG regardless keeps one stored format (so
     /// `isDataURI`'s single prefix stays valid) and preserves alpha when the
     /// source had it.
-    static func encode(_ image: UIImage) -> Result<String, RejectionReason> {
+    static func encode(_ image: PlatformImage) -> Result<String, RejectionReason> {
         guard image.cgImage != nil else { return .failure(.unreadable) }
 
         let square = squareCropped(image)
@@ -51,12 +55,8 @@ enum SoulIconImage {
         let side = min(storedPixels, max(square.size.width, square.size.height) * square.scale)
         let target = CGSize(width: side, height: side)
 
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1              // size is already in pixels
-        format.opaque = false         // preserve alpha
-        let scaled = UIGraphicsImageRenderer(size: target, format: format).image { _ in
-            square.draw(in: CGRect(origin: .zero, size: target))
-        }
+        // Scale 1 (size is already in pixels), alpha preserved.
+        let scaled = square.redrawn(to: target)
 
         guard let png = scaled.pngData() else { return .failure(.unreadable) }
         return .success(prefix + png.base64EncodedString())
@@ -64,11 +64,11 @@ enum SoulIconImage {
 
     /// Decode a stored data URI back to an image. Returns nil for an emoji
     /// value or anything malformed, so callers can fall back to text.
-    static func decode(_ value: String) -> UIImage? {
+    static func decode(_ value: String) -> PlatformImage? {
         guard isDataURI(value) else { return nil }
         let b64 = String(value.dropFirst(prefix.count))
         guard let data = Data(base64Encoded: b64) else { return nil }
-        return UIImage(data: data)
+        return PlatformImage(data: data)
     }
 
     /// [T-soul-icon-sidecar] The sidecar filename stored in `icon:` when the
@@ -92,12 +92,13 @@ enum SoulIconImage {
     }
 
     /// Centre-crop to 1:1, keeping the shorter edge.
-    private static func squareCropped(_ image: UIImage) -> UIImage {
+    private static func squareCropped(_ image: PlatformImage) -> PlatformImage {
         let w = image.size.width, h = image.size.height
         guard w != h, w > 0, h > 0 else { return image }
         let side = min(w, h)
         let origin = CGPoint(x: (w - side) / 2, y: (h - side) / 2)
 
+        #if os(iOS)
         let format = UIGraphicsImageRendererFormat()
         format.scale = image.scale
         format.opaque = false
@@ -105,6 +106,12 @@ enum SoulIconImage {
                                        format: format).image { _ in
             image.draw(at: CGPoint(x: -origin.x, y: -origin.y))
         }
+        #else
+        let s = image.scale
+        let pixels = CGRect(x: origin.x * s, y: origin.y * s, width: side * s, height: side * s)
+        guard let cropped = image.cgImage?.cropping(to: pixels) else { return image }
+        return NSImage(cgImage: cropped, size: NSSize(width: side, height: side))
+        #endif
     }
 }
 
@@ -235,7 +242,7 @@ enum SoulIconSource {
         guard data.count <= maxSourceBytes else {
             throw SourceError.tooLarge("the image is \(data.count / 1024) KB")
         }
-        guard let image = UIImage(data: data) else {
+        guard let image = PlatformImage(data: data) else {
             throw SourceError.notAnImage("\(data.count) bytes that no image decoder accepted")
         }
 
@@ -365,7 +372,9 @@ enum SoulIconSource {
         cfg.timeoutIntervalForResource = downloadTimeout
         cfg.httpCookieStorage = nil          // no ambient credentials
         cfg.urlCredentialStorage = nil
-        let session = URLSession(configuration: cfg)
+        // [FEAT-261021-14] Default route (Settings > Network); this exact
+        // configuration when that route is direct.
+        let session = NetworkSessionFactory.makeSession(tag: NetworkSessionFactory.ambientTag, config: cfg)
         defer { session.invalidateAndCancel() }
 
         let data: Data, response: URLResponse
@@ -469,7 +478,7 @@ struct SoulIconView: View {
 
     var body: some View {
         if let image = SoulIconImage.decode(icon) {
-            Image(uiImage: image)
+            Image(platformImage: image)
                 .resizable()
                 .aspectRatio(contentMode: .fill)
                 .frame(width: size, height: size)
@@ -575,6 +584,8 @@ enum SoulMDParser {
         // Frontmatter must start with "---" on its own line and end with
         // another "---" on its own line. Otherwise return as plain body.
         guard trimmedLeading.hasPrefix("---") else {
+            SoulDiag.logOnChange("parse", "no-open", warn: true,
+                                 "parse: no frontmatter - \(frontmatterProblem(source) ?? "?"); default metadata, whole text as body (\(source.utf8.count) bytes)")
             return SoulFile(metadata: .default, body: source)
         }
         let lines = String(trimmedLeading).components(separatedBy: "\n")
@@ -582,6 +593,8 @@ enum SoulMDParser {
         guard lines.first?.trimmingCharacters(in: .whitespaces) == "---",
               let closeIdx = lines.dropFirst().firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == "---" })
         else {
+            SoulDiag.logOnChange("parse", "no-close", warn: true,
+                                 "parse: frontmatter not closed - \(frontmatterProblem(source) ?? "?"); default metadata, whole text as body (\(source.utf8.count) bytes)")
             return SoulFile(metadata: .default, body: source)
         }
         let frontmatterLines = Array(lines[1..<closeIdx])
@@ -611,6 +624,30 @@ enum SoulMDParser {
             }
         }
         return SoulFile(metadata: meta, body: String(body))
+    }
+
+    /// [T-soul-diag] Why `parse` would fall back to default metadata, or nil
+    /// when the frontmatter is well formed. Names the usual culprits (a BOM,
+    /// CRLF line ends) so the log says more than "invalid".
+    static func frontmatterProblem(_ source: String) -> String? {
+        let trimmedLeading = source.drop(while: { $0 == "\n" || $0 == "\r" })
+        let head = String(trimmedLeading.prefix(12)).unicodeScalars
+            .map { $0.value < 0x20 || $0.value > 0x7E ? String(format: "\\u{%X}", $0.value) : String($0) }
+            .joined()
+        guard trimmedLeading.hasPrefix("---") else {
+            let bom = source.unicodeScalars.first?.value == 0xFEFF
+            return "does not start with \"---\"\(bom ? " (starts with a BOM)" : "") - begins \"\(head)\""
+        }
+        let lines = String(trimmedLeading).components(separatedBy: "\n")
+        guard lines.first?.trimmingCharacters(in: .whitespaces) == "---" else {
+            let crlf = lines.first?.hasSuffix("\r") == true
+            return "first line is not exactly \"---\"\(crlf ? " (CRLF line ends)" : "") - begins \"\(head)\""
+        }
+        guard lines.dropFirst().contains(where: { $0.trimmingCharacters(in: .whitespaces) == "---" }) else {
+            let crlf = lines.contains { $0.hasSuffix("\r") }
+            return "no closing \"---\" line\(crlf ? " (CRLF line ends)" : "") in \(lines.count) lines"
+        }
+        return nil
     }
 
     /// Serialize back to SOUL.md text. Emits name / style / lang, plus
@@ -668,6 +705,236 @@ enum SoulBodyLimitCheck: Equatable {
     var isOverLimit: Bool {
         if case .ok = self { return false }
         return true
+    }
+}
+
+// MARK: - [T-soul-diag] Diagnostics for "the chat shows Minis, Settings shows the real name"
+//
+// The chat title, composer placeholder and assistant header read
+// `SoulStore.cachedMetadata`; Settings > Soul, the system prompt and
+// minis-config read SOUL.md itself. On one migrated device the first group
+// stayed on the default after a cold start while the second was right, and
+// nothing in the code explains it - none of this path logged anything.
+//
+// These lines only observe, and they go to the one log the user exports:
+// `minis-*.log`, through `AppLogger`, prefixed `[Soul]`.
+//
+// The catch is timing. That file is written only while log capture runs, and
+// capture starts in the root view's onAppear - AFTER the `App.init` cache
+// refresh this is mostly about. So every line is also kept in a small ring,
+// marked with whether capture was running when it was logged; when capture
+// starts (`captureDidStart`, called by LoggingManager) the lines it missed
+// are written into the log then, each carrying the time it was really
+// logged. Capture is not moved earlier instead: that would redirect
+// stdout/stderr before the crash handlers and everything else in `App.init`,
+// a change to all logging for the sake of a handful of lines.
+//
+// With the logging switch off nothing reaches a file - the lines wait in the
+// ring (and in the `soul.cache` debug RPC) and are written if logging is
+// turned on later in the same run.
+enum SoulDiag {
+    private static let logger = AppLogger(category: "Soul")
+    private static let lock = NSLock()
+
+    private struct Entry {
+        let stamp: String
+        let warn: Bool
+        let thread: String
+        let text: String
+        /// Whether log capture was running when the line was logged, i.e.
+        /// whether it is already in minis-*.log.
+        var inLog: Bool
+    }
+
+    nonisolated(unsafe) private static var ring: [Entry] = []
+    nonisolated(unsafe) private static var lastValues: [String: String] = [:]
+    nonisolated(unsafe) private static var lastRefreshInfo: (source: String, at: Date)?
+    nonisolated(unsafe) private static var captureActive = false
+    private static let ringLimit = 300
+    private static let pid = ProcessInfo.processInfo.processIdentifier
+
+    private static let stampFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
+        return f
+    }()
+
+    static func log(_ message: String, warn: Bool = false) {
+        // The pid tells one process from the next: a new pid is a real restart.
+        let text = "[Soul] pid=\(pid) " + message
+        let thread = Thread.isMainThread ? "main" : "bg"
+        lock.lock()
+        ring.append(Entry(stamp: stampFormatter.string(from: Date()), warn: warn, thread: thread, text: text,
+                          inLog: captureActive))
+        if ring.count > ringLimit { ring.removeFirst(ring.count - ringLimit) }
+        lock.unlock()
+        if warn { logger.warning(text) } else { logger.info(text) }
+    }
+
+    /// Log only when `value` differs from the last one logged under `key`.
+    /// For sites that run often (a cell being built, every prompt build).
+    static func logOnChange(_ key: String, _ value: String, warn: Bool = false,
+                            _ message: @autoclosure () -> String) {
+        lock.lock()
+        let same = lastValues[key] == value
+        if !same { lastValues[key] = value }
+        lock.unlock()
+        if !same { log(message(), warn: warn) }
+    }
+
+    /// Log capture has just started: write the lines logged before it into
+    /// the log now. `write` puts one line in the log file directly
+    /// (LoggingManager.writeRawLine) rather than through NSLog and the
+    /// capture pipe, which could drop a burst this size.
+    static func captureDidStart(write: (_ level: String, _ message: String) -> Void) {
+        lock.lock()
+        captureActive = true
+        var missed: [Entry] = []
+        for i in ring.indices where !ring[i].inLog {
+            ring[i].inLog = true
+            missed.append(ring[i])
+        }
+        lock.unlock()
+        guard !missed.isEmpty else { return }
+        write("INFO", "[Soul] pid=\(pid) \(missed.count) line(s) logged before log capture began follow, each with the time it was logged")
+        for entry in missed {
+            write(entry.warn ? "WARN" : "INFO", "\(entry.text) (logged \(entry.stamp), before log capture began)")
+        }
+    }
+
+    static func captureDidStop() {
+        lock.lock(); captureActive = false; lock.unlock()
+    }
+
+    static var isCaptureActive: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return captureActive
+    }
+
+    /// The ring, newest last, for the `soul.cache` debug RPC. "~" marks a
+    /// line that has not reached minis-*.log.
+    static func recentLines(_ limit: Int = 120) -> [String] {
+        lock.lock(); defer { lock.unlock() }
+        return ring.suffix(limit).map {
+            "\($0.stamp) [\($0.warn ? "WARN" : "INFO")] [\($0.thread)]\($0.inLog ? "" : " ~") \($0.text)"
+        }
+    }
+
+    static func noteRefresh(source: String) {
+        lock.lock(); lastRefreshInfo = (source, Date()); lock.unlock()
+    }
+
+    static var lastRefresh: (source: String, at: Date)? {
+        lock.lock(); defer { lock.unlock() }
+        return lastRefreshInfo
+    }
+
+    // MARK: Describing values
+
+    /// "empty", "emoji(len)", "inline-data(len)" or "sidecar-file".
+    static func iconKind(_ icon: String) -> String {
+        if icon.isEmpty { return "empty" }
+        if SoulIconImage.isDataURI(icon) { return "inline-data(\(icon.count))" }
+        if SoulIconImage.isSidecarRef(icon) { return "sidecar-file" }
+        return "emoji(\(icon.count))"
+    }
+
+    static func describe(_ meta: SoulMetadata) -> String {
+        "name=\"\(meta.name)\" icon=\(iconKind(meta.icon))"
+    }
+
+    /// `UIApplication.shared.isProtectedDataAvailable`, or "n/a" before the
+    /// application object exists (`App.init` can run that early, and `shared`
+    /// traps there).
+    static func protectedData() -> String {
+        guard Thread.isMainThread else { return "n/a(bg)" }
+        #if os(macOS)
+        return "yes"
+        #else
+        let selector = NSSelectorFromString("sharedApplication")
+        guard UIApplication.responds(to: selector),
+              let app = UIApplication.perform(selector)?.takeUnretainedValue() as? UIApplication
+        else { return "n/a(no-app)" }
+        return app.isProtectedDataAvailable ? "yes" : "NO"
+        #endif
+    }
+
+    /// What is on disk right now, read independently of `SoulStore.load()`.
+    struct Probe {
+        var path: String
+        var exists = false
+        var bytes = -1
+        /// nil when the file reads and parses; else why `load()` would fail
+        /// or fall back to default metadata.
+        var problem: String?
+        var rawIcon = ""
+        var name: String?
+    }
+
+    static func probe() -> Probe {
+        let url = SoulStore.fileURL
+        var p = Probe(path: url.path)
+        let fm = FileManager.default
+        p.exists = fm.fileExists(atPath: url.path)
+        guard p.exists else { p.problem = "file does not exist"; return p }
+        let data: Data
+        do { data = try Data(contentsOf: url) } catch {
+            p.problem = "read failed: \(error.localizedDescription)"
+            return p
+        }
+        p.bytes = data.count
+        guard let text = String(data: data, encoding: .utf8) else {
+            p.problem = "not valid UTF-8"
+            return p
+        }
+        if let reason = SoulMDParser.frontmatterProblem(text) {
+            p.problem = "frontmatter: \(reason)"
+        }
+        let parsed = SoulMDParser.parse(text)
+        p.name = parsed.metadata.name
+        p.rawIcon = parsed.metadata.icon
+        return p
+    }
+
+    static func describe(_ p: Probe) -> String {
+        "path=\(p.path) exists=\(p.exists) bytes=\(p.bytes) diskName=\(p.name.map { "\"\($0)\"" } ?? "nil") diskIcon=\(iconKind(p.rawIcon)) problem=\(p.problem ?? "none")"
+    }
+
+    // MARK: UI copies
+
+    /// The name a view takes from the cache when it is created, logged when it
+    /// differs from what that site last saw. Returns exactly what the site
+    /// computed before: the cached name, or "Minis" when it is empty.
+    @MainActor
+    static func nameForUI(_ site: String, trimmed: Bool = false) -> String {
+        let raw = SoulStore.cachedMetadata.name
+        let n = trimmed ? raw.trimmingCharacters(in: .whitespacesAndNewlines) : raw
+        let shown = n.isEmpty ? "Minis" : n
+        logOnChange("ui." + site, shown, "\(site): shows \"\(shown)\" (cache \(describe(SoulStore.cachedMetadata)))")
+        return shown
+    }
+
+    /// Same for the sites that keep the whole metadata.
+    @MainActor
+    static func metadataForUI(_ site: String) -> SoulMetadata {
+        let meta = SoulStore.cachedMetadata
+        logOnChange("ui." + site, describe(meta), "\(site): takes \(describe(meta))")
+        return meta
+    }
+
+    /// Cache against disk. Returns true when the disk reads fine and names
+    /// someone other than the cache - the cache is stale and the caller
+    /// should refresh it ([FIX-261019-19]: this used to only log it).
+    @MainActor
+    @discardableResult
+    static func snapshot(_ occasion: String) -> Bool {
+        let p = probe()
+        let cache = SoulStore.cachedMetadata
+        let agree = p.name == cache.name
+        logOnChange("snapshot." + occasion, describe(cache) + "|" + describe(p), warn: !agree,
+                    "snapshot(\(occasion)): cache \(describe(cache)); disk \(describe(p)); agree=\(agree) protectedData=\(protectedData())")
+        return !agree && p.problem == nil && p.name != nil
     }
 }
 
@@ -770,7 +1037,7 @@ enum SoulStore {
 
     // MARK: - Body length rules (unified token count)
     //
-    // The personality body has a single hard cap of 2000 tokens, applied
+    // The personality body has a single hard cap of 3000 tokens, applied
     // at every write surface (Settings UI Save button, minis-config writer,
     // and the prompt-build-time fallback in `SystemPromptBuilder`).
     //
@@ -781,7 +1048,14 @@ enum SoulStore {
     //
     // So "hello AB CD" with two CJK glyphs counts as 1 (hello) + 4 (A B C D) = 5.
 
-    static let bodyTokenLimit = 2000
+    /// TEMPORARY 3000 (GH#499, FEAT-261107-02): the owner raised the cap from
+    /// 2000 for now (an earlier move to 8000, ebd5ea8be, was reverted by
+    /// 83e80c76a). An over-limit SOUL.md is not loaded at all, so a body under
+    /// 2000 behaves exactly as before. All three platforms count the same way
+    /// (`tokenCount` below; Android SoulStore.tokenCount, Windows
+    /// chat::soul::token_count, vectors in src/shared/test-vectors/
+    /// soul_token_count.json) against the same cap - change all three together.
+    static let bodyTokenLimit = 3000
 
     /// Count tokens in [body] under the unified rule. Empty / whitespace
     /// returns 0. CJK glyphs/punctuation count one-per-character; non-CJK
@@ -804,7 +1078,7 @@ enum SoulStore {
         return count
     }
 
-    /// Classify [body] under the unified 2000-token rule. Empty /
+    /// Classify [body] under the unified 3000-token rule. Empty /
     /// whitespace-only bodies always return `.ok`.
     static func isOverLimit(_ body: String) -> SoulBodyLimitCheck {
         let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -884,29 +1158,51 @@ enum SoulStore {
     static func ensureExists() {
         let url = fileURL
         let fm = FileManager.default
-        guard !fm.fileExists(atPath: url.path) else { return }
+        guard !fm.fileExists(atPath: url.path) else {
+            SoulDiag.log("ensureExists: SOUL.md already there, nothing written (\(url.path))")
+            return
+        }
         // Parent dir is created earlier by registerFileProviderDomain;
         // defensive createDirectory here in case ensureExists is invoked
         // from a code path that runs before that.
         try? fm.createDirectory(at: url.deletingLastPathComponent(),
                                 withIntermediateDirectories: true)
         try? defaultContent.data(using: .utf8)?.write(to: url, options: .atomic)
+        let written = fm.fileExists(atPath: url.path)
+        SoulDiag.log("ensureExists: SOUL.md was MISSING - default file \(written ? "written" : "could NOT be written") at \(url.path)",
+                     warn: true)
     }
 
     /// Read + parse the current SOUL.md. Returns nil when the file does
     /// not exist or is unreadable. An empty file parses to default-meta +
     /// empty body, which callers may want to treat as missing.
-    static func load() -> SoulFile? {
-        let url = fileURL
-        guard FileManager.default.fileExists(atPath: url.path),
-              let data = try? Data(contentsOf: url),
-              let str = String(data: data, encoding: .utf8) else { return nil }
+    static func load() -> SoulFile? { loadRead().value }
+
+    /// [FIX-261019-19] `load()` telling a missing SOUL.md from one that cannot
+    /// be read yet (before the first unlock after a reboot) - the two need
+    /// opposite answers: the default Soul for the first, wait for the second.
+    static func loadRead() -> ProtectedRead<SoulFile> {
+        let read = ProtectedFile.text(fileURL)
+        guard case .value(let str) = read else {
+            // [T-soul-diag] Say which it was. Deduplicated: this runs on every
+            // prompt build.
+            let p = SoulDiag.probe()
+            SoulDiag.logOnChange("load", p.problem ?? "nil", warn: true,
+                                 "load: returned nil (\(read.label)) - \(SoulDiag.describe(p))")
+            switch read {
+            case .missing: return .missing
+            case .unreadable(let why): return .unreadable(why)
+            case .corrupt(let why): return .corrupt(why)
+            case .value: return .missing
+            }
+        }
+        SoulDiag.logOnChange("load", "ok", "load: ok again (\(str.utf8.count) bytes)")
         var file = SoulMDParser.parse(str)
         // [T-soul-icon-sidecar] Frontmatter may name the PNG sidecar; every
         // consumer expects `icon` to be a data URI (or an emoji), so resolve
         // it here at the single disk-read boundary.
         file.metadata.icon = resolveIconForRead(file.metadata.icon)
-        return file
+        return .value(file)
     }
 
     /// Best-effort cached metadata for synchronous call sites that cannot
@@ -917,15 +1213,53 @@ enum SoulStore {
 
     /// Re-read SOUL.md into `cachedMetadata` and post a notification so
     /// observers (chat bubble header, prompt builder, etc.) can refresh.
+    ///
+    /// [T-soul-diag] `source` only labels the log line (init / onAppear /
+    /// backupImport / memorySheet); it changes nothing.
+    ///
+    /// [FIX-261019-19] Only a MISSING file resets the cache to the default
+    /// Soul. One that cannot be read yet (before the first unlock after a
+    /// reboot) keeps what the cache holds and refreshes again when protected
+    /// data opens: setting `.default` there left the chat title, avatar and
+    /// typing indicator on "Minis" for the rest of the process, while
+    /// Settings (which reads the file) showed the real name - only a save
+    /// fixed it.
     @MainActor
-    static func refreshCache() {
-        if let file = load() {
+    static func refreshCache(source: String = "unspecified") {
+        let old = cachedMetadata
+        let read = loadRead()
+        let outcome: String
+        switch read {
+        case .value(let file):
             cachedMetadata = file.metadata
-        } else {
+            outcome = "ok"
+        case .missing:
             cachedMetadata = .default
+            outcome = "missing"
+        case .corrupt where ProtectedDataGate.isAvailable:
+            cachedMetadata = .default
+            outcome = "corrupt"
+        case .unreadable, .corrupt:
+            outcome = "WAITING(kept cache)"
+            if !refreshArmed {
+                refreshArmed = true
+                ProtectedDataGate.whenAvailable("Soul") {
+                    refreshArmed = false
+                    refreshCache(source: "unlock")
+                }
+            }
         }
+        let p = SoulDiag.probe()
+        SoulDiag.noteRefresh(source: source)
+        SoulDiag.log("refreshCache(source=\(source)): load=\(outcome) \(SoulDiag.describe(p)) "
+                     + "protectedData=\(SoulDiag.protectedData()) cache \(SoulDiag.describe(old)) -> \(SoulDiag.describe(cachedMetadata)); posting soulMdChanged",
+                     warn: read.value == nil || p.problem != nil)
         NotificationCenter.default.post(name: .soulMdChanged, object: nil)
     }
+
+    /// A refresh is queued on the gate (at most one).
+    @MainActor
+    private static var refreshArmed = false
 
     /// Persist a SoulFile back to disk and refresh the cache.
     @MainActor
@@ -940,6 +1274,7 @@ enum SoulStore {
         onDisk.metadata.icon = persistIconSidecar(file.metadata.icon)
         let text = SoulMDParser.serialize(onDisk)
         try text.data(using: .utf8)?.write(to: url, options: .atomic)
+        SoulDiag.log("save: wrote \(text.utf8.count) bytes; cache \(SoulDiag.describe(cachedMetadata)) -> \(SoulDiag.describe(file.metadata)); posting soulMdChanged")
         cachedMetadata = file.metadata
         NotificationCenter.default.post(name: .soulMdChanged, object: nil)
         // Notify the V2 sync layer so SOUL.md changes propagate to the
@@ -959,12 +1294,22 @@ enum SoulStore {
     static func applyRemoteContent(_ markdown: String, remoteUpdatedAt: Date) {
         let url = fileURL
         let fm = FileManager.default
+        // [FIX-261019-19] A local file that exists but cannot be read (before
+        // the first unlock) cannot be compared: the equality and default-seed
+        // guards below would both be skipped, and setAttributes could stamp
+        // the OLD file with the remote time. Apply nothing; sync brings the
+        // record again.
+        if case .unreadable(let why) = loadRead() {
+            SoulDiag.log("applyRemoteContent: skipped - the local SOUL.md cannot be read yet (\(why)); cache untouched", warn: true)
+            return
+        }
         // Compare local file mtime against the remote updatedAt; skip
         // the write if local is strictly newer (peer's record reflects
         // an older snapshot).
         if let attrs = try? fm.attributesOfItem(atPath: url.path),
            let localMtime = attrs[.modificationDate] as? Date,
            localMtime > remoteUpdatedAt {
+            SoulDiag.log("applyRemoteContent: skipped - local file is newer (local \(localMtime), remote \(remoteUpdatedAt)); cache untouched: \(SoulDiag.describe(cachedMetadata))")
             return
         }
         // [T-icloud-local-edit-clobber] Content-equality short circuit: an
@@ -977,6 +1322,7 @@ enum SoulStore {
         // matches, so every echo would rewrite the file and re-fire
         // soulMdChanged, exactly what this guard exists to prevent.
         if let localFile = load(), serializedForWire(localFile) == markdown {
+            SoulDiag.log("applyRemoteContent: skipped - same content as the local file (\(SoulDiag.describe(localFile.metadata))); cache untouched: \(SoulDiag.describe(cachedMetadata))")
             return
         }
         // Reject a remote default-seed payload when the local file is
@@ -991,7 +1337,15 @@ enum SoulStore {
         if markdown == defaultContent,
            let localFile = load(),
            serializedForWire(localFile) != defaultContent {
+            SoulDiag.log("applyRemoteContent: skipped - remote is the default seed and the local file is customized (\(SoulDiag.describe(localFile.metadata))); cache untouched: \(SoulDiag.describe(cachedMetadata))")
             return
+        }
+        // [FIX-261107-11] (INV-261107-04) A customized Soul about to be
+        // replaced by different text is copied out first, in wire form (the
+        // icon inline), so the copy restores on its own.
+        if let localFile = load() {
+            let wire = serializedForWire(localFile)
+            if wire != defaultContent { MemoryOverwriteBackup.save(stem: "SOUL", content: wire) }
         }
         try? fm.createDirectory(at: url.deletingLastPathComponent(),
                                 withIntermediateDirectories: true)
@@ -1005,14 +1359,24 @@ enum SoulStore {
         let resolvedIcon = resolveIconForRead(inbound.metadata.icon)
         inbound.metadata.icon = persistIconSidecar(resolvedIcon)
         let textToWrite = SoulMDParser.serialize(inbound)
-        try? textToWrite.data(using: .utf8)?.write(to: url, options: .atomic)
+        do {
+            try Data(textToWrite.utf8).write(to: url, options: .atomic)
+        } catch {
+            // [FIX-261019-19] Not written: leave the mtime and the cache alone.
+            SoulDiag.log("applyRemoteContent: write failed (\(error.localizedDescription)); cache untouched", warn: true)
+            return
+        }
         // Stamp the file's mtime to match the remote updatedAt so the
         // local mtime comparison stays meaningful across round-trips.
         try? fm.setAttributes([.modificationDate: remoteUpdatedAt],
                               ofItemAtPath: url.path)
+        // [FIX-261107-04] The file is now the remote copy: the dirty scanner's
+        // baseline takes its mtime, so the next scan does not push it back.
+        MemoryScanBaseline.recordInbound(fileName: "SOUL.md", mtime: remoteUpdatedAt)
         // Cache the RESOLVED icon, not the filename now on disk.
         var cached = inbound.metadata
         cached.icon = resolvedIcon
+        SoulDiag.log("applyRemoteContent: wrote remote content (\(markdown.utf8.count) bytes, updatedAt \(remoteUpdatedAt)); cache \(SoulDiag.describe(cachedMetadata)) -> \(SoulDiag.describe(cached)); posting soulMdChanged")
         cachedMetadata = cached
         NotificationCenter.default.post(name: .soulMdChanged, object: nil)
     }
@@ -1039,8 +1403,9 @@ enum SystemPromptBuilder {
     /// IMPORTANT: keep this sentence in sync with the original literal
     /// that lived in `baseSystemPrompt` before SOUL.md existed. Wording
     /// changes here affect every chat.
-    private static let identityTemplate =
-        "You are {name}, a capable AI assistant running on an iOS device with a fully functional iSH Linux shell (Alpine Linux, aarch64). "
+    /// The device it names comes from `PlatformCapabilities` ("an iOS
+    /// device" / "a Mac"); the iOS sentence is unchanged.
+    private static var identityTemplate: String { PlatformPrompt.identityTemplate() }
 
     /// Render the identity sentence (template + name) and optionally
     /// append the user-authored personality body from SOUL.md.
@@ -1081,7 +1446,8 @@ enum SystemPromptBuilder {
         // changed. Always appended (with or without a personality body) so
         // the model never says "I can't change my personality". This hint
         // is system-owned text and is NOT counted against the user-facing
-        // SOUL body length limit (#356 / 500 EN words / 800 CN chars).
+        // SOUL body length limit (#356: 3000 units (TEMPORARY, GH#499) by the app's own count -
+        // each CJK character or punctuation mark 1, each other word 1).
         let soulEditHint =
             "---\n" +
             "SOUL.md fields (name / icon / style / lang / body) can be edited two ways:\n" +
@@ -1172,13 +1538,11 @@ enum SystemPromptBuilder {
 /// any place that previously hard-coded "Minis" as a label.
 @MainActor
 struct AssistantSoulName: View {
-    @State private var name: String = SoulStore.cachedMetadata.name.isEmpty
-        ? "Minis" : SoulStore.cachedMetadata.name
+    @State private var name: String = SoulDiag.nameForUI("AssistantSoulName.init")
     var body: some View {
         Text(name)
             .onReceive(NotificationCenter.default.publisher(for: .soulMdChanged)) { _ in
-                let n = SoulStore.cachedMetadata.name
-                name = n.isEmpty ? "Minis" : n
+                name = SoulDiag.nameForUI("AssistantSoulName.onReceive")
             }
     }
 }

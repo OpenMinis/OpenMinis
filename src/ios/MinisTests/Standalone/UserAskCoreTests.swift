@@ -53,10 +53,15 @@ R("inferConfirm", q(["question": "rm -rf build", "impact": "deletes build output
 R("inferConfirmRiskOnly", q(["question": "git push", "risk": "medium"])?.type.rawValue ?? "nil")
 R("bareNoType", err(["questions": [["question": "Name it?"]]]))
 R("mixedNoType", err(["questions": [["question": "x", "options": twoOpts, "impact": "y"]]]))
-R("explicitTypeWins", err(["questions": [["type": "confirm", "question": "x", "options": twoOpts]]]).contains("takes no `options`"))
+R("explicitTypeWins", q(["type": "confirm", "question": "x", "options": twoOpts]).map { "\($0.type.rawValue)|\($0.options == nil)" } ?? "nil")
 R("singleOption", err(["questions": [["type": "options", "question": "x", "options": [["label": "A"]]]]]).contains("at least 2"))
 R("fiveOptions", err(["questions": [["type": "options", "question": "x", "options": (0..<5).map { ["label": "L\($0)"] }]]]).contains("at most 4"))
-R("confirmWithOptions", err(["questions": [["type": "confirm", "question": "rm x", "options": [["label": "Y"], ["label": "N"]]]]]).contains("takes no `options`"))
+// [GH #493] OpenAI Responses (strict-normalized schema) sends every optional
+// field on a confirm, options included: the call as reported must still parse
+let strictConfirm = q(["type": "confirm", "header": "Test", "question": "Confirm this synthetic action?", "impact": "Test only.", "risk": "medium",
+                       "options": [["label": "Allow", "description": "Confirm"], ["label": "Cancel", "description": "Cancel"]], "default": "0", "multi_select": false])
+R("confirmWithOptions", strictConfirm.map { "\($0.type.rawValue)|\($0.options == nil)|\($0.multiSelect)|\($0.defaultValue == nil)|\($0.impact ?? "-")" } ?? "nil")
+R("confirmWithOneOption", q(["type": "confirm", "question": "rm x", "options": [["label": "Y"]], "multi_select": true]).map { "\($0.options == nil)|\($0.multiSelect)" } ?? "nil")
 R("defaultOutOfRange", err(["questions": [["type": "options", "question": "x", "options": [["label": "A"], ["label": "B"]], "default": 5]]]).contains("0-based index"))
 // [T-user-ask-no-policy] a confirm has no default and no scope_key: both are ignored, never an error
 R("confirmDefaultIgnored", err(["questions": [["type": "confirm", "question": "rm x", "default": "approve", "scope_key": "rm"]]]))
@@ -357,8 +362,15 @@ func hasCJK(_ s: String) -> Bool { s.unicodeScalars.contains { (0x2E80...0x9FFF)
 let allText = UserAskPromptText.toolListLine + UserAskPromptText.toolDescription + UserAskDeferred.note
 R("pt.noCJK", !hasCJK(allText))
 R("pt.noScenario", !["report", "scheduled", "worker", "check-in", "Pending decisions", "要不要", "拍板"].contains { allText.localizedCaseInsensitiveContains($0) })
-R("pt.tendencyOnce", allText.components(separatedBy: "prefer this over asking in plain text").count - 1)
+// [T-user-ask-prompt-converge] The tendency is now stated as "ask with this
+// tool rather than in plain text", once, in the description only.
+R("pt.tendencyOnce", allText.components(separatedBy: "rather than in plain text").count - 1)
 R("pt.noDeferredInDescription", !UserAskPromptText.toolDescription.contains("deferred"))
+R("pt.noWaitForAnswer", !allText.contains("wait for the answer"))
+R("pt.whetherToAsk", UserAskPromptText.toolDescription.contains("Whether to ask: only when the answer changes what you do next."))
+R("pt.confirmExplicit", UserAskPromptText.toolDescription.contains("Not for reversible actions or ones the user explicitly asked for.")
+                        && !UserAskPromptText.toolDescription.contains("just asked for"))
+R("pt.deferredNoteShared", UserAskDeferred.note == UserAskPromptText.deferredNote)
 print(out.joined(separator: "\n"))
 """#
 
@@ -400,10 +412,11 @@ check("missing type + risk only → confirm", r["inferConfirmRiskOnly"] == "conf
 check("bare question without type is still rejected (open ask vs approval is ambiguous)",
       r["bareNoType"]?.contains("type must be \"options\" or \"confirm\"") == true)
 check("options and confirm fields together without type are rejected", r["mixedNoType"]?.contains("type must be") == true)
-check("an explicit type is never overridden by inference", r["explicitTypeWins"] == "true")
+check("an explicit type is never overridden by inference", r["explicitTypeWins"] == "confirm|true")
 check("a single option is rejected (don't ask; take it)", r["singleOption"] == "true")
 check("more than 4 options rejected", r["fiveOptions"] == "true")
-check("confirm takes no options", r["confirmWithOptions"] == "true")
+check("a confirm's options / default / multi_select are ignored, not errors (GH #493)", r["confirmWithOptions"] == "confirm|true|false|true|Test only.")
+check("a confirm's options are ignored before any count check", r["confirmWithOneOption"] == "true|false")
 check("options default must be an in-range index", r["defaultOutOfRange"] == "true")
 check("a confirm's default / scope_key are ignored, not errors", r["confirmDefaultIgnored"] == "OK")
 check("\"(Recommended)\" is stripped from labels", r["stripRecommended"] == "A")
@@ -557,11 +570,15 @@ check("removing one ask keeps the others", r["reg.afterRemove"] == "minis.confir
 
 print("\n6a. Prompt text [T-user-ask-prompt-consolidated]")
 check("system prompt: no user_ask text at all when the tool is not in the run", r["pt.off"] == "true")
-check("system prompt when exposed: one neutral tool-list line", r["pt.on"] == "- user_ask: Ask the user questions on an in-chat card and wait for the answer.⏎")
+check("system prompt when exposed: one neutral tool-list line", r["pt.on"] == "- user_ask: Ask the user questions on an in-chat card.⏎")
 check("all user_ask prompt text is English (no CJK)", r["pt.noCJK"] == "true")
 check("no scenario words (report / scheduled / worker / check-in / Pending decisions)", r["pt.noScenario"] == "true")
 check("the one tendency is stated exactly once", r["pt.tendencyOnce"] == "1")
 check("deferred is explained only where it happens (the tool result), not in the description", r["pt.noDeferredInDescription"] == "true")
+check("no \"wait for the answer\" in any user_ask prompt text", r["pt.noWaitForAnswer"] == "true")
+check("description separates whether to ask from how to ask", r["pt.whetherToAsk"] == "true")
+check("confirm is skipped only for what the user explicitly asked for", r["pt.confirmExplicit"] == "true")
+check("the deferred tool-result note is the one UserAskPromptText constant", r["pt.deferredNoteShared"] == "true")
 
 print("\n6b. Deferred asks [T-user-ask-deferred]")
 check("deferred tool result: one `deferred` status per question", r["def.statuses"] == "0:deferred,1:deferred")

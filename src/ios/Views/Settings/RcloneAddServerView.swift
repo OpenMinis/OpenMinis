@@ -105,6 +105,9 @@ struct RcloneAddServerView: View {
                     }
                 }
             }
+            // Mac: grouped, top-aligned and sized (a plain Form there is a
+            // centred column with a large gap above); iOS: unchanged.
+            .settingsSheetForm()
             .backupHUD(Binding(
                 get: { connectedRemote == nil ? nil : errorText },
                 set: { if $0 == nil { errorText = nil } }))

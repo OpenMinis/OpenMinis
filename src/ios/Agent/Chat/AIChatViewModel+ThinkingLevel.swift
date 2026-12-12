@@ -15,7 +15,6 @@ import CryptoKit
 import Foundation
 import ImageIO
 import SQLite3
-import UIKit
 import os.log
 
 extension AIChatViewModel {

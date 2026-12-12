@@ -85,6 +85,9 @@ struct BackupDestinationDetailView: View {
                     showConnectionEditor = false
                     edited = updated
                     onChanged()
+                    // The stored-backups list was read through the previous
+                    // connection; re-read it through the one just saved.
+                    if let updated { Task { await loadPackages(updated) } }
                 }
             }
         }
@@ -313,8 +316,12 @@ struct BackupDestinationDetailView: View {
             // answer. On the trailing edge it lands where a settings row
             // states its current value, right beside the control, and the
             // section keeps one row per action.
+            // `current`, not `r`: after an edit `r` is the remote this screen
+            // was opened with, whose rclone section still holds the OLD
+            // address and password, so testing it would vouch for settings
+            // that are no longer in use.
             Button {
-                Task { await test(r) }
+                Task { await test(current) }
             } label: {
                 HStack {
                     Label {
@@ -858,6 +865,14 @@ struct RcloneConnectionEditor: View {
                 newSecret: clearSecret ? "" : (secret.isEmpty ? nil : secret))
             guard let updated else { dismiss(); return }
 
+            // [FIX-261104-24] Wait for the new revision to reach rclone.
+            // `update` bumps `revision` (so the fs is registered under a new
+            // section name, `<name>__r<N>`) and only STARTS writing it on a
+            // detached task. Listing straight away raced that write and usually
+            // lost: rclone answered "didn't find section in config file
+            // ("<name>__r1")" and a perfectly good edit was rolled back.
+            await RcloneRemoteStore.syncToRcloneAndWait()
+
             _ = try await Task.detached(priority: .userInitiated) {
                 try RcloneBridge.rpc("operations/list", [
                     "fs": RcloneRemoteStore.fsSpec(for: updated),
@@ -870,7 +885,13 @@ struct RcloneConnectionEditor: View {
             // Roll the connection fields back; the secret is left as typed
             // because re-entering it is the more likely intent after a
             // failure, and it cannot be read back to restore anyway.
-            _ = try? RcloneRemoteStore.update(name: remote.name, newParams: previousParams)
+            //
+            // `update` MERGES params, so a field that was blank before and
+            // filled in here would survive a merge of `previousParams` alone;
+            // send it as "" so the merge removes it again.
+            var rollback = previousParams
+            for key in values.keys where previousParams[key] == nil { rollback[key] = "" }
+            _ = try? RcloneRemoteStore.update(name: remote.name, newParams: rollback)
             errorText = AppLocalized("Couldn't connect with these settings, so they weren't saved. \(error.localizedDescription)")
         }
     }

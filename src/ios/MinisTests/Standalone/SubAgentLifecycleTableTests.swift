@@ -238,7 +238,7 @@ func json(_ d: [String: Any]) -> String {
     String(data: try! JSONSerialization.data(withJSONObject: d, options: [.sortedKeys]), encoding: .utf8)!
 }
 
-// MARK: - Ported: control-vs-delegation classification (HelperBlockView.swift:236-263)
+// MARK: - Ported: control-vs-delegation classification (Agent/Chat/HelperBlockInfo.swift)
 
 func isControlOnly(args: [String: Any]?, resultContent: String) -> Bool {
     if let args, let action = (args["action"] as? String)?.lowercased() {
@@ -468,7 +468,8 @@ func source(_ rel: String) -> String {
 let reg = source("Agent/Jobs/AgentJobRegistry.swift")
 let hr = source("Agent/Jobs/HelperRunner.swift")
 let vm = chatViewModelSource()
-let hbv = source("Views/Chat/HelperBlockView.swift")
+// The helper block parser moved to Agent/Chat/HelperBlockInfo.swift; the classification lives there.
+let hbv = source("Views/Chat/HelperBlockView.swift") + "\n" + source("Agent/Chat/HelperBlockInfo.swift")
 if [reg, hr, vm, hbv].contains(where: { $0.isEmpty }) {
     print("  ⏭  a source is not readable"); failures += 1
 } else {

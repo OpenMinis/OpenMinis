@@ -161,6 +161,12 @@ check("shell_execute: snapshot before the command, log after it (errors too)",
         < (tools.range(of: "result = try await executeCommand(command, timeout: timeout)")?.lowerBound ?? tools.startIndex)
       && (tools.range(of: "result = CommandResult(output: \"Error: \\(error.localizedDescription)\", exitCode: -1)")?.upperBound ?? tools.endIndex)
         < (tools.range(of: "await AOJITShellStats.end(aojitToken, command: command, exitCode: result.exitCode)")?.lowerBound ?? tools.startIndex))
+// The iOS 16 crash (format, Dictionary.subscript.getter) read a before-snapshot
+// dictionary kept alive across the whole command; only the raw string is kept now.
+check("token keeps the raw report, parsed only at the end",
+      src.contains("let beforeReport: String") && !src.contains("let before: Snapshot")
+      && src.contains("return Token(beforeReport: text,")
+      && src.contains("format(before: Snapshot(report: token.beforeReport), after: Snapshot(report: text),"))
 check("in the app target", pbx.contains("E5AJS0001 /* AOJITShellStats.swift in Sources */,"))
 
 print("")

@@ -18,7 +18,9 @@ extension AIChatViewModel {
     /// capacity by the WRONG member's window, and sessions without a binding
     /// (e.g. iCloud-synced) skipped capacity checks entirely.
     func checkContextBeforeSend(site: String = "pre-send") -> ContextPolicy.CheckResult {
+        let perfStart = SendPerf.now()
         guard let entry = resolveCurrentEntry() else { return .ok }
+        SendPerf.detail("check.resolveEntry", since: perfStart)
         let resolved = resolvedContextWindow(for: entry.model)
         let contextWindow = resolved.window
         guard contextWindow > 0 else { return .ok }
@@ -37,7 +39,9 @@ extension AIChatViewModel {
         // max() (T-ctx-trust-api-usage: system prompt, tools and CJK are now in
         // the estimate, and the ratio reproduces the report when nothing has
         // changed) while following every change to the history immediately.
+        let perfFixed = SendPerf.now()
         ensureContextFixedTokens()
+        SendPerf.detail("check.ensureFixedTokens", since: perfFixed, "fixed=\(contextFixedTokens)")
         let m = contextMeasurement()
         let measured = m.measured
         let result = policy.check(estimatedTokens: measured, contextWindow: contextWindow)
@@ -87,8 +91,15 @@ extension AIChatViewModel {
         let history: Int, fixed: Int, ratio: Double, source: String, measured: Int
     }
     func contextMeasurement(ratio override: Double? = nil) -> ContextMeasurement {
-        let history = ContextSizeMeter.estimateTokens(effectiveAgentHistoryUncounted(),
-                                                      includeReasoning: contextEchoesReasoning)
+        // [SendPerf] The two halves are timed apart; detail() is a no-op
+        // outside a send's synchronous path.
+        let perfStart = SendPerf.now()
+        let effective = effectiveAgentHistoryUncounted()
+        let perfMid = SendPerf.now()
+        SendPerf.detail("check.effectiveAgentHistoryUncounted", since: perfStart, "entries=\(effective.count) agentHistory=\(agentHistory.count)")
+        let history = ContextSizeMeter.estimateTokens(effective, includeReasoning: contextEchoesReasoning)
+        SendPerf.detail("check.estimateTokens", since: perfMid, "tokens=\(history)")
+        SendPerf.noteHistory(effectiveEntries: effective.count, tokens: history)
         let model = currentContextModelId()
         let ratio = override ?? contextCalibrationRatio(for: model)
         let source = override != nil ? "forced"
@@ -348,7 +359,9 @@ extension AIChatViewModel {
     /// Returns the plan's result, or nil when nothing was re-planned.
     @discardableResult
     func replanTrim(site: String, allowCollapse: Bool) -> ContextTrimPlanner.Result? {
+        let perfWatermarks = SendPerf.now()
         guard let wm = currentWatermarks() else { return nil }
+        SendPerf.detail("replan.currentWatermarks", since: perfWatermarks, "window=\(wm.window) mode=\(wm.mode.rawValue)")
         // [T-ctx-trim-plan-window] A plan (and its collapse unlock) made for
         // another window is dropped before anything is measured: a larger
         // window gets its history back, a smaller one is planned afresh.
@@ -358,13 +371,19 @@ extension AIChatViewModel {
             trimCollapseUnlock = nil
             trimReplanPending = true
         }
+        let perfStart = SendPerf.now()
         let compacted = compactedAgentHistory()
+        SendPerf.detail("replan.compactedAgentHistory", since: perfStart, "entries=\(compacted.count)")
+        let perfMeasure = SendPerf.now()
         let measure = trimMeasure()
         let size = measure(applyFrozenTrim(compacted))
+        SendPerf.detail("replan.measureFrozen", since: perfMeasure, "size=\(size) frozenPlan=\(trimState != nil)")
         // The tier's compaction line, capped so it keeps a margin below the
         // hard watermark (see ContextTrimPlanner.trigger).
+        let perfPolicy = SendPerf.now()
         let policyLine = currentContextPolicy().flatMap { $0.policy.compactThreshold > 0 ? $0.policy.compactThreshold : nil }
         let trigger = ContextTrimPlanner.trigger(policyLine: policyLine, watermarks: wm)
+        SendPerf.detail("replan.policyTrigger", since: perfPolicy, "trigger=\(trigger) target=\(wm.target) pending=\(trimReplanPending)")
         let tight = wm.mode != .normal
         lastTrimPlanEscalates = false
         if !tight, !trimReplanPending, size <= trigger { return nil }
@@ -382,8 +401,10 @@ extension AIChatViewModel {
         // In the log: `current` is the request as it stood under the old plan
         // (what crossed the trigger); `before` is the same history with no trim
         // at all, which is what a plan always starts from.
+        let perfPlan = SendPerf.now()
         let result = ContextTrimPlanner.plan(compacted, target: wm.target, options: options,
                                              measure: measure, offloader: trimOffloader())
+        SendPerf.detail("replan.plan", since: perfPlan, "before=\(result.before) after=\(result.after) steps=\(result.steps.count)")
         trimState = result.state.isEmpty ? nil : result.state
         trimStateSessionId = sessionId
         trimStateMarkerId = cachedLatestMarker?.id
@@ -499,8 +520,9 @@ extension AIChatViewModel {
         // literal stays in the bubble text, cards are born with the row, the
         // drain writes files to the planned ids.
         let pastePlanned = planPastedCards(for: text)
-        let queuedPrompt = QueuedPrompt(text: text, attachments: atts,
+        var queuedPrompt = QueuedPrompt(text: text, attachments: atts,
                                         pastePlan: pastePlanned.plan)
+        queuedPrompt.fromComposer = fromComposer
         promptQueue.append(queuedPrompt)
         let chatMsg = ChatMessage(role: .user, content: text, isQueued: true)
         chatMsg.queuedPromptId = queuedPrompt.id
@@ -517,16 +539,17 @@ extension AIChatViewModel {
             // Not enough to compact — send the queued message directly
             promptQueue.removeAll { $0.id == queuedPrompt.id }
             messages.removeAll { $0.queuedPromptId == queuedPrompt.id }
-            attachments = atts
             skipCompactCheck = true
             // A composer-sourced text is sent the composer way (it is still the
             // draft being committed, and send() clears it); a programmatic one
-            // rides the argument and leaves the composer alone.
+            // rides the arguments - text AND files - and leaves the composer
+            // (and whatever the user has staged in it since) alone.
             if fromComposer {
+                attachments = atts
                 inputText = text
                 send()
             } else {
-                send(overrideText: text)
+                send(overrideText: text, overrideAttachments: atts)
             }
             return
         }

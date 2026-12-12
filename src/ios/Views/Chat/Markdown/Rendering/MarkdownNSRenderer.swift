@@ -108,6 +108,8 @@ final class MarkdownNSRenderer {
     /// in-place attachment. Keyed by ObjectIdentifier hashValue.
     var tableAttachmentReverseKey: [ObjectIdentifier: Int] = [:]
     var mathAttachmentCache: [String: MathAttachment] = [:]
+    /// How often each formula has appeared in the current `render(blocks:)`.
+    private var mathOccurrences: [String: Int] = [:]
     private var codeBlockIndex = 0
     private var tableIndex = 0
 
@@ -126,12 +128,20 @@ final class MarkdownNSRenderer {
     }
 
     func render(blocks: [BlockNode]) -> NSAttributedString {
+        mathOccurrences.removeAll(keepingCapacity: true)
         codeBlockIndex = 0
         tableIndex = 0
         let t0 = CFAbsoluteTimeGetCurrent()
         let tableCountBefore = tableAttachmentCache.count
 
-        let result = renderBlockSequence(blocks, listDepth: 0, quoteDepth: 0, tightSpacing: false).attributed
+        var result = renderBlockSequence(blocks, listDepth: 0, quoteDepth: 0, tightSpacing: false).attributed
+        // [FEAT-261105-13] Right-to-left paragraphs (Arabic, Persian, Hebrew)
+        // read and align right-to-left. Text without a right-to-left letter
+        // returns untouched, so other languages render exactly as before.
+        if MarkdownContentDirection.containsRightToLeft(result.string) {
+            let directed = NSMutableAttributedString(attributedString: result)
+            if MarkdownContentDirection.apply(to: directed) { result = directed }
+        }
         let elapsed = (CFAbsoluteTimeGetCurrent() - t0) * 1000
 
         // Only log noisy cases to keep signal-to-noise high: slow renders, or
@@ -974,6 +984,9 @@ final class MarkdownNSRenderer {
         case .html(let html):
             return NSAttributedString(string: html, attributes: attrs)
 
+        case .htmlStyle(let style, let children):
+            return renderInlines(children, baseAttributes: Self.htmlStyleAttributes(style, attrs))
+
         case .softBreak:
             return NSAttributedString(string: " ", attributes: attrs)
 
@@ -986,6 +999,22 @@ final class MarkdownNSRenderer {
     }
 
     // MARK: Helpers
+
+    /// [FEAT-261019-02] `<u>` / `<sub>` / `<sup>`: an underline, or the
+    /// context font at 75% raised or lowered off the baseline. Shared with
+    /// table cells.
+    static func htmlStyleAttributes(_ style: InlineHTMLStyle, _ attrs: [NSAttributedString.Key: Any]) -> [NSAttributedString.Key: Any] {
+        var out = attrs
+        if style == .underline {
+            out[.underlineStyle] = NSUnderlineStyle.single.rawValue
+            return out
+        }
+        guard let font = attrs[.font] as? UIFont else { return out }
+        let base = (attrs[.baselineOffset] as? CGFloat) ?? 0
+        out[.font] = font.withSize(font.pointSize * 0.75)
+        out[.baselineOffset] = base + font.pointSize * (style == .superscript ? 0.35 : -0.15)
+        return out
+    }
 
     /// Per-depth indent: 3pt bar + 10pt leading padding (matches minisChat blockquote padding)
     private static let quoteIndentPerLevel: CGFloat = 13
@@ -1010,29 +1039,31 @@ final class MarkdownNSRenderer {
 
     // MARK: Math Attachments
 
+    /// The attachment for this appearance of a formula. Reused across renders so
+    /// that a streaming re-parse keeps its bitmap, but never between two
+    /// appearances in one render: a text view keeps one overlay per attachment
+    /// object, so a repeated formula would leave an overlay nothing tracks, which
+    /// stays on screen when the bitmap is replaced.
+    private func mathAttachment(latex: String, isBlock: Bool) -> MathAttachment {
+        let base = (isBlock ? "D:" : "I:") + "\(Int(theme.baseFontSize)):" + latex
+        let occurrence = mathOccurrences[base, default: 0]
+        mathOccurrences[base] = occurrence + 1
+        let key = "\(occurrence):" + base
+        if let cached = mathAttachmentCache[key] { return cached }
+        let attachment = MathAttachment(latex: latex, isBlock: isBlock, theme: theme)
+        mathAttachmentCache[key] = attachment
+        return attachment
+    }
+
     private func renderMathBlockAttachment(latex: String) -> RenderedBlock {
-        let key = "D:\(Int(theme.baseFontSize)):" + latex
-        let attachment: MathAttachment
-        if let cached = mathAttachmentCache[key] {
-            attachment = cached
-        } else {
-            attachment = MathAttachment(latex: latex, isBlock: true, theme: theme)
-            mathAttachmentCache[key] = attachment
-        }
+        let attachment = mathAttachment(latex: latex, isBlock: true)
         let result = NSMutableAttributedString(attachment: attachment)
         result.addAttribute(.font, value: theme.baseFont, range: NSRange(location: 0, length: result.length))
         return RenderedBlock(attributed: result, topMargin: bodyLineSpacing, bottomMargin: bodyLineSpacing, isBlockAttachment: true)
     }
 
     private func renderInlineMathAttachment(latex: String) -> NSAttributedString {
-        let key = "I:\(Int(theme.baseFontSize)):" + latex
-        let attachment: MathAttachment
-        if let cached = mathAttachmentCache[key] {
-            attachment = cached
-        } else {
-            attachment = MathAttachment(latex: latex, isBlock: false, theme: theme)
-            mathAttachmentCache[key] = attachment
-        }
+        let attachment = mathAttachment(latex: latex, isBlock: false)
         let result = NSMutableAttributedString(attachment: attachment)
         result.addAttribute(.font, value: theme.baseFont, range: NSRange(location: 0, length: result.length))
         return result

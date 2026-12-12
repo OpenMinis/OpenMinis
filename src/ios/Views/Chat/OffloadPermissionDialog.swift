@@ -49,7 +49,9 @@ private struct OffloadPermissionDialogContent: View {
 
                     // Description
                     if !request.description.isEmpty {
-                        Text(request.description)
+                        // [T-i18n-runtime-keys] The English catalog key from
+                        // OffloadPermissionManager.allCommands; look it up.
+                        Text(AppLocalized(String.LocalizationValue(request.description)))
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading)

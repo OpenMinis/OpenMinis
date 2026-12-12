@@ -2,7 +2,7 @@
 // switched from Rootfs Management (off by default).
 //
 //   [1] build-id probe: reads NT_GNU_BUILD_ID from a guest file's PT_NOTE
-//       (the port below is checked verbatim against AOJITSettingsView.swift).
+//       (the port below is checked verbatim against AOJITCatalog.swift).
 //   [2] runtime report parsing (jit_describe / /proc/ish/jit format).
 //   [3] the in-app catalog matches deps/aot/README.md: one image per module
 //       with its family pattern ([T-aojit-family]); the probe takes the
@@ -29,6 +29,7 @@ let ios = URL(fileURLWithPath: #filePath)
 let repo = ios.deletingLastPathComponent().deletingLastPathComponent()
 func read(_ url: URL) -> String { (try? String(contentsOf: url, encoding: .utf8)) ?? "" }
 let view = read(ios.appendingPathComponent("Views/Rootfs/AOJITSettingsView.swift"))
+    + read(ios.appendingPathComponent("Agent/ISH/AOJITCatalog.swift"))
 let kernel = read(ios.appendingPathComponent("iSH/ISHKernel.m"))
 let pbx = read(ios.appendingPathComponent("Minis.xcodeproj/project.pbxproj"))
 let buildIsh = read(repo.appendingPathComponent("deps/build_ish.sh"))
@@ -250,7 +251,7 @@ check("AES-GCM's and OpenBLAS's limits are stated",
       view.contains("Bulk AES-GCM encryption gains little.") && view.contains("Linear algebra runs in OpenBLAS, which has no image."))
 check("README: one image per module, family matching, the ish commit and abi",
       readme.contains("**One image per module, family matching for other versions.**")
-      && readme.contains("ish: `deps/ish` at `75da01ca` (ish-arm64 feat/aot-family-match `df9484e6` merged with\nthe local fakefs commit `7cbfc56c`; JIT_CODE_VERSION 8), abi `1f3bb5a0`.")
+      && readme.contains("ish: `deps/ish` at `93ddbeda` (ish-arm64 feat/aot-family-match, which includes\nthe local poll commits up to `0fd17a13`; JIT_CODE_VERSION 10), abi `bd14aa62`.")
       && readme.contains("Not carried any more (family matching serves them)"))
 check("README: maintenance now = full speed back, not silent breakage",
       readme.contains("Package upgrades no longer switch an image off"))
@@ -276,11 +277,11 @@ for i in images {
     try? h.close()
     let bidBytes = stride(from: 0, to: 40, by: 2).map { i.bid.dropFirst($0).prefix(2) }.map { String(Int($0, radix: 16)!) }
     let sym = tail.range(of: #"_ish_aot_module_\w+"#, options: .regularExpression).map { String(tail[$0]) }
-    // [T-aojit-compact] Compact-table layout. abi 1f3bb5a0 = 524006816
-    // (JIT_CODE_VERSION 8, deps/ish 75da01ca); was 97963b7f = 2543205247.
-    check("\(i.file): header names \(i.module), its build-id, family \(i.family) and abi 1f3bb5a0",
+    // [T-aojit-compact] Compact-table layout. abi bd14aa62 = 3172248162
+    // (JIT_CODE_VERSION 10, deps/ish 93ddbeda); was d80ad531 = 3624588593.
+    check("\(i.file): header names \(i.module), its build-id, family \(i.family) and abi bd14aa62",
           tail.contains(".asciz \"\(i.module)\"") && tail.contains(".byte " + bidBytes.joined(separator: ", "))
-          && tail.contains("Lfamily:\n    .asciz \"\(i.family)\"") && tail.contains(", 524006816\n"))
+          && tail.contains("Lfamily:\n    .asciz \"\(i.family)\"") && tail.contains(", 3172248162\n"))
     check("\(i.file): symbol unique across images", sym != nil && symbols.insert(sym!).inserted)
 }
 let stale = ((try? FileManager.default.contentsOfDirectory(atPath: aotDir.path)) ?? []).filter { $0.hasSuffix(".S") && !images.map(\.file).contains($0) }
@@ -467,8 +468,10 @@ check("libish is AOT-only (setup)", buildIsh.contains("-Dguest_arch=arm64 \\\n  
 check("libish is AOT-only (reconfigure)", buildIsh.contains("-Db_ndebug=\"$MESON_NDEBUG\" \\\n            -Djit=true \\\n            -Djit_emit=false"))
 check("images archive built by build_ish.sh", buildIsh.contains("bash \"$SCRIPT_DIR/build_aot.sh\""))
 check("empty archive when no images (link never breaks)", buildAot.contains("void ish_aot_none(void) {}"))
+// MinisMac links the same archive, and every target has a Release-AppStore
+// configuration too, so this counts at least the iOS app's Debug and Release.
 check("archive force-loaded in both configurations",
-      pbx.components(separatedBy: "\"-force_load\",\n\t\t\t\t\t\"$(SRCROOT)/../../deps/libs/libish_aot.a\",").count - 1 == 2)
+      pbx.components(separatedBy: "\"-force_load\",\n\t\t\t\t\t\"$(ISH_LIBS_DIR)/libish_aot.a\",").count - 1 >= 2)
 check(".S images kept out of git", gitignore.contains("deps/aot/*.S"))
 
 print("")

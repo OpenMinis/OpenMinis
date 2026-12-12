@@ -6,6 +6,14 @@
 //
 
 #import "NativeOffloadUtils.h"
+#import "MinisAppDirectories.h"
+#include "kernel/native_offload.h"
+#import <CoreLocation/CoreLocation.h>
+#if TARGET_OS_IOS
+#import <UIKit/UIKit.h>
+#else
+#import <AppKit/AppKit.h>
+#endif
 #include "kernel/fs.h"
 #include "kernel/task.h"
 #include "fs/fd.h"
@@ -70,6 +78,79 @@ NSArray<NSString *> *noff_positional_args(int argc, char **argv) {
         [args addObject:[NSString stringWithUTF8String:argv[i]]];
     }
     return args;
+}
+
+// BEGIN NoffKnownOptions
+// [FEAT-261030-05] Unknown options. noff_find_arg / noff_has_flag only look for
+// what a tool asks about, so an option a tool does not read (a typo, a name
+// from another tool, `--key=value`) was silently ignored and the command ran
+// without it. Each tool now lists what it reads and checks argv once.
+NSArray<NSString *> *noff_common_options(void) {
+    // --json: the CLI spec (§2.3) documents it on every tool; output is JSON
+    // already, so it is accepted and does nothing (minis-browser-use reads its
+    // own `--json <payload>`, which wins: a listed value option is checked first).
+    return @[@"--help", @"-h", @"--compact", @"--quiet", @"-q", @"--json"];
+}
+
+static BOOL noff_token_is_option(NSString *t) {
+    if (t.length < 2 || ![t hasPrefix:@"-"]) return NO;                 // "x", "-"
+    if ([t rangeOfCharacterFromSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].location != NSNotFound) return NO;
+    NSScanner *sc = [NSScanner scannerWithString:t];
+    double d = 0;
+    if ([sc scanDouble:&d] && sc.isAtEnd) return NO;                    // "-10", "-33.8"
+    return YES;
+}
+
+NSString *_Nullable noff_check_known_options(int argc, char *const *argv,
+                                             NSArray<NSString *> *known,
+                                             NSString **outHint) {
+    NSMutableSet<NSString *> *flags = [NSMutableSet setWithArray:noff_common_options()];
+    NSMutableSet<NSString *> *values = [NSMutableSet set];
+    for (NSString *k in known) {
+        if ([k hasSuffix:@"="]) [values addObject:[k substringToIndex:k.length - 1]];
+        else [flags addObject:k];
+    }
+    for (int i = 1; i < argc; i++) {
+        NSString *t = argv[i] ? ([NSString stringWithUTF8String:argv[i]] ?: @"") : @"";
+        if ([t isEqualToString:@"--"]) break;
+        if ([values containsObject:t]) { i++; continue; }               // its value, whatever it is
+        if (!noff_token_is_option(t)) continue;
+        if ([flags containsObject:t]) continue;
+        NSRange eq = [t rangeOfString:@"="];
+        if (outHint) {
+            NSString *head = eq.location == NSNotFound ? nil : [t substringToIndex:eq.location];
+            *outHint = (head && [values containsObject:head])
+                ? [NSString stringWithFormat:@"write it as '%@ %@'", head, [t substringFromIndex:eq.location + 1]]
+                : nil;
+        }
+        return t;
+    }
+    return nil;
+}
+
+NSString *noff_unknown_option_message(NSString *cmd, NSString *bad, NSString *_Nullable hint,
+                                      NSArray<NSString *> *known) {
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    for (NSString *k in known) {
+        NSString *n = [k hasSuffix:@"="] ? [k substringToIndex:k.length - 1] : k;
+        if (![noff_common_options() containsObject:n] && ![names containsObject:n]) [names addObject:n];
+    }
+    NSString *head = hint ? [NSString stringWithFormat:@"unknown option: %@ (%@).", bad, hint]
+                          : [NSString stringWithFormat:@"unknown option: %@.", bad];
+    if (names.count == 0) return [NSString stringWithFormat:@"%@ %@ takes no options besides --compact / --quiet / --help.", head, cmd];
+    return [NSString stringWithFormat:@"%@ %@ accepts %@", head, cmd, [names componentsJoinedByString:@", "]];
+}
+// END NoffKnownOptions
+
+int noff_reject_unknown_options(int argc, char **argv, NSString *tool, NSString *action,
+                                NSArray<NSString *> *known, int stdout_fd, BOOL compact, BOOL quiet) {
+    NSString *hint = nil;
+    NSString *bad = noff_check_known_options(argc, argv, known, &hint);
+    if (!bad) return -1;
+    NSDictionary *err = noff_json_error(tool, action, NOFF_ERR_INVALID_ARGS,
+                                        noff_unknown_option_message(tool, bad, hint, known));
+    noff_emit_json(stdout_fd, err, compact, quiet);
+    return NOFF_EXIT_INVALID_ARGS;
 }
 
 // ── Date parsing ──
@@ -246,6 +327,30 @@ id _Nullable noff_dispatch_main_sync(id _Nullable (^_Nonnull block)(void)) {
     return result;
 }
 
+// BEGIN NoffRunSerialized
+int noff_run_serialized(NSLock *lock, NSTimeInterval maxWait,
+                        NSString *tool, NSString *action,
+                        int stdout_fd, BOOL compact, BOOL quiet,
+                        NSString *busyMessage,
+                        int (^body)(void)) {
+    NSDate *start = [NSDate date];
+    if (![lock lockBeforeDate:[NSDate dateWithTimeIntervalSinceNow:maxWait]]) {
+        NSLog(@"NativeOffloads: %@ %@ gave up after %.0fs waiting for another %@ command", tool, action, maxWait, tool);
+        noff_emit_json(stdout_fd, noff_json_error(tool, action, @"busy", busyMessage), compact, quiet);
+        return NOFF_EXIT_NOT_AVAILABLE;
+    }
+    NSTimeInterval waited = -[start timeIntervalSinceNow];
+    if (waited > 1.0) {
+        NSLog(@"NativeOffloads: %@ %@ waited %.1fs for another %@ command", tool, action, waited, tool);
+    }
+    @try {
+        return body();
+    } @finally {
+        [lock unlock];
+    }
+}
+// END NoffRunSerialized
+
 id _Nullable noff_dispatch_main_sync_timeout(NSTimeInterval timeoutSeconds,
                                               BOOL *_Nullable timedOut,
                                               id _Nullable (^_Nonnull block)(void)) {
@@ -328,8 +433,7 @@ NSString *_Nullable noff_resolve_host_path(NSString *guestPath) {
     }
 
     // Documents/alpine-rootfs/data/ is the fakefs data root
-    NSString *documents = NSSearchPathForDirectoriesInDomains(
-        NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    NSString *documents = MinisDocumentsDirectory();
     NSString *dataRoot = [documents stringByAppendingPathComponent:@"alpine-rootfs/data"];
 
     // Strip leading "/" from guest path and append to host data root
@@ -390,4 +494,91 @@ uint64_t noff_current_fs_context(void) {
     // the task that exec'd the offloaded binary.
     if (current == NULL || current->group == NULL) return 0;
     return current->group->fs_context;
+}
+
+// ── Platform helpers ──
+
+id noff_image_from_file(NSString *path) {
+#if TARGET_OS_IOS
+    return [UIImage imageWithContentsOfFile:path];
+#else
+    return [[NSImage alloc] initWithContentsOfFile:path];
+#endif
+}
+
+CGSize noff_image_size(id image) {
+    return [image size];
+}
+
+CGImageRef noff_image_cgimage(id image) {
+#if TARGET_OS_IOS
+    return ((UIImage *)image).CGImage;
+#else
+    return [(NSImage *)image CGImageForProposedRect:NULL context:nil hints:nil];
+#endif
+}
+
+NSData *noff_image_jpeg(id image, CGFloat quality) {
+#if TARGET_OS_IOS
+    return UIImageJPEGRepresentation((UIImage *)image, quality);
+#else
+    CGImageRef cg = noff_image_cgimage(image);
+    if (!cg) return nil;
+    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithCGImage:cg];
+    return [rep representationUsingType:NSBitmapImageFileTypeJPEG
+                             properties:@{NSImageCompressionFactor: @(quality)}];
+#endif
+}
+
+void noff_cgcolor_rgba(CGColorRef color, CGFloat *r, CGFloat *g, CGFloat *b, CGFloat *a) {
+#if TARGET_OS_IOS
+    [[UIColor colorWithCGColor:color] getRed:r green:g blue:b alpha:a];
+#else
+    if (!color) return;
+    NSColor *c = [[NSColor colorWithCGColor:color] colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+    [c getRed:r green:g blue:b alpha:a];
+#endif
+}
+
+BOOL noff_location_status_authorized(int status) {
+#if TARGET_OS_IOS
+    return status == kCLAuthorizationStatusAuthorizedWhenInUse || status == kCLAuthorizationStatusAuthorizedAlways;
+#else
+    return status == kCLAuthorizationStatusAuthorizedAlways;
+#endif
+}
+
+NSString *noff_app_settings_url(void) {
+#if TARGET_OS_IOS
+    return UIApplicationOpenSettingsURLString;
+#else
+    return @"x-apple.systempreferences:";
+#endif
+}
+
+void noff_open_url(NSURL *url, void (^completion)(BOOL opened)) {
+#if TARGET_OS_IOS
+    [UIApplication.sharedApplication openURL:url options:@{} completionHandler:completion];
+#else
+    completion([NSWorkspace.sharedWorkspace openURL:url]);
+#endif
+}
+
+// ── Commands this platform does not offer ──
+
+static int noff_unavailable_handler(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
+    @autoreleasepool {
+        NSString *tool = argc > 0 ? [@(argv[0]) lastPathComponent] : @"command";
+        NSString *action = noff_get_subcommand(argc, argv) ?: @"unknown";
+        NSString *message = [NSString stringWithFormat:@"%@ is not available on this device.", tool];
+        noff_emit_json(stdout_fd, noff_json_error(tool, action, NOFF_ERR_NOT_AVAILABLE, message),
+                       noff_has_flag(argc, argv, "--compact"), NO);
+        return NOFF_EXIT_NOT_AVAILABLE;
+    }
+}
+
+void noff_register_unavailable(const char *guest_name, const char *stub_path) {
+    int err = native_offload_add_handler(guest_name, noff_unavailable_handler);
+    if (err == 0 && stub_path) noff_ensure_guest_stub(stub_path);
+    NSLog(@"NativeOffloads: %s registered as not available (err=%d)", guest_name, err);
 }

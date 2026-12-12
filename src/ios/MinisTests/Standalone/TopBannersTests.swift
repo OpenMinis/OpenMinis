@@ -79,7 +79,7 @@ check("card like the scheduled banner: 14pt continuous corners, material + red w
       && banner.contains(".shadow(color: .black.opacity(0.08), radius: 10, x: 0, y: 3)")
       && banner.contains(".padding(.horizontal, 12)\n        .padding(.top, 6)\n        .padding(.bottom, 4)"))
 check("same outer margins and material as the scheduled pill it stacks with",
-      (try? String(contentsOf: root.appendingPathComponent("Views/Chat/ScheduledTaskDetailView.swift"), encoding: .utf8))
+      (try? String(contentsOf: root.appendingPathComponent("Views/Chat/ScheduledTaskDetailView.swift"), encoding: .utf8)).map { $0 + ((try? String(contentsOf: root.appendingPathComponent("Agent/Jobs/ScheduledTaskModels.swift"), encoding: .utf8)) ?? "") }
         .map { $0.contains(".padding(.horizontal, 12)\n        .padding(.top, 6)\n        .padding(.bottom, 4)")
                && $0.contains("Capsule().fill(.regularMaterial)") } == true)
 check("no full-width tint left", !banner.contains(".background(Color.red.opacity(0.12))"))

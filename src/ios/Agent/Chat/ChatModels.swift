@@ -1,7 +1,6 @@
 import Combine
 import Foundation
 import SwiftUI
-import UIKit
 
 // MARK: - Models
 
@@ -141,8 +140,22 @@ final class ChatMessage: Identifiable, ObservableObject {
     /// ordinary messages in O(1).
     var agentCallback: AgentCallback? {
         guard role == .user, AgentCallback.isCallbackText(content) else { return nil }
-        return AgentCallback.parse(content)
+        // Every snapshot pass reads this for every row (height estimate, turn
+        // anchors, cell config), and each read re-parsed the whole envelope:
+        // 0.74 s of main-thread CPU in a 3-minute session, inside 0.5-0.7 s
+        // stalls (Minis-1.16-1.trace). Memoise against the exact content it
+        // was parsed from, so an edited content always re-parses. Main thread
+        // only: a few readers run off-main, and they keep the plain parse
+        // rather than racing on the memo.
+        guard Thread.isMainThread else { return AgentCallback.parse(content) }
+        let text = content
+        if let memo = agentCallbackMemo, memo.content == text { return memo.value }
+        let value = AgentCallback.parse(text)
+        agentCallbackMemo = (text, value)
+        return value
     }
+    /// Main-thread memo for `agentCallback`; see there.
+    private var agentCallbackMemo: (content: String, value: AgentCallback?)?
 
     /// [T-sub-agents-turn-anchor] A turn the USER actually started, and can
     /// still see — what "jump to the previous turn" should land on.
@@ -228,6 +241,10 @@ struct QueuedPrompt: Identifiable {
     /// model this queued sub-agent result exists (QueuedCallbackReminder).
     /// In memory only; a queued prompt is listed in at most one reminder.
     var reminderSent: Bool = false
+    /// [FIX-261018-07] False for a prompt nobody typed (job callback,
+    /// scheduled fire, CLI, Shortcut). Only a composer prompt may be put back
+    /// into the composer when its compact-and-send is cancelled.
+    var fromComposer: Bool = true
 }
 
 /// Token usage for the current assistant turn.
@@ -439,37 +456,51 @@ struct TokenUsage {
     /// ContextSizeMeter.estimatorVersion behind `estimatedRequestTokens`; 0 on
     /// rows that predate it (see StoredTokenUsage.estimatorVersion).
     var estimatorVersion: Int = 0
+    /// [T-ios-dsml-leak] Reasoning tokens of this request when the provider
+    /// reports them; nil otherwise. Only read by the [dsml-leak] log — not
+    /// persisted, not billed, not shown.
+    var reasoningTokens: Int? = nil
+
+    /// [T-usage-metrics] The provider mentioned a cache field in this request
+    /// (a 0 counts). Persisted as `cacheReported` so the usage page can tell
+    /// "reported, no hit" (0%) from "never reports" (—).
+    var cacheReported: Bool = false
+    /// [T-usage-metrics] Some usage arrived for this request at all.
+    var usageReceived: Bool = false
+    /// [T-usage-metrics] Field-by-field merge state behind the values above.
+    var wire = UsageMergeState()
 
     mutating func add(_ u: LLMUsage) {
-        // Use max() instead of += to handle providers that emit cumulative usage
-        // on every SSE chunk (e.g. DeepSeek-V4-Flash). With += the final count
-        // would be the sum of all intermediate values (0+1+2+...+N ≈ N²/2).
-        // max() is correct for both cases:
-        //   • Provider sends usage only on the last chunk → same as +=, one update
-        //   • Provider sends incremental cumulative usage each chunk → last (max) value wins
-        //   • Agent multi-turn (multiple API calls) → each call's input grows, max is correct
-        // [GH#384] …but max() alone breaks when a provider reports the cache
-        // LATE. Gemini emits usageMetadata on every chunk and only names
-        // `cachedContentTokenCount` on the last one, so the earlier chunks
-        // legitimately report the whole prompt as fresh input (49016) and the
-        // final one reports the remainder (3990). Plain max() would keep 49016
-        // while also taking cacheRead=45026, counting the cached tokens twice —
-        // the capsule's hit rate is cacheRead / (input + cacheRead), which would
-        // read 47.8% instead of the true 91.8%.
-        //
-        // So when a chunk newly reports a cache, its input supersedes rather
-        // than competes: the two numbers describe one split of one prompt and
-        // must come from the same chunk. Providers that report the cache from
-        // the first chunk (OpenAI, Anthropic) are unaffected — their input never
-        // shrinks — and the max() rationale above still governs everything else.
-        let cacheNewlyReported = (u.cacheReadInputTokens ?? 0) > cacheReadTokens
-        inputTokens = cacheNewlyReported ? u.inputTokens : max(inputTokens, u.inputTokens)
-        outputTokens = max(outputTokens, u.outputTokens)
-        cacheCreationTokens = (u.cacheCreationInputTokens ?? 0)
-        cacheReadTokens = (u.cacheReadInputTokens ?? 0)
-        latestContextTokens = u.inputTokens
-            + (u.cacheReadInputTokens ?? 0)
-            + (u.cacheCreationInputTokens ?? 0)
+        // [T-usage-metrics] Merge per field (USAGE_METRICS_SPEC §3, UsageMergeState):
+        //   • a field only updates when this chunk carries it, and then to the
+        //     larger value - providers re-send cumulative usage on every chunk
+        //     (DeepSeek-V4-Flash; summing gives ≈ N²/2), and an Anthropic
+        //     `message_delta` that carries only `output_tokens` used to CLEAR the
+        //     cache read/write `message_start` reported (they were overwritten
+        //     with `?? 0`);
+        //   • [GH#384] a chunk that newly reports a larger cache read restates the
+        //     same prompt: Gemini names `cachedContentTokenCount` only on the last
+        //     chunk, whose input (3990) replaces the earlier whole-prompt input
+        //     (49016) instead of competing with it under max().
+        // Parsers that go through UsageWire hand over the chunk with absent
+        // fields nil; the legacy fields are a fallback for any that do not.
+        let chunk = u.chunk ?? UsageChunk(
+            input: u.inputTokens, cacheRead: u.cacheReadInputTokens,
+            cacheWrite: u.cacheCreationInputTokens, output: u.outputTokens,
+            reasoning: u.reasoningTokens,
+            cacheReported: u.cacheReadInputTokens != nil || u.cacheCreationInputTokens != nil)
+        wire.merge(chunk)
+        let f = wire.final
+        inputTokens = f.input
+        outputTokens = f.output
+        cacheCreationTokens = f.cacheWrite
+        cacheReadTokens = f.cacheRead
+        // Context size of this request, from the merged split: a chunk that
+        // carries only output no longer resets it to 0.
+        latestContextTokens = f.input + f.cacheRead + f.cacheWrite
+        reasoningTokens = f.reasoning
+        cacheReported = wire.cacheReported
+        usageReceived = true
     }
 }
 

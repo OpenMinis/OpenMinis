@@ -87,26 +87,28 @@ CHECK("a non-JSON body is shown on one line, capped at 200",
 CHECK("an empty body says so", ModelListParsing.errorSnippet(D("  \n")) == "(empty body)")
 CHECK("HTTP failure text", ModelListParsing.httpFailure(code: 401, body: D(#"{"error":{"message":"Authorization Not Found"}}"#)) == "HTTP 401: Authorization Not Found")
 
-print("[3] which list replaces the provider's")
+print("[3] which list stands in for the provider's")
 typealias F = ModelRefreshFallback
-CHECK("a relay that failed keeps its list, even with a catalog match", F.decide(vendorThrew: true, isThirdParty: true, catalogCount: 5, builtInCount: 0) == .kept)
-CHECK("a relay that listed nothing: catalog if it matches, else kept",
-      F.decide(vendorThrew: false, isThirdParty: true, catalogCount: 5, builtInCount: 0) == .modelsDev
-      && F.decide(vendorThrew: false, isThirdParty: true, catalogCount: 0, builtInCount: 9) == .kept)
-CHECK("an official endpoint that failed: catalog, then built-in, then kept",
-      F.decide(vendorThrew: true, isThirdParty: false, catalogCount: 5, builtInCount: 9) == .modelsDev
-      && F.decide(vendorThrew: true, isThirdParty: false, catalogCount: 0, builtInCount: 9) == .builtIn
-      && F.decide(vendorThrew: true, isThirdParty: false, catalogCount: 0, builtInCount: 0) == .kept)
+func D3(_ threw: Bool, _ third: Bool, local: Int = 0, cat: Int = 0, built: Int = 0) -> ModelRefreshSource {
+    F.decide(vendorThrew: threw, isThirdParty: third, localEntryCount: local, catalogCount: cat, builtInCount: built)
+}
+CHECK("a failure or an empty list never touches a list that exists",
+      D3(true, false, local: 3, cat: 5, built: 9) == .kept && D3(false, false, local: 3, cat: 5, built: 9) == .kept
+      && D3(true, true, local: 3, cat: 5) == .kept && D3(false, true, local: 1, cat: 5) == .kept)
+CHECK("an instance with nothing: a relay that failed stays empty, even with a catalog match", D3(true, true, cat: 5) == .kept)
+CHECK("an instance with nothing: a relay that listed nothing takes a catalog match, else stays empty",
+      D3(false, true, cat: 5) == .modelsDev && D3(false, true, built: 9) == .kept)
+CHECK("an instance with nothing on an official endpoint: catalog, then built-in, then empty",
+      D3(true, false, cat: 5, built: 9) == .modelsDev && D3(true, false, built: 9) == .builtIn && D3(true, false) == .kept)
 CHECK("fetch source names map to outcome sources",
       ModelRefreshSource(fetchSource: "api") == .vendor && ModelRefreshSource(fetchSource: "models.dev") == .modelsDev
       && ModelRefreshSource(fetchSource: "built-in") == .builtIn)
 
 print("[4] one refresh, end to end")
 // The store's flow over the two blocks: read the body, pick the list, diff it
-// against what the instance had. `stale` = ids already unlisted for longer
-// than the grace window (they are the ones a refresh really deletes).
+// against what the instance had.
 func refresh(status: Int, body: String, thirdParty: Bool = true, catalog: [String] = [], builtIn: [String] = [],
-             before: [String], stale: Set<String> = []) -> (ModelRefreshOutcome, [String]) {
+             before: [String]) -> (ModelRefreshOutcome, [String]) {
     var vendorError: String?
     var threw = false
     var listed: [String] = []
@@ -120,31 +122,28 @@ func refresh(status: Int, body: String, thirdParty: Bool = true, catalog: [Strin
     }
     var source = ModelRefreshSource.vendor
     if listed.isEmpty {
-        source = ModelRefreshFallback.decide(vendorThrew: threw, isThirdParty: thirdParty,
+        source = ModelRefreshFallback.decide(vendorThrew: threw, isThirdParty: thirdParty, localEntryCount: before.count,
                                              catalogCount: catalog.count, builtInCount: builtIn.count)
         listed = source == .modelsDev ? catalog : source == .builtIn ? builtIn : []
     }
     guard source != .kept else {
         return (ModelRefreshOutcome(source: .kept, diff: ModelListDiff(total: before.count), vendorError: vendorError), before)
     }
-    let absent = before.filter { !listed.contains($0) }
-    let removed = absent.filter { stale.contains($0) }
-    let unlisted = absent.filter { !stale.contains($0) }
-    let diff = ModelListDiff(total: listed.count, added: listed.filter { !before.contains($0) }.count,
-                             removed: removed.count, unlisted: unlisted.count)
-    return (ModelRefreshOutcome(source: source, diff: diff, vendorError: vendorError), listed + unlisted)
+    let removed = before.filter { !listed.contains($0) }
+    let diff = ModelListDiff(total: listed.count, added: listed.filter { !before.contains($0) }.count, removed: removed.count)
+    return (ModelRefreshOutcome(source: source, diff: diff, vendorError: vendorError), listed)
 }
 let had = ["a", "b", "old1", "old2"]
 
-var (o, list) = refresh(status: 200, body: #"{"data":[{"id":"a"},{"id":"b"},{"id":"new"}]}"#, before: had, stale: ["old1"])
-CHECK("success with removals: 3 found, 1 new, 1 removed, 1 unlisted but kept for now",
-      o == ModelRefreshOutcome(source: .vendor, diff: ModelListDiff(total: 3, added: 1, removed: 1, unlisted: 1), vendorError: nil)
-      && list == ["a", "b", "new", "old2"])
-CHECK("log line", o.logLine == "source=vendor total=3 added=1 removed=1 unlisted=1")
+var (o, list) = refresh(status: 200, body: #"{"data":[{"id":"a"},{"id":"b"},{"id":"new"}]}"#, before: had)
+CHECK("success with removals: 3 found, 1 new, 2 removed",
+      o == ModelRefreshOutcome(source: .vendor, diff: ModelListDiff(total: 3, added: 1, removed: 2), vendorError: nil)
+      && list == ["a", "b", "new"])
+CHECK("log line", o.logLine == "source=vendor total=3 added=1 removed=2")
 
 (o, list) = refresh(status: 401, body: #"{"error":{"code":16,"message":"Authorization Not Found"}}"#, before: had)
 CHECK("401: kept, with the provider's message", o.source == .kept && o.vendorError == "HTTP 401: Authorization Not Found" && list == had && o.diff.total == 4)
-CHECK("log line carries the reason", o.logLine == "source=kept total=4 added=0 removed=0 unlisted=0 vendorError=HTTP 401: Authorization Not Found")
+CHECK("log line carries the reason", o.logLine == "source=kept total=4 added=0 removed=0 vendorError=HTTP 401: Authorization Not Found")
 
 (o, list) = refresh(status: 200, body: #"{"error":{"message":"invalid token"}}"#, before: had)
 CHECK("error object in a 200: kept", o.source == .kept && o.vendorError == "the response is not a model list: invalid token" && list == had)
@@ -159,8 +158,11 @@ CHECK("empty list: the old list is kept, never wiped", o.source == .kept && o.ve
 CHECK("an alternative shape refreshes like the standard one", o.source == .vendor && o.diff.total == 3 && o.diff.added == 1 && o.vendorError == nil)
 
 (o, list) = refresh(status: 500, body: "upstream down", thirdParty: false, catalog: ["gpt-a", "gpt-b"], before: ["gpt-a"])
-CHECK("official endpoint down: the public catalog is used, and says why",
-      o.source == .modelsDev && o.vendorError == "HTTP 500: upstream down" && o.diff.total == 2 && o.diff.added == 1)
+CHECK("official endpoint down, a list exists: kept, and says why",
+      o.source == .kept && o.vendorError == "HTTP 500: upstream down" && list == ["gpt-a"])
+(o, list) = refresh(status: 500, body: "upstream down", thirdParty: false, catalog: ["gpt-a", "gpt-b"], before: [])
+CHECK("official endpoint down, nothing stored: the public catalog fills it, and says why",
+      o.source == .modelsDev && o.vendorError == "HTTP 500: upstream down" && o.diff.total == 2)
 (o, list) = refresh(status: 500, body: "upstream down", thirdParty: true, catalog: ["x"], before: had)
 CHECK("relay down: no catalog swap", o.source == .kept && list == had)
 exit(fails == 0 ? 0 : 1)
@@ -187,9 +189,9 @@ check("performFetch reads the list through ModelListParsing",
 check("a non-2xx says HTTP <code>: <provider message>; 401/403 stay invalidAPIKey",
       api.contains("let reason = ModelListParsing.httpFailure(code: statusCode, body: data)")
       && api.contains("throw LLMError.invalidAPIKey(detail: reason)") && api.contains("throw ModelListFetchError(reason: reason)"))
-check("replaceEntries reports what it did (removed = really deleted, unlisted = kept for the grace window)",
-      store.contains("func replaceEntries(for instanceId: String, models rawModels: [LLMModel], caller: String = #function) -> ModelListDiff {")
-      && store.contains("removed: expiredAbsent.count, unlisted: keptAbsent.count)"))
+check("replaceEntries reports what it did",
+      store.contains("func replaceEntries(for instanceId: String, models rawModels: [LLMModel],")
+      && store.contains("return ModelListDiff(total: models.count, added: added.count, removed: deletedEntries.count)"))
 let refresh = between(store, "func refreshModels(for instance: ProviderInstance, caller: String = \"refreshModels(manual)\") async -> ModelRefreshOutcome {",
                       "/// Why a refresh kept the old list") ?? ""
 check("a failed refresh returns .kept and never replaces the list",
@@ -209,7 +211,7 @@ check("the Refresh button shows the outcome",
       view.contains("refreshOutcome = await store.refreshModels(for: freshInstance, caller: \"refreshModels(detail-view)\")")
       && view.contains("let summary = ModelRefreshSummary(outcome)"))
 let keys = ["Found %lld models (%lld new, %lld removed)",
-            "%lld no longer listed by the provider; kept for %lld days, then removed.",
+            "The provider's list is incomplete, so nothing was removed.",
             "Couldn't refresh: %@. The current list was kept.",
             "The provider's list was unavailable (%@). Used the public model catalog instead: %lld models.",
             "The provider's list was unavailable (%@). Used the built-in model list instead: %lld models."]

@@ -53,7 +53,7 @@ final class VideoAttachment: NSTextAttachment {
         let width = min(lineFrag.width, 400)
         if let thumb = thumbnail {
             let aspect = thumb.size.height / max(thumb.size.width, 1)
-            let h = min(width * aspect, UIScreen.main.bounds.height / 2)
+            let h = min(width * aspect, SceneMetrics.bounds.height / 2)
             logBoundsBranch(2, height: h + 24, aspect: aspect, width: width)
             // +24 for filename label below
             return CGRect(x: 0, y: 0, width: lineFrag.width, height: h + 24)
@@ -66,7 +66,7 @@ final class VideoAttachment: NSTextAttachment {
         if let known = NativeMediaImageCache.shared.size(forSource: source),
            known.width > 0 {
             let aspect = known.height / known.width
-            let h = min(width * aspect, UIScreen.main.bounds.height / 2)
+            let h = min(width * aspect, SceneMetrics.bounds.height / 2)
             logBoundsBranch(1, height: h + 24, aspect: aspect, width: width)
             return CGRect(x: 0, y: 0, width: lineFrag.width, height: h + 24)
         }
@@ -240,7 +240,7 @@ final class VideoAttachment: NSTextAttachment {
 
     private func makeThumbnailView(_ thumb: UIImage, maxWidth: CGFloat, totalWidth: CGFloat) -> UIView {
         let aspect = thumb.size.height / max(thumb.size.width, 1)
-        let h = min(maxWidth * aspect, UIScreen.main.bounds.height / 2)
+        let h = min(maxWidth * aspect, SceneMetrics.bounds.height / 2)
 
         let container = UIView(frame: CGRect(x: 0, y: 0, width: totalWidth, height: h + 24))
         container.backgroundColor = .clear

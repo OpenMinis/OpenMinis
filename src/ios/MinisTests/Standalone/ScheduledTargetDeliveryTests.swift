@@ -166,7 +166,7 @@ check("system prompt: follow-up is the DEFAULT and comes back here",
 check("system prompt: new does NOT come back here", vm.contains("the result does NOT come back here"))
 check("system prompt: read the delivery line", vm.contains("`create` prints a `delivery` line"))
 check("new file is in the app target",
-      pbx.split(separator: "\n").filter { $0.contains("ScheduledTargetDelivery.swift") }.count == 4)
+      pbx.split(separator: "\n").filter { $0.contains("ScheduledTargetDelivery.swift") }.count >= 4)  // + MinisMac's build file
 
 print(failures == 0 ? "\nALL PASSED" : "\n\(failures) FAILED")
 exit(failures == 0 ? 0 : 1)

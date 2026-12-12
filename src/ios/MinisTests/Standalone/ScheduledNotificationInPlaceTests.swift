@@ -37,7 +37,7 @@ func run(_ exe: String, _ args: [String]) -> (Int32, String) {
     return (p.terminationStatus, String(decoding: data, as: UTF8.self))
 }
 
-let bka = source("Agent/Background/BackgroundKeepAliveManager.swift")
+let bka = source("Agent/Background/BackgroundKeepAliveManager.swift") + source("Agent/Chat/BackgroundTaskNotificationID.swift")
 let callback = source("Agent/Jobs/AgentCallback.swift")
 guard let b = bka.range(of: "// [T-sched-notif-in-place] BEGIN bg-task-notification-id"),
       let e = bka.range(of: "// [T-sched-notif-in-place] END bg-task-notification-id"),
@@ -138,11 +138,12 @@ check("the notification identifier comes from BackgroundTaskNotificationID",
       && bka.contains("identifier: identifier,"))
 check("no per-run timestamp identifier is built inline any more",
       !bka.contains("identifier: \"bg-task-\\(sessionId)-\\(Date().timeIntervalSince1970)\""))
-check("a scheduled run checks what is already delivered",
-      bka.contains("let delivered = await center.deliveredNotifications()")
-      && bka.contains("let isNewEntry = !delivered.contains { $0.request.identifier == identifier }"))
-check("…and only a new entry bumps the badge",
-      bka.contains("if isNewEntry {\n            // [T-mac-dock-badge] Through the badge ledger, not \"icon + 1\".\n            content.badge = NSNumber(value: noteUnseenNotification())"))
+// [FIX-261027-33] The badge no longer counts notifications, so a repeat run
+// needs no "is it already delivered" check: it carries the badge as it stands
+// (its conversation, unread, counted once) and replaces its entry in place.
+check("a scheduled run's notification carries the badge as it stands, not a +1",
+      bka.contains("content.badge = NSNumber(value: appBadgeTotal())")
+      && !bka.contains("noteUnseenNotification") && !bka.contains("isNewEntry"))
 
 print(failures == 0 ? "\n🎉 all checks passed" : "\n❌ \(failures) FAILURE(S)")
 exit(failures == 0 ? 0 : 1)

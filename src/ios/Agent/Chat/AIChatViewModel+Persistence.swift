@@ -854,6 +854,8 @@ extension AIChatViewModel {
         toolSnapshots = loadedSnapshots
         messages = loadedUIMessages
         markLostQueuedDelegations()
+        // [FEAT-261028-04] Tell the model about sub agents a restart cut off.
+        notifyInterruptedSubAgents()
         // [T-user-ask-notsent-retry] Offer Retry on the last not-sent run.
         if loadedUIMessages.contains(where: { m in m.blocks.contains { b in
             if case .lead = UserAskNotSentStore.shared.role(b.id) { return true }; return false } }) {
@@ -995,67 +997,23 @@ extension AIChatViewModel {
     /// matches the list's .paused badge.
     private func recheckCanResumeFromHistory() {
         guard let sessionId, !isProcessing, let lastEntry = agentHistory.last else { return }
-        let isInterrupted: Bool
-        if lastEntry.role == .user {
-            let allToolResults = !lastEntry.parts.isEmpty && lastEntry.parts.allSatisfy {
-                if case .toolResult = $0 { return true }; return false
+        // [FIX-261030-11] The same rule as the session list's .paused badge
+        // (InterruptedTail.shape, see there for every shape, including
+        // [T-ios-orphan-user-tail GH#262/#263]'s unanswered user turn). The
+        // false-positive gates for a turn that is simply still waiting are
+        // unchanged: `!isProcessing` (this function's guard, set before send()
+        // stores the user row), the SessionActivityTracker check below, this
+        // running only from loadSession() / the SKIP-LOAD re-enter, and the
+        // list cell's own `!vm.isProcessing && !trackerActive`.
+        let tailShape = InterruptedTail.shape(isUser: lastEntry.role == .user, parts: lastEntry.parts.map {
+            switch $0 {
+            case .text(let t): return .text(t)
+            case .toolUse: return .toolUse
+            case .toolResult: return .toolResult
+            case .imageData: return .other
             }
-            let isContinueMessage = lastEntry.parts.count == 1 && {
-                if case .text(let t) = lastEntry.parts.first,
-                   t.contains("The user stopped the previous response") {
-                    return true
-                }
-                return false
-            }()
-            // [T-ios-orphan-user-tail GH#262/#263] Third interrupted shape: a
-            // plain-text user turn with NO reply after it at all.
-            //
-            // How it is produced: `send()` persists the user turn BEFORE the
-            // request goes out (AIChatViewModel ~2645). If the process dies
-            // between that write and the reply landing — iOS reclaiming a
-            // backgrounded app is the reported case, `BG task grants: 0` — the
-            // assistant side never reaches the store. And it cannot be
-            // reconstructed later, because ChatStore.appendMessages drops any
-            // assistant row with no echoable content (the ~2633 filter that
-            // exists to avoid `400 content or tool_calls must be set`). The
-            // same filter also swallows persistErrorInfo's empty-parts carrier
-            // row, so an early network failure lands here too.
-            //
-            // The result is a tail that looks finished but never got a reply,
-            // and — before this case existed — reported canResume=false: no
-            // PAUSED badge, no Resume, and `retry()` bailing at its own
-            // "last must be assistant" guard. The session had NO recovery
-            // affordance at all and the user could only start a new chat.
-            //
-            // Deliberately the LAST clause: the two shapes above describe a
-            // turn that was mid-flight, this one describes a turn that never
-            // started. Ordering keeps their (more specific) logging and
-            // semantics intact.
-            //
-            // False-positive safety — this must never fire on a turn that is
-            // simply still waiting. Four independent gates already hold:
-            //   1. `!isProcessing` (this function's guard) — send() sets it
-            //      true at ~2424, BEFORE persisting the user row at ~2645, and
-            //      only clears it in the task epilogue, so the entire in-flight
-            //      window is excluded in-process.
-            //   2. `SessionActivityTracker.isActive` (checked below) — covers a
-            //      second VM observing a session another VM is driving.
-            //   3. This function only runs from loadSession() / the SKIP-LOAD
-            //      re-enter — never mid-stream.
-            //   4. The list cell re-checks `!vm.isProcessing && !trackerActive`
-            //      before drawing the banner (CollectionViewMessageListV3 ~1462).
-            // A cold start after a kill satisfies all four precisely because
-            // the process that was processing no longer exists.
-            let isUnansweredUserTurn = !allToolResults && !isContinueMessage
-            isInterrupted = allToolResults || isContinueMessage || isUnansweredUserTurn
-        } else if lastEntry.role == .assistant {
-            let hasToolUse = lastEntry.parts.contains {
-                if case .toolUse = $0 { return true }; return false
-            }
-            isInterrupted = hasToolUse
-        } else {
-            isInterrupted = false
-        }
+        })
+        let isInterrupted = tailShape != nil
         if isInterrupted {
             // [T-ios-session-status-mismatch] Cross-check the tracker before
             // declaring "interrupted" — a live loop's DB tail looks identical
@@ -1081,7 +1039,7 @@ extension AIChatViewModel {
                 if let lastAssistant = messages.last, lastAssistant.role == .assistant {
                     self.committedBlockCount = lastAssistant.blocks.count
                 }
-                logger.info("[SessionLoad] \(sessionId.prefix(8)) — detected interrupted agent loop, canResume=true, committedBlocks=\(self.committedBlockCount)")
+                logger.info("[SessionLoad] \(sessionId.prefix(8)) — detected interrupted agent loop (\(tailShape?.rawValue ?? "-")), canResume=true, committedBlocks=\(self.committedBlockCount)")
             }
         } else if canResume {
             // Tail no longer looks interrupted (e.g. a normal turn completed
@@ -1186,18 +1144,109 @@ extension AIChatViewModel {
     }
 
     /// Lazily create a session on first message send (draft mode).
-    func ensureSession() async {
+    func ensureSession(reason: SessionCreationReason, file: String = #fileID, line: Int = #line) async {
         guard sessionId == nil else { return }
-        await ensureSessionReturningId()
+        await ensureSessionReturningId(reason: reason, file: file, line: line)
+    }
+
+    /// [INV-261108-02 round 3] The model picker on a chat that has no
+    /// session yet: remember the pick on the draft (shown in the title bar,
+    /// applied when the send creates the session) instead of creating an
+    /// empty session for it. A group goes to `initialGroupId` (tier 0 of
+    /// createInitialBinding), a specific model to `draftModelSource`.
+    func chooseModelForDraft(_ source: SessionModelSource) {
+        objectWillChange.send()
+        switch source {
+        case .group(let groupId, let entryId) where entryId.isEmpty:
+            initialGroupId = groupId
+            draftModelSource = nil
+        case .group(let groupId, _):
+            initialGroupId = groupId
+            draftModelSource = source
+        case .directEntry:
+            initialGroupId = nil
+            draftModelSource = source
+        }
+        logger.info("🔑DRAFT [vm=\(self.vmInstanceId)] model chosen on draft group=\(self.initialGroupId?.prefix(8) ?? "-") entry=\(self.draftEntryId?.prefix(8) ?? "-") — no session created")
+    }
+
+    /// The specific model picked on this draft, if any (title bar display).
+    var draftEntryId: String? {
+        switch draftModelSource {
+        case .directEntry(let eid, _): return eid
+        case .group(_, let eid): return eid.isEmpty ? nil : eid
+        case nil: return nil
+        }
+    }
+
+    /// [INV-261108-02 round 3] A new chat's page left the screen for good. If
+    /// the chat got a session (a skill / MCP toggle, or a creation that raced)
+    /// but nothing was ever sent, the session is empty: its id, or nil when
+    /// there is nothing to discard. Text or attachments still in the composer,
+    /// a running turn or a creation in flight keep it.
+    func emptyNewChatSessionToDiscard() async -> String? {
+        guard draftId != nil, let sid = sessionId, ensureSessionInFlight == nil,
+              !isProcessing, messages.isEmpty, agentHistory.isEmpty, !hasUnsentDraft else { return nil }
+        guard await ChatStore.shared.messageCount(sessionId: sid) == 0 else { return nil }
+        // Re-check after the hop: a send may have started meanwhile.
+        guard sessionId == sid, !isProcessing, messages.isEmpty, !hasUnsentDraft else { return nil }
+        return sid
+    }
+
+    /// [INV-261108-02] The session this chat already has, or the one a
+    /// creation in flight is about to give it - never a new one. For code
+    /// that must not create a session on its own (persistence, the model
+    /// picker on a draft): a draft only becomes a session through an
+    /// explicit `ensureSessionReturningId(reason:)`.
+    func existingOrPendingSessionId() async -> String? {
+        if let sid = sessionId { return sid }
+        if let inFlight = ensureSessionInFlight { return await inFlight.value }
+        return nil
     }
 
     /// Creates a session if needed and returns its ID.
+    ///
+    /// [INV-261108-02] Single flight. Creating the row takes actor hops and
+    /// SQLite writes; on a busy phone that is long enough for the model
+    /// picker (whose sheet stays up until its bind finishes, so it looks
+    /// frozen) to be tapped again and again. Each tap used to see
+    /// `sessionId == nil` and create its own session: the chat moved to the
+    /// last one and every earlier one stayed in the list as an empty
+    /// "New Chat" - with a spinner that never stopped when a reply was
+    /// running, because only the last id was ever marked inactive again
+    /// (user report 2026-11-08: nine empty New Chats after switching models
+    /// mid-chat). Now every caller that arrives meanwhile awaits the same
+    /// creation and gets the same id.
+    ///
+    /// [INV-261108-02 round 3] Every caller names why it creates a session,
+    /// and the request is logged with its call site before anything waits:
+    /// on 2026-11-09 two creations for one never-sent draft were logged only
+    /// once they finished, with nothing saying who asked. Creation is only
+    /// for explicit user actions (send, a skill / MCP toggle) and for flows
+    /// that create their own chat (intents, CLI, Recap, debug); lifecycle
+    /// events and persistence never create one.
     @discardableResult
-    func ensureSessionReturningId() async -> String {
+    func ensureSessionReturningId(reason: SessionCreationReason,
+                                  file: String = #fileID, line: Int = #line) async -> String {
         if let sid = sessionId {
             logger.info("🔑DRAFT [vm=\(self.vmInstanceId)] ensureSession already has sessionId=\(sid)")
             return sid
         }
+        if let inFlight = ensureSessionInFlight {
+            logger.info("🔑DRAFT [vm=\(self.vmInstanceId)] ensureSession joins the creation in flight reason=\(reason.rawValue) by=\(file):\(line) draftId=\(self.draftId ?? "nil")")
+            return await inFlight.value
+        }
+        logger.info("🔑DRAFT [vm=\(self.vmInstanceId)] ensureSession REQUESTED reason=\(reason.rawValue) by=\(file):\(line) draftId=\(self.draftId ?? "nil")")
+        let task = Task { @MainActor in await self.createDraftSession() }
+        ensureSessionInFlight = task
+        let sid = await task.value
+        ensureSessionInFlight = nil
+        return sid
+    }
+
+    /// The one creation behind `ensureSessionReturningId(reason:)`; never call it directly.
+    private func createDraftSession() async -> String {
+        if let sid = sessionId { return sid }
         let model = selectedModel
         let session = await ChatStore.shared.createSession(modelId: model.id, source: sessionSource)
         sessionId = session.id
@@ -1362,6 +1411,32 @@ extension AIChatViewModel {
     ///   [T-first-msg-thinking-level-clobber]
     private func createInitialBinding(for sessionId: String, preserveThinkingLevel: Bool = false) async {
         let store = ProviderConfigStore.shared
+
+        // [INV-261108-02 round 3] Tier -1 — a model the user picked on the
+        // draft (a group pick is `initialGroupId`, tier 0 below).
+        if let picked = draftModelSource,
+           let entryId = { () -> String? in
+               switch picked {
+               case .directEntry(let eid, _): return eid
+               case .group(_, let eid): return eid
+               }
+           }(),
+           let entry = store.entry(for: entryId) {
+            var subSource: SessionModelSource? = nil
+            if let subGroupId = store.defaultSubGroupId,
+               let subGroup = store.group(for: subGroupId),
+               let subEntryId = ModelGroupRouter.resolve(group: subGroup, sessionId: sessionId, store: store) {
+                subSource = .group(groupId: subGroupId, resolvedEntryId: subEntryId)
+            }
+            store.setBinding(SessionModelBinding(sessionId: sessionId, primarySource: picked, subModelSource: subSource),
+                             for: sessionId)
+            if case .group(let groupId, _) = picked, let group = store.group(for: groupId) {
+                applyGroupSessionDefaults(group: group, sessionId: sessionId, preserveThinkingLevel: preserveThinkingLevel)
+            }
+            Task { await ChatStore.shared.updateSessionModelId(sessionId, modelId: entry.model.id) }
+            logger.info("[NewSessionDefault] tier=-1 picked-on-draft sid=\(sessionId.prefix(8)) entry=\(entryId.prefix(8)) modelId=\(entry.model.id)")
+            return
+        }
 
         // Tier 0 — explicit group from long-press FAB.
         let overrideGroupId = initialGroupId
@@ -1566,8 +1641,13 @@ extension AIChatViewModel {
     /// re-derive this itself: by the time we get here the literal is gone from
     /// the text and the buffer entry is consumed.
     func buildRawMessage(_ msg: AgentMessage, tokenUsage: TokenUsage? = nil, snapshots: [String: (toolName: String, snapshot: ToolSnapshot)] = [:], thoughtSignatures: [String: String] = [:], reasoningContent: String? = nil, streamInterruptCount: Int = 0, toolStatuses: [String: String] = [:], modelEntryId: String? = nil, pastedParts: [String: [ContentPart]] = [:]) async -> RawMessage? {
-        await ensureSession()
-        guard let sessionId else { return nil }
+        // [INV-261108-02 round 3] Persistence never creates a session: a send
+        // creates it first (or it is being created right now); a draft that
+        // never sent has nothing to persist.
+        guard let sessionId = await existingOrPendingSessionId() else {
+            logger.warning("🔑DRAFT [vm=\(self.vmInstanceId)] persist skipped — draft has no session (persistence never creates one) role=\(msg.role.rawValue)")
+            return nil
+        }
 
         let parts = await Self.storedParts(for: msg, sessionId: sessionId, snapshots: snapshots,
                                            thoughtSignatures: thoughtSignatures, toolStatuses: toolStatuses,
@@ -1581,7 +1661,13 @@ extension AIChatViewModel {
                 estimatedRequestTokens: $0.estimatedRequestTokens > 0 ? $0.estimatedRequestTokens : nil,
                 estimatedFixedTokens: $0.estimatedFixedTokens > 0 ? $0.estimatedFixedTokens : nil,
                 calibrationModelId: $0.estimatedRequestTokens > 0 ? $0.calibrationModelId : nil,
-                estimatorVersion: $0.estimatedRequestTokens > 0 && $0.estimatorVersion > 0 ? $0.estimatorVersion : nil
+                estimatorVersion: $0.estimatedRequestTokens > 0 && $0.estimatorVersion > 0 ? $0.estimatorVersion : nil,
+                // [T-usage-metrics] The usage of exactly one request (each tool
+                // iteration row now carries its own), whether it named a cache,
+                // and its reasoning share.
+                reasoningTokens: $0.reasoningTokens,
+                cacheReported: $0.cacheReported,
+                scope: "request"
             )
         }
 
@@ -1597,6 +1683,8 @@ extension AIChatViewModel {
         // without a new parameter. `persistableJSON` drops `encrypted_content`
         // and returns nil when there is nothing worth storing.
         raw.reasoningEchoJSON = msg.reasoningEcho?.persistableJSON
+        // [FIX-261029-09] The prompt's send time travels with it to disk.
+        raw.sentTime = msg.sentTime
         // [T-token-attribution-snapshot] Resolved from the entry the caller
         // says served this turn — the provider TYPE is stored as its rawValue
         // so grouping never depends on a localized display string.
@@ -1643,7 +1731,7 @@ extension AIChatViewModel {
                 }
                 parts.append(.toolUse(ToolUse(
                     toolUseId: id, name: name, input: inputJSON,
-                    description: input["tool_title"] as? String,
+                    description: ToolTitleReminder.title(in: input),
                     thoughtSignature: thoughtSignatures[id]
                 )))
             case .toolResult(let id, let name, let content, let isError, let imgData, _, let pageURL, _, _):
@@ -1961,7 +2049,33 @@ extension AIChatViewModel {
         // One-line breadcrumb on every inference call so a "summary-only"
         // regression is visible in logs without scraping agent traces.
         logger.info("[Compact] effectiveAgentHistory: returning \(result.count) msg(s) from agentHistory.count=\(agentHistoryCount) markerId=\(markerId?.prefix(8) ?? "nil")")
-        return result
+        // [FIX-261029-09] Text only, after the last structural pass.
+        return Self.withSentTimes(result)
+    }
+
+    /// [FIX-261029-09] Each stamped user prompt goes out with its stored send
+    /// time at the end of its last text part ("[Current time: ...]"), or as a
+    /// text part of its own when it has none (an image alone). Request side
+    /// only: `agentHistory`, the stored parts and the UI never see it, and the
+    /// same stored value gives the same bytes on every request.
+    /// [FIX-261029-23] A prompt without user text is no longer stamped, so a
+    /// new message never takes the own-part branch; it stays for messages
+    /// stamped before that (an image alone, sent between FIX-261029-09 and
+    /// FIX-261029-23), whose stored sentTime is still re-sent as it was so
+    /// their bytes, and the cached prefix behind them, do not change.
+    static func withSentTimes(_ messages: [AgentMessage]) -> [AgentMessage] {
+        guard messages.contains(where: { $0.role == .user && $0.sentTime != nil }) else { return messages }
+        return messages.map { msg in
+            guard msg.role == .user, let stamp = msg.sentTime else { return msg }
+            var out = msg
+            if let i = out.parts.lastIndex(where: { if case .text = $0 { return true }; return false }),
+               case .text(let t) = out.parts[i] {
+                out.parts[i] = .text(UserMessageTime.appending(to: t, stamp: stamp))
+            } else {
+                out.parts.append(.text(UserMessageTime.note(stamp)))
+            }
+            return out
+        }
     }
 
     /// [T-bridge-to-reminder] Bridge texts never go out again: the model
@@ -2487,15 +2601,21 @@ extension AIChatViewModel {
     /// Callers should write the returned id back to `agentHistory[i].dbMessageId`
     /// so compact logic can later resolve boundaries by id.
     @discardableResult
-    func persistAgentMessage(_ msg: AgentMessage, tokenUsage: TokenUsage? = nil, snapshots: [String: (toolName: String, snapshot: ToolSnapshot)] = [:], thoughtSignatures: [String: String] = [:], reasoningContent: String? = nil, streamInterruptCount: Int = 0, modelEntryId: String? = nil, pastedParts: [String: [ContentPart]] = [:]) async -> String? {
+    func persistAgentMessage(_ msg: AgentMessage, tokenUsage: TokenUsage? = nil, snapshots: [String: (toolName: String, snapshot: ToolSnapshot)] = [:], thoughtSignatures: [String: String] = [:], reasoningContent: String? = nil, streamInterruptCount: Int = 0, modelEntryId: String? = nil, pastedParts: [String: [ContentPart]] = [:], errorInfo: String? = nil) async -> String? {
         let sid = self.sessionId ?? "nil"
         logger.info("[Persist] enter sid=\(sid.prefix(8)) role=\(msg.role.rawValue) parts=\(msg.parts.count)")
-        guard let raw = await buildRawMessage(msg, tokenUsage: tokenUsage, snapshots: snapshots, thoughtSignatures: thoughtSignatures, reasoningContent: reasoningContent, streamInterruptCount: streamInterruptCount, modelEntryId: modelEntryId, pastedParts: pastedParts) else {
+        guard var raw = await buildRawMessage(msg, tokenUsage: tokenUsage, snapshots: snapshots, thoughtSignatures: thoughtSignatures, reasoningContent: reasoningContent, streamInterruptCount: streamInterruptCount, modelEntryId: modelEntryId, pastedParts: pastedParts) else {
             logger.warning("[Persist] buildRawMessage returned nil sid=\(sid.prefix(8)) role=\(msg.role.rawValue) — NOT WRITTEN")
             return nil
         }
         logger.info("[Persist] built raw.sid=\(raw.sessionId.prefix(8)) raw.id=\(raw.id.prefix(8)) role=\(raw.role.rawValue)")
+        // [FIX-261030-11 F5] On the row from the start: an empty assistant row
+        // is stored only when it carries an error (StoredAssistantRow).
+        if let errorInfo { raw.errorInfo = errorInfo }
         await ChatStore.shared.appendMessage(raw)
+        // [FEAT-261107-09] A message written on this device is activity for
+        // the Recent section (skipped while the chat runs: its end counts).
+        SessionBadgeStore.shared.noteActivity(raw.sessionId, source: "message")
         // Post-write DB sanity check: query count + max(sort_order) for this session
         let stats = await ChatStore.shared.sessionWriteStats(sessionId: raw.sessionId)
         logger.info("[Persist] post-write sid=\(raw.sessionId.prefix(8)) dbCount=\(stats.count) dbMaxSortOrder=\(stats.maxSortOrder)")
@@ -2581,7 +2701,10 @@ extension AIChatViewModel {
         }
 
         let carrier = AgentMessage(role: .assistant, parts: [])
-        guard let newId = await persistAgentMessage(carrier) else {
+        // [FIX-261030-11 F5] The error goes in with the INSERT: without it the
+        // empty row was dropped by appendMessages' empty-assistant filter, and
+        // the UPDATE below found no row - the error was never stored.
+        guard let newId = await persistAgentMessage(carrier, errorInfo: error) else {
             logger.warning("[ErrorPersist] failed to persist error-carrier assistant row")
             return
         }
@@ -2621,3 +2744,17 @@ extension AIChatViewModel {
     }
 }
 // END PersistImageParts
+
+/// [INV-261108-02 round 3] Why a chat's session is being created. Required by
+/// `ensureSessionReturningId(reason:)` so no code creates one without saying
+/// so (and the log names it). Lifecycle events and persistence have no case
+/// on purpose.
+enum SessionCreationReason: String {
+    /// The user sent the first message.
+    case send
+    /// The user toggled a skill / MCP server for this chat before sending.
+    case skillToggle, mcpToggle
+    /// Flows that create their own chat: Shortcuts / App Intents, the minis
+    /// CLI, the Recap chat, debug RPCs.
+    case intent, cli, recap, debug
+}

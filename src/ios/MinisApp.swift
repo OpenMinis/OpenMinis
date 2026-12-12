@@ -6,74 +6,23 @@ import UserNotifications
 private let shareLog = AppLogger(category: "Share")
 private let lifecycleLog = AppLogger(category: "Lifecycle")
 
-// MARK: - Bundle Language Override
-
-/// Overrides `Bundle.main.localizedString(forKey:value:table:)` so that
-/// `String(localized:)` and UIKit strings respect the in-app language setting
-/// without requiring an app restart.
-extension Bundle {
-    private static var overrideBundleKey: UInt8 = 0
-
-    /// The language-specific `.lproj` bundle currently in use, or `nil` for system default.
-    var languageBundle: Bundle? {
-        get { objc_getAssociatedObject(self, &Self.overrideBundleKey) as? Bundle }
-        set { objc_setAssociatedObject(self, &Self.overrideBundleKey, newValue, .OBJC_ASSOCIATION_RETAIN_NONATOMIC) }
+extension NSParagraphStyle {
+    /// [T-fa-locale] `defaultWritingDirection(forLanguage: nil)` is the app
+    /// localization's direction, which TextKit uses to resolve `.natural`
+    /// alignment. Answer left-to-right for it; explicit languages unchanged.
+    static func forceLeftToRightDefaultWritingDirection() {
+        let sel = #selector(NSParagraphStyle.defaultWritingDirection(forLanguage:))
+        guard let original = class_getClassMethod(NSParagraphStyle.self, sel),
+              let forced = class_getClassMethod(NSParagraphStyle.self,
+                                                #selector(NSParagraphStyle.minisLTRDefaultWritingDirection(forLanguage:)))
+        else { return }
+        method_exchangeImplementations(original, forced)
     }
 
-    /// Call once at launch to swizzle `localizedString(forKey:value:table:)`.
-    static func enableLanguageOverride() {
-        let original = class_getInstanceMethod(Bundle.self, #selector(localizedString(forKey:value:table:)))!
-        let swizzled = class_getInstanceMethod(Bundle.self, #selector(overrideLocalizedString(forKey:value:table:)))!
-        method_exchangeImplementations(original, swizzled)
+    @objc private class func minisLTRDefaultWritingDirection(forLanguage lang: String?) -> NSWritingDirection {
+        // After the exchange this name calls the original implementation.
+        lang == nil ? .leftToRight : minisLTRDefaultWritingDirection(forLanguage: lang)
     }
-
-    @objc private func overrideLocalizedString(forKey key: String, value: String?, table tableName: String?) -> String {
-        if self == Bundle.main, let bundle = languageBundle {
-            return bundle.overrideLocalizedString(forKey: key, value: value, table: tableName)
-        }
-        return overrideLocalizedString(forKey: key, value: value, table: tableName) // calls original (swizzled)
-    }
-
-    /// Sets the override language. Pass `nil` or `""` to revert to system language.
-    static func setLanguage(_ code: String?) {
-        guard let code, !code.isEmpty,
-              let path = Bundle.main.path(forResource: code, ofType: "lproj"),
-              let bundle = Bundle(path: path) else {
-            Bundle.main.languageBundle = nil
-            UserDefaults.standard.removeObject(forKey: "AppleLanguages")
-            return
-        }
-        Bundle.main.languageBundle = bundle
-        UserDefaults.standard.set([code], forKey: "AppleLanguages")
-    }
-}
-
-extension Notification.Name {
-    static let newChatRequested = Notification.Name("newChatRequested")
-    /// Posted when a new session is persisted to the database. `object` is the session ID (`String`).
-    static let sessionDidCreate = Notification.Name("sessionDidCreate")
-    /// Posted when a session's title or messages are updated.
-    static let sessionDidUpdate = Notification.Name("sessionDidUpdate")
-    /// [T-storage-session-cache] Posted after sessions were deleted outside
-    /// the sidebar (Settings › Storage). userInfo: ["ids": [String]]. The
-    /// sidebar drops the rows and closes the conversation if it was open.
-    static let sessionsDeletedElsewhere = Notification.Name("sessionsDeletedElsewhere")
-    /// Posted when an agent loop ends on a VM that is not the currently-displayed one.
-    /// `object` is the session ID (`String`). Allows the active VM to reload from DB.
-    static let sessionAgentLoopDidEnd = Notification.Name("sessionAgentLoopDidEnd")
-    /// Posted when the user wants to move input (text + attachments) to another session.
-    /// userInfo: ["targetId": String]
-    static let moveInputToSession = Notification.Name("moveInputToSession")
-    /// Posted when a session's model binding changes (group or direct entry).
-    /// userInfo: ["sessionId": String] and optionally ["groupId": String] when bound to a group.
-    static let sessionModelBindingChanged = Notification.Name("sessionModelBindingChanged")
-
-    /// Posted by any path that's about to take over the screen (incoming
-    /// share, WebApp deep-link launch). Every fullScreenCover host —
-    /// AIChatView, the WindowGroup root — listens and dismisses its
-    /// covers so the new content actually surfaces instead of getting
-    /// stuck behind a leftover WebView / camera / gallery sheet.
-    static let dismissAllImmersivePresentations = Notification.Name("dismissAllImmersivePresentations")
 }
 
 @main
@@ -103,7 +52,6 @@ struct MinisApp: App {
     /// presenting `WebAppWebViewScreen`. Cleared when the user dismisses the
     /// immersive WebView (back-edge swipe / programmatic dismiss).
     @State private var pendingWebAppPresentation: WebAppPresentation?
-    @State private var pendingURLWhileLocked: URL?
 
     #if DEBUG
     let debugServer = DebugServer()
@@ -136,23 +84,42 @@ struct MinisApp: App {
         // this run's ring + 15 s resource sampling, before anything else runs.
         CrashBreadcrumbs.start()
         ResourceSampler.shared.start()
-        // [T-auto-grouping-default-on] Auto-grouping ships ON. `bool(forKey:)`
-        // returns false for an unregistered key, so the default has to be
-        // registered here rather than expressed at the (multiple) read sites —
-        // registration also leaves an explicit user choice untouched, which a
-        // read-site `?? true` would too, but only if every site remembered it.
-        //
-        // This reverses the original opt-in decision ("moves user data without
-        // being asked"). The concern is bounded: the feature only files a chat
-        // into a group the user already created, only when the model is
-        // confident, only once per chat, and never over a hand-filed session
-        // (setFolderIfUnfiled). Android defaults ON to match.
-        UserDefaults.standard.register(defaults: ["autoGroupingEnabled": true])
+        // [INV-261110-02] The main thread's real stack size, to tell whether iOS
+        // honoured the 16 MB -stack_size in LC_MAIN.
+        MainStackHeadroom.recordLaunchSize()
+        // [FIX-261024-06] Network path changes as crash breadcrumbs (the
+        // request side is recorded by NetworkSessionFactory's sessions).
+        NetTrail.start()
+        // [FIX-261107-01] App state for the cancel-path diagnostics, readable off main.
+        NetCancelLog.start()
+        // [FIX-261019-19] Before any store reads its data: whether this launch
+        // can read protected data at all (a background launch after a reboot,
+        // before the first unlock, cannot), and the launch diagnostics line
+        // that records it whatever the logging switch says.
+        ProtectedDataGate.start()
+        LaunchDiagnostics.note("App.init protectedData=\(ProtectedDataGate.isAvailable ? "yes" : "NO")")
+        // [FIX-261108-01] Auto-grouping ships OFF again: the global switch
+        // now sits in the Move-to-Group sheet as well as Settings, and
+        // filing chats moves user data, so the user opts in. Registered
+        // (rather than relying on bool(forKey:) reading false) so the default
+        // lives in one place; an explicit user choice is left untouched.
+        // Supersedes [T-auto-grouping-default-on].
+        UserDefaults.standard.register(defaults: [AutoGroupingSetting.key: AutoGroupingSetting.defaultValue])
+        // [FEAT-261108-03] The floating window store installs the broker's
+        // background `minis-open --float` handler in its init. Created here,
+        // not on the first chat page, so a float request from a background
+        // chat before any chat page appeared is registered (list badge)
+        // instead of being dropped by the broker's deferred queue.
+        FloatingWindowStore.installAtLaunch()
+        // [PAR-261022-04] Folding consecutive tool calls ships ON on all three
+        // platforms. Registered for the same reason as auto-grouping: an
+        // unset key reads as the default, an explicit OFF is kept.
+        UserDefaults.standard.register(defaults: [ToolFoldPlanner.settingsKey: ToolFoldPlanner.defaultValue])
         // [T-voice-input-mode-preference-ios] Pin the lazy static to the real
         // launch instant.
         _ = Self.processLaunchedAt
         #if DEBUG
-        try? debugServer.start(port: 8321)
+        try? debugServer.start(port: DebugServer.configuredPort)
         #endif
         // Install the NSTextContainer setSize: reentrancy guard before any
         // UITextView gets created. Breaks the iOS 26 TextKit1 fillLayoutHole
@@ -161,15 +128,39 @@ struct MinisApp: App {
         NSTextContainerSetSizeGuard.install()
         // Enable in-app language override for String(localized:) and UIKit strings
         Bundle.enableLanguageOverride()
-        let lang = UserDefaults.standard.string(forKey: "appLanguage") ?? ""
-        Bundle.setLanguage(lang.isEmpty ? nil : lang)
+        // [FIX-261019-19] Before the first unlock after a reboot UserDefaults
+        // reads as empty: "" looked like "follow the system" for the whole
+        // process, and setLanguage(nil) also deleted AppleLanguages. Wait
+        // instead, then apply the stored language and re-key the root view
+        // (nudging the @AppStorage that `.id(appLanguage)` follows).
+        if ProtectedDataGate.isAvailable {
+            let lang = UserDefaults.standard.string(forKey: "appLanguage") ?? ""
+            Bundle.setLanguage(lang.isEmpty ? nil : lang)
+        } else {
+            ProtectedDataGate.whenAvailable("app language") {
+                let lang = UserDefaults.standard.string(forKey: "appLanguage") ?? ""
+                guard !lang.isEmpty else { return }
+                ViewModelCache.shared.suspendAllForTreeRemount()
+                Bundle.setLanguage(lang)
+                UserDefaults.standard.set(lang, forKey: "appLanguage")
+            }
+        }
+        // [T-fa-locale] Keep the layout left-to-right in an RTL language:
+        // UIKit views via the appearance proxy, SwiftUI via the root view
+        // below, and TextKit text (chat messages) via the default writing
+        // direction - `.natural` alignment follows the app's localization,
+        // not the view, so without it every message was right-aligned.
+        if Bundle.forcesLeftToRightLayout {
+            UIView.appearance().semanticContentAttribute = .forceLeftToRight
+            NSParagraphStyle.forceLeftToRightDefaultWritingDirection()
+        }
         // [T-ios-soul-name-sidebar-stale] Pre-load cachedMetadata synchronously so
         // ContentView's `@State soulName` gets the real SOUL.md name on its very
         // first render instead of the `.default` stub ("Minis"). Without this the
         // @State initializer (evaluated at ContentView instantiation, before any
         // .onAppear refresh) locks the sidebar title to the default even when the
         // user set a custom name. refreshCache() only reads the tiny SOUL.md file.
-        SoulStore.refreshCache()
+        SoulStore.refreshCache(source: "init")
         // Pre-warm KaTeX WKWebView as fallback for formulas SwiftMath can't render
         KaTeXRenderer.shared.warmUp()
         // Pre-warm the biometric capability probe off the main thread. The
@@ -178,6 +169,14 @@ struct MinisApp: App {
         // inline on the first sessionContextMenu builder during scroll and
         // hang a frame. (T-ios-biometric-probe-scroll-hang)
         BiometricAuth.prewarm()
+        // [T-send-keyboard-stale-hardware] Follow the keyboard's frame from
+        // launch: whether the software keyboard is on screen decides if a
+        // send puts it away, and that has to be known before the first send.
+        Task { @MainActor in SoftKeyboardTracker.shared.start() }
+        // [T-sched-persist] Re-arm the scheduled jobs of the previous process
+        // (and catch up a run missed while the app was not running). In init,
+        // not onAppear, so a background launch restores them too.
+        Task { @MainActor in ScheduledJobStore.shared.restoreAtLaunch() }
         // Clean up Live Activities left over from a previous app session (e.g. app was killed)
         AgentLiveActivityManager.shared.cleanupStaleActivities(source: "MinisApp.init")
         // Start screen-awake controller — it will observe running tasks
@@ -237,15 +236,9 @@ struct MinisApp: App {
                 AppLockOverlay()
             }
                 .onReceive(SessionLockStore.shared.$appIsLocked) { locked in
-                    guard !locked, let url = pendingURLWhileLocked else { return }
-                    pendingURLWhileLocked = nil
-                    if BackupOpenRouter.handle(url) {
-                        // .minisbak → restore flow, not the attachment pipeline.
-                    } else if ExternalFileImporter.canIngest(url) {
-                        ExternalFileImporter.ingest(url, into: shareCoordinator)
-                        return
-                    }
-                    DeepLinkRouter.handle(url: url, shareCoordinator: shareCoordinator)
+                    // [T-deeplink-dedupe-lock] URLs opened while locked — from
+                    // either delivery path — are handled once, here.
+                    IncomingURLRouter.shared.appLockChanged(locked: locked)
                 }
                 // Force a full ContentView rebuild whenever the user-selected
                 // language changes. Without this, SwiftUI keeps Text/Label
@@ -295,6 +288,11 @@ struct MinisApp: App {
                     get: { sessionLockStore.appIsLocked ? nil : openRouter.pendingPackage },
                     set: { openRouter.pendingPackage = $0 }
                 )) { pending in
+                    if pending.isHandoff {
+                        // Handoff is Debug-only: refused, not restored (see the view).
+                        HandoffPackageUnsupportedView(packageURL: pending.url) { openRouter.pendingPackage = nil }
+                            .settingsLayoutDirection()
+                    } else {
                     NavigationStack {
                         // Opens on the RESTORE tab with the package already
                         // loaded. Someone who just tapped a .minisbak is mid
@@ -309,27 +307,27 @@ struct MinisApp: App {
                                 }
                             }
                     }
+                    // [FEAT-261105-11] A settings-type screen: mirrored in
+                    // Arabic / Persian, a no-op otherwise.
+                    .settingsLayoutDirection()
+                    }
                 }
                 .environmentObject(shareCoordinator)
                 .preferredColorScheme(
                     appearanceMode == 1 ? .light : appearanceMode == 2 ? .dark : nil
                 )
                 .environment(\.locale, appLanguage.isEmpty ? .current : Locale(identifier: appLanguage))
+                // [T-fa-locale] Text only, no mirroring - see forcesLeftToRightLayout.
+                .transformEnvironment(\.layoutDirection) { dir in
+                    if Bundle.forcesLeftToRightLayout { dir = .leftToRight }
+                }
                 .dynamicTypeSize(fontSettings.appBaseScale.dynamicTypeSize)
                 .onOpenURL { url in
                     shareLog.info("[Share] onOpenURL: \(url.absoluteString)")
-                    guard !SessionLockStore.shared.appIsLocked else {
-                        shareLog.info("[Share] onOpenURL deferred — app is locked")
-                        pendingURLWhileLocked = url
-                        return
-                    }
-                    if BackupOpenRouter.handle(url) {
-                        // .minisbak → restore flow, not the attachment pipeline.
-                    } else if ExternalFileImporter.canIngest(url) {
-                        ExternalFileImporter.ingest(url, into: shareCoordinator)
-                        return
-                    }
-                    DeepLinkRouter.handle(url: url, shareCoordinator: shareCoordinator)
+                    // [T-deeplink-dedupe-lock] One entry with the scene
+                    // delegate's path: it drops the second copy of an open and
+                    // holds URLs while the app is locked.
+                    IncomingURLRouter.shared.receive(url, from: .swiftUI)
                 }
                 // Fullscreen immersive WebView for HTML web-app shortcuts.
                 // Driven by `.openWebAppDeepLink` (posted by DeepLinkRouter
@@ -507,6 +505,12 @@ struct MinisApp: App {
     private func handleScenePhaseChange(_ phase: ScenePhase) {
         switch phase {
         case .active:
+            // [T-soul-diag] Cache against SOUL.md each time the app comes to
+            // the front; logged when it differs from last time.
+            // [FIX-261019-19] …and refreshed when the disk names someone else.
+            if SoulDiag.snapshot("foreground") {
+                SoulStore.refreshCache(source: "foreground")
+            }
             let remaining = UIApplication.shared.backgroundTimeRemaining
             if let entry = backgroundEntryDate {
                 let elapsed = Date().timeIntervalSince(entry)
@@ -556,6 +560,9 @@ struct MinisApp: App {
                 // [T-perf-cpu-probe] Periodic flush of the CPU buckets.
                 PerfProbe.start()
                 CrashReporter.shared.updateMarkerPhase(phase: "active")
+                // [T-mount-retry] GH #452: re-resolve external mounts that failed
+                // to activate (rate-limited; a no-op before the launch pass).
+                MountedFoldersManager.shared.retryFailedMounts(reason: "foreground")
 
                 _ = SessionBadgeStore.shared
                 // [T-ios-session-paused-badge-hardkill] Reconcile .paused badges
@@ -587,12 +594,13 @@ struct MinisApp: App {
                 ISHKernel.shared.refreshDns()
 
                 #if DEBUG
-                debugServer.restartIfDead(port: 8321)
+                debugServer.restartIfDead(port: DebugServer.configuredPort)
                 #endif
 
-                // [T-mac-dock-badge] Back in the app: notifications posted while
-                // away are seen; the badge keeps only the running-task count.
-                BackgroundKeepAliveManager.shared.clearUnseenBadge()
+                // [T-mac-dock-badge] Back in the app: recompute the badge.
+                // [FIX-261027-33] Nothing is cleared here any more - it counts
+                // unread conversations, which only reading them clears.
+                BackgroundKeepAliveManager.shared.refreshActiveTaskBadge()
                 BackgroundInterruptionTracker.shared.checkOnForeground()
                 // [T-shortcuts-diag-and-pending] Scan for AppIntent runs that
                 // were marked pending but never cleared (i.e. the process was
@@ -844,6 +852,11 @@ struct MinisApp: App {
                     }
                 }
             }
+            // [T-soul-diag] The SOUL.md seeding and cache refresh further
+            // down are skipped with this return; only the App.init refresh
+            // has run. Record it and how the cache stands.
+            SoulDiag.log("skipped ensureExists/refreshCache(onAppear) because FileProvider registration is withheld (breaker)", warn: true)
+            SoulDiag.snapshot("onAppear-withheld")
             return
         }
         // Count this attempt. The appex clears it the moment it boots, so this
@@ -871,7 +884,7 @@ struct MinisApp: App {
         // the async hop only delayed cachedMetadata for no reason and let the
         // sidebar title render stale first. App.init() already pre-loads it; this
         // keeps the cache fresh after ensureExists() seeds a first-launch SOUL.md.
-        SoulStore.refreshCache()
+        SoulStore.refreshCache(source: "onAppear")
 
         // Clean up stale directory created by a bug where workingSet identifier
         // was passed through as a subdirectory name.

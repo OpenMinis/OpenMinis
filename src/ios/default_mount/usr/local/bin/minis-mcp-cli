@@ -23,6 +23,13 @@ LOG="/var/minis/mcp-servers/mcp-cli.log"
 # The host owns this directory (ensureMinisSymlinks). If it is missing, logging is
 # the only thing that degrades — `_log` already discards errors — and the Python
 # below reports the real problem with the path it tried.
+#
+# [FIX-261027-11] So on a fresh data directory the first call can run before
+# the host has put the directory in place. A redirect into a missing
+# directory fails before its command runs - busybox sh then skips the pip /
+# apk install below and prints "can't create" on the terminal - so log to
+# /dev/null until the directory is there (and still never create it here).
+[ -d "${LOG%/*}" ] || LOG=/dev/null
 _log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*" >> "$LOG" 2>/dev/null; }
 
 # Ensure python3 is available.
@@ -31,11 +38,21 @@ if ! command -v python3 > /dev/null 2>&1; then
   apk add --quiet python3 py3-pip >> "$LOG" 2>&1
 fi
 
-# Ensure httpx is importable (used by the HTTP transport).
+# Ensure httpx is importable (used by the HTTP transport). pip first, as
+# before; a python3 installed with plain `apk add python3` has no pip, so
+# fall back to Alpine's own package. [FIX-261027-11] A daemon that started
+# without httpx picks it up on its next HTTP request (transport/http.py), so
+# no `minis-mcp-cli shutdown` is needed after this.
 if ! python3 -c "import httpx" 2>/dev/null; then
   _log "Installing httpx..."
-  pip install --quiet httpx >> "$LOG" 2>&1 || \
-    pip install --quiet --break-system-packages httpx >> "$LOG" 2>&1
+  if command -v pip > /dev/null 2>&1; then
+    pip install --quiet httpx >> "$LOG" 2>&1 || \
+      pip install --quiet --break-system-packages httpx >> "$LOG" 2>&1
+  fi
+  if ! python3 -c "import httpx" 2>/dev/null; then
+    _log "pip could not install httpx; trying apk add py3-httpx"
+    apk add --quiet py3-httpx >> "$LOG" 2>&1
+  fi
 fi
 
 exec python3 /usr/local/lib/minis-mcp-cli/main.py "$@"

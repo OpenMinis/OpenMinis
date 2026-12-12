@@ -126,7 +126,7 @@ struct AlwaysOnOverlayView: View {
 
     @ObservedObject private var controller = AlwaysOnController.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var soul: SoulMetadata = SoulStore.cachedMetadata
+    @State private var soul: SoulMetadata = SoulDiag.metadataForUI("AlwaysOnOverlay.init")
     @State private var offset: CGSize = .zero
     @State private var contentSize: CGSize = .zero
 
@@ -160,7 +160,7 @@ struct AlwaysOnOverlayView: View {
         // Any touch, tap or drag, closes it at touch-down.
         .gesture(DragGesture(minimumDistance: 0).onChanged { _ in onTouch() })
         .onReceive(NotificationCenter.default.publisher(for: .soulMdChanged)) { _ in
-            soul = SoulStore.cachedMetadata
+            soul = SoulDiag.metadataForUI("AlwaysOnOverlay.onReceive")
         }
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
@@ -215,9 +215,9 @@ struct AlwaysOnOverlayView: View {
     /// text the tracker reports tool "text" with a machine status, so say so.
     private var title: String {
         let s = controller.snapshot
-        if s.toolName == "text" { return AppLocalized("Replying…") }
-        // [T-bka-continued-card-status] The tracker now reports thinking too.
-        if s.toolName == "thinking" { return AppLocalized("Thinking deeply…") }
+        // [T-status-copy-unify] The Live Activity's words for these two.
+        if s.toolName == "text" { return AppLocalized("Responding") }
+        if s.toolName == "thinking" { return AppLocalized("Thinking") }
         let t = s.toolTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         return t.isEmpty ? AppLocalized("Working…") : t
     }

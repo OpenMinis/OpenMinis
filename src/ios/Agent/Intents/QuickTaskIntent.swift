@@ -72,9 +72,12 @@ struct QuickTaskIntent: AppIntent {
     @Parameter(title: "Send Notifications", description: "When enabled, posts a system notification when the task starts and again when it finishes. Turn this off for automations that run silently. The app's global task-notification setting still applies.", default: true)
     var sendCompletionNotification: Bool
 
+    @Parameter(title: "Read Replies", description: "Automatic follows the app's Read replies setting. On reads this run aloud even when that setting is off. Off keeps this run silent.", default: .auto)
+    var speechMode: ShortcutSpeechMode
+
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<SendPromptResult> & ProvidesDialog {
-        BackgroundKeepAliveManager.shared.setup()
+        KeepAlive.setup()
 
         // [T-shortcuts-eager-keepalive] Arm keep-alive BEFORE the ensureSession
         // await. QuickTask always starts a new session, so we don't have the
@@ -82,7 +85,7 @@ struct QuickTaskIntent: AppIntent {
         // ensureSessionReturningId returns. No-op unless the user has
         // enhancedBackgroundEffective on.
         let placeholderSid = "intent-eager:\(UUID().uuidString)"
-        let eagerResult = BackgroundKeepAliveManager.shared.armEagerlyForShortcut(
+        let eagerResult = KeepAlive.armEagerlyForShortcut(
             sessionId: placeholderSid, caller: "QuickTaskIntent")
         // [T-ios-session-status-mismatch] Guarantee the placeholder is dropped
         // from SessionActivityTracker no matter how this perform() exits (throw,
@@ -137,11 +140,11 @@ struct QuickTaskIntent: AppIntent {
         // concurrently, so this clears a realistic mount set with headroom
         // without ever being the thing that hangs a Shortcut.
         await MountedFoldersManager.shared.ensureActivated(timeout: 12)
-        await vm.ensureSessionReturningId()
+        await vm.ensureSessionReturningId(reason: .intent)
         // [T-shortcuts-eager-keepalive] Real id now known — re-arm with it and
         // drop the placeholder.
         if let realSid = vm.sessionId {
-            BackgroundKeepAliveManager.shared.armEagerlyForShortcut(
+            KeepAlive.armEagerlyForShortcut(
                 sessionId: realSid, caller: "QuickTaskIntent.swap")
             SessionActivityTracker.shared.setInactive(placeholderSid,
                 source: "QuickTaskIntent.eager.placeholderSwap")
@@ -155,18 +158,15 @@ struct QuickTaskIntent: AppIntent {
             }
         }
 
-        // Add file attachments if provided
-        if let intentFiles = files {
-            for file in intentFiles {
-                let name = SendPromptIntent.resolvedFileName(for: file)
-                vm.addDataAttachment(data: file.data, fileName: name)
-            }
+        // Files travel with the prompt, not through the composer (FIX-261018-07).
+        let promptFiles: [InputAttachment] = (files ?? []).compactMap { file in
+            vm.makeDataAttachment(data: file.data, fileName: SendPromptIntent.resolvedFileName(for: file))
         }
 
         // [T-programmatic-prompt-no-composer] Always a fresh draft session
         // here, so there is no draft to lose — but keep the composer out of
         // the send path anyway, so it stays true for every caller.
-        vm.send(overrideText: task.prompt)
+        vm.send(overrideText: task.prompt, attachments: promptFiles, speech: speechMode.turnOverride)
 
         let sid = vm.sessionId ?? "unknown"
 
@@ -289,6 +289,7 @@ struct QuickTaskIntent: AppIntent {
             \.$model
             \.$waitForResult
             \.$sendCompletionNotification
+            \.$speechMode
         }
     }
 }

@@ -21,6 +21,17 @@ final class GPT6AstraReasoningTests: XCTestCase {
                        ThinkingLevelCatalog.declaredMaxLevel(for: "gpt-5.6-sol"))
     }
 
+    /// [FIX-261030-06] gpt-6.1-terra: models.dev declares effort none…max.
+    /// Both spellings reach .max; 6.1-sol and 5.6-terra keep their ceilings.
+    func testGPT61TerraCeilingIsMax() {
+        XCTAssertEqual(ThinkingLevelCatalog.declaredMaxLevel(for: "gpt-6.1-terra"), .max)
+        XCTAssertEqual(ThinkingLevelCatalog.declaredMaxLevel(for: "gpt-6-1-terra"), .max)
+        XCTAssertEqual(ThinkingLevelCatalog.declaredMaxLevel(for: "GPT-6.1-Terra"), .max)
+        XCTAssertEqual(ThinkingLevelCatalog.declaredMaxLevel(for: "gpt-6.1-sol"), .max)
+        XCTAssertEqual(ThinkingLevelCatalog.declaredMaxLevel(for: "gpt-5.6-terra"), .max)
+        XCTAssertEqual(ThinkingLevelCatalog.declaredMaxLevel(for: "gpt-5.5"), .xhigh)
+    }
+
     func testEveryLevelReachesTheWire() {
         let m = LLMModel.gpt6Astra
         XCTAssertNil(OpenAIAgentProvider.reasoningEffort(for: m, level: .off))

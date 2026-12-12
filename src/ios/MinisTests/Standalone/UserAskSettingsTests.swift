@@ -116,6 +116,15 @@ let reg = between(builtins, "static func registerAgentTools(into r: ConfigRegist
 check("registerAgentTools is called by registerBuiltins", builtins.contains("        registerAgentTools(into: r)\n"))
 check("three fields registered", ["enabledPath", "timeoutMinutesPath", "notifyInBackgroundPath"]
       .allSatisfy { reg.contains("path: UserAskSettings.\($0)") })
+// [T-user-ask-prompt-converge] The enabled field's description is readable by
+// the model through minis-config, so it must match computeUserAskExposure():
+// only the setting and sub agents remove the tool, and switching it off adds
+// no "no risky actions" instruction.
+check("userAsk.enabled description matches the exposure rules",
+      reg.contains("Never offered to sub agents. In a run you are not watching, the card stays open and your answer is sent as your next message. When off, the tool is removed.")
+      && !reg.contains("scheduled jobs or runs that start in the background")
+      && !reg.contains("told not to perform risky actions")
+      && !reg.contains("wait for the answer"))
 // [T-user-ask-no-policy] No auto-default mode, no always-allow rules: in the
 // settings model, minis-config, the Settings page or the center.
 check("no auto-default / always-allow anywhere (settings, minis-config, Settings page, center)",
@@ -186,8 +195,13 @@ check("no 'cannot ask' fragment any more (switch off and sub agents get no user_
 check("tool description and schema come from one place",
       ext.contains("description: UserAskPromptText.toolDescription,")
       && ext.contains("\"questions\": AgentToolParam(type: .array, description: \"Required. 1-4 question objects, each with `type` and `question`.\""))
-check("general tool-call style lines are the original text (no user_ask additions)",
-      sysPrompt.contains("+ \"- When a tool exists for an action, use it directly instead of explaining what you plan to do or asking the user to confirm.\\n\"")
+// [T-user-ask-prompt-converge] This used to pin the line verbatim INCLUDING
+// "…or asking the user to confirm". That tail is removed on purpose: it told
+// the model not to confirm, contradicting user_ask's confirm rule, and models
+// read it as "don't ask". The general lines still carry no user_ask wording.
+check("general tool-call style lines: no 'don't confirm' tail, no user_ask additions",
+      sysPrompt.contains("+ \"- When a tool exists for an action, use it directly instead of explaining what you plan to do.\\n\"")
+      && !sysPrompt.contains("asking the user to confirm")
       && sysPrompt.contains("Only ask for clarification when genuinely ambiguous.\\n\\n\""))
 check("deferred mode is explained only by the tool result (no system prompt paragraph)",
       !ext.contains("userAskDeferred ? \"\"\"") && !ext.contains("In this run user_ask does not wait"))
@@ -218,7 +232,8 @@ check("…a queued user message or the scheduled resume nudge goes first (checke
       && loopSrc.range(of: "if scheduledResumeNudgeOwed, stopReason == .endTurn")!.lowerBound < loopSrc.range(of: "UserAskTextAsk.endsWithDecisionRequest(assistantText)")!.lowerBound)
 check("the nudge is a hidden user row (never rendered) and an empty answer to it is not an error",
       storeModels.contains("static let internalUserNudgeTexts: [String] = [scheduledResumeNudgeText, userAskTextAskNudgeText")
-      && storeModels.contains("\"<system-reminder>If you are waiting on the user to decide something, ask it with user_ask.</system-reminder>\"")
+      && storeModels.contains("\"<system-reminder>If you are waiting on the user to choose or approve something, ask it with user_ask.</system-reminder>\"")
+      && !storeModels.contains("rather than in plain text")  // a pointer, not a second copy of the rule
       && loopSrc.contains("&& !textAskNudgeSent")
       && loopSrc.contains("if UserAskSettings.load().textAskNudge, userAskExposed,"))
 // [T-user-ask-deferred]
@@ -251,10 +266,15 @@ check("the card labels a replaced deferred ask",
       source("Views/Chat/UserAskCardView.swift").contains("case .replacedByNewAsk?: s = AppLocalized(\"Replaced by a newer question\")"))
 // [T-user-ask-observe]
 check("tool-call assistant rows carry the model that wrote them (per-model counts of tool use)",
-      loopSrc.contains("let deferredAssistantRaw = await buildRawMessage(assistantMessage, thoughtSignatures: sigMap,\n                                                             modelEntryId: activeEntryId)"))
+      // [T-usage-metrics] The call also passes this request's usage now; the
+      // model attribution is what this check is about.
+      loopSrc.contains("let deferredAssistantRaw = await buildRawMessage(assistantMessage,")
+      && loopSrc.contains("thoughtSignatures: sigMap,\n                                                             modelEntryId: activeEntryId)"))
 check("one [UserAsk] turn-end line per finished run: exposed / asked / textAsk / nudged / origin",
       loopSrc.contains("logger.info(\"[UserAsk] turn-end exposed=\\(userAskExposed) asked=\\(userAskAskedThisRun) textAsk=\\(UserAskTextAsk.endsWithDecisionRequest(assistantText)) nudged=\\(textAskNudgeSent)"))
-check("Usage stats still count only rows with token usage (tool rows have none), so model_id on them changes no total",
+// [T-usage-metrics] Tool rows now carry their own request's usage, so model_id
+// on them attributes those tokens; the query still reads only rows with usage.
+check("Usage stats still count only rows with token usage",
       source("Agent/Chat/ChatStore+UsageStats.swift").components(separatedBy: "m.token_usage IS NOT NULL").count - 1 >= 2)
 check("a user_ask call in the run counts as asked; reset per run",
       source("Agent/Chat/AIChatViewModel+ConcurrentTools.swift").contains("userAskAskedThisRun = true  // [T-user-ask-fallback]")
@@ -287,11 +307,13 @@ check("Allow once requires unlocking; every confirm, any risk, uses the one conf
       coreSrc.contains(".init(id: actionAllow, title: titles.allow, requiresAuthentication: true)")
       && coreSrc.contains("case .confirm:\n            return confirmCategory")
       && !coreSrc.contains("confirmHighCategory"))
-check("notify-in-background off posts nothing; on, the body is always the question",
+// [FEAT-261108-12] A locked chat's banner says "This session is locked" and
+// has no option buttons (UserAskLockedNotificationTests); otherwise the body
+// is the question.
+check("notify-in-background off posts nothing; on, the body is the question (unless the chat is locked)",
       center.contains("guard s.notifyInBackground, ask.state == .pending, !ask.isExpired(at: Date()),\n              let index = UserAskNotificationPlan.notifiedIndex(ask) else { return }")
-      && center.contains("content.body = Self.notificationBody(ask)")
-      && !center.contains("content.body = AppLocalized(")
-      && center.contains("let categoryId = UserAskNotificationPlan.categoryId(for: ask)\n"))
+      && center.contains("content.body = locked ? AppLocalized(\"This session is locked\") : Self.notificationBody(ask)")
+      && center.contains("let categoryId = UserAskNotificationPlan.categoryId(for: ask, locked: locked)\n"))
 check("the lock-screen placeholder still follows iOS's preview setting",
       center.contains("hiddenPreviewsBodyPlaceholder: AppLocalized(\"A question is waiting for your answer\")"))
 let delegate = source("Agent/Intents/SendPromptIntent.swift")
@@ -324,8 +346,10 @@ check("an answer goes to the question shown; a stale one is ignored and the open
       && center.contains("ask.setAnswer(a, at: index)\n        let outcome = ask.submit(index, now: Date())"))
 check("after an answer the same notification moves on quietly (background only); the last one resolves",
       center.contains("case .advanced(let next):")
-      && center.contains("if BackgroundKeepAliveManager.shared.userIsAway { postNotification(for: ask, sound: false) }")
-      && center.contains("case .complete:\n            resolveAnswered(requestId: requestId, source: .notification)")
+      && center.contains("if KeepAlive.userIsAway(fromSession: ask.sessionId) { postNotification(for: ask, sound: false) }")
+      && center.contains("case .complete:\n            resolveAnswered(requestId: requestId, source: source)")
+      // [FEAT-261030-08] Shared with the in-app banner; a notification still answers as .notification.
+      && center.contains("source: UserAskAnswerSource = .notification) -> NotificationOutcome {")
       && center.contains("content.sound = sound ? .default : nil"))
 check("a freshly registered question category is in place before its notification posts",
       center.contains("if registeredDynamic {\n            center.getNotificationCategories {"))

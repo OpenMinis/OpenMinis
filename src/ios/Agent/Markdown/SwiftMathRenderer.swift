@@ -69,7 +69,9 @@ enum SwiftMathRenderer {
         // `renderFallback`, which draws CJK with the system font. (The library's
         // unreleased main branch adds a text-mode Unicode fallback; once that
         // ships this guard can go.)
-        if containsUnrenderableText(preprocessed) {
+        // [FIX-261101-05] `\textcolor` parses too, and the colour never reaches
+        // the bitmap. Nil is also what sends a formula to KaTeX.
+        if containsUnrenderableText(preprocessed) || preprocessed.contains("\\textcolor") {
             return nil
         }
 
@@ -340,6 +342,9 @@ enum SwiftMathRenderer {
         }
     }
 
+    private static let rowSpacing = try! NSRegularExpression(
+        pattern: #"\\\\\s*\[\s*-?[\d.]+\s*(?:pt|em|ex|mm|cm|in|mu)\s*\]"#)
+
     /// Normalize LaTeX commands that SwiftMath doesn't support well.
     private static func preprocessLatex(_ latex: String) -> String {
         var s = latex
@@ -371,6 +376,10 @@ enum SwiftMathRenderer {
         // `\text` support; the current library handles all three natively.
         s = s.replacingOccurrences(of: "\\bold{", with: "\\mathbf{")
         s = s.replacingOccurrences(of: "\\displaystyle", with: "")
+        // [FIX-261101-05] `\\[4pt]` is a line break with extra space. SwiftMath
+        // takes the break and draws "[4pt]" as text at the start of the next row.
+        s = rowSpacing.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s),
+                                                withTemplate: "\\\\\\\\")
 
         return s
     }
@@ -427,9 +436,29 @@ enum SwiftMathRenderer {
         let image = renderer.image { _ in
             attributed.draw(in: CGRect(origin: CGPoint(x: 2, y: 1 + scriptPad), size: boundingRect.size))
         }
-        let result = SwiftMathRenderResult(image: image, size: pixelSize)
+        // [FIX-261101-05] The image grows with what it holds, so where the
+        // baseline falls differs per formula.
+        let baselineY = 1 + scriptPad + lastBaseline(of: attributed, width: constraintWidth)
+        let result = SwiftMathRenderResult(image: image, size: pixelSize,
+                                           baselineFromBottom: max(0, pixelSize.height - baselineY))
         cache.setObject(result, forKey: key)
         return result
+    }
+
+    /// Distance from the top of `text`, laid out at `width`, to the baseline of
+    /// its last line: the one an inline formula shares with the text after it.
+    private static func lastBaseline(of text: NSAttributedString, width: CGFloat) -> CGFloat {
+        let storage = NSTextStorage(attributedString: text)
+        let manager = NSLayoutManager()
+        let container = NSTextContainer(size: CGSize(width: width, height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        manager.addTextContainer(container)
+        storage.addLayoutManager(manager)
+        manager.ensureLayout(for: container)
+        guard manager.numberOfGlyphs > 0 else { return 0 }
+        let last = manager.numberOfGlyphs - 1
+        return manager.lineFragmentRect(forGlyphAt: last, effectiveRange: nil).minY
+            + manager.location(forGlyphAt: last).y
     }
 
     private static func buildAttributedString(_ text: String, textFont: UIFont, mathFont: UIFont, boldFont: UIFont) -> NSAttributedString {
@@ -491,13 +520,181 @@ enum SwiftMathRenderer {
         return (scalar.properties.isAlphabetic && !scalar.properties.isMath) ? textFont : mathFont
     }
 
+    // MARK: - Commands of the Unicode text version
+
+    // [T-math-command-names] The Windows port has the same pass and the same
+    // two lists (minis-markdown/src/math.rs: REPLACEMENTS, DROPPED,
+    // replace_commands); LatexToUnicodeCommandTests.swift runs one list of
+    // vectors on both.
+
+    /// What each command reads as. A command is looked up by its WHOLE name, so
+    /// the order here means nothing: `\in` is not the start of
+    /// `\includegraphics` or `\inf`, `\subset` not of `\subseteq`.
+    static let latexCommandReplacements: [String: String] = Dictionary(uniqueKeysWithValues: [
+        ("\\div", "÷"), ("\\times", "×"), ("\\cdots", "⋯"), ("\\cdot", "·"), ("\\pm", "±"), ("\\mp", "∓"),
+        ("\\leq", "≤"), ("\\geq", "≥"), ("\\neq", "≠"), ("\\approx", "≈"), ("\\equiv", "≡"),
+        ("\\infty", "∞"), ("\\sum", "∑"), ("\\prod", "∏"), ("\\int", "∫"), ("\\partial", "∂"),
+        ("\\nabla", "∇"), ("\\forall", "∀"), ("\\exists", "∃"), ("\\notin", "∉"), ("\\in", "∈"),
+        ("\\subset", "⊂"), ("\\supset", "⊃"), ("\\cup", "∪"), ("\\cap", "∩"), ("\\rightarrow", "→"),
+        ("\\leftarrow", "←"), ("\\to", "→"), ("\\Rightarrow", "⇒"), ("\\Leftrightarrow", "⇔"),
+        ("\\Leftarrow", "⇐"), ("\\implies", "⇒"), ("\\iff", "⇔"), ("\\ldots", "…"), ("\\vdots", "⋮"),
+        ("\\circ", "°"), ("\\degree", "°"), ("\\deg", "°"), ("\\prime", "′"), ("\\angle", "∠"),
+        ("\\perp", "⊥"), ("\\propto", "∝"), ("\\alpha", "α"), ("\\beta", "β"), ("\\gamma", "γ"),
+        ("\\delta", "δ"), ("\\epsilon", "ε"), ("\\zeta", "ζ"), ("\\eta", "η"), ("\\theta", "θ"),
+        ("\\iota", "ι"), ("\\kappa", "κ"), ("\\lambda", "λ"), ("\\mu", "μ"), ("\\nu", "ν"), ("\\xi", "ξ"),
+        ("\\pi", "π"), ("\\rho", "ρ"), ("\\sigma", "σ"), ("\\tau", "τ"), ("\\upsilon", "υ"), ("\\phi", "φ"),
+        ("\\chi", "χ"), ("\\psi", "ψ"), ("\\omega", "ω"), ("\\Gamma", "Γ"), ("\\Delta", "Δ"),
+        ("\\Theta", "Θ"), ("\\Lambda", "Λ"), ("\\Xi", "Ξ"), ("\\Pi", "Π"), ("\\Sigma", "Σ"), ("\\Phi", "Φ"),
+        ("\\Psi", "Ψ"), ("\\Omega", "Ω"), ("\\qquad", "    "), ("\\quad", "  "), ("\\,", " "), ("\\;", " "),
+        ("\\!", ""), ("\\displaystyle", ""), ("\\left", ""), ("\\right", ""), ("\\Bigg", ""), ("\\bigg", ""),
+        ("\\Big", ""), ("\\big", ""), ("\\&", "&"), ("\\%", "%"), ("\\#", "#"), ("\\$", "$"), ("\\le", "≤"),
+        ("\\ge", "≥"), ("\\ne", "≠"), ("\\subseteq", "⊆"), ("\\supseteq", "⊇"), ("\\leftrightarrow", "↔"),
+        ("\\mapsto", "↦"), ("\\dots", "…"), ("\\sim", "∼"), ("\\cong", "≅"), ("\\ll", "≪"), ("\\gg", "≫"),
+        ("\\mid", "|"), ("\\parallel", "∥"), ("\\emptyset", "∅"), ("\\varnothing", "∅"), ("\\neg", "¬"),
+        ("\\land", "∧"), ("\\lor", "∨"), ("\\wedge", "∧"), ("\\vee", "∨"), ("\\oplus", "⊕"),
+        ("\\otimes", "⊗"), ("\\langle", "⟨"), ("\\rangle", "⟩"), ("\\ell", "ℓ"), ("\\hbar", "ℏ"),
+        ("\\varepsilon", "ε"), ("\\vartheta", "ϑ"), ("\\varphi", "φ"), ("\\pmod", " mod "),
+        ("\\bmod", " mod "), ("\\sin", "sin"), ("\\cos", "cos"), ("\\tan", "tan"), ("\\cot", "cot"),
+        ("\\sec", "sec"), ("\\csc", "csc"), ("\\arcsin", "arcsin"), ("\\arccos", "arccos"),
+        ("\\arctan", "arctan"), ("\\sinh", "sinh"), ("\\cosh", "cosh"), ("\\tanh", "tanh"), ("\\log", "log"),
+        ("\\ln", "ln"), ("\\lg", "lg"), ("\\exp", "exp"), ("\\lim", "lim"), ("\\inf", "inf"),
+        ("\\sup", "sup"), ("\\min", "min"), ("\\max", "max"), ("\\det", "det"), ("\\gcd", "gcd"),
+        ("\\arg", "arg"), ("\\dim", "dim"), ("\\ker", "ker"), ("\\leqslant", "≤"), ("\\geqslant", "≥"),
+        ("\\nleq", "≰"), ("\\ngeq", "≱"), ("\\lfloor", "⌊"), ("\\rfloor", "⌋"), ("\\lceil", "⌈"),
+        ("\\rceil", "⌉"), ("\\lvert", "|"), ("\\rvert", "|"), ("\\vert", "|"), ("\\lVert", "‖"),
+        ("\\rVert", "‖"), ("\\Vert", "‖"), ("\\therefore", "∴"), ("\\because", "∵"), ("\\simeq", "≃"),
+        ("\\asymp", "≍"), ("\\doteq", "≐"), ("\\prec", "≺"), ("\\succ", "≻"), ("\\subsetneq", "⊊"),
+        ("\\supsetneq", "⊋"), ("\\ni", "∋"), ("\\nexists", "∄"), ("\\setminus", "∖"), ("\\nmid", "∤"),
+        ("\\bigcup", "⋃"), ("\\bigcap", "⋂"), ("\\bigoplus", "⨁"), ("\\bigotimes", "⨂"), ("\\oint", "∮"),
+        ("\\iint", "∬"), ("\\iiint", "∭"), ("\\coprod", "∐"), ("\\ddots", "⋱"), ("\\uparrow", "↑"),
+        ("\\downarrow", "↓"), ("\\Uparrow", "⇑"), ("\\Downarrow", "⇓"), ("\\longrightarrow", "⟶"),
+        ("\\longleftarrow", "⟵"), ("\\Longrightarrow", "⟹"), ("\\Longleftarrow", "⟸"),
+        ("\\Longleftrightarrow", "⟺"), ("\\hookrightarrow", "↪"), ("\\leadsto", "⇝"), ("\\gets", "←"),
+        ("\\triangle", "△"), ("\\square", "□"), ("\\Box", "□"), ("\\blacksquare", "■"), ("\\qed", "∎"),
+        ("\\checkmark", "✓"), ("\\dagger", "†"), ("\\ddagger", "‡"), ("\\star", "⋆"), ("\\ast", "∗"),
+        ("\\bullet", "•"), ("\\Re", "ℜ"), ("\\Im", "ℑ"), ("\\aleph", "ℵ"), ("\\wp", "℘"), ("\\top", "⊤"),
+        ("\\bot", "⊥"), ("\\vdash", "⊢"), ("\\models", "⊨"), ("\\colon", ":"), ("\\lbrack", "["),
+        ("\\rbrack", "]"), ("\\ ", " "), ("\\:", " "), ("\\>", " "),
+    ])
+
+    /// Commands that only style or size what follows: they go, their argument
+    /// stays (`\mathbb{R}` reads "R", `\hat{x}` reads "x"). Also the commands
+    /// handled before this pass, for when their argument was not in braces.
+    static let latexCommandsDropped: Set<String> = [
+        "displaystyle", "textstyle", "scriptstyle", "scriptscriptstyle", "limits", "nolimits", "left",
+        "right", "big", "Big", "bigg", "Bigg", "bigl", "bigr", "Bigl", "Bigr", "biggl", "biggr", "Biggl",
+        "Biggr", "mathbb", "mathcal", "mathbf", "mathit", "mathsf", "mathtt", "mathfrak", "mathscr",
+        "mathrm", "boldsymbol", "bm", "text", "textbf", "textit", "textrm", "operatorname", "bold", "hat",
+        "bar", "vec", "tilde", "overline", "underline", "widehat", "widetilde", "dot", "ddot", "frac",
+        "dfrac", "tfrac", "sqrt", "begin", "end", "nonumber", "notag", "boxed", "fbox", "mbox", "hbox",
+        "underbrace", "overbrace", "cancel", "bcancel", "xcancel", "overrightarrow", "overleftarrow",
+        "widebar", "check", "breve", "acute", "grave", "mathring", "mathop", "mathrel", "mathbin", "mathord",
+        "mathstrut", "strut", "rm", "bf", "it", "sf", "tt", "cal", "scriptsize", "small", "normalsize",
+        "large", "Large", "tiny", "middle", "allowbreak", "nobreak",
+    ]
+
+    /// Commands that take brace groups and read as something made of them:
+    /// name, number of groups, and the text with `$1`, `$2` for the groups
+    /// (`\tag{n}` reads "(n)", `\binom{n}{k}` "C(n, k)"). The same list as the
+    /// Windows port's GROUP_COMMANDS.
+    static let latexGroupCommands: [(String, Int, String)] = [
+        ("tag", 1, "($1)"), ("binom", 2, "C($1, $2)"), ("dbinom", 2, "C($1, $2)"),
+        ("tbinom", 2, "C($1, $2)"), ("overset", 2, "$2"), ("underset", 2, "$2"), ("stackrel", 2, "$2"),
+        ("textcolor", 2, "$2"), ("color", 1, ""), ("phantom", 1, ""), ("hphantom", 1, ""),
+        ("vphantom", 1, ""), ("label", 1, ""), ("xrightarrow", 1, "→"), ("xleftarrow", 1, "←"),
+    ]
+
+    /// The commands of `latexGroupCommands` as what they read as. A group runs
+    /// to its first `}` (as the `\frac` pattern's `[^}]*` does); a command
+    /// that does not have its groups is left for the later passes.
+    static func replaceLatexGroupCommands(_ input: String) -> String {
+        var s = input
+        for (name, groups, template) in latexGroupCommands {
+            let needle = "\\" + name + "{"
+            guard s.contains(needle) else { continue }
+            var out = ""
+            var rest = Substring(s)
+            while let at = rest.range(of: needle) {
+                // Starts at the first group's opening brace.
+                var cursor = rest[rest.index(before: at.upperBound)...]
+                var found: [Substring] = []
+                for _ in 0..<groups {
+                    guard cursor.first == "{" else { break }
+                    let inner = cursor.dropFirst()
+                    guard let close = inner.firstIndex(of: "}") else { break }
+                    found.append(inner[..<close])
+                    cursor = inner[inner.index(after: close)...]
+                }
+                out += rest[..<at.lowerBound]
+                if found.count != groups {
+                    out += needle
+                    rest = rest[at.upperBound...]
+                    continue
+                }
+                var text = template
+                for (i, group) in found.enumerated() {
+                    text = text.replacingOccurrences(of: "$\(i + 1)", with: String(group))
+                }
+                out += text
+                rest = cursor
+            }
+            out += rest
+            s = out
+        }
+        return s
+    }
+
+    /// Every `\command` as what it reads as. The name runs to the first
+    /// character that is not an ASCII letter and is looked up whole: in the
+    /// table, then among the commands that only style. A command in neither is
+    /// left as it was written - better "\includegraphics" than a symbol made of
+    /// its first letters ("∈cludegraphics"), or nothing. A backslash before
+    /// anything else is one of the two-character entries (`\,`, `\&`) or stays.
+    static func replaceLatexCommands(_ input: String) -> String {
+        let chars = Array(input.unicodeScalars)
+        var out = String.UnicodeScalarView()
+        var i = 0
+        func isLetter(_ c: Unicode.Scalar) -> Bool {
+            (c.value >= 65 && c.value <= 90) || (c.value >= 97 && c.value <= 122)
+        }
+        while i < chars.count {
+            if chars[i] != "\\" || i + 1 >= chars.count {
+                out.append(chars[i])
+                i += 1
+                continue
+            }
+            var letters = 0
+            while i + 1 + letters < chars.count && isLetter(chars[i + 1 + letters]) { letters += 1 }
+            // `\,` and the like: the backslash and one character.
+            let len = max(letters, 1)
+            var view = String.UnicodeScalarView()
+            view.append(contentsOf: chars[i..<(i + 1 + len)])
+            let command = String(view)
+            if let text = latexCommandReplacements[command] {
+                out.append(contentsOf: text.unicodeScalars)
+            } else if letters > 0 && latexCommandsDropped.contains(String(command.dropFirst())) {
+                // Styling only: nothing.
+            } else if letters > 0 {
+                out.append(contentsOf: command.unicodeScalars)
+            } else {
+                // Not a command: the backslash stays, the character is read next.
+                out.append("\\")
+                i += 1
+                continue
+            }
+            i += 1 + len
+        }
+        return String(out)
+    }
+
     /// Convert common LaTeX to Unicode text. Not exhaustive — covers the
     /// operators, Greek letters, and \text{} that appear in everyday formulas.
     private static func latexToUnicode(_ latex: String) -> String {
         var s = latex.trimmingCharacters(in: .whitespacesAndNewlines)
 
         // Strip \text{...} / \textbf{...} / \mathrm{...} / \operatorname{...} wrappers, keep content
-        let textPattern = try! NSRegularExpression(pattern: #"\\(?:text|textbf|mathrm|operatorname|mathbf|bold)\{([^}]*)\}"#)
+        // `\ce` and `\pu` have their text version shown until KaTeX has drawn them.
+        let textPattern = try! NSRegularExpression(pattern: #"\\(?:text|textbf|mathrm|operatorname|mathbf|bold|ce|pu)\{([^}]*)\}"#)
         s = textPattern.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "$1")
 
         // \frac{a}{b} → a/b
@@ -508,46 +705,11 @@ enum SwiftMathRenderer {
         let sqrtPattern = try! NSRegularExpression(pattern: #"\\sqrt\{([^}]*)\}"#)
         s = sqrtPattern.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "√($1)")
 
-        let replacements: [(String, String)] = [
-            ("\\div", "÷"), ("\\times", "×"), ("\\cdot", "·"),
-            ("\\pm", "±"), ("\\mp", "∓"), ("\\leq", "≤"), ("\\geq", "≥"),
-            ("\\neq", "≠"), ("\\approx", "≈"), ("\\equiv", "≡"),
-            ("\\infty", "∞"), ("\\sum", "∑"), ("\\prod", "∏"),
-            ("\\int", "∫"), ("\\partial", "∂"), ("\\nabla", "∇"),
-            ("\\forall", "∀"), ("\\exists", "∃"),
-            ("\\in", "∈"), ("\\notin", "∉"), ("\\subset", "⊂"), ("\\supset", "⊃"),
-            ("\\cup", "∪"), ("\\cap", "∩"),
-            ("\\to", "→"), ("\\rightarrow", "→"), ("\\leftarrow", "←"),
-            ("\\Rightarrow", "⇒"), ("\\Leftarrow", "⇐"), ("\\Leftrightarrow", "⇔"),
-            ("\\implies", "⇒"), ("\\iff", "⇔"),
-            ("\\ldots", "…"), ("\\cdots", "⋯"), ("\\vdots", "⋮"),
-            // [issue #117-2 follow-up] `\circ` was missing entirely, so the
-            // `\command` sweep below deleted it and left `H^\circ` as a bare
-            // `H^` — half of the `H^/R` artefact in the user's screenshot.
-            // `\deg`/`\prime` are here for the same reason.
-            ("\\circ", "°"), ("\\degree", "°"), ("\\deg", "°"),
-            ("\\prime", "′"), ("\\angle", "∠"), ("\\perp", "⊥"), ("\\propto", "∝"),
-            ("\\alpha", "α"), ("\\beta", "β"), ("\\gamma", "γ"), ("\\delta", "δ"),
-            ("\\epsilon", "ε"), ("\\zeta", "ζ"), ("\\eta", "η"), ("\\theta", "θ"),
-            ("\\iota", "ι"), ("\\kappa", "κ"), ("\\lambda", "λ"), ("\\mu", "μ"),
-            ("\\nu", "ν"), ("\\xi", "ξ"), ("\\pi", "π"), ("\\rho", "ρ"),
-            ("\\sigma", "σ"), ("\\tau", "τ"), ("\\upsilon", "υ"), ("\\phi", "φ"),
-            ("\\chi", "χ"), ("\\psi", "ψ"), ("\\omega", "ω"),
-            ("\\Gamma", "Γ"), ("\\Delta", "Δ"), ("\\Theta", "Θ"), ("\\Lambda", "Λ"),
-            ("\\Xi", "Ξ"), ("\\Pi", "Π"), ("\\Sigma", "Σ"), ("\\Phi", "Φ"),
-            ("\\Psi", "Ψ"), ("\\Omega", "Ω"),
-            ("\\quad", "  "), ("\\qquad", "    "), ("\\,", " "),
-            ("\\;", " "), ("\\!", ""),
-            ("\\displaystyle", ""), ("\\left", ""), ("\\right", ""),
-            ("\\big", ""), ("\\Big", ""), ("\\bigg", ""), ("\\Bigg", ""),
-        ]
-        for (cmd, repl) in replacements {
-            s = s.replacingOccurrences(of: cmd, with: repl)
-        }
-
-        // Strip remaining \command sequences (e.g. \mathrm, \mathbf without braces)
-        let cmdPattern = try! NSRegularExpression(pattern: #"\\[a-zA-Z]+"#)
-        s = cmdPattern.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "")
+        // [T-math-command-names] Every `\command`, matched by its whole name
+        // (see `replaceLatexCommands`). This used to be a substring replace
+        // per table entry followed by deleting whatever `\command` was left.
+        s = replaceLatexGroupCommands(s)
+        s = replaceLatexCommands(s)
 
         // [issue #117-2 follow-up] Superscripts / subscripts.
         //
@@ -684,7 +846,7 @@ enum SwiftMathRenderer {
 // MARK: - Render Result
 
 final class SwiftMathRenderResult: NSObject {
-    let image: UIImage
+    let image: PlatformImage
     let size: CGSize
     /// [issue #117-4] Distance from the image's BOTTOM edge up to the
     /// formula's typographic baseline, in points. This is the only value that
@@ -692,13 +854,10 @@ final class SwiftMathRenderResult: NSObject {
     /// around a baseline whose position depends on the content (a `y` descends
     /// below it, `x²` does not), so no fixed fraction of the image height —
     /// cap-height or x-height centring included — can stand in for it.
-    ///
-    /// Zero means "unknown" (the Unicode fallback path, which draws with
-    /// UIKit's own text layout); callers must keep an approximation for that
-    /// case rather than assume a baseline at the image bottom.
+    /// Every render path reports it: 0 is a baseline at the image bottom.
     let baselineFromBottom: CGFloat
 
-    init(image: UIImage, size: CGSize, baselineFromBottom: CGFloat = 0) {
+    init(image: PlatformImage, size: CGSize, baselineFromBottom: CGFloat) {
         self.image = image
         self.size = size
         self.baselineFromBottom = baselineFromBottom

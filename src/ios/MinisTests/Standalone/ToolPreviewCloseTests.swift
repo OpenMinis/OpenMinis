@@ -16,7 +16,7 @@ let ios = URL(fileURLWithPath: #filePath)
 func read(_ rel: String) -> String { (try? String(contentsOf: ios.appendingPathComponent(rel), encoding: .utf8)) ?? "" }
 
 let sheet = read("Views/Chat/ToolLiveSheet.swift")
-let toast = read("Views/Chat/Markdown/Support/MinisToast.swift")
+let toast = read("Shared/Platform/MinisToast.swift")
 let settings = read("Views/Settings/AppearanceSettingsView.swift")
 
 let mountStart = sheet.range(of: "private func collapsedBarContent(")

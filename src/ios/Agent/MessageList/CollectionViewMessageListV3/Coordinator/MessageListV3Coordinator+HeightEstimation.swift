@@ -357,8 +357,8 @@ extension CollectionViewMessageListV3.Coordinator {
 
         static func estimateTextBlockHeight(_ content: String, width: CGFloat, scale: CGFloat, lineHeight: CGFloat) -> CGFloat {
             // [T-ios-empty-textblock-gap] An empty text block renders nothing
-            // (EmptyView).
-            guard !content.isEmpty else { return 0 }
+            // (EmptyView). [FIX-261107-17] So does one that is only "[]()".
+            guard !AssistantTextVisibility.rendersNothing(content) else { return 0 }
             // [T-scroll-estimate-fidelity] Follow the renderer's own layout
             // (base 16.5 × the user's message scale, text width = width − 32,
             // +12 — the same basis as the cachedAttributedString path) instead
@@ -403,7 +403,7 @@ extension CollectionViewMessageListV3.Coordinator {
             if let cached = NativeMediaImageCache.shared.image(for: src) {
                 let imgWidth = min(min(containerWidth, cached.size.width), maxImageWidth)
                 let aspect = cached.size.height / max(cached.size.width, 1)
-                let maxH = UIScreen.main.bounds.height / 2
+                let maxH = SceneMetrics.bounds.height / 2
                 return min(imgWidth * aspect, maxH) + 6
             }
             return 200

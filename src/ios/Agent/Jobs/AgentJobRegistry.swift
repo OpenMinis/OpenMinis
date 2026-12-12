@@ -153,6 +153,12 @@ final class AgentJob: Identifiable {
     /// the run was not continuous — its tool context was lost midway, and the
     /// elapsed/turn counts below cover only the resumed part.
     var wasResumed = false
+    /// [FEAT-261102-03] The same child sent on: after its time, or after it
+    /// answered. Nothing was lost, unlike `wasResumed`.
+    var isContinuation = false
+    /// [FEAT-261102-03] The result the parent already has. The run that goes
+    /// on leaves it standing: its own result is a new callback.
+    var keptParentResult: (content: String, status: ToolBlockStatus)?
     /// [T-agent-model-identity] tier / resolved / effective model of a child
     /// job. Seeded by the producer at start, merged with the child's live
     /// `lastEffectiveModel` while it runs and once more at finish.
@@ -161,7 +167,11 @@ final class AgentJob: Identifiable {
     /// `minis-scheduled disable`: an armed job that must not fire.
     var isEnabled = true
     /// Next planned fire for timer triggers; nil for event triggers.
-    var nextFireAt: Date?
+    /// [T-sched-persist] Every move is persisted (debounced), so a restart
+    /// restores the schedule where it was.
+    var nextFireAt: Date? {
+        didSet { if nextFireAt != oldValue { ScheduledJobStore.shared.scheduleSave() } }
+    }
     /// [T-sched-run-now] A fire of this job has been claimed and has not
     /// returned yet. Set and cleared only by ScheduledJobRunner's claim
     /// (`claimFire` / the end of `fire`), which the armed timer and "Run now"
@@ -211,17 +221,25 @@ final class AgentJob: Identifiable {
     /// "Tools · turns · tokens" line maintained by the producer; appended to
     /// progress reports and to the completion header.
     var summaryLine: String?
+    /// [FEAT-261028-04] A sub agent run's wall-clock budget, ticked by the
+    /// runner. On the job (not a local of the runner) so `action=extend` can
+    /// move it and a wait-to-background conversion keeps it.
+    var budgetClock: SubAgentBudgetClock?
+    /// [FEAT-261028-04] The queued time warning, replaced by a newer one.
+    var pendingExpiringPromptId: UUID?
     /// Session the most recent fire landed in / last fire outcome.
     private(set) var lastFireOk: Bool?
-    let createdAt = Date()
+    let createdAt: Date
     private(set) var startedAt: Date?
     private(set) var finishedAt: Date?
     /// Final result text (last assistant message), filled by `finish`.
     private(set) var resultText: String?
 
     fileprivate init(id: String, label: String?, title: String, origin: AgentJobOrigin,
-                     trigger: AgentJobTrigger, target: AgentJobTarget, prompt: String?, then: AgentJobThen) {
+                     trigger: AgentJobTrigger, target: AgentJobTarget, prompt: String?, then: AgentJobThen,
+                     createdAt: Date = Date()) {
         self.id = id
+        self.createdAt = createdAt
         self.label = label
         self.title = title
         self.origin = origin
@@ -239,6 +257,12 @@ final class AgentJob: Identifiable {
         if let sessionId { runSessionId = sessionId }
         if let r = remaining { remaining = max(0, r - 1) }
         appendFireLog(sessionId: sessionId, ok: nil)
+    }
+
+    /// [T-sched-persist] Counters carried over from the previous process.
+    fileprivate func restoreCounters(firedCount: Int, lastFireOk: Bool?) {
+        self.firedCount = firedCount
+        self.lastFireOk = lastFireOk
     }
 
     fileprivate func recordFire(sessionId: String?, ok: Bool) {
@@ -271,10 +295,56 @@ final class AgentJob: Identifiable {
         if fireLog.count > Self.fireLogLimit { fireLog.removeFirst(fireLog.count - Self.fireLogLimit) }
     }
 
+    /// [T-sched-child-loop] The job's timer has fired for the last time (a
+    /// loop's count is used up, a calendar job has no date left) while its
+    /// child was still running: the end of that run closes the job. Set
+    /// where `finish(keepIfChildRunning:)` defers.
+    fileprivate(set) var closesWhenRunEnds = false
+
+    /// [T-sched-child-loop] One run of a recurring job ended in `sessionId`:
+    /// the job reads as that run's outcome while it is reported.
+    fileprivate func markRunEnded(_ final: AgentJobState, result: String?, sessionId: String) {
+        state = final
+        finishedAt = Date()
+        resultText = result
+        runSessionId = sessionId
+        lastFireOk = final == .done
+    }
+
+    /// [T-sched-child-loop] ...and then waits for its next fire. `other` is
+    /// another fire's child that is still running, if there is one: the job
+    /// stays running as that child's.
+    fileprivate func reopenAfterRun(stillRunning other: String?) {
+        finishedAt = nil
+        if let other {
+            state = .running
+            runSessionId = other
+        } else {
+            state = .pending
+            // The next run's elapsed time is its own.
+            startedAt = nil
+        }
+    }
+
+    /// [FEAT-261028-04] Correct a sub agent's final state once its ending is
+    /// classified, before the completion callback reads it: a wrap-up turn
+    /// that ended inside the grace without an answer closed the job `done`,
+    /// while its termination record said `timeout`.
+    func reclassifyFinished(as final: AgentJobState) {
+        guard state == .done else { return }
+        state = final
+    }
+
     fileprivate func markFinished(_ final: AgentJobState, result: String?) {
         state = final
         finishedAt = Date()
         resultText = result
+        // [FIX-261107-01] Diagnostics only: a sub agent ending any way but done
+        // cancels its run, and with it the run's in-flight model request.
+        if final != .done, task != nil {
+            NetCancelLog.note(.subagentEnd, site: "AgentJob.markFinished", id: "job=\(logLabel)",
+                              alive: startedAt.map { Date().timeIntervalSince($0) }, detail: "state=\(final.rawValue)")
+        }
         task?.cancel()
         task = nil
         progressTask?.cancel()
@@ -284,6 +354,23 @@ final class AgentJob: Identifiable {
     /// [T-sub-agents-busy] Running far past any budget it could have been
     /// given. Used only to stop a wedged job from pinning the composer to
     /// Stop; see `AgentJobRegistry.stuckAfter`.
+    /// [T-sched-child-idle] A sub agent at work: its child is running, or it
+    /// is a delegation about to start. A scheduled job waiting on its timer —
+    /// before its first fire, or between the runs of a loop — is not: nothing
+    /// is running. Counting it kept the parent's composer on Stop for as long
+    /// as the schedule lasted, and that Stop cancelled the schedule silently.
+    var isWorking: Bool {
+        Self.isWorking(running: state == .running, pending: state == .pending,
+                       immediate: trigger == .immediate)
+    }
+
+    // Kept byte-identical with MinisTests/Standalone/ScheduledChildLoopTests.swift.
+    // BEGIN isWorking
+    nonisolated static func isWorking(running: Bool, pending: Bool, immediate: Bool) -> Bool {
+        running || (pending && immediate)
+    }
+    // END isWorking
+
     var looksStuck: Bool {
         guard state == .running || state == .pending else { return false }
         return Date().timeIntervalSince(startedAt ?? createdAt) > AgentJobRegistry.stuckAfter
@@ -465,6 +552,30 @@ final class AgentJobRegistry: ObservableObject {
 
     func job(id: String) -> AgentJob? { jobs[id] }
 
+    /// [T-sched-persist] Re-create a scheduled job from the previous process
+    /// under its own id, creation time and counters. Not armed: the caller
+    /// decides when (ScheduledJobStore.restoreAtLaunch). nil if a job with
+    /// that id is already registered.
+    func restoreScheduled(_ r: ScheduledJobRecord, firedCount: Int, remaining: Int?) -> AgentJob? {
+        guard jobs[r.id] == nil, let trigger = r.trigger.agentTrigger else { return nil }
+        let then: AgentJobThen = r.followsUpParent ? .followUpParent(template: r.thenTemplate) : .none
+        let job = AgentJob(id: r.id, label: r.label, title: r.title,
+                           origin: AgentJobOrigin(rawValue: r.origin) ?? .cli,
+                           trigger: trigger, target: r.target.agentTarget, prompt: r.prompt, then: then,
+                           createdAt: r.createdAt)
+        job.remaining = remaining
+        job.skippedCount = r.skippedCount
+        job.restoreCounters(firedCount: firedCount, lastFireOk: r.lastFireOk)
+        job.modelEntryId = r.modelEntryId
+        job.thinkingLevel = r.thinkingLevel.flatMap(ThinkingLevel.init(rawValue:))
+        job.presetToolCall = r.presetToolCall
+        job.creatorSessionId = r.creatorSessionId
+        job.isEnabled = r.isEnabled
+        jobs[job.id] = job
+        logger.info("[Jobs] RESTORE \(job.logLabel) fired=\(firedCount) remaining=\(remaining.map(String.init) ?? "∞") enabled=\(r.isEnabled)")
+        return job
+    }
+
     func job(label: String) -> AgentJob? {
         jobs.values
             .filter { $0.label == label && ($0.state == .pending || $0.state == .running) }
@@ -476,6 +587,7 @@ final class AgentJobRegistry: ObservableObject {
     func recordFire(_ jobId: String, sessionId: String?, ok: Bool) {
         guard let job = jobs[jobId] else { return }
         job.recordFire(sessionId: sessionId, ok: ok)
+        ScheduledJobStore.shared.scheduleSave()   // [T-sched-persist]
         logger.info("[Jobs] FIRED \(job.logLabel) session=\(sessionId?.prefix(8) ?? "nil") ok=\(ok) fired=\(job.firedCount) remaining=\(job.remaining.map(String.init) ?? "∞")")
     }
 
@@ -497,6 +609,9 @@ final class AgentJobRegistry: ObservableObject {
 
     /// Drop a job entirely (after cancel).
     func remove(jobId: String) {
+        if let job = jobs[jobId], job.task != nil {   // [FIX-261107-01] Diagnostics only.
+            NetCancelLog.note(.subagentEnd, site: "AgentJobRegistry.remove", id: "job=\(job.logLabel)", detail: "state=\(job.state.rawValue)")
+        }
         jobs[jobId]?.task?.cancel()
         jobs[jobId] = nil
         JobInsuranceNotification.cancel(jobId: jobId)
@@ -526,6 +641,9 @@ final class AgentJobRegistry: ObservableObject {
         // [T-scheduled-thinking-level] Only when set, so `list` output for an
         // existing job is unchanged.
         if let lvl = job.thinkingLevel { d["thinking"] = lvl.rawValue }
+        // [OpenMinis#445] In the form `--model` and `minis-config` take; key
+        // shared with Android's `list` output.
+        if let entryId = job.modelEntryId { d["model"] = "entry:\(entryId)" }
         // [T-scheduled-session-ownership] So `list` shows which conversation
         // owns a timer, and the model can tell its own from another chat's.
         if let c = job.creatorSessionId { d["creatorSessionId"] = c }
@@ -561,7 +679,8 @@ final class AgentJobRegistry: ObservableObject {
     /// whole list rather than one session at a time.
     var parentsWithActiveChildren: Set<String> {
         var out = Set(queuedDelegations.map(\.parentSessionId))
-        for job in jobs.values where job.state == .running || job.state == .pending {
+        // [T-sched-child-idle] `isWorking`, not merely live: see there.
+        for job in jobs.values where job.isWorking {
             guard !job.looksStuck, let parent = job.target.parentSessionId else { continue }
             out.insert(parent)
         }
@@ -574,7 +693,7 @@ final class AgentJobRegistry: ObservableObject {
         if queuedCount(parent: parentSessionId) > 0 { return true }
         return jobs.values.contains {
             $0.target.parentSessionId == parentSessionId
-                && ($0.state == .running || $0.state == .pending)
+                && $0.isWorking
                 && !$0.looksStuck
         }
     }
@@ -589,8 +708,11 @@ final class AgentJobRegistry: ObservableObject {
     /// bug in one of those can never leave the user with a composer stuck on
     /// Stop and no way to send a message. It does not change the job's state,
     /// so `status` still reports the truth.
+    /// [FEAT-261028-04] Plus the grace of every extension made inside one:
+    /// those count the new stretch from that moment, past the 60 min cap.
     static let stuckAfter: TimeInterval =
-        TimeInterval(AIChatViewModel.helperMaxMinutes * 60) + AIChatViewModel.helperWrapUpGraceSeconds + 300
+        TimeInterval(AIChatViewModel.helperMaxMinutes * 60)
+        + AIChatViewModel.helperWrapUpGraceSeconds * TimeInterval(SubAgentBudgetClock.maxExtensions + 1) + 300
 
     // BEGIN PerParentAdmission
     /// Child jobs running across every parent - diagnostics only; admission
@@ -661,6 +783,8 @@ final class AgentJobRegistry: ObservableObject {
         if keepIfChildRunning, job.state == .running, let sid = job.runSessionId,
            ViewModelCache.shared.get(for: sid)?.isProcessing == true {
             logger.info("[Jobs] finish deferred — child \(sid.prefix(8)) still running for \(job.id.prefix(8))")
+            // [T-sched-child-loop] The timer is done; this run is the last.
+            job.closesWhenRunEnds = true
             return
         }
         // [T-sub-agents-steer] A steer the child never reached (it finished
@@ -888,8 +1012,12 @@ final class AgentJobRegistry: ObservableObject {
     /// otherwise see a timer end. Cheap (a pass over a small map); the tracker
     /// publishes only when a set actually changes.
     func jobsDidChange() {
+        // [T-sched-persist] Scheduled jobs are written through to disk.
+        ScheduledJobStore.shared.scheduleSave()
         SessionActivityTracker.shared.setJobSessions(scheduled: sessionsKeptActiveBySchedule,
                                                      delegating: parentsWithActiveChildren)
+        // [FIX-261028-01] For the app-icon badge (it recounts when this changes).
+        SessionActivityTracker.shared.setSubAgentSessions(subAgentSessionIds)
         // [T-scheduled-banner] The chat's top banner shows the next of these.
         let byChat = activeScheduleJobIdsByChat
         if byChat != activeScheduleJobIdsBySession { activeScheduleJobIdsBySession = byChat }
@@ -964,6 +1092,15 @@ final class AgentJobRegistry: ObservableObject {
             return [stopped]
         }
         return children.filter { $0.parent == parent }.map(\.child)
+    }
+
+    /// [FIX-261028-01] Every sub agent's own conversation a job knows of (its
+    /// run session). The app-icon badge leaves them out: a running sub agent
+    /// is part of its parent's work - the parent is busy through
+    /// `parentsWithActiveChildren` and is the one row the sidebar shows - yet
+    /// its own view model puts its id in `activeSessions` too.
+    var subAgentSessionIds: Set<String> {
+        Set(jobs.values.compactMap { $0.target.parentSessionId != nil ? $0.runSessionId : nil })
     }
 
     /// [T-stop-sibling-subagent] The parent session that `childSessionId` was
@@ -1084,8 +1221,99 @@ final class AgentJobRegistry: ObservableObject {
             // name that ending itself or the job closes as `cancelled`.
             let state: AgentJobState = vm?.helperStoppedForTimeout == true ? .timeout
                 : (cancelled ? .cancelled : .done)
-            self.finish(jobId, state: state, result: text)
+            // [T-sched-child-loop] A child-of-current loop or calendar job
+            // runs each fire's child as this same job. Closing the job here
+            // cancelled its timer, so `--interval 60s --count 3` fired once.
+            // Only the run ends; the job waits for its next fire.
+            let isLoop: Bool, isCron: Bool
+            switch job.trigger {
+            case .loop: (isLoop, isCron) = (true, false)
+            case .cron: (isLoop, isCron) = (false, true)
+            default: (isLoop, isCron) = (false, false)
+            }
+            // [T-sched-child-overlap] Another child of this job that is still
+            // running (a fire came before the run before it had ended) —
+            // the latest one if it is not the one that just ended.
+            let other: String? = {
+                if let latest = job.runSessionId, latest != sessionId, self.jobBySession[latest] == jobId {
+                    return latest
+                }
+                return self.jobBySession.first { $0.value == jobId && $0.key != sessionId }?.key
+            }()
+            if job.target.isChildOfCurrent,
+               Self.runEndKeepsJobOpen(isLoop: isLoop, isCron: isCron, remaining: job.remaining,
+                                       cancelled: state == .cancelled,
+                                       closesWhenRunEnds: job.closesWhenRunEnds,
+                                       otherRunsGoing: other != nil) {
+                self.finishRun(job, sessionId: sessionId, stillRunning: other, state: state, result: text)
+            } else {
+                // The job closes as the run that ended.
+                job.runSessionId = sessionId
+                self.finish(jobId, state: state, result: text)
+            }
         }
+    }
+
+    // [T-sched-child-loop] Whether the end of a child run leaves its job open
+    // for the next fire instead of closing it: a loop until its count is used
+    // up (no count = until cancelled), a calendar job until its timer has no
+    // date left. A cancelled run always closes the job — that is the user
+    // stopping it. Once the timer has fired for the last time the job closes
+    // with the last of its children to end, whichever fire started it:
+    // [T-sched-child-overlap] with runs longer than the interval, the child
+    // of an earlier fire is still running when the last fire comes, and its
+    // end must not close the job under the later one (whose result was then
+    // dropped), nor may the later one's end leave it behind.
+    // Kept byte-identical with MinisTests/Standalone/ScheduledChildLoopTests.swift.
+    // BEGIN runEndKeepsJobOpen
+    nonisolated static func runEndKeepsJobOpen(isLoop: Bool, isCron: Bool, remaining: Int?,
+                                               cancelled: Bool, closesWhenRunEnds: Bool,
+                                               otherRunsGoing: Bool) -> Bool {
+        guard !cancelled else { return false }
+        if otherRunsGoing { return true }
+        guard !closesWhenRunEnds else { return false }
+        if isLoop { return remaining.map { $0 > 0 } ?? true }
+        return isCron
+    }
+    // END runEndKeepsJobOpen
+
+    /// [T-sched-child-loop] One run of a recurring child-of-current job ended.
+    /// Everything `finish` does for a child that ended is done for this run —
+    /// unread steers, the model it ran on, its browser tabs, the completion
+    /// callback to the parent with this run's own status and result, the
+    /// queue — except closing the job: its timer task is left alone, the
+    /// next-fire insurance notification stays, and `.onCompletion` dependents
+    /// are not woken (the job has not finished).
+    private func finishRun(_ job: AgentJob, sessionId: String, stillRunning other: String?,
+                           state final: AgentJobState, result: String?) {
+        let child = ViewModelCache.shared.get(for: sessionId)
+        // Assigned even when empty: an earlier run's unread steers were
+        // reported with that run.
+        job.missedSteers = child?.pendingSteerMessages ?? []
+        child?.pendingSteerMessages.removeAll()
+        PerfProbe.subAgentEnd(job: job.id, agent: job.subAgentName,
+                              outcome: final.rawValue, started: job.startedAt)
+        // Another fire's child may still be running (`other`); the job is
+        // reported as the run that ended, then handed to that one.
+        job.markRunEnded(final, result: result, sessionId: sessionId)
+        if let child {
+            job.modelIdentity?.merge(child.lastEffectiveModel)
+            child.browserTabPool.releaseTabs(owner: sessionId)
+        }
+        jobBySession[sessionId] = nil
+        logger.info("[Jobs] RUN ENDED \(job.logLabel) state=\(final.rawValue) result=\(result?.count ?? 0)ch — waiting for the next fire")
+        job.completionHook?(job)
+        job.completionHook = nil
+        // Builds the callback text now, from the run's state.
+        runThen(for: job)
+        job.reopenAfterRun(stillRunning: other)
+        // Disabled and enabled again while the child ran: `arm` refused a
+        // running job, so there is no timer. Start it now.
+        if job.isEnabled, job.task == nil, job.state == .pending {
+            ScheduledJobRunner.arm(job)
+        }
+        drainQueuedDelegations()
+        jobsDidChange()
     }
 
     /// Last assistant text from the DB — the flushed truth, not the vm's
@@ -1158,7 +1386,9 @@ final class AgentJobRegistry: ObservableObject {
             } else {
                 // [T-p3-agent-callback-cell] Fixed XML so the parent UI can
                 // draw this as a callback cell rather than a user bubble.
-                text = Self.completionCallback(for: job, result: result).xml
+                var callback = Self.completionCallback(for: job, result: result)
+                callback.options = AIChatViewModel.continueOptions(termination)   // [FIX-261102-13]
+                text = callback.xml
             }
             // [T-sub-agents-batch-callback] A completion is NEVER held back.
             //
@@ -1179,44 +1409,83 @@ final class AgentJobRegistry: ObservableObject {
             // tool_use order). A result, a progress report and a completion
             // each carry something the parent needs now, so each one wakes it.
             let payload = text
+            let jobId = job.id
             Task { @MainActor in
-                // [T-child-delete-storage] A parent deleted while its agent
-                // ran must not be resurrected by the callback: getOrCreate
-                // would mint a fresh VM and the prompt would persist rows
-                // under an id that no longer exists.
-                guard await ChatStore.shared.sessionExists(id: parent) else {
-                    logger.warning("[Jobs] then.followUpParent \(job.id.prefix(8)) dropped — parent \(parent.prefix(8)) no longer exists")
-                    if let childSid {
-                        SubAgentTerminationStore.shared.setDelivery(sessionId: childSid, .failed, detail: "parent session no longer exists")
-                    }
-                    return
-                }
-                let (vm, fresh) = ViewModelCache.shared.getOrCreate(for: parent)
-                if fresh { await vm.loadSession() }
-                // [T-stop-sibling-subagent] The stop may have landed while this
-                // sibling was already finishing. `cancel(silent:)` drops the
-                // callback of the job it cancels, but a job that closes on its
-                // own a moment later still holds a live `then`, and delivering
-                // it here restarts the very conversation the user stopped.
-                // Checked at delivery time, not at finish time: this hop is
-                // asynchronous, so the stop can arrive in between.
-                guard !vm.delegationResultsAreMuted else {
-                    logger.info("[Jobs] then.followUpParent \(job.id.prefix(8)) dropped — parent \(parent.prefix(8)) was stopped by the user")
-                    if let childSid {
-                        SubAgentTerminationStore.shared.setDelivery(sessionId: childSid, .failed, detail: "parent was stopped by the user")
-                    }
-                    return
-                }
-                let outcome = vm.submitProgrammaticPrompt(payload, origin: .job(jobId: job.id), silent: true)
+                await Self.deliverFollowUp(payload: payload, jobId: jobId, parent: parent, childSid: childSid, attempt: 0)
+            }
+        }
+    }
+
+    /// [FIX-261030-16] One delivery attempt of a sub agent's callback to its
+    /// parent, retried by `FollowUpRetry` when the parent declined it. Every
+    /// attempt re-checks that the parent exists and was not stopped by the
+    /// user (an attempt can come many seconds after the first).
+    @MainActor
+    static func deliverFollowUp(payload: String, jobId: String, parent: String, childSid: String?, attempt: Int) async {
+        // [T-child-delete-storage] A parent deleted while its agent
+        // ran must not be resurrected by the callback: getOrCreate
+        // would mint a fresh VM and the prompt would persist rows
+        // under an id that no longer exists.
+        guard await ChatStore.shared.sessionExists(id: parent) else {
+            logger.warning("[Jobs] then.followUpParent \(jobId.prefix(8)) dropped — parent \(parent.prefix(8)) no longer exists")
+            if let childSid {
+                SubAgentTerminationStore.shared.setDelivery(sessionId: childSid, .failed, detail: "parent session no longer exists")
+            }
+            return
+        }
+        let (vm, fresh) = ViewModelCache.shared.getOrCreate(for: parent)
+        if fresh { await vm.loadSession() }
+        // [T-stop-sibling-subagent] The stop may have landed while this
+        // sibling was already finishing. `cancel(silent:)` drops the
+        // callback of the job it cancels, but a job that closes on its
+        // own a moment later still holds a live `then`, and delivering
+        // it here restarts the very conversation the user stopped.
+        // Checked at delivery time, not at finish time: this hop is
+        // asynchronous, so the stop can arrive in between.
+        guard !vm.delegationResultsAreMuted else {
+            logger.info("[Jobs] then.followUpParent \(jobId.prefix(8)) dropped — parent \(parent.prefix(8)) was stopped by the user")
+            if let childSid {
+                SubAgentTerminationStore.shared.setDelivery(sessionId: childSid, .failed, detail: "parent was stopped by the user")
+            }
+            return
+        }
+        let outcome = vm.submitProgrammaticPrompt(payload, origin: .job(jobId: jobId), silent: true)
+        logger.info("[Jobs] then.followUpParent \(jobId.prefix(8)) → parent \(parent.prefix(8)) outcome=\(String(describing: outcome)) attempt=\(attempt + 1)")
+        switch outcome {
+        case .sent:
+            if let childSid { SubAgentTerminationStore.shared.setDelivery(sessionId: childSid, .delivered) }
+        case .queued:
+            if let childSid {
+                SubAgentTerminationStore.shared.setDelivery(sessionId: childSid, .queued,
+                                                            detail: "waiting behind the parent's running turn")
+            }
+        case .rejected(let reason):
+            // [FIX-261030-16] A decline used to be final: the result never
+            // reached the parent model. Retry what can succeed later.
+            switch FollowUpRetry.next(reason: reason, attempt: attempt) {
+            case .waitForCompaction:
                 if let childSid {
-                    switch outcome {
-                    case .sent: SubAgentTerminationStore.shared.setDelivery(sessionId: childSid, .delivered)
-                    case .queued: SubAgentTerminationStore.shared.setDelivery(sessionId: childSid, .queued,
-                                                                             detail: "waiting behind the parent's running turn")
-                    case .rejected(let reason): SubAgentTerminationStore.shared.setDelivery(sessionId: childSid, .failed, detail: reason)
-                    }
+                    SubAgentTerminationStore.shared.setDelivery(sessionId: childSid, .queued,
+                                                                detail: "waiting for the parent to finish compacting")
                 }
-                logger.info("[Jobs] then.followUpParent \(job.id.prefix(8)) → parent \(parent.prefix(8)) outcome=\(String(describing: outcome))")
+                logger.info("[Jobs] then.followUpParent \(jobId.prefix(8)) parent compacting — delivering once it finishes")
+                var waited: TimeInterval = 0
+                while vm.isCompacting, waited < FollowUpRetry.compactionWaitLimit {
+                    try? await Task.sleep(nanoseconds: UInt64(FollowUpRetry.compactionPoll * 1_000_000_000))
+                    waited += FollowUpRetry.compactionPoll
+                }
+                await deliverFollowUp(payload: payload, jobId: jobId, parent: parent, childSid: childSid, attempt: attempt + 1)
+            case .after(let delay):
+                if let childSid {
+                    SubAgentTerminationStore.shared.setDelivery(sessionId: childSid, .queued,
+                                                                detail: "parent declined (\(reason)), retrying in \(Int(delay))s")
+                }
+                logger.info("[Jobs] then.followUpParent \(jobId.prefix(8)) rejected (\(reason)) — retry \(attempt + 1) in \(Int(delay))s")
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                await deliverFollowUp(payload: payload, jobId: jobId, parent: parent, childSid: childSid, attempt: attempt + 1)
+            case .giveUp:
+                logger.warning("[Jobs] then.followUpParent \(jobId.prefix(8)) rejected (\(reason)) — giving up after \(attempt + 1) attempt(s)")
+                if let childSid { SubAgentTerminationStore.shared.setDelivery(sessionId: childSid, .failed, detail: reason) }
             }
         }
     }
@@ -1328,3 +1597,38 @@ extension Notification.Name {
 }
 
 private let logger = AppLogger(category: "AgentJobRegistry")
+
+// BEGIN FollowUpRetry
+/// [FIX-261030-16] What to do when the parent declined a sub agent's callback
+/// (`ProgrammaticSubmitOutcome.rejected(reason:)`). The result is the only
+/// copy of what the sub agent did, so a decline that can clear by itself is
+/// retried instead of dropped:
+/// - `session_compacting`: wait until the parent's compaction ends, then
+///   deliver (compactAndSend would roll back or double-drain a prompt landing
+///   mid-compaction; it is refused, not lost). At most `maxCompactionWaits`.
+/// - `enqueue_declined`, `send_declined`, `context_exhausted`: try again after
+///   2 s, 5 s, 15 s.
+/// - anything else (a read-only remote session, an empty prompt) cannot
+///   succeed on a retry: give up, as before.
+enum FollowUpRetry: Equatable {
+    case waitForCompaction
+    case after(TimeInterval)
+    case giveUp
+
+    static let backoff: [TimeInterval] = [2, 5, 15]
+    static let maxCompactionWaits = 3
+    static let compactionPoll: TimeInterval = 1
+    static let compactionWaitLimit: TimeInterval = 300
+
+    static func next(reason: String, attempt: Int) -> FollowUpRetry {
+        switch reason {
+        case "session_compacting":
+            return attempt < maxCompactionWaits ? .waitForCompaction : .giveUp
+        case "enqueue_declined", "send_declined", "context_exhausted":
+            return attempt < backoff.count ? .after(backoff[attempt]) : .giveUp
+        default:
+            return .giveUp
+        }
+    }
+}
+// END FollowUpRetry

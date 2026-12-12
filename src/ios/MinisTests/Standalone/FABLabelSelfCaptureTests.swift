@@ -1,5 +1,7 @@
-// Tests for [T-ios-crash-objectdestroy-fab-uaf] — DraggableFAB's stored
-// closures must not capture ContentView.
+// Tests for [T-ios-crash-objectdestroy-fab-uaf] — the home screen's search /
+// new-chat controls must not capture ContentView in stored closures.
+// (DraggableFAB gave way to a corner button group in UI-261024-01, and that to
+// bottom-bar toolbar items in UI-261025-02.)
 //
 // The crash: `objectdestroy.90Tm` (owner: ContentView, resolved by
 // disassembling the archive — `Tm` is a linker-merged outlined destructor with
@@ -69,85 +71,39 @@ guard !src.isEmpty else {
 }
 let lines = src.components(separatedBy: "\n")
 
-print("\n[1] fabCircleSurface must be static")
-// An instance method here is the whole bug: calling it inside `label` captures
-// self. It reads no instance state, so static costs nothing.
+print("\n[1] [UI-261025-02] the floating buttons are gone")
+// Search and new chat became bottom-bar toolbar items; the stored-closure
+// surfaces this suite guarded (DraggableFAB, fabCircleSurface) no longer exist.
 
-check("declared `private static func`",
-      src.contains("private static func fabCircleSurface<Icon: View>"))
-check("no instance-method declaration remains",
-      src.contains("private func fabCircleSurface<Icon: View>"), false)
+check("no DraggableFAB", src.contains("DraggableFAB("), false)
+check("no fabCircleSurface", src.contains("fabCircleSurface("), false)
 
-print("\n[2] every call site is Self-qualified")
-
-var unqualified = 0, qualified = 0
-for (i, l) in lines.enumerated() {
-    guard l.contains("fabCircleSurface(") else { continue }
-    if l.contains("Self.fabCircleSurface(") { qualified += 1 }
-    else if !l.contains("func fabCircleSurface") { unqualified += 1; print("     unqualified at line \(i+1): \(l.trimmingCharacters(in: .whitespaces))") }
-}
-check("at least the two FAB call sites exist", qualified >= 2)
-check("no unqualified call sites", unqualified == 0)
-
-print("\n[3] DraggableFAB's onTap closures keep their capture list")
-// The half fixed by e3579b381. A regression here reopens the same crash.
-
-check("onTap closures capture only the channel",
-      src.contains("{ [fabActions] in"))
-check("context-menu buttons do too",
-      src.contains("Button { [fabActions] in"))
-
-print("\n[4] the label closures reference no instance member")
-// Scan each `} label: {` block that follows a DraggableFAB( and check every
-// identifier that could be an instance reference.
-
-func labelBlocks(in text: String) -> [String] {
-    var out: [String] = []
-    var idx = text.startIndex
-    while let fab = text.range(of: "DraggableFAB(", range: idx..<text.endIndex) {
-        guard let lab = text.range(of: "} label: {", range: fab.upperBound..<text.endIndex) else { break }
-        // Take the block by brace balance from the opening brace.
-        var depth = 0
-        var end = lab.upperBound
-        var started = false
-        var i = text.index(before: lab.upperBound)   // the '{'
-        while i < text.endIndex {
-            let c = text[i]
-            if c == "{" { depth += 1; started = true }
-            else if c == "}" {
-                depth -= 1
-                if started && depth == 0 { end = i; break }
-            }
-            i = text.index(after: i)
-        }
-        out.append(String(text[lab.upperBound..<end]))
-        idx = end
+print("\n[2] the toolbar items' closures capture the channel, never self")
+func block(_ start: String) -> String {
+    guard let r = src.range(of: start) else { return "" }
+    var depth = 0, started = false
+    var i = src.index(before: r.upperBound)
+    while i < src.endIndex {
+        let c = src[i]
+        if c == "{" { depth += 1; started = true }
+        else if c == "}" { depth -= 1; if started && depth == 0 { return String(src[r.lowerBound...i]) } }
+        i = src.index(after: i)
     }
-    return out
+    return ""
 }
-
-let blocks = labelBlocks(in: src)
-check("found both DraggableFAB label blocks", blocks.count >= 2)
-
-for (n, b) in blocks.enumerated() {
-    check("label \(n + 1): calls fabCircleSurface via Self",
-          !b.contains("fabCircleSurface(") || b.contains("Self.fabCircleSurface("))
-    check("label \(n + 1): no explicit `self.`", b.contains("self."), false)
-    // `fabGlassNamespace` is a @Namespace — a VALUE type, so capturing it
-    // copies the id rather than self. Documented here so a reader does not
-    // "fix" it into something worse.
-    if b.contains("fabGlassNamespace") {
-        check("label \(n + 1): namespace use is fine (Namespace.ID is a value)", true)
-    }
+let search = block("var homeSearchToolbarButton: some View {")
+let newChat = block("var homeNewChatToolbarButton: some View {")
+check("search button found", !search.isEmpty)
+check("new chat button found", !newChat.isEmpty)
+check("search action captures only the channel", search.contains("Button { [fabActions] in"))
+check("new chat hands its closures a local channel", newChat.contains("let actions = fabActions"))
+check("new chat: primary action captures the local", newChat.contains("primaryAction: { [actions] in"))
+check("new chat: group entries capture the local", newChat.contains("Button { [actions] in"))
+check("no `fabActions` used inside the stored closures of new chat",
+      newChat.components(separatedBy: "fabActions").count - 1 == 1)
+for (name, b) in [("search", search), ("new chat", newChat)] {
+    check("\(name): no explicit `self.`", b.contains("self."), false)
 }
-
-print("\n[5] the guard comment survives")
-// The next person to touch this needs to know why static is load-bearing.
-
-check("explains why it must stay static",
-      src.contains("Keep it static. Adding an instance reference here silently reintroduces"))
-check("cites the crash ticket",
-      src.contains("[T-ios-crash-objectdestroy-fab-uaf] `static`, deliberately."))
 
 print(failures == 0 ? "\n✅ ALL PASS" : "\n❌ \(failures) FAILED")
 exit(failures == 0 ? 0 : 1)

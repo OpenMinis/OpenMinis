@@ -79,6 +79,11 @@ final class MCPStore: ObservableObject {
     static let shared = MCPStore()
 
     @Published private(set) var servers: [MCPServerConfig] = []
+    /// [FIX-261019-19] servers.json exists but could not be read (before the
+    /// first unlock after a reboot): the empty list is "not read", nothing
+    /// is saved or added (an add used to save [new server] over the real
+    /// file), and it is read again when protected data opens.
+    @Published private(set) var waitingForProtectedData = false
 
     /// Increments on every session-override change so SwiftUI panels refresh.
     @Published private(set) var sessionOverrideVersion: Int = 0
@@ -123,7 +128,7 @@ final class MCPStore: ObservableObject {
     /// (invisible to the guest unless registered in fakefs meta.db — the bug
     /// that motivated the move). Kept only for one-time migration.
     nonisolated private static var legacyServersFileURL: URL {
-        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        AppDirectories.documents
             .appendingPathComponent("alpine-rootfs/data/var/minis/mcp-servers", isDirectory: true)
             .appendingPathComponent("servers.json")
     }
@@ -183,7 +188,7 @@ final class MCPStore: ObservableObject {
 
     /// Reuse the skills.db file for the mcp_session_overrides table.
     private var dbPath: String {
-        let library = fm.urls(for: .libraryDirectory, in: .userDomainMask)[0]
+        let library = AppDirectories.library
         return library.appendingPathComponent("MinisChat/skills.db").path
     }
 
@@ -265,7 +270,41 @@ final class MCPStore: ObservableObject {
     }
 
     func load() {
+        switch ProtectedFile.read(serversFileURL) {
+        case .unreadable(let why):
+            AppLogger(category: "MCPStore").warning("[Load] servers.json not readable yet (\(why)) - waiting for protected data; nothing is saved until then")
+            guard !waitingForProtectedData else { return }
+            waitingForProtectedData = true
+            ProtectedDataGate.whenAvailable("MCP servers") { [weak self] in self?.reloadAfterUnlock() }
+            return
+        default:
+            break
+        }
         servers = readServersFromDisk()
+    }
+
+    /// [FIX-261019-19] Protected data opened: reopen the overrides database
+    /// (its first statements failed while locked) and read servers.json.
+    private func reloadAfterUnlock(attempt: Int = 1) {
+        guard waitingForProtectedData else { return }
+        if ProtectedFile.read(serversFileURL).isUnreadable {
+            guard attempt < 5 else {
+                AppLogger(category: "MCPStore").error("[Load] servers.json still unreadable after \(attempt) tries")
+                return
+            }
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                self?.reloadAfterUnlock(attempt: attempt + 1)
+            }
+            return
+        }
+        sqlite3_close(db)
+        db = nil
+        openDatabase()
+        createTables()
+        waitingForProtectedData = false
+        servers = readServersFromDisk()
+        AppLogger(category: "MCPStore").info("[Load] read \(servers.count) server(s) after the unlock")
     }
 
     private func readServersFromDisk() -> [MCPServerConfig] {
@@ -335,6 +374,10 @@ final class MCPStore: ObservableObject {
     }
 
     func save() {
+        guard !waitingForProtectedData else {
+            AppLogger(category: "MCPStore").error("[Save] suppressed: servers.json was not readable at launch (waiting for protected data)")
+            return
+        }
         var map: [String: ServerEntry] = [:]
         for s in servers {
             map[s.id] = ServerEntry(
@@ -402,6 +445,10 @@ final class MCPStore: ObservableObject {
     // MARK: - CRUD
 
     func add(_ server: MCPServerConfig) {
+        guard !waitingForProtectedData else {
+            AppLogger(category: "MCPStore").error("[Add] refused: servers.json was not readable at launch (waiting for protected data)")
+            return
+        }
         var server = server
         server.updatedAt = Date().timeIntervalSince1970   // per-server LWW clock
         if let idx = servers.firstIndex(where: { $0.id == server.id }) {
@@ -424,6 +471,7 @@ final class MCPStore: ObservableObject {
     }
 
     func delete(id: String) {
+        guard !waitingForProtectedData else { return }
         servers.removeAll { $0.id == id }
         save()
         noteSyncedLocalDeletion(names: [id])

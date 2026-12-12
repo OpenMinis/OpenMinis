@@ -64,7 +64,7 @@ func between(_ s: String, _ a: String, _ b: String) -> String? {
     return String(s[r1.upperBound..<r2.lowerBound])
 }
 
-let page = src("Views/Chat/ScheduledTaskDetailView.swift")
+let page = (src("Views/Chat/ScheduledTaskDetailView.swift") + src("Agent/Jobs/ScheduledTaskModels.swift"))
 let cell = src("Views/Chat/AgentCallbackCellView.swift")
 let chat = chatViewSource()
 let registry = src("Agent/Jobs/AgentJobRegistry.swift")
@@ -190,8 +190,9 @@ check("chat store finds a job's persisted fires and verifies the job id",
 check("page status is derived from the task via the model", page.contains("ScheduledTaskDetailModel.status(live: live, envelopeRemaining: callback.remaining, trigger: trigger)"))
 check("running-now requires the session's last user turn to be this job's fire",
       page.contains("return cb.kind == .scheduled && cb.jobId == job.id"))
+// MinisMac compiles the page too (its build file + sources entry: 6 lines).
 check("page is in the Minis target (build file + file ref + group + sources)",
-      pbx.split(separator: "\n").filter { $0.contains("ScheduledTaskDetailView.swift") }.count == 4)
+      pbx.split(separator: "\n").filter { $0.contains("ScheduledTaskDetailView.swift") }.count >= 4)
 for key in ["Waiting for next run", "Running now", "Run history", "Next run", "Every %@ · %d runs", "A new chat for each run", "No runs yet"] {
     check("localized: \(key)", catalog.contains("\"\(key)\" : {"))
 }

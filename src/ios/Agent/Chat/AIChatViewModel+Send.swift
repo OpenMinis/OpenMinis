@@ -17,7 +17,6 @@ import CryptoKit
 import Foundation
 import ImageIO
 import SQLite3
-import UIKit
 import os.log
 
 private let logger = AppLogger(category: "AIChatVM")
@@ -31,10 +30,21 @@ extension AIChatViewModel {
     ///   means "take the draft", and is the only case that clears it. Passing
     ///   the text here keeps a background turn from reading, overwriting, or
     ///   emptying whatever the user is typing at that moment.
-    func send(overrideText: String? = nil) {
+    /// - Parameter overrideAttachments: [FIX-261018-07] the files that go with
+    ///   `overrideText`. A programmatic send never reads, prunes or clears the
+    ///   composer's `attachments` (the images the user has staged), and never
+    ///   applies the user's pending message edit — before this, a scheduled
+    ///   fire sent the user's staged images inside its own turn, emptied the
+    ///   tray, and, mid-edit, cut the conversation at the edited message.
+    func send(overrideText: String? = nil, overrideAttachments: [InputAttachment] = []) {
+        // [SendPerf] A composer send was opened by performSend; any other
+        // caller gets its own measurement, ended at the bottom of this sync path.
+        let ownsSendPerf = SendPerf.beginIfIdle(origin: "send")
+        defer { if ownsSendPerf { SendPerf.endSync() } }
         settlePendingStop(before: "send")  // [T-stop-cleanup-before-new-turn]
+        SendPerf.step("settlePendingStop")
         // Read-only mode — cannot send messages
-        guard remoteDeviceId == nil else { return }
+        guard remoteDeviceId == nil else { SendPerf.setOutcome("readOnly"); return }
         // Every `inputText = ""` below is guarded by this: the composer is
         // emptied only when the composer is what was sent.
         let usingComposer = overrideText == nil
@@ -48,7 +58,13 @@ extension AIChatViewModel {
         // photo loads, or a stray still-loading placeholder) so only fully-loaded
         // files are sent. `canSend` already blocks sending while anything loads,
         // so in practice this just prunes failed chips the user left in place.
-        attachments.removeAll { $0.loadState != .ready }
+        let pendingAttachments: [InputAttachment]
+        if usingComposer {
+            attachments.removeAll { $0.loadState != .ready }
+            pendingAttachments = attachments
+        } else {
+            pendingAttachments = overrideAttachments.filter { $0.loadState == .ready }
+        }
 
         // [T-paste-mediaref] The draft's `[Pasted#N]` literals are NO LONGER
         // expanded here. They now survive into agentHistory and the stored
@@ -62,7 +78,6 @@ extension AIChatViewModel {
         // and 1M-char paste-preview watchdog kills. The model still sees the
         // text inline at the same position; only the local storage differs.
         let text = (overrideText ?? inputText).trimmingCharacters(in: .whitespacesAndNewlines)
-        let pendingAttachments = attachments
         #if DEBUG
         logger.info("🔑DRAFT [vm=\(self.vmInstanceId)] send() text=\(text.count)ch attachments=\(pendingAttachments.count) isProcessing=\(self.isProcessing) sessionId=\(self.sessionId ?? "nil") draftId=\(self.draftId ?? "nil") inputText='\(String(self.inputText.prefix(30)))'")
         #else
@@ -70,8 +85,10 @@ extension AIChatViewModel {
         #endif
         guard !text.isEmpty || !pendingAttachments.isEmpty, !isProcessing else {
             logger.warning("🔑DRAFT [vm=\(self.vmInstanceId)] send() GUARD FAILED — text.isEmpty=\(text.isEmpty) attachments.isEmpty=\(pendingAttachments.isEmpty) isProcessing=\(self.isProcessing)")
+            SendPerf.setOutcome("guardFailed")
             return
         }
+        SendPerf.step("prepare", "attachments=\(pendingAttachments.count)")
 
         // Don't stop TTS here — let the previous reply finish playing. The stream
         // handler will clear the queue on the FIRST textDelta of the new reply, so
@@ -94,6 +111,7 @@ extension AIChatViewModel {
         if !text.isEmpty {
             SpeechRecognitionManager.saveInputModePreference(voiceUsedInComposition ? "voice" : "text")
         }
+        SendPerf.step("resetTTS+inputMode")
 
         // [T-voice-correction-productionize] Harvest typed vocabulary from sent
         // messages (cold-start data for the voice corrector, design §3.3).
@@ -106,20 +124,26 @@ extension AIChatViewModel {
                 await TypedVocabularyBuilder.shared.buildIfNeeded()
             }
         }
+        SendPerf.step("typedVocabDispatch")
 
         // Check if context is near capacity
         if skipCompactCheck {
             skipCompactCheck = false
+            SendPerf.step("skipCompactCheck")
         } else {
             // [T-ctx-trim-ladder] Trim first, so a request that fits after a
             // trim is neither compacted nor asked about. A tier that can never
             // compact (window under 64K) may collapse at once.
-            replanTrim(site: "pre-send", allowCollapse: !contextPolicyAllowsAutoCompact())
-            switch checkContextBeforeSend() {
+            let replan = replanTrim(site: "pre-send", allowCollapse: !contextPolicyAllowsAutoCompact())
+            if replan != nil { SendPerf.noteReplanned() }
+            SendPerf.step("replanTrim", "replanned=\(replan != nil) msgs=\(messages.count) agentHistory=\(agentHistory.count)")
+            let contextCheck = checkContextBeforeSend()
+            SendPerf.step("checkContextBeforeSend", "result=\(String(describing: contextCheck))")
+            switch contextCheck {
             case .ok:
                 break
             case .needsCompact:
-                if sessionSource == "shortcut" || autoCompactEnabled {
+                if sessionSource == "shortcut" || autoCompactSetting {
                     // Shortcut sessions can't show UI prompts; auto-compact
                     // opt-in [T-chat-auto-compact-opt-in] rides the same
                     // no-prompt path — compact and send without asking.
@@ -127,18 +151,18 @@ extension AIChatViewModel {
                     pendingSendText = text
                     pendingSendAttachments = pendingAttachments
                     pendingSendIsFromComposer = usingComposer
-                    if usingComposer { inputText = "" }
-                    attachments = []
+                    if usingComposer { inputText = ""; attachments = [] }
+                    SendPerf.setOutcome("autoCompact")
                     compactAndSend()
                     return
                 }
                 pendingSendText = text
                 pendingSendAttachments = pendingAttachments
                 pendingSendIsFromComposer = usingComposer
-                if usingComposer { inputText = "" }
-                attachments = []
+                if usingComposer { inputText = ""; attachments = [] }
                 showCompactBeforeSendPrompt = true
                 logger.info("[Context] Near capacity — prompting user to compact before send")
+                SendPerf.setOutcome("compactPrompt")
                 return
             case .exhausted:
                 if sessionSource == "shortcut" {
@@ -147,21 +171,22 @@ extension AIChatViewModel {
                     let errMsg = ChatMessage(role: .assistant, content: "", blocks: [])
                     errMsg.error = AppLocalized("Context full. Start a new session to continue.")
                     messages.append(errMsg)
+                    SendPerf.setOutcome("exhausted")
                     return
                 }
                 pendingSendText = text
                 pendingSendAttachments = pendingAttachments
                 pendingSendIsFromComposer = usingComposer
-                if usingComposer { inputText = "" }
-                attachments = []
+                if usingComposer { inputText = ""; attachments = [] }
                 showContextExhaustedPrompt = true
                 logger.info("[Context] Exhausted — prompting user to start new session or clear chat")
+                SendPerf.setOutcome("exhaustedPrompt")
                 return
             }
         }
 
         if !programmaticSilentTurn {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            Haptics.impact(.light)
         }
         autoRetryAttempt = 0
         autoRetryCountdown = 0
@@ -170,8 +195,11 @@ extension AIChatViewModel {
         prevCommittedBlockCount = 0
         userDidCancel = false
         delegationResultsMuted = false
+        stopKeepsBackgroundWork = false
+        SendPerf.step("haptic+resetTurnState")
 
         if usingComposer { inputText = "" }
+        SendPerf.step("clearInputText")
 
         // If editing a previous message, truncate conversation from that point first
         // [T-bubble-span] An edit is "delete from here" + an ordinary send:
@@ -179,7 +207,8 @@ extension AIChatViewModel {
         // entry with the locator retry and delete use, then fall through and
         // send the new text as a new message. The edited row is never
         // rewritten in place, so the DB and sync see a plain delete + insert.
-        if editingMessageIndex != nil {
+        // Only the composer's own send commits an edit: the edit IS the draft.
+        if usingComposer, editingMessageIndex != nil {
             let editIdx = resolveEditedBubbleIndex()
             clearEditingState()
             if let editIdx {
@@ -199,6 +228,7 @@ extension AIChatViewModel {
                 // so the new text simply goes out as a new message.
                 logger.warning("[BubbleSpan] edit: edited bubble no longer found — sending as a new message")
             }
+            SendPerf.step("applyEdit")
         }
 
         // Close any stale tool blocks still showing as streaming/running from a
@@ -214,6 +244,8 @@ extension AIChatViewModel {
                 }
             }
         }
+
+        SendPerf.step("closeStaleToolBlocks")
 
         // Note: toolSnapshots are NOT cleared here so the floating toolbar shows the full session history
         // [T-paste-live-bubble-card] The bubble text KEEPS the `[Pasted#N]`
@@ -250,25 +282,33 @@ extension AIChatViewModel {
         // `enqueuePrompt` (AIChatViewModel+Misc ~72) has always done exactly this before
         // its own append; this is the send path catching up, not a new mechanism.
         userMsg.inputAttachments = pendingAttachments
+        SendPerf.step("planPastedCards+buildMessage")
         messages.append(userMsg)
+        SendPerf.noteUserMessage(userMsg.id, msgs: messages.count, agentHistory: agentHistory.count)
+        SendPerf.step("messagesAppend", "msgs=\(messages.count)")
 
         // Snapshot and clear attachments synchronously so the UI clears immediately
-        clearAttachments()
+        if usingComposer { clearAttachments() }
+        SendPerf.step("clearAttachments")
         scrollToBottomSignal.send()
+        SendPerf.step("scrollToBottomSignal")
 
         isProcessing = true
         errorMessage = nil
+        SendPerf.step("isProcessingTrue")
         logger.info("🔄SESSION [vm=\(self.vmInstanceId)] send START session=\(self.sessionId ?? "nil")")
 
         // Ensure kernel is booted before running
         ensureKernelBooted()
+        SendPerf.step("ensureKernelBooted")
         beginBackgroundProcessing()
+        SendPerf.step("beginBackgroundProcessing")
 
         currentTask = Task { [weak self] in
             guard let self else { return }
 
             // Lazily create session before persisting anything
-            await self.ensureSession()
+            await self.ensureSession(reason: .send)
 
             // Defensive: ensure tracker reflects the real session ID after draft→real migration.
             if let sid = self.sessionId, self.isProcessing {
@@ -502,7 +542,20 @@ extension AIChatViewModel {
                 logger.info("[BubbleSpan] send: bubble removed before its history entry landed — dropping the stale turn")
                 return
             }
-            let userMessage = AgentMessage(role: .user, parts: userParts)
+            var userMessage = AgentMessage(role: .user, parts: userParts)
+            // [FIX-261029-09] The time the model is told, stored with the
+            // prompt (not in the system prompt). Not in a sub agent's session,
+            // and only when the last stamp is over 15 minutes old
+            // (FIX-261029-22, sentTimeIfDue).
+            // [FIX-261029-23] Never without user text (an image or file alone);
+            // [FIX-261107-09] for a scheduled fire, the task's own prompt.
+            let stampCallback = AgentCallback.parse(text)
+            if !self.isHelper,
+               UserMessageTime.hasText(UserMessageTime.stampText(text, callbackKind: stampCallback?.kind.rawValue,
+                                                                 callbackBody: stampCallback?.body)),
+               UserMessageTime.stamps(callbackKind: stampCallback?.kind.rawValue) {
+                userMessage.sentTime = self.sentTimeIfDue()
+            }
             self.agentHistory.append(userMessage)
             userMsg.historyAnchorId = userMessage.anchorId
             userMsg.awaitingHistoryEntry = false
@@ -1198,5 +1251,175 @@ extension AIChatViewModel {
             self.endBackgroundProcessing()
             return nil
         }
+    }
+}
+
+// MARK: - [SendPerf] send-path timing [PERF-261020-03]
+
+/// Step timings of one send, from the composer's `performSend` (or `send()`
+/// for a programmatic turn) to the first frame that shows the user bubble.
+/// Release builds keep it: the reports come from TestFlight/App Store users.
+///
+/// Log lines (category SendPerf), never any message text:
+///  - `[SendPerf] step=<name> ms=<since previous step> at=<since begin> ...`
+///    for each synchronous step on the main thread. A step's `ms` covers
+///    everything since the previous step, so the steps add up to `sync`.
+///  - `[SendPerf] detail=<name> ms=...` for sub-timings inside a step
+///    (replanTrim, checkContextBeforeSend); they do not move the step clock.
+///  - `[SendPerf] firstCommitAfterSync at=...`: the first Core Animation
+///    commit after the synchronous path ends (SwiftUI re-rendering the
+///    composer / isProcessing state); same observer ordering as firstFrame.
+///  - `[SendPerf] snapshotApplied at=...`: the message list applied the
+///    diffable snapshot that holds the new user bubble (main queue, after the
+///    `$messages` publisher hop).
+///  - `[SendPerf] firstFrame at=...`: the first Core Animation commit after
+///    that apply - a one-shot run-loop observer on `beforeWaiting`, ordered
+///    just after CA's own commit observer (2_000_000). This is when the layer
+///    tree with the bubble's cell is handed to the render server; the pixels
+///    reach the glass on the next vsync, about one frame later.
+///  - `[SendPerf] total sync=.. firstFrame=.. ...` once both are known (or
+///    the frame did not come within 3 s: firstFrame=-1).
+///
+/// Cost: a few CFAbsoluteTimeGetCurrent() calls and ~25 log lines per send.
+@MainActor
+enum SendPerf {
+    private static let log = AppLogger(category: "SendPerf")
+    private enum Phase { case idle, sync, awaitingFrame }
+
+    private static var phase = Phase.idle
+    private static var generation = 0
+    private static var origin = ""
+    private static var outcome = "sent"
+    private static var startedAt: CFAbsoluteTime = 0
+    private static var lastAt: CFAbsoluteTime = 0
+    private static var syncMs: Double?
+    private static var applyMs: Double?
+    private static var frameMs: Double?
+    private static var firstCommitMs: Double?
+    private static var pendingMessageId: UUID?
+    private static var msgs = -1
+    private static var agentHistory = -1
+    private static var effectiveEntries = -1
+    private static var historyTokens = -1
+    private static var replanned = false
+
+    /// True between `begin` and the end of the synchronous send path.
+    static var inSync: Bool { phase == .sync }
+
+    nonisolated static func now() -> CFAbsoluteTime { CFAbsoluteTimeGetCurrent() }
+    nonisolated static func ms(_ seconds: CFAbsoluteTime) -> String { String(format: "%.1f", seconds * 1000) }
+
+    static func begin(origin: String) {
+        if phase != .idle { log.info("[SendPerf] previous send (gen=\(generation)) superseded before total") }
+        generation &+= 1
+        phase = .sync
+        self.origin = origin
+        outcome = "sent"
+        startedAt = now()
+        lastAt = startedAt
+        syncMs = nil; applyMs = nil; frameMs = nil; firstCommitMs = nil
+        pendingMessageId = nil
+        msgs = -1; agentHistory = -1; effectiveEntries = -1; historyTokens = -1
+        replanned = false
+        log.info("[SendPerf] step=begin gen=\(generation) origin=\(origin)")
+    }
+
+    /// `send()` called without the composer (programmatic turn): it opens its
+    /// own measurement. Returns whether the caller owns it and must end it.
+    static func beginIfIdle(origin: String) -> Bool {
+        guard phase != .sync else { return false }
+        begin(origin: origin)
+        return true
+    }
+
+    /// Ends the previous step and logs its duration.
+    static func step(_ name: String, _ extra: @autoclosure () -> String = "") {
+        guard phase == .sync else { return }
+        let t = now()
+        let e = extra()
+        log.info("[SendPerf] step=\(name) ms=\(ms(t - lastAt)) at=\(ms(t - startedAt))\(e.isEmpty ? "" : " " + e)")
+        lastAt = t
+    }
+
+    /// A sub-timing inside the current step; does not move the step clock.
+    static func detail(_ name: String, since start: CFAbsoluteTime, _ extra: @autoclosure () -> String = "") {
+        guard phase == .sync else { return }
+        let e = extra()
+        log.info("[SendPerf] detail=\(name) ms=\(ms(now() - start))\(e.isEmpty ? "" : " " + e)")
+    }
+
+    static func noteHistory(effectiveEntries: Int, tokens: Int) {
+        guard phase == .sync else { return }
+        self.effectiveEntries = effectiveEntries
+        historyTokens = tokens
+    }
+
+    static func noteReplanned() { if phase == .sync { replanned = true } }
+
+    static func noteUserMessage(_ id: UUID, msgs: Int, agentHistory: Int) {
+        guard phase == .sync else { return }
+        pendingMessageId = id
+        self.msgs = msgs
+        self.agentHistory = agentHistory
+    }
+
+    /// The send stopped before a bubble was added (compaction prompt, guard).
+    static func setOutcome(_ value: String) { if phase == .sync { outcome = value } }
+
+    static func endSync() {
+        guard phase == .sync else { return }
+        syncMs = (now() - startedAt) * 1000
+        phase = .awaitingFrame
+        // The first Core Animation commit after the synchronous path: what
+        // SwiftUI re-renders for the state send() changed (composer cleared,
+        // isProcessing) before the list's main-queue snapshot apply runs.
+        let commitGen = generation
+        let start = startedAt
+        let commitObserver = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, false, 2_000_001) { _, _ in
+            MainActor.assumeIsolated {
+                guard generation == commitGen else { return }
+                firstCommitMs = (now() - start) * 1000
+                log.info("[SendPerf] firstCommitAfterSync at=\(String(format: "%.1f", firstCommitMs ?? -1))")
+            }
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), commitObserver, .commonModes)
+        guard pendingMessageId != nil, frameMs == nil else { emitTotal(); return }
+        let gen = generation
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+            guard generation == gen, phase == .awaitingFrame else { return }
+            emitTotal()
+        }
+    }
+
+    /// Called by the message list right after a structural snapshot apply.
+    /// `visible` tells whether the bubble's cell is on screen at commit time.
+    static func snapshotApplied(messages: [ChatMessage], visible: @escaping () -> Bool) {
+        guard phase != .idle, applyMs == nil, let id = pendingMessageId,
+              messages.suffix(4).contains(where: { $0.id == id }) else { return }
+        let t = now()
+        applyMs = (t - startedAt) * 1000
+        log.info("[SendPerf] snapshotApplied at=\(ms(t - startedAt)) msgs=\(messages.count)")
+        let gen = generation
+        // Order 2_000_001: right after Core Animation's commit observer.
+        let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, false, 2_000_001) { _, _ in
+            MainActor.assumeIsolated {
+                guard generation == gen, phase != .idle, frameMs == nil else { return }
+                let f = now()
+                frameMs = (f - startedAt) * 1000
+                log.info("[SendPerf] firstFrame at=\(ms(f - startedAt)) sinceApply=\(ms(f - t)) cellVisible=\(visible())")
+                if phase == .awaitingFrame { emitTotal() }
+            }
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+    }
+
+    private static func emitTotal() {
+        let f = frameMs.map { String(format: "%.1f", $0) } ?? "-1"
+        let a = applyMs.map { String(format: "%.1f", $0) } ?? "-1"
+        let s = syncMs.map { String(format: "%.1f", $0) } ?? "-1"
+        let c = firstCommitMs.map { String(format: "%.1f", $0) } ?? "-1"
+        log.info("[SendPerf] total sync=\(s)ms firstFrame=\(f)ms firstCommit=\(c)ms snapshotApplied=\(a)ms msgs=\(msgs) agentHistory=\(agentHistory) effectiveEntries=\(effectiveEntries) historyTokens=\(historyTokens) replanned=\(replanned) origin=\(origin) outcome=\(outcome) gen=\(generation)")
+        phase = .idle
+        pendingMessageId = nil
     }
 }

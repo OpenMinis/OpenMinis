@@ -13,7 +13,6 @@
 import Foundation
 import SQLite3
 import SwiftAnthropic
-import UIKit
 import os.log
 
 private let iCloudLogger = AppLogger(category: "iCloud")
@@ -187,7 +186,7 @@ extension ChatStore {
     /// directory and writes a v2 dirty row for each file (composite key
     /// = "sessionId:relativePath"). Returns the count.
     private func scanAndMarkSessionFilesForResurrect(sessionId: String) -> Int {
-        let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first!
+        let library = AppDirectories.library
         let sessionDir = library.appendingPathComponent("MinisChat/minis/\(sessionId)")
         guard let enumerator = FileManager.default.enumerator(
             at: sessionDir, includingPropertiesForKeys: [.isRegularFileKey],

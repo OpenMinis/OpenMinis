@@ -44,7 +44,7 @@ func check(_ label: String, _ ok: Bool) {
 }
 let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 func src(_ rel: String) -> String { (try? String(contentsOf: root.appendingPathComponent(rel), encoding: .utf8)) ?? "" }
-let page = src("Views/Chat/ScheduledTaskDetailView.swift")
+let page = (src("Views/Chat/ScheduledTaskDetailView.swift") + src("Agent/Jobs/ScheduledTaskModels.swift"))
 let chat = chatViewSource()
 let registry = src("Agent/Jobs/AgentJobRegistry.swift")
 let runner = src("Agent/Jobs/ScheduledJobRunner.swift")
@@ -345,9 +345,9 @@ check("three items, SF Symbols, the third destructive",
 check("menu on the pill's Button; tap still opens the task page",
       pill.contains(".buttonStyle(.plain)\n        .contextMenu { menu(jobId: state.job.id, phase: state.phase, run: state.job.runsDone) }")
       && pill.contains("return Button { open(state.job.id) } label: {"))
-check("haptic: one medium impact when the menu opens (project idiom: inline UIImpactFeedbackGenerator)",
+check("haptic: one medium impact when the menu opens (the Haptics shim: UIImpactFeedbackGenerator on iOS, nothing on the Mac)",
       page.contains(".onAppear { menuDidOpen() }")
-      && page.contains("UIImpactFeedbackGenerator(style: .medium).impactOccurred()"))
+      && page.contains("Haptics.impact(.medium)"))
 check("VoiceOver reaches all three as actions",
       pill.contains(".accessibilityAction(named: Text(AppLocalized(\"Hide This Countdown\"))) { hide() }")
       && pill.contains(".accessibilityAction(named: Text(AppLocalized(\"Skip Next Run\"))) { skipNext(state.job.id) }")

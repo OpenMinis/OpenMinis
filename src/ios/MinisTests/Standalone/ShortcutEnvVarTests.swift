@@ -170,7 +170,8 @@ check("writes through the store on the main actor and returns the variable name"
 
 let pbx = source("Minis.xcodeproj/project.pbxproj")
 check("registered in the Xcode project (file ref, build file, group, sources)",
-      pbx.components(separatedBy: "SaveEnvVarIntent.swift").count - 1 == 6)
+      // >= 6: MinisMac compiles the file too (its build file + sources entry).
+      pbx.components(separatedBy: "SaveEnvVarIntent.swift").count - 1 >= 6)
 let xc = source("Localizable.xcstrings")
 let howTo = "\\nTo use it, ask Minis in any chat to read $%@.\\nTo view, edit or delete it, open Minis → Settings → Environment Variables."
 for k in ["Save Environment Variable to Minis", "Name Suffix", "Save ${text} to Minis as $MINIS_SHORTCUT_OPT_${suffix}",
@@ -180,9 +181,10 @@ for k in ["Save Environment Variable to Minis", "Name Suffix", "Save ${text} to 
 }
 check("superseded bare \"Saved as / Updated\" strings are gone",
       !xc.contains("\"Saved as %@.\" : {") && !xc.contains("\"Updated %@.\" : {"))
-// This feature's zh-Hant strings match the Settings page title (環境變量).
+// This feature's zh-Hant strings match the Settings page title (環境變數 -
+// Traditional Chinese wording since 5ecc802b1, which replaced 環境變量).
 // Other features' older strings are out of scope here.
-check("zh-Hant for this feature uses the Settings wording 環境變量", {
+check("zh-Hant for this feature uses the Settings wording 環境變數", {
     guard let data = xc.data(using: .utf8),
           let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
           let strings = root["strings"] as? [String: Any] else { return false }
@@ -193,7 +195,7 @@ check("zh-Hant for this feature uses the Settings wording 環境變量", {
     let blob = mine.compactMap { strings[$0] }
         .compactMap { try? JSONSerialization.data(withJSONObject: $0) }
         .compactMap { String(data: $0, encoding: .utf8) }.joined()
-    return mine.count >= 6 && !blob.contains("變數") && blob.contains("環境變量")
+    return mine.count >= 6 && !blob.contains("變量") && blob.contains("環境變數")
 }())
 
 // [T-shortcut-envvar-howto] The completion dialog tells the user how to use

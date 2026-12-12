@@ -1,6 +1,5 @@
 import Foundation
 import SQLite3
-import UIKit
 
 private let logger = AppLogger(category: "AIChatVM")
 
@@ -58,44 +57,171 @@ extension AIChatViewModel {
         )
     }
 
-    /// Snapshot all files under /var/minis/ with their modification dates.
-    func snapshotMinisFiles() -> [String: Date] {
+    /// One snapshot of /var/minis taken around a shell command, for the
+    /// "[minis] New/modified files" list.
+    struct MinisFileSnapshot: Sendable {
+        /// Linux path → modification date, regular files only.
+        var files: [String: Date] = [:]
+        /// Mount scopes this snapshot covered, as resolved Linux paths. The
+        /// snapshot after the command scans exactly these.
+        var mountScopes: [String] = []
+        /// Scopes that did not finish within the budget: "" is the local
+        /// tree, anything else a mount scope (or, if it never resolved, the
+        /// path the command named).
+        var incompleteScopes: Set<String> = []
+        /// Whether the scan itself ran on the main thread ([SnapPerf]).
+        var scannedOnMain = false
+    }
+
+    /// [GH #460] Wall-clock budget for one snapshot. A stat on a slow SMB /
+    /// iCloud mount cannot be interrupted, so the caller stops waiting at
+    /// this point and the scan is abandoned on its worker thread.
+    nonisolated static let minisSnapshotBudget: TimeInterval = 10
+
+    /// [GH #460] Mounts a shell command names, as Linux paths: each
+    /// `/var/minis/mounts/<name>[/sub/path]` where `<name>` is an existing
+    /// mount. Mounts the command does not name are never touched by the
+    /// snapshot. Reads the mounts directory itself (local readdir of the
+    /// link names), never a mount's target.
+    nonisolated static func mountScanScopes(command: String, hostBase: URL) -> [String] {
+        let prefix = minisMountsLinuxDir + "/"
+        guard command.contains(prefix) else { return [] }
+        let mountsHost = hostBase.appendingPathComponent("mounts", isDirectory: true)
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: mountsHost.path) else { return [] }
+        let stops = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "'\";|&<>()`$*?[]{}"))
+        var scopes: [String] = []
+        // Longest names first, so "Docs 2" wins over "Docs".
+        for name in names.sorted(by: { $0.count > $1.count }) {
+            let head = prefix + name
+            var searchFrom = command.startIndex
+            while let r = command.range(of: head, range: searchFrom..<command.endIndex) {
+                searchFrom = r.upperBound
+                var sub = ""
+                var i = r.upperBound
+                if i < command.endIndex {
+                    // "/var/minis/mounts/Docs" must not match inside ".../Docs 2".
+                    guard let u = command[i].unicodeScalars.first, u == "/" || stops.contains(u) else { continue }
+                    while i < command.endIndex, let u = command[i].unicodeScalars.first, !stops.contains(u) {
+                        sub.append(command[i]); i = command.index(after: i)
+                    }
+                }
+                while sub.hasSuffix("/") { sub.removeLast() }
+                let parts = sub.split(separator: "/").map(String.init)
+                guard !parts.contains("..") else { continue }
+                let scope = parts.isEmpty ? head : head + "/" + parts.joined(separator: "/")
+                if !scopes.contains(scope) { scopes.append(scope) }
+            }
+        }
+        // A scope inside another one is already covered.
+        return scopes.filter { s in !scopes.contains { $0 != s && s.hasPrefix($0 + "/") } }
+    }
+
+    /// [GH #460] Snapshot the local /var/minis tree and the given mount
+    /// scopes, off the main thread, in at most `minisSnapshotBudget`.
+    ///
+    /// Before this, the snapshot ran on the main actor and followed every
+    /// entry of /var/minis/mounts with fileExists / resolvingSymlinksInPath,
+    /// i.e. a stat on each SMB / iCloud mount's root before and after every
+    /// shell command; a slow mount blocked the main thread until the
+    /// watchdog killed the app. Now:
+    /// - local tree: the enumerator's prefetched keys are used, nothing is
+    ///   re-stat'ed, and /var/minis/mounts is skipped;
+    /// - mounts: only `scopes` (see `mountScanScopes`). With
+    ///   `resolveScopes` (the snapshot before the command) each scope is
+    ///   narrowed to its deepest existing directory, and the result's
+    ///   `mountScopes` is what the snapshot after the command must scan.
+    nonisolated static func takeMinisSnapshot(
+        hostBase: URL, scopes: [String], resolveScopes: Bool
+    ) async -> MinisFileSnapshot {
+        let state = MinisSnapshotState(scopes: scopes)
+        let deadline = Date().addingTimeInterval(minisSnapshotBudget)
+        return await withCheckedContinuation { (cont: CheckedContinuation<MinisFileSnapshot, Never>) in
+            state.continuation = cont
+            // userInitiated: the tool result waits on this scan.
+            DispatchQueue.global(qos: .userInitiated).async {
+                scanMinisSnapshot(hostBase: hostBase, scopes: scopes, resolveScopes: resolveScopes,
+                                  deadline: deadline, state: state)
+                state.finish()
+            }
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + minisSnapshotBudget) {
+                state.finish()
+            }
+        }
+    }
+
+    /// Worker side of `takeMinisSnapshot`; may outlive the caller's wait.
+    nonisolated private static func scanMinisSnapshot(
+        hostBase: URL, scopes: [String], resolveScopes: Bool, deadline: Date, state: MinisSnapshotState
+    ) {
+        state.setScannedOnMain(pthread_main_np() != 0)
         let fm = FileManager.default
-        guard let hostBase = resolveHostPath(Self.minisLinuxBaseDir) else { return [:] }
-        guard fm.fileExists(atPath: hostBase.path) else { return [:] }
-        // Resolve symlinks (e.g. /var → /private/var) so path prefix stripping works reliably.
-        let resolvedBase = hostBase.resolvingSymlinksInPath().path
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey]
+        let keySet = Set(keys)
 
-        // Collect file URLs first in an autoreleasepool, then process.
-        // FileManager.enumerator can encounter stale entries when iSH modifies
-        // the filesystem concurrently — guard against nil / invalid URLs.
-        var fileURLs: [URL] = []
-        autoreleasepool {
-            guard let enumerator = fm.enumerator(at: hostBase,
-                                                 includingPropertiesForKeys: [.contentModificationDateKey],
-                                                 options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return }
+        // Every file under `root`, keyed by `linuxRoot` + its relative path.
+        // Symlinks are not followed, except a local one outside the mounts
+        // directory pointing at a file (kept as before).
+        func walk(_ root: URL, linuxRoot: String, skipMounts: Bool) -> Bool {
+            guard let enumerator = fm.enumerator(at: root, includingPropertiesForKeys: keys,
+                                                 options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return true }
+            // The enumerator hands back URLs under the root's real path
+            // (/var → /private/var), so strip that, resolved once here with
+            // realpath(3): resolvingSymlinksInPath drops a leading /private
+            // again and would not match.
+            var rootPaths = [root.resolvingSymlinksInPath().path, root.path]
+            if let real = realpath(root.path, nil) {
+                rootPaths.insert(String(cString: real), at: 0)
+                free(real)
+            }
+            var found: [String: Date] = [:]
+            var complete = true
             while let obj = enumerator.nextObject() {
-                guard let fileURL = obj as? URL else { continue }
-                fileURLs.append(fileURL)
+                if Date() >= deadline { complete = false; break }
+                guard let url = obj as? URL else { continue }
+                let path = url.path
+                guard let rootPath = rootPaths.first(where: { path.hasPrefix($0 + "/") }) else { continue }
+                let rel = String(path.dropFirst(rootPath.count))
+                if skipMounts, rel == "/mounts" { enumerator.skipDescendants(); continue }
+                let values = try? url.resourceValues(forKeys: keySet)
+                if values?.isSymbolicLink == true {
+                    guard skipMounts else { continue }
+                    var isDir: ObjCBool = false
+                    guard fm.fileExists(atPath: path, isDirectory: &isDir), !isDir.boolValue else { continue }
+                } else if values?.isDirectory == true {
+                    continue
+                }
+                found[linuxRoot + rel] = values?.contentModificationDate ?? .distantPast
             }
+            state.add(found)
+            return complete
         }
 
-        var result: [String: Date] = [:]
-        result.reserveCapacity(fileURLs.count)
-        for fileURL in fileURLs {
-            autoreleasepool {
+        if walk(hostBase, linuxRoot: minisLinuxBaseDir, skipMounts: true) {
+            state.markDone("")
+        }
+
+        for scope in scopes {
+            if Date() >= deadline { return }
+            var linuxScope = scope
+            if resolveScopes {
+                // Deepest existing directory of what the command named: a
+                // file it is about to create has no node yet, so its parent
+                // directory is what the snapshot after the command compares.
                 var isDir: ObjCBool = false
-                guard fm.fileExists(atPath: fileURL.path, isDirectory: &isDir) else { return }
-                if isDir.boolValue { return }
-
-                let resolvedFile = fileURL.resolvingSymlinksInPath().path
-                let relativePath = resolvedFile.replacingOccurrences(of: resolvedBase, with: "")
-                let linuxPath = Self.minisLinuxBaseDir + relativePath
-                let modDate = (try? fileURL.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? Date.distantPast
-                result[linuxPath] = modDate
+                while linuxScope.count > minisMountsLinuxDir.count + 1 {
+                    let host = hostBase.appendingPathComponent(String(linuxScope.dropFirst(minisLinuxBaseDir.count + 1)))
+                    if fm.fileExists(atPath: host.path, isDirectory: &isDir), isDir.boolValue { break }
+                    linuxScope = (linuxScope as NSString).deletingLastPathComponent
+                }
+                guard linuxScope.count > minisMountsLinuxDir.count + 1 else { state.drop(scope); continue }
+                state.resolve(scope, to: linuxScope)
+            }
+            let host = hostBase.appendingPathComponent(String(linuxScope.dropFirst(minisLinuxBaseDir.count + 1)))
+                .resolvingSymlinksInPath()
+            if walk(host, linuxRoot: linuxScope, skipMounts: false) {
+                state.markDone(scope)
             }
         }
-        return result
     }
 
     /// Resolve a minis:// URL string to a host filesystem URL.
@@ -114,6 +240,9 @@ extension AIChatViewModel {
         case "skills": base = Self.minisSkillsPersistentDir
         case "shared": base = Self.minisSharedPersistentDir
         case "mcp-servers": base = Self.minisMcpServersPersistentDir
+        case "docs":  // [DOC-261103-01] readable before the shell has mounted it
+            MinisManual.syncIfNeeded()
+            base = MinisManual.hostDir
         default:
             guard let sid = fsSessionId else { return nil }
             base = Self.minisPersistentBase
@@ -144,7 +273,10 @@ extension AIChatViewModel {
     /// Falls back to resolveHostPath for non-/var/minis/ paths (e.g. /tmp, /root).
     func resolvePathForDirectRead(_ linuxPath: String) async -> URL? {
         if linuxPath.hasPrefix("/var/minis/") || linuxPath == "/var/minis" {
-            if let resolved = await ISHExecutionCoordinator.shared.hostURL(for: linuxPath) {
+            // [FIX-261107-23] This loop's own sandbox, not whichever session
+            // was mounted last: with sub agents running in parallel the
+            // global one belonged to another chat.
+            if let resolved = await ISHExecutionCoordinator.shared.hostURL(for: linuxPath, sessionId: fsSessionId) {
                 let exists = FileManager.default.fileExists(atPath: resolved.path)
                 logger.notice("📂[RESOLVE] \(linuxPath) → \(resolved.path) exists=\(exists) sid=\(self.sessionId ?? "nil")")
                 if exists { return resolved }
@@ -161,6 +293,14 @@ extension AIChatViewModel {
                let resolved = resolveMinisURL(minisURL) {
                 let exists = FileManager.default.fileExists(atPath: resolved.path)
                 logger.notice("📂[RESOLVE-sessionFallback] \(linuxPath) → \(resolved.path) exists=\(exists) sid=\(self.sessionId ?? "nil")")
+                // [FIX-261107-23] A sub agent's files saved before the fix
+                // are in its own folder, not its parent's.
+                if !exists, let own = sessionId, own != fsSessionId,
+                   let legacy = MinisFsRouter.shared.hostURL(forGuest: linuxPath, sid: own),
+                   FileManager.default.fileExists(atPath: legacy.path) {
+                    logger.notice("📂[RESOLVE-childLegacy] \(linuxPath) → \(legacy.path)")
+                    return legacy
+                }
                 return resolved
             }
         }
@@ -268,6 +408,24 @@ extension AIChatViewModel {
         }
     }
 
+    /// file_write: register the written file and its whole parent chain in
+    /// meta.db. [FIX-261027-05] FileToolIO.writeData creates a missing parent
+    /// on the host even without `create_dirs`, and this used to register the
+    /// parents only when `create_dirs` was set - and then passed the parent,
+    /// so the parent itself was left out. A host directory with no meta.db row
+    /// is a ghost in the guest: `ls` skips it, `stat` says ENOENT, `mkdir`
+    /// says EEXIST, yet the file inside reads fine. Registering is idempotent,
+    /// so it runs on every write, which also repairs a ghost left by an older
+    /// build the next time a file is written there. Mounted folders are bound
+    /// into the guest, not stored in fakefs, so they get no parent rows (as in
+    /// the shell snapshot path); their file row is unchanged.
+    func registerWrittenFileInMetaDB(_ linuxPath: String) {
+        if !linuxPath.hasPrefix(Self.minisMountsLinuxDir + "/") {
+            ensureParentDirsInMetaDB(for: linuxPath)
+        }
+        ensureFakefsMetadata(for: linuxPath, isDirectory: false)
+    }
+
     /// Execute a file_read tool call via direct FileManager access.
     func executeFileRead(from json: String) async throws -> FileToolResult {
         guard let data = json.data(using: .utf8),
@@ -276,7 +434,36 @@ extension AIChatViewModel {
             return FileToolResult(output: "Error: Missing required 'path' parameter", success: false)
         }
 
-        guard let hostURL = await resolvePathForDirectRead(path) else {
+        // [T-netmount-p2] A network disk is read through its Go mount object;
+        // its directory in the rootfs is only an empty mount point.
+        var remoteData: Data?
+        var remote: NetworkFileSlice?
+        if case .remote(let entry, let inner) = Self.networkRoute(forToolPath: path) {
+            // [T-netmount-read-window] Fetch only what this call returns, not a
+            // fixed 16 MB prefix: tail reads from the end, head stops once the
+            // asked lines (or max_length) are there.
+            let ask = NetworkFileWindow.Request(
+                tail: ((dict["direction"] as? String)?.lowercased() ?? "head") == "tail",
+                offset: max(1, (dict["offset"] as? Int) ?? 1),
+                lines: dict["lines"] as? Int,
+                maxChars: min((dict["max_length"] as? Int) ?? Self.kMaxToolResultChars, 80_000))
+            switch await Self.readNetworkFile(entry, path: inner, toolPath: path, request: ask, limit: Self.networkFileReadLimit) {
+            case .failure(let message):
+                return FileToolResult(output: message, success: false)
+            case .success(let slice):
+                remote = slice
+                remoteData = slice.data
+                if !slice.fromStart || !slice.toEOF {
+                    AppLogger(category: "FileTool").info("[FileTool] network file \(path): read \(slice.data.count) of \(slice.fileSize) bytes (fromStart=\(slice.fromStart) toEOF=\(slice.toEOF))")
+                }
+            }
+        }
+        let hostURL: URL
+        if remoteData != nil {
+            hostURL = URL(fileURLWithPath: "/dev/null")  // unused for a network file
+        } else if let resolved = await resolvePathForDirectRead(path) {
+            hostURL = resolved
+        } else {
             return FileToolResult(output: "Error: Invalid path: \(path)", success: false)
         }
 
@@ -294,7 +481,7 @@ extension AIChatViewModel {
         let maxLength = min(requested, kMaxFileReadChars)
         let direction = (dict["direction"] as? String)?.lowercased() ?? "head"
 
-        guard FileManager.default.fileExists(atPath: hostURL.path) else {
+        guard remoteData != nil || FileManager.default.fileExists(atPath: hostURL.path) else {
             return FileToolResult(output: "Error: No such file: \(path)", success: false)
         }
 
@@ -303,13 +490,17 @@ extension AIChatViewModel {
         // A plain read() of a not-yet-downloaded iCloud file froze the main
         // thread until the watchdog killed the app (see FileToolIO).
         let fileData: Data
-        do {
-            fileData = try await FileToolIO.run("Reading \(path)", url: hostURL) { try FileToolIO.readData(hostURL, cancellation: $0) }
-        } catch let ioError as FileToolIO.IOError {
-            AppLogger(category: "FileTool").warning("[FileTool] read failed path=\(path): \(ioError)")
-            return FileToolResult(output: "Error reading \(path): \(ioError)", success: false)
-        } catch {
-            return FileToolResult(output: "Error reading \(path): \(error.localizedDescription)", success: false)
+        if let remoteData {
+            fileData = remoteData
+        } else {
+            do {
+                fileData = try await FileToolIO.run("Reading \(path)", url: hostURL) { try FileToolIO.readData(hostURL, cancellation: $0) }
+            } catch let ioError as FileToolIO.IOError {
+                AppLogger(category: "FileTool").warning("[FileTool] read failed path=\(path): \(ioError)")
+                return FileToolResult(output: "Error reading \(path): \(ioError)", success: false)
+            } catch {
+                return FileToolResult(output: "Error reading \(path): \(error.localizedDescription)", success: false)
+            }
         }
 
         // Check for binary content (null bytes in first 512 bytes)
@@ -328,7 +519,15 @@ extension AIChatViewModel {
             return FileToolResult(output: "Error: \(path) is not valid UTF-8 text", success: false)
         }
 
-        let allLines = fullText.components(separatedBy: "\n")
+        var allLines = fullText.components(separatedBy: "\n")
+        // A network head read that stopped before EOF ends on a newline (see
+        // NetworkFileWindow): its trailing "" is not a line of the file.
+        let partialHead = remote.map { $0.fromStart && !$0.toEOF } ?? false
+        let partialTail = remote.map { !$0.fromStart } ?? false
+        if partialHead, allLines.count > 1, allLines.last == "" { allLines.removeLast() }
+        if partialHead, offset > allLines.count {
+            return FileToolResult(output: "Error: offset \(offset) is past the first \(fileData.count) bytes file_read reads of a network file (\(path), \(remote?.fileSize ?? 0) bytes). Read that part in the shell instead, e.g. sed -n '\(offset),+\(maxLines ?? 100)p' \(path)", success: false)
+        }
         let totalLines = allLines.count
 
         // Apply offset/direction and line limit
@@ -394,12 +593,24 @@ extension AIChatViewModel {
                     content = String(content[content.startIndex..<lastNewline])
                 }
                 effectiveEnd = displayStart + content.components(separatedBy: "\n").count - 1
-                if effectiveEnd < totalLines { nextOffset = effectiveEnd + 1 }
+                if effectiveEnd < totalLines || partialHead { nextOffset = effectiveEnd + 1 }
             }
         }
+        // The file goes on past what was read: there is always a next page.
+        if partialHead, nextOffset == nil, direction != "tail" { nextOffset = effectiveEnd + 1 }
 
-        let rangeInfo = "showing lines \(effectiveStart)-\(effectiveEnd) of \(totalLines)"
+        var rangeInfo = "showing lines \(effectiveStart)-\(effectiveEnd) of \(totalLines)"
         var header = "[\(path) | \(fileData.count) bytes | \(totalLines) lines | \(rangeInfo)"
+        if let remote, partialHead || partialTail {
+            // [T-netmount-read-window] Only part of a network file was read:
+            // never claim a total line count, and say where the part is.
+            let shown = effectiveEnd - effectiveStart + 1
+            rangeInfo = partialTail
+                ? "showing the last \(shown) lines (read from the end; earlier lines not counted)"
+                : "showing lines \(effectiveStart)-\(effectiveEnd) of at least \(totalLines) (file continues)"
+            header = "[\(path) | \(remote.fileSize) bytes, network file | \(rangeInfo)"
+            if !wasTruncated, let nextOffset { header += " | next_offset=\(nextOffset)" }
+        }
         if wasTruncated {
             header += " | truncated at \(maxLength) chars"
             if let nextOffset {
@@ -443,6 +654,10 @@ extension AIChatViewModel {
             field: "content", value: content, path: path
         ) {
             return offloadRefusal
+        }
+        if let refusal = Self.networkMountWriteRefusal(path: path) { return refusal }  // [T-netmount-p2]
+        if let manual = MinisManual.writeRefusal(path: path) {  // [DOC-261103-01]
+            return FileToolResult(output: manual, success: false)
         }
 
         // Pre-reject writes to read-only mounts using the Linux path directly.
@@ -602,12 +817,7 @@ extension AIChatViewModel {
             return FileToolResult(output: "Error writing \(path): \(error.localizedDescription)", success: false)
         }
 
-        // Ensure parent directories and file path exist in meta.db
-        if createDirs {
-            let parentLinux = (path as NSString).deletingLastPathComponent
-            ensureParentDirsInMetaDB(for: parentLinux)
-        }
-        ensureFakefsMetadata(for: path, isDirectory: false)
+        registerWrittenFileInMetaDB(path)
 
         let bytesWritten = contentData.count
         let action = appendMode ? "Appended" : "Wrote"
@@ -634,6 +844,10 @@ extension AIChatViewModel {
             field: "new_string", value: newString, path: path
         ) {
             return offloadRefusal
+        }
+        if let refusal = Self.networkMountWriteRefusal(path: path) { return refusal }  // [T-netmount-p2]
+        if let manual = MinisManual.writeRefusal(path: path) {  // [DOC-261103-01]
+            return FileToolResult(output: manual, success: false)
         }
 
         // Pre-reject edits to read-only mounts via Linux path first — immune
@@ -706,4 +920,280 @@ extension AIChatViewModel {
         return FileToolResult(output: result, success: true)
     }
 
+}
+
+// MARK: - Network mounts [T-netmount-p2]
+
+extension AIChatViewModel {
+    /// How much of a network file a tool reads at most (file_read shows at
+    /// most 80 000 characters of it anyway; read_image needs the whole image).
+    nonisolated static let networkFileReadLimit = 16 << 20
+
+    enum NetworkToolRead {
+        case success(NetworkFileSlice)
+        case failure(String)
+    }
+
+    /// A tool's path argument (guest path or minis:// URL) → network mount.
+    nonisolated static func networkRoute(forToolPath path: String) -> NetworkMountRoute {
+        var guest = path
+        if path.hasPrefix("minis://"), let url = URL(string: path), let host = url.host {
+            guest = "/var/minis/\(host)" + url.path
+        }
+        return NetworkMountRoute.route(forGuestPath: guest)
+    }
+
+    /// Reads a network file for a tool, off the main thread. A failure is the
+    /// tool's error text, ending with the mount's status summary (design §9-3).
+    nonisolated static func readNetworkFile(_ entry: NetworkMountEntry, path inner: String, toolPath: String,
+                                            request: NetworkFileWindow.Request, limit: Int) async -> NetworkToolRead {
+        await Task.detached(priority: .userInitiated) { () -> NetworkToolRead in
+            let size: Int64
+            switch NetworkMountIO.stat(entry, path: inner) {
+            case .failure(let f):
+                return .failure(networkErrorText(entry, f, toolPath: toolPath))
+            case .success(let item) where item.isDir:
+                return .failure("Error: \(toolPath) is a directory. List it in the shell (ls \(toolPath)).")
+            case .success(let item):
+                size = item.size
+            }
+            let result = NetworkFileWindow.read(request: request, fileSize: size, limit: limit) {
+                (offset: Int64, length: Int) -> Result<Data, NetworkMountFailure> in
+                NetworkMountIO.readAt(entry, path: inner, offset: offset, length: length)
+            }
+            switch result {
+            case .failure(let f): return .failure(networkErrorText(entry, f, toolPath: toolPath))
+            case .success(let slice): return .success(slice)
+            }
+        }.value
+    }
+
+    nonisolated static func networkErrorText(_ entry: NetworkMountEntry, _ f: NetworkMountFailure, toolPath: String) -> String {
+        if f.errno == 2 { return "Error: No such file: \(toolPath)" }
+        return "Error reading \(toolPath).\n" + NetworkMountSummary.errorSummary(entry: entry, failure: f, status: NetworkMountIO.status(entry))
+    }
+
+    /// file_write / file_edit on a network disk: read-only (phase 1 and 2).
+    nonisolated static func networkMountWriteRefusal(path: String) -> FileToolResult? {
+        guard case .remote(let entry, _) = networkRoute(forToolPath: path) else { return nil }
+        let summary = NetworkMountSummary.errorSummary(entry: entry, failure: NetworkMountFailure(errno: 30, cause: "none", message: ""), status: nil)
+        return FileToolResult(output: "Error: \(path) is on a network disk, which is read-only (EROFS).\n\(summary)", success: false)
+    }
+
+    /// read_image and other readers that need a local file: copies a network
+    /// file into Caches/netfs-copies and returns that URL, or the error text.
+    nonisolated static func localCopyOfNetworkFile(_ entry: NetworkMountEntry, path inner: String, toolPath: String,
+                                                   limit: Int = networkFileReadLimit) async -> (url: URL?, error: String?) {
+        let result = await Task.detached(priority: .userInitiated) {
+            NetworkMountIO.fetchCopy(entry, path: inner, limit: limit)
+        }.value
+        switch result {
+        case .success(let url):
+            return (url, nil)
+        case .failure(.failure(let f)):
+            return (nil, networkErrorText(entry, f, toolPath: toolPath))
+        case .failure(.isDirectory):
+            return (nil, "Error: \(toolPath) is a directory. List it in the shell (ls \(toolPath)).")
+        case .failure(.tooLarge(let limit)):
+            return (nil, "Error: \(toolPath) is larger than \(limit >> 20) MB. Copy it to /var/minis/workspace/ in the shell first.")
+        case .failure(.write(let msg)):
+            return (nil, "Error reading \(toolPath): \(msg)")
+        }
+    }
+
+    /// [T-netmount-p2] The status lines for network disks that show up failing
+    /// in a shell command's output, or nil.
+    nonisolated static func networkMountShellHint(_ output: String) -> String? {
+        let hits = NetworkMountShellHint.failures(in: output, entries: NetworkMountStore.shared.snapshot)
+        let lines = hits.compactMap { NetworkMountShellHint.hint(entry: $0.entry, errnoText: $0.text, status: NetworkMountIO.status($0.entry)) }
+        return lines.isEmpty ? nil : lines.joined(separator: "\n")
+    }
+}
+
+// BEGIN network-file-window
+/// [T-netmount-read-window] What file_read fetches of a network file. It used
+/// to read a fixed 16 MB prefix and slice lines locally: `tail` of a 100 MB log
+/// returned lines from around 16 MB labelled as the end, an offset past 16 MB
+/// came back empty (looking like EOF), a cut inside a UTF-8 character failed
+/// the whole read, and a 50-line head still downloaded 16 MB.
+struct NetworkFileSlice: Equatable {
+    var data: Data
+    /// Starts at byte 0 (line numbers are real).
+    var fromStart: Bool
+    /// Ends at the end of the file (the line count is the file's).
+    var toEOF: Bool
+    var fileSize: Int64
+}
+
+enum NetworkFileWindow {
+    struct Request: Equatable {
+        var tail: Bool
+        var offset: Int
+        var lines: Int?
+        var maxChars: Int
+    }
+
+    static let chunk = 1 << 20
+    static let firstTailWindow = 256 << 10
+
+    /// `readAt(offset, length)` returns up to `length` bytes (fewer at EOF).
+    static func read<E: Error>(request q: Request, fileSize: Int64, limit: Int,
+                               readAt: (Int64, Int) -> Result<Data, E>) -> Result<NetworkFileSlice, E> {
+        if q.tail && fileSize > 0 {
+            var window = min(Int64(firstTailWindow), fileSize)
+            while true {
+                let start = max(0, fileSize - window)
+                let got: Data
+                switch readAt(start, Int(fileSize - start)) {
+                case .failure(let e): return .failure(e)
+                case .success(let d): got = d
+                }
+                let atStart = start == 0
+                if atStart || window >= Int64(limit) || tailIsEnough(got, lines: q.lines, maxChars: q.maxChars) {
+                    let body = atStart ? got : dropLeadingPartialLine(trimLeadingContinuation(got))
+                    return .success(NetworkFileSlice(data: body, fromStart: atStart, toEOF: true, fileSize: fileSize))
+                }
+                window = min(window * 4, Int64(limit), fileSize)
+            }
+        }
+        // head (or a tail whose size is unknown: read from the start).
+        var data = Data()
+        var eof = false
+        while data.count < limit {
+            let want = min(chunk, limit - data.count)
+            switch readAt(Int64(data.count), want) {
+            case .failure(let e): return .failure(e)
+            case .success(let d):
+                data.append(d)
+                if d.count < want { eof = true }
+            }
+            if eof || (!q.tail && headIsEnough(data, offset: q.offset, lines: q.lines, maxChars: q.maxChars)) { break }
+        }
+        if fileSize > 0 && Int64(data.count) >= fileSize { eof = true }
+        if !eof { data = cutAfterLastNewline(trimIncompleteUTF8Tail(data)) }
+        return .success(NetworkFileSlice(data: data, fromStart: true, toEOF: eof, fileSize: max(fileSize, Int64(data.count))))
+    }
+
+    static func newlineCount(_ d: Data) -> Int { d.reduce(0) { $0 + ($1 == 0x0A ? 1 : 0) } }
+
+    /// head is complete once the asked lines end in a newline, or - with no line
+    /// limit - once more than max_length characters' worth of bytes (4 per
+    /// character at most) follow the offset line.
+    static func headIsEnough(_ d: Data, offset: Int, lines: Int?, maxChars: Int) -> Bool {
+        if let lines { return newlineCount(d) >= offset - 1 + max(lines, 0) }
+        var seen = 0
+        var from = d.startIndex
+        if offset > 1 {
+            guard let i = d.indices.first(where: { d[$0] == 0x0A && { seen += 1; return seen == offset - 1 }() }) else { return false }
+            from = d.index(after: i)
+        }
+        return d.distance(from: from, to: d.endIndex) > maxChars * 4
+    }
+
+    /// tail is complete once the window holds the asked lines whole (one more
+    /// newline than lines), or - with no line limit - max_length characters.
+    static func tailIsEnough(_ d: Data, lines: Int?, maxChars: Int) -> Bool {
+        if let lines { return newlineCount(d) >= max(lines, 0) + 1 }
+        return d.count > maxChars * 4
+    }
+
+    /// A read that stopped inside a UTF-8 character: drop its first bytes.
+    static func trimIncompleteUTF8Tail(_ d: Data) -> Data {
+        guard !d.isEmpty else { return d }
+        var i = d.endIndex
+        var back = 0
+        while i > d.startIndex, back < 4 {
+            i = d.index(before: i); back += 1
+            let b = d[i]
+            if b & 0xC0 == 0x80 { continue }            // continuation byte
+            let need = b < 0x80 ? 1 : (b & 0xE0 == 0xC0 ? 2 : (b & 0xF0 == 0xE0 ? 3 : (b & 0xF8 == 0xF0 ? 4 : 1)))
+            return back < need ? d[d.startIndex..<i] : d
+        }
+        return d
+    }
+
+    /// A window that starts inside a UTF-8 character: drop its trailing bytes.
+    static func trimLeadingContinuation(_ d: Data) -> Data {
+        var i = d.startIndex
+        var n = 0
+        while i < d.endIndex, n < 3, d[i] & 0xC0 == 0x80 { i = d.index(after: i); n += 1 }
+        return d[i...]
+    }
+
+    /// A window that starts mid-line: begin after its first newline.
+    static func dropLeadingPartialLine(_ d: Data) -> Data {
+        guard let nl = d.firstIndex(of: 0x0A) else { return d }
+        return d[d.index(after: nl)...]
+    }
+
+    /// A head that stopped before EOF: keep whole lines only.
+    static func cutAfterLastNewline(_ d: Data) -> Data {
+        guard let nl = d.lastIndex(of: 0x0A) else { return d }
+        return d[d.startIndex...nl]
+    }
+}
+// END network-file-window
+
+/// [GH #460] Shared by a snapshot's worker and its caller. The first
+/// `finish()` - the worker returning, or the budget running out - answers the
+/// caller with what was collected so far; a later one does nothing.
+final class MinisSnapshotState: @unchecked Sendable {
+    private let lock = NSLock()
+    private let order: [String]
+    private var files: [String: Date] = [:]
+    private var pending: Set<String>
+    private var resolved: [String: String] = [:]
+    private var dropped: Set<String> = []
+    private var scannedOnMain = false
+    var continuation: CheckedContinuation<AIChatViewModel.MinisFileSnapshot, Never>?
+
+    init(scopes: [String]) {
+        order = scopes
+        pending = Set(scopes).union([""])
+    }
+
+    func add(_ found: [String: Date]) {
+        lock.lock(); defer { lock.unlock() }
+        files.merge(found) { $1 }
+    }
+
+    func markDone(_ scope: String) {
+        lock.lock(); defer { lock.unlock() }
+        pending.remove(scope)
+    }
+
+    /// The command named a path with no existing directory on the mount.
+    func drop(_ scope: String) {
+        lock.lock(); defer { lock.unlock() }
+        pending.remove(scope)
+        dropped.insert(scope)
+    }
+
+    func setScannedOnMain(_ onMain: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        scannedOnMain = onMain
+    }
+
+    func resolve(_ scope: String, to linuxPath: String) {
+        lock.lock(); defer { lock.unlock() }
+        resolved[scope] = linuxPath
+    }
+
+    func finish() {
+        lock.lock()
+        guard let cont = continuation else { lock.unlock(); return }
+        continuation = nil
+        var snapshot = AIChatViewModel.MinisFileSnapshot()
+        snapshot.files = files
+        snapshot.scannedOnMain = scannedOnMain
+        var scopes: [String] = []
+        for scope in order where !dropped.contains(scope) {
+            let s = resolved[scope] ?? scope
+            if !scopes.contains(s) { scopes.append(s) }
+        }
+        snapshot.mountScopes = scopes
+        snapshot.incompleteScopes = Set(pending.map { $0.isEmpty ? "" : (resolved[$0] ?? $0) })
+        lock.unlock()
+        cont.resume(returning: snapshot)
+    }
 }

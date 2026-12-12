@@ -8,8 +8,10 @@ struct AgentLiveActivityWidget: Widget {
         ActivityConfiguration(for: AgentActivityAttributes.self) { context in
             AgentLockScreenView(
                 attributes: context.attributes,
-                state: context.state
+                state: context.state,
+                isStale: context.isStale
             )
+            .modifier(LockScreenGlass())
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
@@ -26,16 +28,19 @@ struct AgentLiveActivityWidget: Widget {
                 }
                 DynamicIslandExpandedRegion(.trailing) {
                     if context.state.allCompleted {
+                        // [T-la-final-state] The shared outcome's glyph and
+                        // tint: a failed / stopped / paused run is not green.
+                        let outcome = context.state.sharedEndOutcome ?? .completed
                         HStack(spacing: 3) {
-                            Image(systemName: "checkmark.circle.fill")
+                            Image(systemName: outcome.symbolName)
                                 .font(.caption)
-                                .foregroundStyle(.green)
+                                .foregroundStyle(outcomeColor(outcome))
                             Text("\(context.state.sessions.count)")
                                 .font(.caption.bold())
                         }
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
-                        .background(.green.opacity(0.18), in: Capsule())
+                        .background(outcomeColor(outcome).opacity(0.18), in: Capsule())
                         .padding(.trailing, 8)
                     } else {
                         HStack(spacing: 3) {
@@ -62,10 +67,14 @@ struct AgentLiveActivityWidget: Widget {
                                 Text(session.title)
                                     .font(.callout.bold())
                                     .lineLimit(1)
+                                    // [T-la-row-width] Laid out before the Spacer,
+                                    // so it takes all the free width before it truncates.
+                                    .layoutPriority(1)
                                 if context.state.activeSessionCount > 1 {
                                     Text("\(context.state.carouselIndex + 1)/\(context.state.activeSessionCount)")
                                         .font(.caption.monospacedDigit())
                                         .foregroundStyle(.tertiary)
+                                        .fixedSize()
                                         .padding(.leading, 4)
                                 }
                                 Spacer(minLength: 6)
@@ -78,6 +87,7 @@ struct AgentLiveActivityWidget: Widget {
                                 if !session.isCompleted, session.showsRunClock {
                                     Text("00:00")
                                         .font(.caption2.monospacedDigit())
+                                        .fixedSize()
                                         .hidden()
                                         .padding(.horizontal, 6)
                                         .padding(.vertical, 2)
@@ -91,6 +101,7 @@ struct AgentLiveActivityWidget: Widget {
                                     // the slot the live timer occupied.
                                     Text(totalRunTime(from: context.attributes.startDate, to: finishedAt))
                                         .font(.caption2.monospacedDigit())
+                                        .fixedSize()
                                         .foregroundStyle(.secondary)
                                         .padding(.horizontal, 6)
                                         .padding(.vertical, 2)
@@ -99,14 +110,15 @@ struct AgentLiveActivityWidget: Widget {
                             }
                             if session.isCompleted {
                                 HStack(alignment: .top, spacing: 5) {
-                                    Image(systemName: "checkmark.circle.fill")
+                                    Image(systemName: session.endKind.symbolName)
                                         .font(.caption)
-                                        .foregroundStyle(.green)
-                                    if !session.lastMessage.isEmpty {
-                                        Text(session.lastMessage)
+                                        .foregroundStyle(outcomeColor(session.endKind))
+                                    if let line = finishedLine(session) {
+                                        Text(line)
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
                                             .lineLimit(1)
+                                            .layoutPriority(1)
                                     }
                                     Spacer()
                                     // [T-ios-live-activity-privacy-mode] Loop count is
@@ -115,6 +127,7 @@ struct AgentLiveActivityWidget: Widget {
                                         Text("Loop \(session.loopIteration)")
                                             .font(.caption2.monospacedDigit())
                                             .foregroundStyle(.tertiary)
+                                            .fixedSize()
                                     }
                                 }
                             } else {
@@ -128,14 +141,20 @@ struct AgentLiveActivityWidget: Widget {
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)
+                                        .minimumScaleFactor(0.85)
+                                        .layoutPriority(1)
                                         .contentTransition(.interpolate)
                                     Spacer()
                                     if !context.state.privacyMode, !session.isScheduledWait {
                                         Text("Loop \(session.loopIteration)")
                                             .font(.caption2.monospacedDigit())
                                             .foregroundStyle(.tertiary)
+                                            .fixedSize()
                                     }
                                 }
+                            }
+                            if context.isStale, !context.state.allCompleted {
+                                StaleNotice()
                             }
                         }
                         .padding(.leading, 8)
@@ -168,27 +187,32 @@ struct AgentLiveActivityWidget: Widget {
 /// (no `Button(intent:)` in Live Activities) it degrades to a status-only glyph.
 @available(iOSApplicationExtension 16.2, *)
 struct AudioTogglePill: View {
-    let isPlaying: Bool
+    /// [T-la-mute-sync] The app's read-aloud mute: the button toggles it.
+    let isMuted: Bool
+    /// [T-la-glass] The Lock Screen card passes its scheme-aware colours; the
+    /// Dynamic Island keeps the white-on-black defaults.
+    var glyphColor: Color = .white
+    var fill: Color = .white.opacity(0.15)
 
     private var glyph: some View {
         // Speaker glyphs, not the generic transport play/pause pair: this control
         // governs SPEECH (read-aloud), and a speaker reads as "voice" where
         // play/pause reads as "media player". State-indicating (what IS happening),
-        // matching how Apple's own audio controls behave — wave = currently
-        // speaking, slash = muted/paused.
-        Image(systemName: isPlaying ? "speaker.wave.2.fill" : "speaker.slash.fill")
+        // matching the in-app capsule's speaker button — wave = not muted,
+        // slash = muted.
+        Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
             .font(.caption2.bold())
-            .foregroundStyle(.white)
+            .foregroundStyle(glyphColor)
             // The two speaker glyphs have different intrinsic widths (the wave
             // variant is wider), so a fixed 16pt box would clip one of them and
             // make the capsule jump on toggle. Give it room and center.
             .frame(width: 20, height: 16)
             .padding(.horizontal, 4)
             .padding(.vertical, 2)
-            .background(.white.opacity(0.15), in: Capsule())
+            .background(fill, in: Capsule())
             // Swap the glyph with a fade so the icon flips smoothly when the
             // toggle intent lands. `.id` forces the transition per state.
-            .id(isPlaying)
+            .id(isMuted)
             .transition(.opacity.animation(.easeInOut(duration: 0.2)))
     }
 
@@ -210,6 +234,20 @@ struct AudioTogglePill: View {
 struct AgentLockScreenView: View {
     let attributes: AgentActivityAttributes
     let state: AgentActivityAttributes.ContentState
+    /// [T-la-stale] The running state's staleDate passed with no newer push:
+    /// the app is likely suspended and the card may no longer be current.
+    var isStale: Bool = false
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.isLuminanceReduced) private var isLuminanceReduced
+
+    /// [T-la-glass] Matches the tint `LockScreenGlass` picks: light text on the
+    /// dark glass, dark text on the light glass.
+    private var onDarkGlass: Bool { colorScheme == .dark || isLuminanceReduced }
+    /// Secondary text is solid-ish rather than `.secondary` (~60%): over a
+    /// see-through card that dimmed further against busy wallpaper.
+    private var secondaryText: Color { onDarkGlass ? .white.opacity(0.75) : .black.opacity(0.7) }
+    private var capsuleFill: Color { onDarkGlass ? .white.opacity(0.15) : .black.opacity(0.08) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -222,11 +260,13 @@ struct AgentLockScreenView: View {
                 }
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
-                .background(.white.opacity(0.15), in: Capsule())
+                .background(capsuleFill, in: Capsule())
                 // [T-ios-live-activity-audio-toggle] Audio play/pause control on
                 // the Lock Screen too, beside the identity capsule.
                 if state.isAudioLoaded {
-                    AudioTogglePill(isPlaying: state.isAudioPlaying)
+                    AudioTogglePill(isMuted: state.isAudioMuted,
+                                    glyphColor: onDarkGlass ? .white : .black,
+                                    fill: capsuleFill)
                 }
                 Spacer()
                 // [T-ios-live-activity-status-summary] Text-only progress.
@@ -241,19 +281,22 @@ struct AgentLockScreenView: View {
                 // The capsule tint still distinguishes the two states, so
                 // removing the glyph costs no information.
                 if state.allCompleted {
-                    Text(doneSummary(state.sessions.count))
+                    // [T-la-final-state] "Stopped" / "Paused" / "Failed" when
+                    // every session ended that way; a mix stays "N done".
+                    let outcome = state.sharedEndOutcome ?? .completed
+                    Text(outcome == .completed ? doneSummary(state.sessions.count) : outcomeLabel(outcome))
                         .font(.caption.bold())
                         .contentTransition(.numericText())
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
-                        .background(.green.opacity(0.18), in: Capsule())
+                        .background(outcomeColor(outcome).opacity(0.18), in: Capsule())
                 } else {
                     Text(doingSummary(state.activeSessionCount))
                         .font(.caption.bold())
                         .contentTransition(.numericText())
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
-                        .background(.white.opacity(0.15), in: Capsule())
+                        .background(capsuleFill, in: Capsule())
                 }
             }
 
@@ -266,42 +309,50 @@ struct AgentLockScreenView: View {
                         Text(session.title)
                             .font(.subheadline.bold())
                             .lineLimit(1)
+                            // [T-la-row-width] See the status line below.
+                            .layoutPriority(1)
                         if state.activeSessionCount > 1 {
                             Text("\(state.carouselIndex + 1)/\(state.activeSessionCount)")
                                 .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.tertiary)
+                                .foregroundStyle(secondaryText)
+                                .fixedSize()
                         }
                         Spacer(minLength: 6)
                         if !session.isCompleted, session.showsRunClock {
                             Text("00:00")
                                 .font(.caption2.monospacedDigit())
+                                // [T-la-row-width] The title has layout priority;
+                                // the capsule keeps its size.
+                                .fixedSize()
                                 .hidden()
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
                                 .overlay {
-                                    RunClock(session: session, startDate: attributes.startDate)
+                                    RunClock(session: session, startDate: attributes.startDate,
+                                             secondaryStyle: AnyShapeStyle(secondaryText))
                                 }
-                                .background(.white.opacity(0.12), in: Capsule())
+                                .background(capsuleFill, in: Capsule())
                         } else if let finishedAt = state.finishedAt {
                             // [T-ios-live-activity-privacy-duration] Static
                             // total run time in the resting state.
                             Text(totalRunTime(from: attributes.startDate, to: finishedAt))
                                 .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.secondary)
+                                .fixedSize()
+                                .foregroundStyle(secondaryText)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
-                                .background(.white.opacity(0.12), in: Capsule())
+                                .background(capsuleFill, in: Capsule())
                         }
                     }
                     if session.isCompleted {
                         HStack(alignment: .top, spacing: 5) {
-                            Image(systemName: "checkmark.circle.fill")
+                            Image(systemName: session.endKind.symbolName)
                                 .font(.caption)
-                                .foregroundStyle(.green)
-                            if !session.lastMessage.isEmpty {
-                                Text(session.lastMessage)
+                                .foregroundStyle(outcomeColor(session.endKind))
+                            if let line = finishedLine(session) {
+                                Text(line)
                                     .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(secondaryText)
                                     .lineLimit(1)
                             }
                         }
@@ -314,8 +365,16 @@ struct AgentLockScreenView: View {
                                 .transition(.opacity.animation(.easeInOut(duration: 0.35)))
                             Text(session.toolStatus)
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(secondaryText)
                                 .lineLimit(1)
+                                // [T-la-row-width] A lineLimit(1) Text and a Spacer of
+                                // equal priority split the free width, so "Next run ·
+                                // 14/20" was cut to "Next run · 14/…" beside an empty
+                                // half row. Priority 1 lays the text out first; it
+                                // shrinks a little, then truncates, only when the row
+                                // is really full.
+                                .minimumScaleFactor(0.85)
+                                .layoutPriority(1)
                                 .contentTransition(.interpolate)
                             Spacer()
                             // [T-ios-live-activity-privacy-mode] Hide loop count.
@@ -323,14 +382,43 @@ struct AgentLockScreenView: View {
                             if !state.privacyMode, !session.isScheduledWait {
                                 Text("Loop \(session.loopIteration)")
                                     .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(.tertiary)
+                                    .foregroundStyle(secondaryText)
+                                    .fixedSize()
                             }
                         }
                     }
                 }
             }
+            if isStale, !state.allCompleted {
+                StaleNotice()
+            }
         }
         .padding()
+    }
+}
+
+// MARK: - Lock Screen glass
+
+/// [T-la-glass] A translucent `activityBackgroundTint` makes the system draw the
+/// Lock Screen card as frosted glass over the wallpaper (iOS 26+ adds a rim);
+/// `nil` is an opaque black / white slab. Do not add `.glassEffect` or a
+/// material here: inside a Live Activity `.glassEffect` blanks the content.
+/// Light Mode gets a milky tint with dark text, so text never sits white on a
+/// light card. Always-On renders as Dark Mode and dims, so it takes a deeper
+/// tint. The Dynamic Island background cannot be tinted and is unaffected.
+@available(iOSApplicationExtension 16.2, *)
+private struct LockScreenGlass: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.isLuminanceReduced) private var isLuminanceReduced
+
+    func body(content: Content) -> some View {
+        let dark = colorScheme == .dark || isLuminanceReduced
+        content
+            .activityBackgroundTint(dark
+                ? Color.black.opacity(isLuminanceReduced ? 0.45 : 0.25)
+                : Color.white.opacity(0.6))
+            // The system "End" button under the card follows the text colour.
+            .activitySystemActionForegroundColor(dark ? .white : .black)
     }
 }
 
@@ -371,9 +459,10 @@ struct CompactTrailingView: View {
 
     var body: some View {
         let icon = state.currentSession?.toolIcon ?? "ellipsis.circle"
+        let finished = state.currentSession.map { $0.isCompleted ? $0.endKind : nil } ?? nil
         Image(systemName: icon)
             .font(.body)
-            .foregroundStyle(.blue)
+            .foregroundStyle(finished.map(outcomeColor) ?? .blue)
             .id(icon)
             .transition(.opacity.animation(.easeInOut(duration: 0.35)))
     }
@@ -392,6 +481,9 @@ struct CompactTrailingView: View {
 struct RunClock: View {
     let session: LiveSessionSnapshot
     let startDate: Date
+    /// [T-la-glass] The Lock Screen card's secondary colour; the Dynamic Island
+    /// keeps the hierarchical default.
+    var secondaryStyle: AnyShapeStyle = AnyShapeStyle(.secondary)
 
     var body: some View {
         if session.isScheduledWait, let next = session.nextRunAt {
@@ -403,7 +495,7 @@ struct RunClock: View {
             Text(startDate, style: .timer)
                 .font(.caption2.monospacedDigit())
                 .multilineTextAlignment(.center)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(secondaryStyle)
         }
     }
 }
@@ -475,4 +567,59 @@ private func doingSummary(_ count: Int) -> String {
     String(localized: "live_activity.status.doing",
            defaultValue: "\(count) doing",
            comment: "Lock Screen Live Activity badge: how many agent tasks are still running. The number may be placed wherever the language needs it.")
+}
+
+// MARK: - Final state & staleness [T-la-final-state] [T-la-stale]
+
+@available(iOS 16.2, *)
+func outcomeColor(_ outcome: LiveSessionEndOutcome) -> Color {
+    switch outcome {
+    case .completed: return .green
+    case .failed: return .red
+    case .stopped, .paused: return .orange
+    }
+}
+
+/// The text beside a finished row: the reply summary, or for a run that did not
+/// complete (whose stored reply is not what happened) the outcome itself.
+@available(iOS 16.2, *)
+func finishedLine(_ session: LiveSessionSnapshot) -> String? {
+    if !session.lastMessage.isEmpty { return session.lastMessage }
+    return session.endKind == .completed ? nil : outcomeLabel(session.endKind)
+}
+
+@available(iOS 16.2, *)
+func outcomeLabel(_ outcome: LiveSessionEndOutcome) -> String {
+    switch outcome {
+    case .completed:
+        return String(localized: "live_activity.outcome.completed", defaultValue: "Completed",
+                      comment: "Live Activity: an agent task finished normally.")
+    case .failed:
+        return String(localized: "live_activity.outcome.failed", defaultValue: "Failed",
+                      comment: "Live Activity: an agent task ended with an error.")
+    case .stopped:
+        return String(localized: "live_activity.outcome.stopped", defaultValue: "Stopped",
+                      comment: "Live Activity: the user stopped an agent task before it finished.")
+    case .paused:
+        return String(localized: "live_activity.outcome.paused", defaultValue: "Paused",
+                      comment: "Live Activity: an agent task did not finish (e.g. background time ran out) and can be continued in the app.")
+    }
+}
+
+/// Shown on a running card whose staleDate passed: the app has not updated it
+/// for a while (usually suspended in the background), so it may be behind.
+@available(iOS 16.2, *)
+struct StaleNotice: View {
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "exclamationmark.arrow.triangle.2.circlepath")
+                .font(.caption2)
+            Text(String(localized: "live_activity.stale",
+                        defaultValue: "May be out of date. Open Minis to check.",
+                        comment: "Live Activity: shown when the running task's card has not been updated for a while because the app was suspended in the background."))
+                .font(.caption2)
+                .lineLimit(1)
+        }
+        .foregroundStyle(.orange)
+    }
 }

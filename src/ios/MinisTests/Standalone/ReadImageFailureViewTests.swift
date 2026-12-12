@@ -111,7 +111,9 @@ check("…and drains the group until those writers have finished",
 check("the wait is logged", dispatch.contains("[BatchOrder]"))
 check("results still stitched in tool_use order (unchanged)", loop.contains("outcomesByIndex[pair.0] = pair.1"))
 let failBranch = between(ct, "[read_image] FAILED pathArg=", "case \"memory_write\":") ?? ""
-check("failure text comes from readImageFailureText", failBranch.contains("toolOutput = Self.readImageFailureText(pathArg: pathArg,"))
+// [T-netmount-p2] A network disk's own error (offline, login…) takes precedence.
+check("failure text comes from readImageFailureText",
+      failBranch.contains("toolOutput = networkImageError ?? Self.readImageFailureText(pathArg: pathArg,"))
 check("failure writes the reason into the block the sheet renders",
       ordered(failBranch, ["toolSuccess = false", "messages[msgIdx].blocks[blockIdx].content = toolOutput"]))
 check("old vague message is gone", !ct.contains("Verify the path exists and is a valid image file."))

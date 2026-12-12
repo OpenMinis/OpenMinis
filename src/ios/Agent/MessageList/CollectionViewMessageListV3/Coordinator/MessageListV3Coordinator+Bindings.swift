@@ -222,6 +222,27 @@ extension CollectionViewMessageListV3.Coordinator {
                 }
                 .store(in: &subscriptions)
 
+            // 2d. [FEAT-261030-09] "Questions waiting": also a browse action,
+            // scrollMode left as it is.
+            NotificationCenter.default.publisher(for: .jumpToPendingAsk)
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] note in
+                    guard let sid = note.userInfo?["sessionId"] as? String, sid == self?.vm?.sessionId else { return }
+                    self?.scrollToPendingAsk(sessionId: sid)
+                }
+                .store(in: &subscriptions)
+            // [FIX-261030-19] The button counts what the list can reach: check
+            // again whenever the asks, the messages or the load state change.
+            UserAskCenter.shared.$asks
+                .sink { [weak self] _ in self?.schedulePendingAskReachability() }
+                .store(in: &subscriptions)
+            vm.$messages
+                .sink { [weak self] _ in self?.schedulePendingAskReachability() }
+                .store(in: &subscriptions)
+            vm.$isLoadingSession
+                .sink { [weak self] _ in self?.schedulePendingAskReachability() }
+                .store(in: &subscriptions)
+
             // 3. Session load
             vm.$isLoadingSession
                 .removeDuplicates()
@@ -319,6 +340,10 @@ extension CollectionViewMessageListV3.Coordinator {
                     }
                     DispatchQueue.main.async { [weak self] in
                         self?.resnapshotIfToolFoldsChanged(caller: "toolFold-turnEnd")
+                        // [UI-261027-03] The reply's last line no longer
+                        // grows: judge it by the static tuck rule now, not
+                        // whenever the next layout pass comes.
+                        self?.schedulePreviewTuckCheck()
                     }
                 }
                 .store(in: &subscriptions)
@@ -381,8 +406,8 @@ extension CollectionViewMessageListV3.Coordinator {
                 .receive(on: DispatchQueue.main)
                 .sink { [weak self] _ in
                     guard let self else { return }
-                    let dropped = self.attrStringHeightCache.count
-                    self.attrStringHeightCache.removeAll()
+                    let dropped = Self.attrStringHeightCache.count
+                    Self.attrStringHeightCache.removeAll()
                     self.userBubbleHeightCache.removeAll()
                     if dropped > 0 {
                         self.heightCacheLogger.info("memory warning — dropped \(dropped) cached height(s)")

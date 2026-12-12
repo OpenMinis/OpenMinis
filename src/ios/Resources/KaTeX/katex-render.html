@@ -15,9 +15,18 @@
   }
   #math {
     display: inline-block;
+    /* A formula keeps its one line however wide it is; MathAttachment scales it
+       to the chat's width. Without this it would wrap at the 1024pt page edge. */
+    width: max-content;
+    white-space: nowrap;
     padding: 2px 4px;
     color: #000;
   }
+
+  /* KaTeX draws at 1.21em and pads display math by 1em. Formulas sit in chat
+     text next to SwiftMath's, which draws at the plain font size, unpadded. */
+  .katex { font-size: 1em; }
+  .katex-display { margin: 0; }
 
   /* [T-ios-latex-tag-overlap] Equation numbers (\tag, \tag*, and the
      auto-numbering of \begin{align}) render as
@@ -50,7 +59,7 @@
 <body>
 <span id="math"></span>
 <script>
-function renderMath(latex, displayMode, fontSize) {
+function renderMath(latex, displayMode, fontSize, requestId) {
   try {
     // Use KaTeX's renderToString to get the HTML directly, avoiding WKWebView
     // snapshot issues (alpha=0 views produce blank snapshots on iOS 16+).
@@ -58,13 +67,25 @@ function renderMath(latex, displayMode, fontSize) {
       displayMode: displayMode,
       throwOnError: false,
       strict: false,
-      trust: true,
+      // Formulas are model output: no \href, no \includegraphics of local files.
+      trust: false,
       output: 'html'
     });
     // Render into the DOM to measure size.
     var el = document.getElementById('math');
     el.style.fontSize = fontSize + 'px';
-    el.innerHTML = html;
+    // A zero-height inline box sits exactly on the text baseline. Measuring it
+    // is how the bitmap's baseline reaches native, so an inline formula lands on
+    // the line of the text around it.
+    el.innerHTML = (displayMode ? '' : '<span id="baseline" style="display:inline-block;width:0;height:0"></span>') + html;
+    // Not a formula at all (a parse error): KaTeX shows the source in red. The
+    // caller's text version reads better, so report it as a failure.
+    if (el.querySelector('.katex-error')) {
+      window.webkit.messageHandlers.mathRendered.postMessage({
+        requestId: requestId, width: 0, height: 0, error: 'parse error'
+      });
+      return;
+    }
     // [T-ios-latex-tag-overlap] Flag rows that carry an equation number so the
     // CSS above can reserve a gutter for it. Done here rather than with a
     // `:has()` selector for WebKit-version independence (see the stylesheet).
@@ -75,26 +96,37 @@ function renderMath(latex, displayMode, fontSize) {
     // crops takeSnapshot() to it. Measuring first would bake the pre-fix,
     // narrower box into both, cropping the number straight back off the bitmap.
     el.classList.toggle('has-tag', !!el.querySelector('.katex-html > .tag'));
+    // Layout first: fonts.ready only waits for fonts that layout has asked for.
+    void el.offsetWidth;
     document.fonts.ready.then(function() {
       var rect = el.getBoundingClientRect();
       if (rect.width < 3 || rect.height < 3) {
         window.webkit.messageHandlers.mathRendered.postMessage({
-          width: 0, height: 0,
+          requestId: requestId, width: 0, height: 0,
           error: 'rendered content is empty (unsupported LaTeX?)'
         });
         return;
       }
-      // Send the HTML string back to native for rendering via NSAttributedString
-      // or a dedicated image renderer, along with the measured size.
-      window.webkit.messageHandlers.mathRendered.postMessage({
-        width: Math.ceil(rect.width),
-        height: Math.ceil(rect.height),
-        html: html,
-        error: null
+      var height = Math.ceil(rect.height);
+      var marker = document.getElementById('baseline');
+      var baselineY = marker ? marker.getBoundingClientRect().bottom - rect.top : height;
+      // Two frames: the first paints this formula, the second proves that paint
+      // has been committed. Native takes its snapshot on this message.
+      requestAnimationFrame(function() {
+        requestAnimationFrame(function() {
+          window.webkit.messageHandlers.mathRendered.postMessage({
+            requestId: requestId,
+            width: Math.ceil(rect.width),
+            height: height,
+            baselineFromBottom: height - baselineY,
+            error: null
+          });
+        });
       });
     });
   } catch (e) {
     window.webkit.messageHandlers.mathRendered.postMessage({
+      requestId: requestId,
       width: 0,
       height: 0,
       error: e.message

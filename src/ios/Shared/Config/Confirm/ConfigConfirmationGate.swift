@@ -1,6 +1,5 @@
 import Foundation
 import Combine
-import UIKit
 import UserNotifications
 
 private let gateLogger = AppLogger(category: "ConfigConfirmGate")
@@ -63,7 +62,7 @@ final class ConfigConfirmationGate: ObservableObject {
         // without ever seeing it — notify for whatever is pending at that
         // moment (once per change).
         didEnterBackgroundObserver = NotificationCenter.default.addObserver(
-            forName: UIApplication.didEnterBackgroundNotification,
+            forName: AppLifecycle.didEnterBackground,
             object: nil,
             queue: .main
         ) { [weak self] _ in
@@ -171,8 +170,8 @@ final class ConfigConfirmationGate: ObservableObject {
     /// Sent at most once per change id (guarded by `notifiedIds`).
     private func notifyIfBackgrounded(_ change: PendingConfigChange) {
         // [T-mac-dock-badge] userIsAway: on a Mac UIKit stays .active while another app is in front.
-        guard BackgroundKeepAliveManager.shared.userIsAway else { return }
-        guard BackgroundKeepAliveManager.shared.backgroundNotificationsEnabled else {
+        guard KeepAlive.userIsAway else { return }
+        guard KeepAlive.backgroundNotificationsEnabled else {
             gateLogger.info("bg-notify skipped id=\(change.id) — backgroundNotificationsEnabled=false")
             return
         }
@@ -206,7 +205,9 @@ final class ConfigConfirmationGate: ObservableObject {
         content.userInfo = ["configConfirmId": change.id]
 
         // [T-mac-dock-badge] Through the badge ledger, not "icon + 1".
-        content.badge = NSNumber(value: BackgroundKeepAliveManager.shared.noteUnseenNotification())
+        // [FIX-261027-33] The badge as it stands (unread + running): this
+        // notification is not a conversation and adds nothing to it.
+        content.badge = NSNumber(value: KeepAlive.appBadgeTotal())
 
         gateLogger.info("bg-notify post id=\(change.id) captionLen=\(content.body.count)")
         let request = UNNotificationRequest(

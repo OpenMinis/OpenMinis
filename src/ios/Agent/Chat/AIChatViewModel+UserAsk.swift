@@ -8,7 +8,6 @@
 //
 
 import Foundation
-import UIKit
 
 enum UserAskTool {
     static let name = "user_ask"
@@ -38,7 +37,7 @@ extension AIChatViewModel {
     func computeUserAskExposure() -> (exposed: Bool, deferred: Bool, reason: String) {
         guard UserAskSettings.load().enabled else { return (false, false, "setting off") }
         if isHelper { return (false, false, "sub agent") }
-        let foreground = UIApplication.shared.applicationState != .background
+        let foreground = !AppLifecycle.isInBackground
         if programmaticTurnOrigin == .userAskAnswer, !programmaticSilentTurn, foreground {
             return (true, false, "answer to a deferred ask, app in foreground")
         }

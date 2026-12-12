@@ -155,7 +155,7 @@ check("effectiveAgentHistory() = effectiveHistoryFilters(effectiveAgentHistoryUn
 check("effectiveAgentHistoryUncounted() is the static effectiveHistory with the view model's state",
       persSrc.contains("let result = Self.effectiveHistory(agentHistory, marker: cachedLatestMarker,"))
 check("applyRequestImageBudget and builder stage 2 both call budgetedRequestImages (stage 2 passes the Input's root and budget)",
-      rbSrc.contains("guard let budgeted = Self.budgetedRequestImages(messages, sessionId: sessionId) else { return messages }")
+      rbSrc.contains("guard let budgeted = Self.budgetedRequestImages(messages, sessionId: sessionId, maxBytes: caps?.total ?? Self.kRequestImageMaxBytes,")
       && builderText.contains("guard let budgeted = AIChatViewModel.budgetedRequestImages(messages, sessionId: input.sessionId,"))
 check("buildRawMessage converts parts through storedParts",
       persSrc.contains("let parts = await Self.storedParts(for: msg, sessionId: sessionId, snapshots: snapshots,"))
@@ -256,6 +256,7 @@ func viewModel(chain: String, persistImageParts: String, budget: String) -> Stri
         var pastedTexts: [PastedText] = []
         var attachmentCacheDir: URL { HarnessEnv.root.appendingPathComponent("Caches/attachments", isDirectory: true) }
         func ensureSession() async {}
+        func existingOrPendingSessionId() async -> String? { sessionId }   // [INV-261108-02] buildRawMessage
         func resolveCurrentEntry() -> HarnessEntry? { nil }
         func resolvedContextWindow(for model: LLMModel) -> (window: Int, isUserCap: Bool) { (0, false) }
         func contextCalibrationRatio(for modelId: String? = nil) -> Double { 1 }
@@ -354,7 +355,7 @@ func providers() -> String {
     for a in ["static let encryptedReasoningMarker", "static let responsesAPIProviderKind", "var reasoningUpstreamIdentity: String {",
               "func convertMessagesResponsesAPI(_ messages: [AgentMessage]) -> [[String: Any]] {", "static func sanitizeResponsesToolPairing(",
               "func flattenChatCompletionsMessages(", "private func convertSingleMessageChatCompletions(", "private static func globallyDedupeToolCallIds(",
-              "private static func sanitizeToolCallAdjacency(", "private static func splitResponsesAPIIds(", "private static func capChatId(",
+              "private static func sanitizeToolCallAdjacency(", "private static func splitResponsesAPIIds(",
               "private static func capResponsesId(", "private static let maxChatCompletionsIdLength", "private static let maxResponsesAPIIdLength"] {
         emit(decl(OAI, a))
     }

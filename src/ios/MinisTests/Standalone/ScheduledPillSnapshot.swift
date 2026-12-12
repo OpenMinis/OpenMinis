@@ -29,7 +29,7 @@
 import Foundation
 
 let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-let page = (try? String(contentsOf: root.appendingPathComponent("Views/Chat/ScheduledTaskDetailView.swift"), encoding: .utf8)) ?? ""
+let page = (try? String(contentsOf: root.appendingPathComponent("Views/Chat/ScheduledTaskDetailView.swift"), encoding: .utf8)).map { $0 + ((try? String(contentsOf: root.appendingPathComponent("Agent/Jobs/ScheduledTaskModels.swift"), encoding: .utf8)) ?? "") } ?? ""
 guard let a = page.range(of: "// [T-sched-pill-align] BEGIN scheduled-pill-face\n"),
       let b = page.range(of: "// [T-sched-pill-align] END scheduled-pill-face", range: a.upperBound..<page.endIndex) else {
     print("❌ pill-face markers not found"); exit(1)

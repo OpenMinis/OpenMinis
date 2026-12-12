@@ -49,7 +49,7 @@ struct FolderHeaderVisibilityProbe: View {
     var body: some View {
         GeometryReader { geo in
             let maxY = geo.frame(in: .global).maxY
-            let hidden = maxY < thresholdY
+            let hidden = FolderHeaderVisibility.isHidden(headerMaxY: maxY, thresholdY: thresholdY)
             Color.clear
                 .onAppear {
                     lastMaxY = maxY
@@ -62,7 +62,7 @@ struct FolderHeaderVisibilityProbe: View {
                     onVisibilityChange(folderId, newValue)
                 }
                 .onDisappear {
-                    onVisibilityChange(folderId, lastMaxY < thresholdY)
+                    onVisibilityChange(folderId, FolderHeaderVisibility.isHidden(headerMaxY: lastMaxY, thresholdY: thresholdY))
                 }
         }
     }
@@ -205,6 +205,10 @@ private struct FolderSurface: ViewModifier {
             : UIColor(red: 252/255.0, green: 252/255.0, blue: 252/255.0, alpha: 1)
     })
 
+    /// [UI-261027-02] The same fill in every layout: the split view's list
+    /// column no longer raises it a step (FIX-261026-04), by user decision.
+    private var fill: Color { folderCardFill }
+
     private var shape: AnyShape {
         switch kind {
         case .lone:
@@ -230,25 +234,13 @@ private struct FolderSurface: ViewModifier {
             //   content (blurred colorful pinned rows), so live glass
             //   flickered frame to frame; the constant is what that glass
             //   rendered over the flat background anyway.
-            // - EXPANDED segments: a real material for translucency. Member
-            //   rows sit over the STABLE list background only — nothing
-            //   colorful ever passes behind them — so the flicker mechanism
-            //   doesn't apply, and the material keeps the container from
-            //   reading as a dull solid slab. regularMaterial (the brighter
-            //   tier; ultraThin ran too dark here before).
-            if kind == .lone {
-                if #available(iOS 26.0, *) {
-                    content.background(shape.fill(Self.sampledGlassColor))
-                } else {
-                    content.background(shape.fill(Color(UIColor.secondarySystemBackground)))
-                }
-            } else {
-                if #available(iOS 26.0, *) {
-                    content.background(shape.fill(.regularMaterial))
-                } else {
-                    content.background(shape.fill(Color(UIColor.secondarySystemBackground)))
-                }
-            }
+            // - EXPANDED segments: the same constant since PAR-261022-01
+            //   (was regularMaterial), so the whole open card is one opaque
+            //   sheet and a member's selection / press fill reads on it.
+            //   [PAR-261022-01] Over the translucent material a selected or
+            //   pressed member did not stand apart from the card (Windows
+            //   UI-261022-03).
+            content.background(shape.fill(fill))
         }
         .overlay {
             // Border: full hairline on the lone card (its existing look, sub-26
@@ -278,6 +270,47 @@ private struct FolderSurface: ViewModifier {
                     .stroke(folderEdgeHighlight, lineWidth: 0.75)
             }
         }
+    }
+}
+
+/// [PAR-261022-01] The group card's fill, for what is ringed in it (the
+/// collapsed tile's corner badges).
+var folderCardFill: Color {
+    if #available(iOS 26.0, *) { return FolderSurface.sampledGlassColor }
+    return Color(UIColor.secondarySystemBackground)
+}
+
+/// [FIX-261026-04] The card's fill as a ring behind a badge on it.
+struct FolderCardRing: View {
+    var body: some View {
+        Circle().fill(folderCardFill)
+    }
+}
+
+/// [FIX-261026-04] The split view's list column in dark mode: an opaque
+/// near-black background of its own, one step above the chat's black. The
+/// group cards keep the single-column fill (UI-261027-02).
+///
+/// Left alone, the column shows the system sidebar's material, which in dark
+/// mode renders a light, bluish grey (about 60/61/64 on the iPhone Duo) -
+/// three to four times brighter than the chat beside it and brighter than the
+/// group cards, whose fill was sampled over a black page. Light mode keeps
+/// the system's own background: nothing changes there.
+struct SplitColumnSurface: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+
+    /// #0E0E10: distinguishable from the chat's black without reading grey.
+    static let darkBackground = Color(red: 14/255.0, green: 14/255.0, blue: 16/255.0)
+
+    func body(content: Content) -> some View {
+        let dark = colorScheme == .dark
+        content
+            .scrollContentBackground(dark ? .hidden : .automatic)
+            .background {
+                if dark {
+                    Self.darkBackground.ignoresSafeArea()
+                }
+            }
     }
 }
 
@@ -316,6 +349,22 @@ struct FolderMemberRowBackground: View {
     var body: some View {
         Color.clear
             .modifier(FolderSurface(kind: isLast ? .bottom : .middle))
+            .padding(.horizontal, 6)
+            .padding(.bottom, isLast ? 4 : 0)
+    }
+}
+
+/// [FIX-261103-10] The drop highlight of a member row, in the shape of its
+/// FolderMemberRowBackground segment, so the whole card lights up while a
+/// drag is over the folder (FolderCardBackground does the header).
+struct FolderMemberRowDropTint: View {
+    let isLast: Bool
+
+    var body: some View {
+        UnevenRoundedRectangle(
+            topLeadingRadius: 0, bottomLeadingRadius: isLast ? 16 : 0,
+            bottomTrailingRadius: isLast ? 16 : 0, topTrailingRadius: 0, style: .continuous)
+            .fill(Color.accentColor.opacity(0.15))
             .padding(.horizontal, 6)
             .padding(.bottom, isLast ? 4 : 0)
     }

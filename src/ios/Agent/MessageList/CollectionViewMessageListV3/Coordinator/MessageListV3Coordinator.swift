@@ -134,7 +134,16 @@ extension CollectionViewMessageListV3 {
         /// from cold through the near-O(n^2) `sizeThatFits` path.
         ///
         /// Keyed and bounded per `HeightCacheKey` / `HeightLRU` below.
-        var attrStringHeightCache = HeightLRU(capacity: 300)
+        ///
+        /// [PERF-261103-01] Static, one cache for the process. As an instance
+        /// property it died with the coordinator, and every chat page builds
+        /// a new one, so reopening a chat measured every text block again
+        /// (0 hits out of 248 on a 463-message chat, about 0.5 s of the 0.95 s
+        /// first fill on the iPhone VM). The key already makes a cross-session
+        /// hit correct by construction (see the session-switch note in
+        /// +Bindings), and 4,000 entries cover several long chats. Main
+        /// thread only, like every other use of this coordinator.
+        static var attrStringHeightCache = HeightLRU(capacity: 4000)
 
         /// [T-ios-listsessions-perf] Per-applySnapshot instrumentation for the
         /// height cache. Counted in every build (the arithmetic is three
@@ -291,6 +300,20 @@ extension CollectionViewMessageListV3 {
         /// When a snapshot is deferred (e.g. streaming UI updates suspended),
         /// set to true so we know to re-apply later.
         var hasPendingSnapshot: Bool = false
+        /// [FIX-261102-19] The first fill is waiting for the push to finish.
+        var firstFillHeld = false
+        /// [FIX-261104-17] The push preview's own apply is running.
+        var pushPreviewApplying = false
+        /// [PERF-261103-01] Session whose messages this list has put on screen
+        /// (`onFirstFill`); "nil-session" for a list without one.
+        var firstFillSessionId: String?
+        var onFirstFill: ((String?) -> Void)?
+        /// The fill happened before `onFirstFill` was set (attach applies).
+        var firstFillUndelivered = false
+        /// [FIX-261104-14] Session whose first fill has started (`onFirstFillDue`):
+        /// nothing holds it back any more, the push it waited for is over.
+        var firstFillDueSessionId: String?
+        var onFirstFillDue: ((String) -> Void)?
 
         // MARK: Stored state of +HeightEstimation  [split seam]
         // Declared here because extensions cannot hold stored properties. The
@@ -345,6 +368,16 @@ extension CollectionViewMessageListV3 {
         /// session load — so the next tap re-anchors to the current viewport
         /// instead of continuing from a stale turn.
         var lastJumpedUserId: UUID?
+        /// [FEAT-261030-09] The "questions waiting" button's own walk (see
+        /// PendingAskJump); separate from the turn walk above.
+        var pendingAskCursor: PendingAskJump.Cursor?
+        /// [FIX-261030-19] The coalesced reachability check, and the orphan
+        /// asks already logged (once each).
+        var pendingAskReachabilityWork: DispatchWorkItem?
+        var loggedPendingAskOrphans: Set<String> = []
+        /// [T-user-ask-pending-tap-drift] Counts keep-top re-measures, so the
+        /// release of an earlier one does not end a later one's hold.
+        var keepTopGeneration = 0
 
         /// [T-scheduled-banner] See `CollectionViewMessageListV3.extraTopInset`.
         var extraTopInset: CGFloat = 0
@@ -355,6 +388,10 @@ extension CollectionViewMessageListV3 {
         /// `applySubViewportCompensation` is the only place that writes
         /// contentInset.bottom — it reads this base and adds overflow.
         var baseBottomInset: CGFloat = 0
+        /// [FIX-261027-32] The composer's vertical-bar drop the base inset was
+        /// last computed with, so a change of it is told apart from a
+        /// composer resize (`composerDropGlideDuration`).
+        var appliedComposerDrop: CGFloat = 0
 
         // MARK: Stored state of the composer-shrink absorption  [T-send-composer-shrink-absorb]
         /// See `ComposerShrinkAbsorption`. `baseBottomInset` already has
@@ -377,6 +414,11 @@ extension CollectionViewMessageListV3 {
         // keyboard up that space is most of what is left on screen.
         var searchHidesComposer = false
         var searchActiveSub: AnyCancellable?
+
+        // MARK: Stored state of +PreviewTuck  [split seam]
+        // [FEAT-261025-03] See PreviewTuckState. `baseBottomInset` already
+        // has `previewTuck.applied` taken out of it.
+        var previewTuck = PreviewTuckState()
 
         // MARK: Stored state of +DecelDisplayLink  [split seam]
         // Declared here because extensions cannot hold stored properties. The

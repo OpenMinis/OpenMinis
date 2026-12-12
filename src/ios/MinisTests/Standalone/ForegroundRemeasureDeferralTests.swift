@@ -131,8 +131,9 @@ do {
     check("it still only records the content length",
           bgSink.contains("self.contentLengthAtBackground = len"))
     // The memory-warning purge must remain — it is the legitimate pressure valve.
+    // [PERF-261103-01] The cache is static now (one per process).
     check("the memory-warning purge is intact",
-          list.contains("self.attrStringHeightCache.removeAll()"))
+          list.contains("Self.attrStringHeightCache.removeAll()"))
 }
 
 print("")

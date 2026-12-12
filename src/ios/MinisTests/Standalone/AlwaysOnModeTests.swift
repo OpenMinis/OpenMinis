@@ -325,8 +325,8 @@ check("no SwiftUI Timer.publish (graph-bound timer UAF); 1 Hz comes from the con
       !overlay.contains("Timer.publish") && ctl.contains("RunLoop.main.add(timer, forMode: .common)") && ctl.contains("tick += 1"))
 check("pure black ground", overlay.contains("Color.black.ignoresSafeArea()") && overlay.contains("w.backgroundColor = .black"))
 check("no pulse under Reduce Motion or Low Power Mode", overlay.contains("reduceMotion || ProcessInfo.processInfo.isLowPowerModeEnabled"))
-check("model writing text reads as Replying…, no title as Working…",
-      overlay.contains("if s.toolName == \"text\" { return AppLocalized(\"Replying…\") }") && overlay.contains("AppLocalized(\"Working…\")"))
+check("model writing text reads as Responding (the Live Activity's word), no title as Working…",
+      overlay.contains("if s.toolName == \"text\" { return AppLocalized(\"Responding\") }") && overlay.contains("AppLocalized(\"Working…\")"))
 check("titles hold ≥ 2 s (no flicker)", ctl.contains("static let minTitleDuration: TimeInterval = 2"))
 check("the presenter follows isShowing", overlay.contains("AlwaysOnController.shared.$isShowing") && ctl.contains("AlwaysOnWindowPresenter.shared.start()"))
 check("overlay file is in the app target", pbx.contains("E5AOV0001 /* AlwaysOnOverlay.swift in Sources */,"))
@@ -390,7 +390,7 @@ check("the Screen Saver footer names the new menu row",
       && !content.contains("Use “Keep Screen Awake (This Chat)”"))
 check("the original footer sentence is kept (its translations)",
       content.contains("Text(\"Prevent the screen from sleeping while any session is running a task. May increase battery drain.\")"))
-for key in ["\"Keep Screen On\" : {", "\"Use Screen Saver\" : {", "\"Replying…\" : {", "\"Running %@\" : {", "\"Screen Saver: after the chosen time without a touch",
+for key in ["\"Keep Screen On\" : {", "\"Use Screen Saver\" : {", "\"Responding\" : {", "\"Running %@\" : {", "\"Screen Saver: after the chosen time without a touch",
             "\"Screen Saver\" : {", "\"After 30 Seconds\" : {", "\"After 1 Minute\" : {", "\"After 2 Minutes\" : {",
             "\"After 5 Minutes\" : {", "\"After %d Seconds\" : {"] {
     check("string catalog has \(key.prefix(40))", xc.contains(key))

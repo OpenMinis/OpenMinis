@@ -12,7 +12,6 @@
 import Foundation
 import SQLite3
 import SwiftAnthropic
-import UIKit
 import os.log
 
 private let iCloudLogger = AppLogger(category: "iCloud")
@@ -380,7 +379,7 @@ extension ChatStore {
 
     func loadSingleMessage(id: String) -> RawMessage? {
         let sql = """
-            SELECT id, session_id, role, parts_json, created_at, token_usage, reasoning_content, stream_interrupt_count, sort_order
+            SELECT id, session_id, role, parts_json, created_at, token_usage, reasoning_content, stream_interrupt_count, sort_order, sent_time
             FROM messages WHERE id = ?
         """
         var stmt: OpaquePointer?
@@ -412,6 +411,8 @@ extension ChatStore {
                     streamInterruptCount: streamInterruptCount
                 )
                 raw.sortOrder = sortOrder
+                // [FIX-261029-09] Synced, so every device re-sends the same text.
+                raw.sentTime = sqlite3_column_text(stmt, 9).map { String(cString: $0) }
                 message = raw
             }
         }
@@ -437,7 +438,7 @@ extension ChatStore {
 
     /// Estimated size of all session files (attachments, offloads, workspace, browser).
     func estimateFilesSize() -> Int64 {
-        let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first!
+        let library = AppDirectories.library
         let minisBase = library.appendingPathComponent("MinisChat/minis")
         return directorySize(minisBase)
     }
@@ -454,14 +455,14 @@ extension ChatStore {
 
     /// Estimated size of provider config JSON.
     func estimateProvidersSize() -> Int64 {
-        let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first!
+        let library = AppDirectories.library
         let configURL = library.appendingPathComponent("MinisChat/provider-config.json")
         return (try? configURL.resourceValues(forKeys: [.fileSizeKey]).fileSize).map { Int64($0) } ?? 0
     }
 
     /// Estimated size of env vars JSON.
     func estimateEnvVarsSize() -> Int64 {
-        let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first!
+        let library = AppDirectories.library
         let envURL = library.appendingPathComponent("MinisChat/env-vars.json")
         return (try? envURL.resourceValues(forKeys: [.fileSizeKey]).fileSize).map { Int64($0) } ?? 0
     }

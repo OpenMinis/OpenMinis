@@ -56,7 +56,7 @@ struct EnhancedBackgroundSettingsView: View {
                     // leg the app suspends ~30s after backgrounding and the
                     // Live Activity freezes; the location heartbeat is what
                     // keeps it refreshing.
-                    Text("Show agent task progress on the Lock Screen and in the Dynamic Island. Turning this off also removes the currently displayed Live Activity. Tip: enable Location Tracking below so the Live Activity keeps refreshing while the app stays in the background — without it, updates pause about 30 seconds after you leave the app.")
+                    Text("Show agent task progress on the Lock Screen and in the Dynamic Island. Turning this off also removes the currently displayed Live Activity. Tip: allow Minis to use your location so the Live Activity keeps refreshing while the app stays in the background — without it, updates pause about 30 seconds after you leave the app.")
                 }
             }
 
@@ -121,7 +121,9 @@ struct EnhancedBackgroundSettingsView: View {
                             .foregroundColor(.secondary)
                             .monospacedDigit()
                     }
-                    Slider(value: $keepAlive.speechVolume, in: 0.0...1.0, step: 0.1)
+                    // [T-readaloud-boost] The same value as the read-aloud
+                    // capsule's slider, which goes to 200%.
+                    Slider(value: $keepAlive.speechVolume, in: 0.0...ReadAloudVolume.maxValue, step: 0.1)
                 }
             } header: {
                 Text("Speech")
@@ -157,7 +159,15 @@ struct EnhancedBackgroundSettingsView: View {
                         }
                     }
             } footer: {
-                Text("Lets the agent keep working in the background and keeps the task Live Activity refreshing in real time. Uses coarse, low-accuracy location only as a background heartbeat — it does not track or store your precise location.")
+                // [FIX-261106-08] Says what the switch does. It only adds the
+                // 5 s location requests of the continuous mode
+                // (evaluateLocationUpdates); the background location session
+                // that keeps tasks alive runs with Enhanced Background +
+                // permission whatever it says (BackgroundKeepAliveManager).
+                // Gating that session on this switch would be one condition,
+                // but the switch is off by default, so it would silently stop
+                // the Live Activity refresh for every user who never touched it.
+                Text("Adds a location request every few seconds while a task runs in the background. It does not decide whether Minis uses location to stay alive: with Enhanced Background Execution on and location access allowed, Minis keeps a coarse background location session while a task runs (you see the location arrow), whatever this switch says. To stop that, set Location to Never for Minis in iPhone Settings. Location is used only as a heartbeat; it is not tracked or stored.")
             }
 
             Section {
@@ -259,7 +269,7 @@ struct EnhancedBackgroundSettingsView: View {
         utterance.voice = keepAlive.voiceForLanguage(lang)
         utterance.rate = keepAlive.speechRate
         utterance.pitchMultiplier = keepAlive.speechPitch
-        utterance.volume = keepAlive.speechVolume
+        utterance.volume = ReadAloudVolume.playerVolume(keepAlive.speechVolume)
         // Audio-session intent is declared through AudioSessionCoordinator inside
         // the player (begin on speak, end on didFinish/didCancel), matching the
         // real read-replies path instead of poking AVAudioSession directly.

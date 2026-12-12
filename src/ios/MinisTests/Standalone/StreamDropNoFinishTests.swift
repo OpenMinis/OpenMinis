@@ -215,7 +215,7 @@ check("stopReason is assigned from the done event only",
 checkEq("…exactly one assignment site", sse.components(separatedBy: "result.stopReason = ").count - 1, 1)
 check("isEmptyResponse treats nil stop + no content as empty (transient path)",
       vm.contains("return r.assistantText.isEmpty && r.toolEntries.isEmpty")
-        && vm.contains("return r.assistantText.isEmpty && r.toolEntries.isEmpty\n                    && !r.isStreamInterrupted"))
+        && vm.contains("return r.assistantText.isEmpty && r.toolEntries.isEmpty\n            && !r.isStreamInterrupted"))
 check("empty → transientError (auto-retry / fallback), not success",
       vm.contains("throw LLMError.transientError(message: \"Server returned an empty response (overloaded or upstream error)\")"))
 check("no-tool exit surfaces a nil stopReason (T-stream-drop-silent)",

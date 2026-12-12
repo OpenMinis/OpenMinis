@@ -122,8 +122,96 @@ extension CollectionViewMessageListV3.Coordinator {
             return unique
         }
 
+        /// [FIX-261102-19] Filling an empty list measures every message on the
+        /// main thread: 1.9 to 3.6 s for a chat of 2,000 messages on the iPhone
+        /// VM. Run during a push it stops the transition part way, with Back
+        /// and "..." still empty glass for as long as the fill takes, which
+        /// users saw as those buttons arriving late, later on longer chats.
+        /// So the first fill waits for the push to end. A later apply has
+        /// nothing to wait for, and without a transition nothing changes.
+        ///
+        /// [FIX-261104-17] Waiting left the page body blank for the whole push:
+        /// on a physical iPhone a cached reopen of a 438-message chat showed an
+        /// empty page from 12.71 to 13.21 and then froze 0.19 s on the fill, the
+        /// "half a second" users still felt. Now the newest messages, about two
+        /// and a half screens of them (`PushPreviewTail`), are applied right
+        /// away, so the page slides in with its last messages at the bottom; the
+        /// whole list follows when the push ends, as before. A chat that fits in
+        /// that budget is applied whole and not held at all.
+        private func holdFirstFillForPush(_ messages: [ChatMessage]) -> Bool {
+            if pushPreviewApplying { return false }
+            if firstFillHeld { return true }
+            guard !messages.isEmpty, dataSource?.snapshot().itemIdentifiers.isEmpty == true,
+                  let transition = viewController?.transitionCoordinator, transition.isAnimated else { return false }
+            let tailCount = pushPreviewTailCount(messages)
+            guard tailCount < messages.count else { return false }
+            firstFillHeld = true
+            transition.animate(alongsideTransition: nil) { [weak self] _ in
+                guard let self else { return }
+                self.firstFillHeld = false
+                guard let latest = self.vm?.messages else { return }
+                self.applySnapshot(messages: latest, caller: "after-push")
+            }
+            pushPreviewApplying = true
+            applySnapshot(messages: Array(messages.suffix(tailCount)), caller: "push-preview")
+            pushPreviewApplying = false
+            return true
+        }
+
+        /// How many of the newest messages fill the push preview. Reads only the
+        /// messages it counts, from the end.
+        private func pushPreviewTailCount(_ messages: [ChatMessage]) -> Int {
+            let cv = viewController?.collectionView
+            let height = max(cv?.bounds.height ?? 0, cv?.window?.bounds.height ?? 0, 700)
+            let width = max(cv?.bounds.width ?? 0, 320)
+            return PushPreviewTail.count(messageCount: messages.count, viewportHeight: height, width: width) { i in
+                let msg = messages[i]
+                switch msg.role {
+                case .user:
+                    return .user(chars: msg.content.count)
+                case .assistant:
+                    var text: [Int] = []
+                    var other = 0
+                    for block in msg.blocks {
+                        if case .text = block.kind { text.append(block.content.count) } else { other += 1 }
+                    }
+                    return .assistant(textChars: text, otherBlocks: other)
+                default:
+                    return .other
+                }
+            }
+        }
+
+        /// [PERF-261103-01] Tell the page, once per session, that rows are on
+        /// screen. Async: this runs inside UIKit / SwiftUI updates, where the
+        /// page must not change its state.
+        func reportFirstFillIfNeeded(itemCount: Int) {
+            guard itemCount > 0, let vm else { return }
+            let sid = vm.sessionId ?? "nil-session"
+            guard firstFillSessionId != sid else { return }
+            firstFillSessionId = sid
+            guard let onFirstFill else { firstFillUndelivered = true; return }
+            DispatchQueue.main.async { onFirstFill(sid) }
+        }
+
+        /// [FIX-261104-14] Tell the page, once per session, that the first fill
+        /// starts now. A chat reopened from the view model cache keeps its
+        /// loading dots back until then and shows them only if rows are still
+        /// missing a moment later, so a fill that is merely held for the push
+        /// does not look like a reload. The closure only schedules: this runs
+        /// inside the apply.
+        func noteFirstFillDue(_ messages: [ChatMessage]) {
+            guard !messages.isEmpty, let vm else { return }
+            let sid = vm.sessionId ?? "nil-session"
+            guard firstFillSessionId != sid, firstFillDueSessionId != sid else { return }
+            firstFillDueSessionId = sid
+            onFirstFillDue?(sid)
+        }
+
         func applySnapshot(messages rawMessages: [ChatMessage], caller: String = "?") {
             guard let vm, !vm.isLoadingSession else { return }
+            if holdFirstFillForPush(rawMessages) { return }
+            noteFirstFillDue(rawMessages)
 
             // [T-bridge-message-ui-leak] Single UI-collection sink for EVERY
             // path that pushes messages to the list (loadSession, live inject,
@@ -273,6 +361,32 @@ extension CollectionViewMessageListV3.Coordinator {
                                 let frameH = cellOpt?.frame.size.height ?? -1
                                 if let cell = cellOpt {
                                     cell.clearCachedHeight()
+                                }
+                                // [T-user-ask-pending-tap-drift] The re-measure
+                                // below goes through the estimate: the drop to
+                                // it leaves the offset alone, the growth back
+                                // takes the layout's visible-cell compensation.
+                                // For a pending user_ask card above newer
+                                // messages that moved the list DOWN by (real
+                                // height - estimate) on every option tap and
+                                // every "Next" - a few hundred points, the card
+                                // gone from the screen. Hold its top for the
+                                // re-measure so both steps leave it in place.
+                                if notification.userInfo?[ToggleAnchorMath.keepTopKey] as? Bool == true {
+                                    layout.topAnchoredIndex = i
+                                    self.keepTopGeneration &+= 1
+                                    let generation = self.keepTopGeneration
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self, weak layout] in
+                                        // A later tap extends the hold.
+                                        guard let self, self.keepTopGeneration == generation else { return }
+                                        if layout?.topAnchoredIndex == i { layout?.topAnchoredIndex = nil }
+                                    }
+                                    // [FIX-261025-26] On screen: measure in place
+                                    // rather than through the estimate (below).
+                                    if let cell = cellOpt {
+                                        self.remeasureInPlace(cell: cell, index: i)
+                                        break
+                                    }
                                 }
                                 layout.invalidateHeight(at: i)
                                 var snap = snapshot
@@ -716,7 +830,11 @@ extension CollectionViewMessageListV3.Coordinator {
                             // text — stream finalize, compaction re-parse,
                             // session reload — hits instead of re-measuring
                             // through the near-O(n^2) sizeThatFits path.
-                            if !isGrowing, let attrStr = block.cachedAttributedString {
+                            if AssistantTextVisibility.rendersNothing(block.content) {
+                                // [FIX-261107-17] Text that draws nothing (empty,
+                                // or only "[]()") gets no row, measured or not.
+                                layout.setEstimatedHeight(0, at: i)
+                            } else if !isGrowing, let attrStr = block.cachedAttributedString {
                                 let textWidth = max(cvWidth - 32, 100)
                                 let key = HeightCacheKey(
                                     content: block.content,
@@ -745,14 +863,14 @@ extension CollectionViewMessageListV3.Coordinator {
                                 let cacheable = !attrStr.containsAttachments(
                                     in: NSRange(location: 0, length: attrStr.length))
                                 let height: CGFloat
-                                if cacheable, let cached = attrStringHeightCache[key] {
+                                if cacheable, let cached = Self.attrStringHeightCache[key] {
                                     height = cached
                                     heightCacheHits += 1
                                 } else {
                                     let t0 = CFAbsoluteTimeGetCurrent()
                                     height = Self.measureAttributedStringHeight(attrStr, width: textWidth)
                                     heightMeasureSeconds += CFAbsoluteTimeGetCurrent() - t0
-                                    if cacheable { attrStringHeightCache[key] = height }
+                                    if cacheable { Self.attrStringHeightCache[key] = height }
                                     heightCacheMisses += 1
                                 }
                                 // height includes the text view's 8pt insets;
@@ -857,7 +975,7 @@ extension CollectionViewMessageListV3.Coordinator {
                         // cell lands at its true height and contentSize stays
                         // stable through the glide. Falls back to the coarse
                         // estimator for compactDivider / systemInfo / empty.
-                        if let msg = messages.first(where: { $0.id == msgId }),
+                        if let msg = messageIndex[msgId].flatMap({ $0 < messages.count ? messages[$0] : nil }),
                            msg.role == .user {
                             // Real wrap is bounded by maxContentWidth (the
                             // .frame(maxWidth:) on BridgedWholeMessageV3); using
@@ -910,7 +1028,7 @@ extension CollectionViewMessageListV3.Coordinator {
                         "caller=\(caller) items=\(measured) hits=\(heightCacheHits) "
                         + "misses=\(heightCacheMisses) hitRate=\(rate)% "
                         + "measured=\(String(format: "%.1f", ms))ms "
-                        + "cacheSize=\(attrStringHeightCache.count)")
+                        + "cacheSize=\(Self.attrStringHeightCache.count)")
                 }
                 #endif
             }
@@ -1139,6 +1257,14 @@ extension CollectionViewMessageListV3.Coordinator {
             (viewController?.collectionView as? NoAnimationCollectionView)?.isApplyingSnapshot = true
             dataSource.apply(snapshot, animatingDifferences: false)
             (viewController?.collectionView as? NoAnimationCollectionView)?.isApplyingSnapshot = false
+            // [SendPerf] PERF-261020-03: the apply that first holds a just-sent
+            // user bubble starts the first-frame probe (no-op otherwise).
+            SendPerf.snapshotApplied(messages: messages) { [weak self] in
+                guard let self, let cv = self.viewController?.collectionView,
+                      let id = messages.last(where: { $0.role == .user })?.id,
+                      let idx = self.dataSource?.snapshot().indexOfItem(.wholeMessage(id)) else { return false }
+                return cv.indexPathsForVisibleItems.contains(IndexPath(item: idx, section: 0))
+            }
             // [ToolLifecycle] Stage 5: log newly-inserted tool blocks now in the
             // applied snapshot. Only fires for inserts, so volume stays proportional
             // to actual new tool blocks appearing in the chat UI.
@@ -1183,8 +1309,12 @@ extension CollectionViewMessageListV3.Coordinator {
                 // This causes the new cell to inherit the old cell's height (e.g. a 28pt
                 // footer height applied to a new text block), leading to overlap.
                 if !inserted.isEmpty, let layout = snapshotLayout {
+                    // [PERF-261103-01] itemToIndex (rebuilt above from
+                    // newItems), not newItems.firstIndex(of:): a first fill
+                    // inserts every item, and the linear search made this
+                    // O(n^2), ~120 ms for 1,664 items on the iPhone VM.
                     for item in inserted {
-                        if let idx = newItems.firstIndex(of: item) {
+                        if let idx = itemToIndex[item] {
                             layout.invalidateHeight(at: idx)
                         }
                     }
@@ -1223,13 +1353,15 @@ extension CollectionViewMessageListV3.Coordinator {
                         footerDirtyMessageIds.insert(msgId)
                     }
                 }
-                for msgId in footerDirtyMessageIds {
-                    invalidateFooterHeightCaches(messageId: msgId)
-                }
+                // [PERF-261103-01] One pass for all of them: per message it
+                // copied the snapshot and walked every item, O(n^2) on a
+                // first fill (~50 ms for 230 messages).
+                invalidateFooterHeightCaches(messageIds: footerDirtyMessageIds)
 
                 cv.layoutIfNeeded()
                 snapshotLayout?.suppressContentOffsetAdjustment = false
                 isFlushing = false
+                reportFirstFillIfNeeded(itemCount: newItems.count)
                 // [T-send-composer-shrink-absorb] The sent bubble and the
                 // typing row land here: let them take the space the composer
                 // is giving up before the pin below scrolls for them.
@@ -1280,4 +1412,106 @@ extension CollectionViewMessageListV3.Coordinator {
                 isFlushing = false
             }
         }
+
+        /// [FIX-261025-26] Re-measure a visible cell that changed height in
+        /// place (the pending user_ask card on a page change) without the drop
+        /// to its estimate. That drop shrank the content for one pass; with the
+        /// card at the end of the list UIKit clamped the offset to the smaller
+        /// maximum, and the growth back - its compensation skipped by keepTop -
+        /// left the list that much lower: the card's buttons under the
+        /// composer (sim, browsing 10pt above the bottom: offset 2522.7 ->
+        /// 2457.7, card 75pt under the bar after one Next).
+        ///
+        /// The measured height goes straight into the layout, so cells above
+        /// do not move and the card's top stays put, as keepTop intends. When
+        /// the end of the list was on screen, the card's bottom edge is held
+        /// instead, the way a list resting at its end behaves, but never so
+        /// far that its top leaves the screen. A card with newer messages
+        /// below it (the T-user-ask-pending-tap-drift case) keeps its top.
+        func remeasureInPlace(cell: SelfSizingCell, index i: Int) {
+            guard let cv = viewController?.collectionView,
+                  let layout = cv.collectionViewLayout as? MessageListLayout else { return }
+            let ip = IndexPath(item: i, section: 0)
+            guard let attrs = layout.layoutAttributesForItem(at: ip)?.copy() as? UICollectionViewLayoutAttributes else { return }
+            let old = attrs.frame
+            let offset = cv.contentOffset.y
+            let visibleBottom = offset + cv.bounds.height - cv.adjustedContentInset.bottom
+            let endOnScreen = cv.contentSize.height <= visibleBottom + 1
+            cell.contentView.setNeedsLayout()
+            cell.contentView.layoutIfNeeded()
+            cell.clearCachedHeight()
+            let height = cell.preferredLayoutAttributesFitting(attrs).size.height
+            let delta = height - old.height
+            AppLogger(category: "ThinkingCollapse").info("[ThinkingCollapse] IN-PLACE idx=\(i) h=\(String(format: "%.1f→%.1f", old.height, height)) endOnScreen=\(endOnScreen)")
+            guard abs(delta) > 0.5 else { return }
+            layout.setMeasuredHeight(height, at: i)
+            layout.invalidateLayout()
+            cv.layoutIfNeeded()
+            guard endOnScreen else { return }
+            let minOffset = -cv.adjustedContentInset.top
+            let maxOffset = max(minOffset, cv.contentSize.height - cv.bounds.height + cv.adjustedContentInset.bottom)
+            let target = delta > 0
+                ? max(offset, min(offset + delta, old.minY - cv.adjustedContentInset.top))
+                : offset + delta
+            let clamped = min(max(target, minOffset), maxOffset)
+            if abs(clamped - cv.contentOffset.y) > 0.5 {
+                cv.setContentOffset(CGPoint(x: cv.contentOffset.x, y: clamped), animated: false)
+            }
+        }
 }
+
+// BEGIN PushPreviewTail
+/// [FIX-261104-17] How many of the newest messages the first fill applies while
+/// the push is still running (see `holdFirstFillForPush`). Counted from the end
+/// until a rough height reaches `screens` viewports, or a block / message cap is
+/// hit so a chat of tiny tool rows cannot turn the preview into the whole fill.
+///
+/// The height is deliberately rough and errs low: wide-script text per line,
+/// tool rows at a few points (several fold into one row). Erring low takes more
+/// messages, never too few to cover the screen. Whole messages only, so a
+/// message's tool folding is never cut in half.
+enum PushPreviewTail {
+    enum Shape {
+        case user(chars: Int)
+        case assistant(textChars: [Int], otherBlocks: Int)
+        case other
+    }
+
+    static let screens: CGFloat = 2.5
+    static let maxBlocks = 200
+    static let maxMessages = 80
+
+    static func estimatedHeight(_ shape: Shape, width: CGFloat) -> CGFloat {
+        let charsPerLine = max(16, (width - 40) / 8)
+        func lines(_ chars: Int) -> CGFloat { max(1, (CGFloat(chars) / charsPerLine).rounded(.up)) }
+        switch shape {
+        case .user(let chars):
+            return 48 + (lines(chars) - 1) * 22
+        case .assistant(let textChars, let otherBlocks):
+            return 20 + textChars.reduce(0) { $0 + 8 + lines($1) * 22 } + CGFloat(otherBlocks) * 10
+        case .other:
+            return 30
+        }
+    }
+
+    static func count(messageCount: Int, viewportHeight: CGFloat, width: CGFloat,
+                      shape: (Int) -> Shape) -> Int {
+        guard messageCount > 0 else { return 0 }
+        let budget = viewportHeight * screens
+        var total: CGFloat = 0
+        var blocks = 0
+        var n = 0
+        for i in stride(from: messageCount - 1, through: 0, by: -1) {
+            let s = shape(i)
+            total += estimatedHeight(s, width: width)
+            switch s {
+            case .assistant(let text, let other): blocks += text.count + other
+            default: blocks += 1
+            }
+            n += 1
+            if total >= budget || blocks >= maxBlocks || n >= maxMessages { break }
+        }
+        return n
+    }
+}
+// END PushPreviewTail

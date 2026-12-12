@@ -102,7 +102,7 @@ do {
                   "Anthropic-Dangerous-Direct-Browser-Access"] {
         check("…includes \(field)", mimicry[field] != nil)
     }
-    checkEq("User-Agent names the CLI", mimicry["User-Agent"], "claude-cli/2.1.280 (external, cli)")
+    checkEq("User-Agent names the CLI", mimicry["User-Agent"], "claude-cli/2.1.321 (external, cli)")
     // Both call sites must READ the shared constant. A re-inlined copy in either
     // file is the drift that produced #360.
     check("the token path applies the shared constant",

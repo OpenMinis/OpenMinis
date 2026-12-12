@@ -204,7 +204,6 @@ for a in ["static let encryptedReasoningMarker", "static let responsesAPIProvide
           "private static func globallyDedupeToolCallIds(",
           "private static func sanitizeToolCallAdjacency(",
           "private static func splitResponsesAPIIds(",
-          "private static func capChatId(",
           "private static func capResponsesId(",
           "private static let maxChatCompletionsIdLength", "private static let maxResponsesAPIIdLength"] { emit(decl(OAI, a)) }
 emit("}")

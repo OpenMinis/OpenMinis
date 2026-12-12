@@ -7,7 +7,6 @@
 //
 
 #import <Foundation/Foundation.h>
-#import <UIKit/UIKit.h>
 #import "NativeOffloadUtils.h"
 #include "kernel/native_offload.h"
 #include <unistd.h>
@@ -41,7 +40,7 @@ static NSString *const HELP_TEXT =
 // Map shorthand settings names to URL strings
 static NSString *resolve_settings_url(NSString *input) {
     if ([input isEqualToString:@"settings"]) {
-        return UIApplicationOpenSettingsURLString;
+        return noff_app_settings_url();
     }
     // settings://wifi → App-Prefs:root=WIFI (approximate; actual deep links vary by iOS version)
     // We use the standard openSettingsURLString which goes to our app's settings
@@ -65,6 +64,17 @@ static NSString *resolve_settings_url(NSString *input) {
     return input;
 }
 
+// BEGIN KnownOptions
+/// [FEAT-261030-05] Every option this tool reads, from its noff_find_arg /
+/// noff_has_flag call sites (helper wrappers and option tables included); "="
+/// marks one that takes a value. The handler rejects anything else
+/// (noff_reject_unknown_options): add an option here when the tool starts
+/// reading one.
+static NSArray<NSString *> *known_options(void) {
+    return @[];
+}
+// END KnownOptions
+
 static int open_handler(int argc, char **argv,
                          int stdin_fd, int stdout_fd, int stderr_fd) {
     if (noff_has_flag(argc, argv, "--help") || noff_has_flag(argc, argv, "-h")) {
@@ -74,6 +84,12 @@ static int open_handler(int argc, char **argv,
 
     BOOL compact = noff_has_flag(argc, argv, "--compact");
     BOOL quiet = noff_has_flag(argc, argv, "-q") || noff_has_flag(argc, argv, "--quiet");
+    // [FEAT-261030-05] An option this tool does not read is an error, not ignored.
+    {
+        int bad = noff_reject_unknown_options(argc, argv, TOOL_NAME, noff_get_subcommand(argc, argv) ?: @"unknown",
+                                              known_options(), stdout_fd, compact, quiet);
+        if (bad >= 0) return bad;
+    }
 
     // The URL is the first positional argument (subcommand position)
     NSString *urlArg = noff_get_subcommand(argc, argv);
@@ -99,12 +115,10 @@ static int open_handler(int argc, char **argv,
     dispatch_semaphore_t sem = dispatch_semaphore_create(0);
 
     dispatch_async(dispatch_get_main_queue(), ^{
-        [UIApplication.sharedApplication openURL:url
-                                         options:@{}
-                               completionHandler:^(BOOL success) {
+        noff_open_url(url, ^(BOOL success) {
             opened = success;
             dispatch_semaphore_signal(sem);
-        }];
+        });
     });
 
     dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC));

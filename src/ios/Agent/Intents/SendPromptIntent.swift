@@ -1,6 +1,5 @@
 import AppIntents
 import Foundation
-import UIKit
 import UniformTypeIdentifiers
 import UserNotifications
 
@@ -41,10 +40,13 @@ struct SendPromptIntent: AppIntent {
     @Parameter(title: "Send Notifications", description: "When enabled, posts a system notification when the task starts and again when it finishes. Turn this off for automations that run silently. The app's global task-notification setting still applies.", default: true)
     var sendCompletionNotification: Bool
 
+    @Parameter(title: "Read Replies", description: "Automatic follows the app's Read replies setting. On reads this run aloud even when that setting is off. Off keeps this run silent.", default: .auto)
+    var speechMode: ShortcutSpeechMode
+
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<SendPromptResult> & ProvidesDialog {
         // Ensure BackgroundKeepAliveManager is set up
-        BackgroundKeepAliveManager.shared.setup()
+        KeepAlive.setup()
 
         // [T-shortcuts-eager-keepalive] Arm keep-alive BEFORE any await. For an
         // existing session we already know the id; for a NEW session we don't
@@ -58,7 +60,7 @@ struct SendPromptIntent: AppIntent {
         var eagerArmed = false
         var eagerSkipReason: String? = nil
         if !eagerInitialSid.isEmpty {
-            let r = BackgroundKeepAliveManager.shared.armEagerlyForShortcut(
+            let r = KeepAlive.armEagerlyForShortcut(
                 sessionId: eagerInitialSid, caller: "SendPromptIntent")
             eagerArmed = r.armed
             eagerSkipReason = r.skipReason
@@ -141,13 +143,13 @@ struct SendPromptIntent: AppIntent {
         // For new sessions, create the DB record first
         if isNewSession {
             vm.sessionSource = "shortcut"
-            await vm.ensureSessionReturningId()
+            await vm.ensureSessionReturningId(reason: .intent)
             // [T-shortcuts-eager-keepalive] Real id now known — re-arm with it
             // (keeps activeSessions non-empty across the swap) and drop the
             // placeholder so it doesn't linger. Re-arm is idempotent when the
             // engine is already running.
             if let placeholder = placeholderSid, let realSid = vm.sessionId {
-                BackgroundKeepAliveManager.shared.armEagerlyForShortcut(
+                KeepAlive.armEagerlyForShortcut(
                     sessionId: realSid, caller: "SendPromptIntent.swap")
                 SessionActivityTracker.shared.setInactive(placeholder,
                     source: "SendPromptIntent.eager.placeholderSwap")
@@ -162,12 +164,10 @@ struct SendPromptIntent: AppIntent {
             }
         }
 
-        // Add file attachments if provided
-        if let intentFiles = files {
-            for file in intentFiles {
-                let name = Self.resolvedFileName(for: file)
-                vm.addDataAttachment(data: file.data, fileName: name)
-            }
+        // File attachments travel with the prompt, not through the composer
+        // (FIX-261018-07: staging them there also sent the user's own drafts).
+        let promptFiles: [InputAttachment] = (files ?? []).compactMap { file in
+            vm.makeDataAttachment(data: file.data, fileName: Self.resolvedFileName(for: file))
         }
 
         // Send the prompt through the programmatic channel. [T-p0-programmatic-prompt]
@@ -175,7 +175,8 @@ struct SendPromptIntent: AppIntent {
         // isProcessing guard and report "Running" for a prompt that never
         // went anywhere; now it is queued as the next turn, and a genuine
         // refusal is surfaced instead of faked.
-        let submitOutcome = vm.submitProgrammaticPrompt(prompt, origin: .shortcut, silent: true)
+        let submitOutcome = vm.submitProgrammaticPrompt(prompt, attachments: promptFiles, origin: .shortcut, silent: true,
+                                                        speech: speechMode.turnOverride)
 
         let sid = vm.sessionId ?? "unknown"
         // [T-shortcut-wait-queued-turn] Captured right here, before any await:
@@ -334,6 +335,7 @@ struct SendPromptIntent: AppIntent {
             \.$model
             \.$waitForResult
             \.$sendCompletionNotification
+            \.$speechMode
         }
     }
 
@@ -368,6 +370,33 @@ struct SendPromptIntent: AppIntent {
             .map { $0.content }
         let text = textBlocks.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
         return text.isEmpty ? "Task completed." : text
+    }
+}
+
+/// [T-shortcut-speech-mode] "Read Replies" choice on the Shortcuts actions
+/// (OpenMinis#463): speak or silence one run without changing the app's own
+/// Read replies switch. Raw values are stored in saved shortcuts — never rename.
+/// The parameter is never required and defaults to `.auto`, so a shortcut saved
+/// before it existed keeps exactly its old behaviour.
+enum ShortcutSpeechMode: String, AppEnum {
+    case auto
+    case off
+    case on
+
+    static var typeDisplayRepresentation = TypeDisplayRepresentation(name: "Read Replies")
+
+    static var caseDisplayRepresentations: [ShortcutSpeechMode: DisplayRepresentation] = [
+        .auto: DisplayRepresentation(title: "Automatic"),
+        .off: DisplayRepresentation(title: "Off"),
+        .on: DisplayRepresentation(title: "On"),
+    ]
+
+    var turnOverride: TurnSpeechOverride {
+        switch self {
+        case .auto: return .auto
+        case .off: return .off
+        case .on: return .on
+        }
     }
 }
 
@@ -418,8 +447,10 @@ enum ShortcutNotification {
 
         // [T-mac-dock-badge] Through the badge ledger, not "icon + 1". The
         // ledger lives on the main actor; post() stays fire-and-forget.
+        // [FIX-261027-33] The badge as it stands (unread + running): the
+        // run's conversation counts through its unread mark, once.
         Task { @MainActor in
-            content.badge = NSNumber(value: BackgroundKeepAliveManager.shared.noteUnseenNotification())
+            content.badge = NSNumber(value: KeepAlive.appBadgeTotal())
             let request = UNNotificationRequest(
                 identifier: id,
                 content: content,
@@ -508,13 +539,13 @@ final class ShortcutNotificationDelegate: NSObject, UNUserNotificationCenterDele
         // little background time for the run to pick it up, and open the app
         // only for "Open App" or a plain tap.
         if userInfo["userAskRequestId"] != nil {
-            let bgTask = UIApplication.shared.beginBackgroundTask(withName: "user-ask-answer")
+            let bgTask = AppLifecycle.beginBackgroundTask(withName: "user-ask-answer")
             Task { @MainActor in
                 let outcome = UserAskCenter.shared.handleNotificationResponse(response)
                 if outcome == .openApp { Self.openSession(from: userInfo) }
                 completionHandler()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 25) {
-                    if bgTask != .invalid { UIApplication.shared.endBackgroundTask(bgTask) }
+                    if bgTask != .invalid { AppLifecycle.endBackgroundTask(bgTask) }
                 }
             }
             return
@@ -561,7 +592,7 @@ final class ShortcutNotificationDelegate: NSObject, UNUserNotificationCenterDele
         // still calls this ("foreground"), but nobody is looking at the card.
         if notification.request.content.userInfo["userAskRequestId"] != nil {
             DispatchQueue.main.async {
-                let away = MainActor.assumeIsolated { BackgroundKeepAliveManager.shared.userIsAway }
+                let away = MainActor.assumeIsolated { KeepAlive.userIsAway }
                 completionHandler(away ? [.banner, .sound] : [])
             }
             return

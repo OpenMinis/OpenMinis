@@ -19,7 +19,7 @@ struct MemoryManagementView: View {
     @AppStorage("memory.global.enabled") private var memoryGlobalEnabled: Bool = true
 
     var body: some View {
-        List {
+        SettingsList {
             Section {
                 Toggle(AppLocalized("settings_memory_global_enabled"), isOn: $memoryGlobalEnabled)
             } footer: {
@@ -239,6 +239,7 @@ private struct MemoryFileEditView: View {
 
             TextEditor(text: $content)
                 .font(.system(.caption, design: .monospaced))
+                .keepsLeftToRight()  // [FEAT-261105-11] Markdown source
                 .padding(.horizontal, 12)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .onChange(of: content) { _ in
@@ -329,12 +330,4 @@ private struct MemoryFileEditView: View {
             saveError = error.localizedDescription
         }
     }
-}
-
-extension Notification.Name {
-    /// Posted after a memory file (GLOBAL.md or daily log) is written
-    /// locally — either by the user editing in MemoryManagementView, by
-    /// memory_write tool, or by an inbound iCloud sync merge. Observers
-    /// can use this to refresh their in-memory snapshot of memory files.
-    static let memoryFilesDidChange = Notification.Name("com.openminis.app.memoryFilesDidChange")
 }

@@ -43,6 +43,8 @@ struct ProvidersCollection: ConfigCollection {
             customUserAgent(for: id),
             appendV1Suffix(for: id),
             imageEndpointMode(for: id),
+            responseIdleTimeout(for: id),
+            networkRoute(for: id),
             // [T-minis-config-provider-add] API key is now WRITABLE (literal or
             // `$$ENV`) but reading it still returns permission_denied — the
             // secret only ever moves INTO Keychain, never back out.
@@ -298,6 +300,27 @@ struct ProvidersCollection: ConfigCollection {
         )
     }
 
+    /// [FEAT-261019-01] The provider detail page's Network picker. Device-local
+    /// (NetworkSettings.providerRoutes), not part of the synced provider record.
+    private func networkRoute(for id: String) -> ConfigField {
+        ClosureField(
+            path: "providers.\(id).networkRoute",
+            displayName: "Network",
+            description: "How this provider's requests connect: default (follow network.defaultRoute), direct, tailscale, or proxy:<id or name> (see `minis-config get proxies`). Kept on this device only. Needs iOS 17; earlier versions always connect directly.",
+            valueSchema: .string(maxLength: 128),
+            risk: .sensitive, revertable: true,
+            readable: ConfigReadable(.custom(NetworkConfigRoute.phrase)),
+            reader: { .string(NetworkHub.shared.providerRoute(id).raw) },
+            writer: { [self] v in
+                guard case .string(let raw) = v else { throw ConfigError.typeMismatch(expected: "string") }
+                guard instance(id) != nil else { throw ConfigError.unknownPath("providers.\(id)") }
+                NetworkHub.shared.setProviderRoute(NetworkRoute(raw: raw), for: id)
+            },
+            normalizer: { try NetworkConfigRoute.normalize($0) },
+            validator: { try NetworkConfigRoute.validate($0, allowFollow: true) }
+        )
+    }
+
     private func enabled(for id: String) -> ConfigField {
         ClosureField(
             path: "providers.\(id).isEnabled",
@@ -369,6 +392,39 @@ struct ProvidersCollection: ConfigCollection {
                 }
             }
         )
+    }
+
+    /// [T-minis-config-coverage] The provider page's "Response idle timeout"
+    /// (T-sse-idle-timeout). Same store the page writes: per device, keyed by
+    /// instance id, where "default" means "nothing stored".
+    private func responseIdleTimeout(for id: String) -> ConfigField {
+        let d = ResponseIdleTimeoutSetting.self
+        return ClosureField(
+            path: "providers.\(id).responseIdleTimeout",
+            displayName: "Response idle timeout",
+            description: "Seconds to wait for the next piece of a streamed reply (the first piece included) before the request is treated as stalled and retried. Not a limit on total reply time. \(d.minSeconds)..\(d.maxSeconds), default \(d.defaultSeconds); raise it for slow reasoning models behind a gateway. Only OpenAI-compatible providers use it (an OpenAI-type provider, Chat Completions or Responses format, with an API key or a custom base URL); a large request is given longer for its first event (1.2 s per 1000 tokens, up to 600 s); for every other provider the value is fixed at \(d.defaultSeconds) and writes are rejected. Stored on this device only.",
+            valueSchema: .int(min: d.minSeconds, max: d.maxSeconds),
+            risk: .normal, revertable: true,
+            readable: ConfigReadable(.number(.seconds)),
+            reader: { [self] in
+                guard let inst = instance(id) else { return .null }
+                return .int(Self.usesResponseIdleTimeout(inst) ? d.seconds(forInstanceId: id) : d.defaultSeconds)
+            },
+            writer: { [self] v in
+                guard case .int(let seconds) = v else { throw ConfigError.typeMismatch(expected: "int") }
+                guard let inst = instance(id) else { throw ConfigError.invalidValue("Provider not found") }
+                guard Self.usesResponseIdleTimeout(inst) else {
+                    throw ConfigError.invalidValue("Response idle timeout only applies to OpenAI-compatible providers (an OpenAI-type provider with an API key or a custom base URL). This provider always uses \(d.defaultSeconds) seconds.")
+                }
+                d.set(seconds, forInstanceId: id)
+            }
+        )
+    }
+
+    /// Same rule as the section's visibility in ProviderInstanceDetailView.
+    static func usesResponseIdleTimeout(_ inst: ProviderInstance) -> Bool {
+        (inst.providerType == .openAI || inst.providerType == .openAIResponses)
+            && !(inst.credentialType == .oauth && inst.effectiveCustomBaseURL == nil)
     }
 
     private func appendV1Suffix(for id: String) -> ConfigField {

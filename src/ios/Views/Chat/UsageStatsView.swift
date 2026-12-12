@@ -1,210 +1,123 @@
+import Charts
 import SwiftUI
+
+// [T-usage-step2] The usage page, built on the shared aggregation layer
+// (UsageAggregator / UsageReport in ChatStore+UsageStats.swift, which runs the
+// 44 shared vectors). Every number on screen comes from that report, so iOS
+// and Android count the same way (src/shared/usage/USAGE_METRICS_SPEC.md):
+// total = input + cache read + cache write + output; the cache hit rate only
+// over rows that report a cache ("—" otherwise); ranges end at tomorrow 00:00.
 
 // MARK: - ViewModel
 
 @MainActor
-class UsageStatsViewModel: ObservableObject {
-    /// [T-token-attribution-snapshot] How much to trust a row's model.
-    enum Attribution: String {
-        /// Per-message snapshot: the model that actually served the request.
-        case measured
-        /// Pre-snapshot row, inferred from the session's CURRENT model. Shown,
-        /// but labelled — it may be wrong if the session ever switched models.
-        case estimated
-        /// Orphaned row: no snapshot and no session left to infer from.
-        case unknownSession
-        /// Snapshot present but the model is gone from the live config
-        /// (provider deleted). Renders normally FROM the snapshot — this is the
-        /// case that used to disappear into "Other".
-        case measuredRemoved
+final class UsageStatsViewModel: ObservableObject {
+    /// Remembered per device (design §5.1, §3.3): range, dimension, exact ids.
+    @Published var range: UsageRange {
+        didSet { UserDefaults.standard.set(range.rawValue, forKey: Self.rangeKey); reload() }
+    }
+    @Published var groupBy: UsageGroupBy {
+        didSet { UserDefaults.standard.set(groupBy.rawValue, forKey: Self.groupByKey); reload() }
+    }
+    @Published var exactModelIds: Bool {
+        didSet { UserDefaults.standard.set(exactModelIds, forKey: Self.exactKey); reload() }
     }
 
-    struct ModelStats {
-        let modelId: String
-        let displayName: String
-        var attribution: Attribution = .measured
-        /// Provider section resolved from the snapshot's ProviderType rawValue,
-        /// which survives the provider being deleted. nil falls back to the
-        /// live-config lookup.
-        var providerGroupOverride: String? = nil
-        var inputTokens: Int = 0
-        var outputTokens: Int = 0
-        var cacheCreationTokens: Int = 0
-        var cacheReadTokens: Int = 0
-        var distinctDays: Set<String> = []
-        var distinctSessions: Set<String> = []
+    @Published private(set) var report: UsageReport?
+    /// False when no stored row counts in ANY range (the first-run empty state).
+    @Published private(set) var hasAnyUsage = true
+    @Published private(set) var isLoading = false
 
-        /// Unique per (model, attribution) — see the ForEach that uses it.
-        var rowKey: String { "\(modelId)#\(attribution.rawValue)" }
+    private static let rangeKey = "usageStats.range"
+    private static let groupByKey = "usageStats.groupBy"
+    private static let exactKey = "usageStats.exactModelIds"
+    private var loadTask: Task<Void, Never>?
 
-        /// One short line for the two states a user can act on, else nil.
-        ///
-        /// `.estimated` deliberately returns nil. It was explained at first,
-        /// but it is by far the most common state — every row predating the
-        /// per-message columns — and repeating the same sentence under almost
-        /// every row read as noise rather than information. The distinction is
-        /// still enforced underneath: estimated rows keep their own bucket and
-        /// never merge into a measured one, so the numbers stay honest even
-        /// with the label gone.
-        var attributionCaveat: String? {
-            switch attribution {
-            case .measured, .estimated:
-                return nil
-            case .unknownSession:
-                return AppLocalized(
-                    "Model unknown — the session record was deleted",
-                    comment: "Usage stats: orphaned row")
-            case .measuredRemoved:
-                return AppLocalized(
-                    "No longer in your configured providers",
-                    comment: "Usage stats: model removed from config")
-            }
-        }
-
-        var totalTokens: Int { inputTokens + outputTokens + cacheCreationTokens + cacheReadTokens }
-        var dailyAvgTokens: Int {
-            let days = max(distinctDays.count, 1)
-            return totalTokens / days
-        }
-        var sessionAvgTokens: Int {
-            let sessions = max(distinctSessions.count, 1)
-            return totalTokens / sessions
-        }
+    init() {
+        let d = UserDefaults.standard
+        range = d.string(forKey: Self.rangeKey).flatMap(UsageRange.init(rawValue:)) ?? .last7Days
+        groupBy = d.string(forKey: Self.groupByKey).flatMap(UsageGroupBy.init(rawValue:)) ?? .provider
+        exactModelIds = d.bool(forKey: Self.exactKey)
     }
 
-    struct ProviderGroup: Identifiable {
-        let id: String // provider name
-        var models: [ModelStats]
-        var totalTokens: Int { models.reduce(0) { $0 + $1.totalTokens } }
+    func reload() {
+        loadTask?.cancel()
+        loadTask = Task { await load() }
     }
 
-    @Published var providers: [ProviderGroup] = []
-    @Published var grandTotalInput: Int = 0
-    @Published var grandTotalOutput: Int = 0
-    @Published var grandTotalCacheCreation: Int = 0
-    @Published var grandTotalCacheRead: Int = 0
-    @Published var isLoaded = false
-
-    private static let dayFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.dateFormat = "yyyy-MM-dd"
-        return f
-    }()
+    /// The pure report, computed on a background thread.
+    nonisolated static func aggregate(_ rows: [UsageRow], _ query: UsageQuery) async -> UsageReport {
+        await Task.detached(priority: .userInitiated) {
+            UsageAggregator.report(rows: rows, query: query)
+        }.value
+    }
 
     func load() async {
-        let records = await ChatStore.shared.fetchUsageStats()
-
-        // Resolve each model id to a PROVIDER-TYPE group (what the user sees in
-        // the Providers list — OpenAI + its compatibles, Anthropic, Gemini, xAI,
-        // OpenRouter, …). We group by ProviderType, NOT by the model's own
-        // `provider` string (which is inconsistent: "Gemini"/"OpenRouter"/"doubao"
-        // …). Priority for a given model id:
-        //   1) a configured provider instance that owns this model → its
-        //      providerType.displayName (an OpenAI-compatible vendor like DeepSeek/
-        //      Groq/Doubao/Azure all correctly fold into "OpenAI").
-        //   2) a static built-in model → its provider, normalized.
-        //   3) neither (a since-deleted instance / renamed model) → "Other".
-        let store = ProviderConfigStore.shared
-        // modelId → providerType.displayName, from configured instances.
-        let instanceMap = Dictionary(store.instances.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        var modelIdToProviderGroup: [String: String] = [:]
-        for entry in store.modelEntries {
-            if let inst = instanceMap[entry.providerInstanceId] {
-                modelIdToProviderGroup[entry.model.id] = inst.providerType.displayName
-            }
+        isLoading = true
+        defer { isLoading = false }
+        var query = UsageQuery(range: range, timeZone: .current, now: Date())
+        query.groupBy = groupBy
+        query.exactModelId = exactModelIds
+        query.firstWeekday = Calendar.current.firstWeekday
+        query.loadLiveProviders()
+        // [T-usage-page-perf] Only the rows the range can contain are read
+        // (inside the ChatStore actor, briefly); parsing and aggregating them
+        // runs off that actor, so a running agent's message writes and sync
+        // marking no longer queue behind a big history on every range switch.
+        let rows = await ChatStore.shared.fetchUsageRows(since: UsageAggregator.boundedRangeStart(query))
+        guard !Task.isCancelled else { return }
+        let result = await Self.aggregate(rows, query)
+        guard !Task.isCancelled else { return }
+        // The first-run empty state needs to know whether ANY range has a
+        // counted row; ALL answers that directly (no counted row → no range).
+        var any = result.range != nil && (result.activeDays > 0 || result.totals.total > 0)
+        if range == .all {
+            any = result.range != nil
+        } else if !any {
+            var all = query
+            all.range = .all
+            let allRows = await ChatStore.shared.fetchUsageRows()
+            guard !Task.isCancelled else { return }
+            any = await Self.aggregate(allRows, all).range != nil
         }
-        // Fallback map + display names from static built-in models.
-        let staticLookup = Dictionary(LLMModel.allModels.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        func providerGroup(for modelId: String) -> String {
-            if let g = modelIdToProviderGroup[modelId] { return g }
-            if let p = staticLookup[modelId]?.provider {
-                // Normalize built-in provider strings to ProviderType display names.
-                switch p {
-                case "Google", "Gemini", "Google Gemini": return ProviderType.gemini.displayName
-                case "xAI":       return ProviderType.xAI.displayName
-                case "OpenRouter": return ProviderType.openRouter.displayName
-                default:          return p   // "Anthropic"/"OpenAI" already canonical
-                }
-            }
-            return AppLocalized("Other", comment: "Usage stats: unknown provider group")
+        guard !Task.isCancelled else { return }
+        report = result
+        hasAnyUsage = any
+    }
+}
+
+// MARK: - Formatting
+
+enum UsageFormat {
+    /// "850", "12.4k", "3.1M", "1.2B" — one format for every number on the page.
+    static func tokens(_ n: Int64) -> String {
+        let v = Double(n)
+        switch n {
+        case 1_000_000_000...: return String(format: "%.1fB", v / 1_000_000_000)
+        case 1_000_000...: return String(format: "%.1fM", v / 1_000_000)
+        case 1_000...:
+            let k = v / 1_000
+            return k.truncatingRemainder(dividingBy: 1) == 0 ? "\(Int(k))k" : String(format: "%.1fk", k)
+        default: return "\(n)"
         }
-        let modelLookup = staticLookup.merging(
-            Dictionary(store.modelEntries.map { ($0.model.id, $0.model) }, uniquingKeysWith: { a, _ in a }),
-            uniquingKeysWith: { _, configured in configured })
+    }
 
-        // Group by modelId
-        var statsByModel: [String: ModelStats] = [:]
-        for record in records {
-            let model = modelLookup[record.modelId]
+    static func percent(_ x: Double) -> String {
+        x.formatted(.percent.precision(.fractionLength(0...1)))
+    }
 
-            // [T-token-attribution-snapshot] Four distinct states. They must not
-            // share a bucket: an estimated row merged into a measured one
-            // inherits credibility it does not have, which is precisely how the
-            // original mis-attribution stayed invisible.
-            let attribution: Attribution
-            if record.modelId.isEmpty {
-                attribution = .unknownSession
-            } else if !record.hasSnapshot {
-                attribution = .estimated
-            } else if model == nil {
-                attribution = .measuredRemoved
-            } else {
-                attribution = .measured
-            }
-
-            // Prefer the snapshot's own strings — for a model whose provider
-            // has been deleted they are the only surviving human-readable name.
-            let displayName = record.modelDisplayName?.isEmpty == false
-                ? record.modelDisplayName!
-                : (model?.displayName ?? record.modelId)
-
-            let key = "\(record.modelId)#\(attribution.rawValue)"
-            var stats = statsByModel[key] ?? ModelStats(
-                modelId: record.modelId, displayName: displayName,
-                attribution: attribution,
-                // Snapshot rawValue wins; it is stable and locale-independent,
-                // unlike the display strings that produced duplicate
-                // "Google" / "Gemini" / "Google Gemini" sections.
-                providerGroupOverride: record.providerType.flatMap {
-                    ProviderType(rawValue: $0)?.displayName
-                }
-            )
-            stats.inputTokens += record.usage.inputTokens
-            stats.outputTokens += record.usage.outputTokens
-            stats.cacheCreationTokens += record.usage.cacheCreationTokens
-            stats.cacheReadTokens += record.usage.cacheReadTokens
-            stats.distinctDays.insert(Self.dayFormatter.string(from: record.date))
-            stats.distinctSessions.insert(record.sessionId)
-            statsByModel[key] = stats
+    static func bucketLabel(_ start: Date, granularity: String?) -> String {
+        switch granularity {
+        case "hour": return start.formatted(.dateTime.hour())
+        case "month": return start.formatted(.dateTime.year().month(.abbreviated))
+        case "week": return start.formatted(.dateTime.month(.abbreviated).day())
+        default: return start.formatted(.dateTime.month(.abbreviated).day())
         }
+    }
 
-        // Group by PROVIDER TYPE (the Providers-list grouping).
-        var providerMap: [String: [ModelStats]] = [:]
-        for (_, stats) in statsByModel {
-            let group = stats.providerGroupOverride ?? providerGroup(for: stats.modelId)
-            providerMap[group, default: []].append(stats)
-        }
-
-        // Emit every group — a preferred ProviderType order first, then any
-        // remaining groups (e.g. "Other") appended so NOTHING is silently dropped.
-        let preferredOrder = ProviderType.allCases.map(\.displayName)
-        var groups: [ProviderGroup] = []
-        var emitted = Set<String>()
-        func emit(_ provider: String) {
-            guard !emitted.contains(provider), var models = providerMap[provider] else { return }
-            emitted.insert(provider)
-            models.sort { $0.totalTokens > $1.totalTokens }
-            groups.append(ProviderGroup(id: provider, models: models))
-        }
-        for p in preferredOrder { emit(p) }
-        for p in providerMap.keys.sorted() { emit(p) }   // leftovers (incl. "Other")
-
-        grandTotalInput = statsByModel.values.reduce(0) { $0 + $1.inputTokens }
-        grandTotalOutput = statsByModel.values.reduce(0) { $0 + $1.outputTokens }
-        grandTotalCacheCreation = statsByModel.values.reduce(0) { $0 + $1.cacheCreationTokens }
-        grandTotalCacheRead = statsByModel.values.reduce(0) { $0 + $1.cacheReadTokens }
-        providers = groups
-        isLoaded = true
+    static func providerName(_ key: String) -> String {
+        if key == "unknown" { return AppLocalized("Unknown") }
+        return ProviderType(rawValue: key)?.displayName ?? key
     }
 }
 
@@ -212,107 +125,296 @@ class UsageStatsViewModel: ObservableObject {
 
 struct UsageStatsView: View {
     @StateObject private var vm = UsageStatsViewModel()
+    @State private var selectedBucket: Date?
+    @State private var showAllGroups = false
 
     var body: some View {
         List {
-            if vm.isLoaded && vm.providers.isEmpty {
+            Section {
+                Picker("Range", selection: $vm.range) {
+                    Text("Today").tag(UsageRange.today)
+                    Text("7 Days").tag(UsageRange.last7Days)
+                    Text("30 Days").tag(UsageRange.last30Days)
+                    Text("All").tag(UsageRange.all)
+                }
+                .pickerStyle(.segmented)
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets())
+            }
+
+            if !vm.hasAnyUsage {
                 Section {
                     Text("No usage data yet. Start a conversation to see token statistics here.")
                         .foregroundStyle(.secondary)
                 }
-            } else if vm.isLoaded {
-                // Grand totals
-                Section("Total Usage") {
-                    let grandTotalAllInput = vm.grandTotalInput + vm.grandTotalCacheRead + vm.grandTotalCacheCreation
-                    LabeledContent("Total Input (incl. Cache)", value: formatCount(grandTotalAllInput))
-                    LabeledContent("Output Tokens", value: formatCount(vm.grandTotalOutput))
-                    if vm.grandTotalCacheRead > 0 {
-                        LabeledContent("Cache Read", value: formatCount(vm.grandTotalCacheRead))
+            } else if let report = vm.report {
+                if report.totals.total == 0 && report.activeDays == 0 {
+                    Section {
+                        Text("No usage in this period")
+                            .foregroundStyle(.secondary)
+                        Button("Show all time") { vm.range = .all }
                     }
-                    if vm.grandTotalCacheCreation > 0 {
-                        LabeledContent("Cache Creation", value: formatCount(vm.grandTotalCacheCreation))
-                    }
-                    if grandTotalAllInput > 0 && vm.grandTotalCacheRead > 0 {
-                        let grandHitRate = Double(vm.grandTotalCacheRead) / Double(grandTotalAllInput) * 100
-                        LabeledContent("Cache Hit Rate", value: String(format: "%.1f%%", grandHitRate))
-                    }
+                } else {
+                    overviewSection(report)
+                    trendSection(report)
+                    groupsSection(report)
                 }
-
-                // Per-provider sections
-                ForEach(vm.providers) { provider in
-                    Section(provider.id) {
-                        // [T-token-attribution-snapshot] Keyed by id + state:
-                        // the same model can appear once as measured and once
-                        // as estimated, and a duplicate ForEach id would drop
-                        // one of them silently.
-                        ForEach(provider.models, id: \.rowKey) { model in
-                            DisclosureGroup {
-                                modelDetailRows(model)
-                            } label: {
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(model.displayName)
-                                        // Say why whenever the number is not a
-                                        // straight measurement. Silence is what
-                                        // let re-attributed totals pass as fact.
-                                        if let caveat = model.attributionCaveat {
-                                            Text(caveat)
-                                                .font(.caption2)
-                                                .foregroundStyle(.secondary)
-                                        }
-                                    }
-                                    Spacer()
-                                    let totalInputLabel = model.inputTokens + model.cacheReadTokens + model.cacheCreationTokens
-                                    Text("\(formatCount(totalInputLabel)) / \(formatCount(model.outputTokens))")
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                    }
-                }
+                notesSection(report)
             }
         }
         .navigationTitle("Usage")
-        .task {
-            await vm.load()
+        .overlay(alignment: .top) {
+            if vm.isLoading && vm.report != nil {
+                ProgressView().progressViewStyle(.linear).padding(.horizontal)
+            }
+        }
+        .task { await vm.load() }
+        .onChange(of: vm.range) { _ in selectedBucket = nil; showAllGroups = false }
+        .onChange(of: vm.groupBy) { _ in showAllGroups = false }
+        // Today's range ends at local midnight: a new day, or a new time zone,
+        // moves every bucket (design §7.4).
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in vm.reload() }
+        .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in vm.reload() }
+    }
+
+    // MARK: Overview
+
+    @ViewBuilder
+    private func overviewSection(_ r: UsageReport) -> some View {
+        let t = r.totals
+        Section {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Total tokens")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                Text(UsageFormat.tokens(t.total))
+                    .font(.system(size: 34, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                Text("Non-cached \(UsageFormat.tokens(t.nonCached))")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 12) {
+                    if let avg = r.dailyAvg {
+                        Text("Daily avg \(UsageFormat.tokens(Int64(avg.rounded())))")
+                    }
+                    Text("Active days \(r.activeDays)/\(r.calendarDays)")
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 4)
+            .accessibilityElement(children: .combine)
+
+            breakdownBar(t)
+
+            // Cache hit rate over cache-reporting rows only; hidden below a 5%
+            // basis (design §2.3), and "—" when no row reports a cache.
+            let rate = (t.cacheBasis ?? 0) >= 0.05 ? t.hitRate : nil
+            LabeledContent {
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text(rate.map(UsageFormat.percent) ?? "—").monospacedDigit()
+                    if rate != nil, let basis = t.cacheBasis, basis < 0.995 {
+                        Text("Based on \(UsageFormat.percent(basis)) of input")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            } label: {
+                Text("Cache Hit Rate")
+            }
+        }
+    }
+
+    private func breakdownBar(_ t: UsageReport.Totals) -> some View {
+        let parts: [(LocalizedStringKey, Int64, Color)] = [
+            ("Input", t.input, .blue),
+            ("Cache Write", t.cacheWrite, .orange),
+            ("Cache Read", t.cacheRead, .blue.opacity(0.35)),
+            ("Output", t.output, .green),
+        ]
+        let total = max(Double(t.total), 1)
+        return VStack(alignment: .leading, spacing: 8) {
+            GeometryReader { geo in
+                HStack(spacing: 1) {
+                    ForEach(parts.indices, id: \.self) { i in
+                        if parts[i].1 > 0 {
+                            parts[i].2.frame(width: max(2, geo.size.width * Double(parts[i].1) / total))
+                        }
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 4))
+            }
+            .frame(height: 10)
+            // Legend with values: the split never depends on color alone.
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 4) {
+                ForEach(parts.indices, id: \.self) { i in
+                    HStack(spacing: 6) {
+                        Circle().fill(parts[i].2).frame(width: 8, height: 8)
+                        Text(parts[i].0)
+                        Spacer(minLength: 4)
+                        Text(UsageFormat.tokens(parts[i].1)).monospacedDigit().foregroundStyle(.secondary)
+                    }
+                    .font(.caption)
+                    .accessibilityElement(children: .combine)
+                }
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    // MARK: Trend
+
+    @ViewBuilder
+    private func trendSection(_ r: UsageReport) -> some View {
+        let unit: Calendar.Component = {
+            switch r.granularity {
+            case "hour": return .hour
+            case "week": return .weekOfYear
+            case "month": return .month
+            default: return .day
+            }
+        }()
+        let selected = selectedBucket.flatMap { s in r.series.first { $0.start == s } }
+        let peak = r.series.max { $0.total < $1.total }
+        Section {
+            VStack(alignment: .leading, spacing: 8) {
+                Group {
+                    if let selected {
+                        Text("\(UsageFormat.bucketLabel(selected.start, granularity: r.granularity)) · \(UsageFormat.tokens(selected.total))")
+                    } else {
+                        Text(verbatim: " ")
+                    }
+                }
+                .font(.caption.weight(.semibold))
+                .monospacedDigit()
+
+                Chart(r.series, id: \.start) { b in
+                    BarMark(x: .value("Time", b.start, unit: unit),
+                            y: .value("Tokens", b.total))
+                        .foregroundStyle(b.start == selectedBucket ? Color.accentColor : Color.accentColor.opacity(0.55))
+                }
+                .chartYAxis {
+                    AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) { value in
+                        AxisGridLine()
+                        AxisValueLabel {
+                            if let v = value.as(Int64.self) { Text(UsageFormat.tokens(v)) }
+                        }
+                    }
+                }
+                .chartOverlay { proxy in
+                    GeometryReader { geo in
+                        Rectangle().fill(.clear).contentShape(Rectangle())
+                            .gesture(SpatialTapGesture().onEnded { tap in
+                                let x = tap.location.x - geo[proxy.plotAreaFrame].origin.x
+                                guard let date: Date = proxy.value(atX: x) else { return }
+                                // The bucket holding the tapped date; tap it again to clear.
+                                let hit = r.series.last { $0.start <= date }?.start
+                                selectedBucket = hit == selectedBucket ? nil : hit
+                            })
+                    }
+                }
+                .frame(height: 180)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text("Usage trend"))
+                .accessibilityValue(Text(peak.map {
+                    AppLocalized("Total \(UsageFormat.tokens(r.totals.total)), highest \(UsageFormat.tokens($0.total)) on \(UsageFormat.bucketLabel($0.start, granularity: r.granularity))")
+                } ?? UsageFormat.tokens(r.totals.total)))
+            }
+            .padding(.vertical, 4)
+        }
+    }
+
+    // MARK: Groups
+
+    @ViewBuilder
+    private func groupsSection(_ r: UsageReport) -> some View {
+        let shown = showAllGroups ? r.groups : Array(r.groups.prefix(8))
+        let hidden = r.groups.count - shown.count
+        Section {
+            Picker("Group by", selection: $vm.groupBy) {
+                Text("By provider").tag(UsageGroupBy.provider)
+                Text("By model").tag(UsageGroupBy.model)
+            }
+            .pickerStyle(.segmented)
+            if vm.groupBy == .model {
+                Toggle("Exact model IDs", isOn: $vm.exactModelIds)
+            }
+            ForEach(shown, id: \.key) { g in
+                groupRow(g, total: r.totals.total)
+            }
+            if hidden > 0 {
+                Button("Other (\(hidden))") { showAllGroups = true }
+            }
+        }
+    }
+
+    private func groupLabel(_ g: UsageGroup) -> String {
+        if vm.groupBy == .provider { return UsageFormat.providerName(g.key) }
+        return g.label ?? AppLocalized("Model unknown")
+    }
+
+    private func childLabel(_ c: UsageGroup) -> String {
+        if vm.groupBy == .model { return UsageFormat.providerName(c.key) }
+        switch c.key {
+        case "removed": return AppLocalized("Removed instances")
+        case "unrecorded": return AppLocalized("Instance not recorded")
+        default: return c.label ?? c.key
         }
     }
 
     @ViewBuilder
-    private func modelDetailRows(_ model: UsageStatsViewModel.ModelStats) -> some View {
-        Group {
-            LabeledContent("Input", value: formatCount(model.inputTokens))
-            LabeledContent("Output", value: formatCount(model.outputTokens))
-            if model.cacheReadTokens > 0 {
-                LabeledContent("Cache Read", value: formatCount(model.cacheReadTokens))
+    private func groupRow(_ g: UsageGroup, total: Int64) -> some View {
+        let share = total > 0 ? Double(g.total) / Double(total) : 0
+        let rawIds = vm.groupBy == .model && !vm.exactModelIds ? (g.rawIds ?? []) : []
+        let label = VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(groupLabel(g)).lineLimit(1)
+                Spacer()
+                Text(UsageFormat.tokens(g.total)).monospacedDigit()
+                Text(UsageFormat.percent(share))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: 40, alignment: .trailing)
             }
-            if model.cacheCreationTokens > 0 {
-                LabeledContent("Cache Creation", value: formatCount(model.cacheCreationTokens))
-            }
-            let totalInputForRate = model.inputTokens + model.cacheReadTokens + model.cacheCreationTokens
-            if totalInputForRate > 0 && model.cacheReadTokens > 0 {
-                let hitRate = Double(model.cacheReadTokens) / Double(totalInputForRate) * 100
-                LabeledContent("Cache Hit Rate", value: String(format: "%.1f%%", hitRate))
-            }
-            LabeledContent("Daily Avg", value: formatCount(model.dailyAvgTokens))
-            LabeledContent("Per-Session Avg", value: formatCount(model.sessionAvgTokens))
-            LabeledContent("Sessions", value: "\(model.distinctSessions.count)")
-            LabeledContent("Active Days", value: "\(model.distinctDays.count)")
+            ProgressView(value: share).tint(.accentColor)
         }
-        .font(.subheadline)
+        if g.children.isEmpty && rawIds.count <= 1 && g.hitRate == nil {
+            label
+        } else {
+            DisclosureGroup {
+                if let rate = g.hitRate {
+                    LabeledContent("Cache Hit Rate", value: UsageFormat.percent(rate))
+                }
+                ForEach(g.children, id: \.key) { c in
+                    LabeledContent(childLabel(c), value: UsageFormat.tokens(c.total))
+                }
+                if rawIds.count > 1 || (rawIds.count == 1 && rawIds[0] != g.label) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Raw model IDs").font(.caption).foregroundStyle(.secondary)
+                        ForEach(rawIds, id: \.self) { id in
+                            Text(verbatim: id).font(.caption.monospaced()).textSelection(.enabled)
+                        }
+                    }
+                }
+            } label: {
+                label
+            }
+        }
     }
 
-    private func formatCount(_ count: Int) -> String {
-        if count >= 1_000_000 {
-            let m = Double(count) / 1_000_000.0
-            return String(format: "%.1fM", m)
+    // MARK: Notes
+
+    @ViewBuilder
+    private func notesSection(_ r: UsageReport) -> some View {
+        Section {
+            if r.legacyTurnFinalRows > 0 {
+                Label("Older iOS records count only the final reply of each turn, so usage from before this update reads low.",
+                      systemImage: "info.circle")
+            }
+            Text("Based on chats you still have; deleted chats are not counted.")
+            Text("Excludes background calls such as titles and compaction.")
         }
-        if count >= 1000 {
-            let k = Double(count) / 1000.0
-            return k.truncatingRemainder(dividingBy: 1) == 0
-                ? "\(Int(k))k"
-                : String(format: "%.1fk", k)
-        }
-        return "\(count)"
+        .font(.footnote)
+        .foregroundStyle(.secondary)
     }
 }

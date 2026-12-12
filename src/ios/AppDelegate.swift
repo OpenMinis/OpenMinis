@@ -26,8 +26,26 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        // [FIX-261105-06] Record keyboard frames from launch, so a toast raised
+        // while the keyboard is already up can sit above it.
+        MinisToast.startKeyboardTracking()
         if #available(iOS 17.0, *), !BackgroundKeepAliveManager.debugAutoRetractDisabled {
             CLBackgroundActivitySession().invalidate()
+        }
+
+        // [FIX-261019-19] What started this process, and whether it could read
+        // protected data then (launch-diagnostics.log keeps the last 20).
+        do {
+            let state: String
+            switch application.applicationState {
+            case .active: state = "active"
+            case .inactive: state = "inactive"
+            case .background: state = "background"
+            @unknown default: state = "unknown"
+            }
+            let keys = (launchOptions?.keys.map(\.rawValue) ?? []).sorted().joined(separator: ",")
+            LaunchDiagnostics.note("didFinishLaunching state=\(state) classC=\(ProtectedDataGate.sentinelReadable() ? "yes" : "NO") "
+                + "classA=\(application.isProtectedDataAvailable ? "yes" : "NO") gate=\(ProtectedDataGate.isAvailable ? "open" : "closed") options=[\(keys)]")
         }
 
         // [T-env-diagnostic-line] Name the runtime environment once per cold
@@ -62,6 +80,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         // the wrong (new) session. The .onAppear registration in MinisApp
         // remains as an idempotent backstop.
         ShortcutNotificationDelegate.shared.register()
+        // [T-net-ios-phase2] Settings > Network: start the embedded Tailscale
+        // node and the local proxy entry if the user turned them on. It waits
+        // for the device to be unlocked (the node key is FileProtectionComplete).
+        Task { @MainActor in NetworkHub.shared.bootstrap() }
         // [T-user-ask] Register the answer categories and lifecycle observers
         // before any notification response can arrive, then resume any ask
         // left behind by a killed process (§12.4).
@@ -142,12 +164,10 @@ final class SceneDelegate: NSObject, UIWindowSceneDelegate {
         // [T-ios-ipad-airdrop-provider-json-no-import] Cold-launch URL
         // delivery. When the app is NOT already running and the user AirDrops
         // (or "Open in Minis") a file, the file:// URL arrives here in
-        // `connectionOptions.urlContexts` — NOT via SwiftUI `.onOpenURL`.
-        // Providing this custom UIWindowSceneDelegate suppresses SwiftUI's
-        // automatic URL-context bridging, so without forwarding these the
-        // Provider-JSON import prompt never appears (the iPad-AirDrop symptom;
-        // iPhone happened to still bridge in some launch paths). Route through
-        // the SAME pipeline `.onOpenURL` uses.
+        // `connectionOptions.urlContexts`. On the iPad AirDrop path it arrived
+        // ONLY here, so without forwarding it the Provider-JSON import prompt
+        // never appeared. On iOS 26 `.onOpenURL` receives the same URL too
+        // ([T-deeplink-dedupe-lock]); IncomingURLRouter keeps one of the two.
         if !connectionOptions.urlContexts.isEmpty {
             Self.handleURLContexts(connectionOptions.urlContexts, phase: "willConnectTo")
         }
@@ -174,28 +194,22 @@ final class SceneDelegate: NSObject, UIWindowSceneDelegate {
         Self.handleURLContexts(URLContexts, phase: "openURLContexts")
     }
 
-    /// Route each opened URL through the shared import pipeline, mirroring
-    /// MinisApp's `.onOpenURL`: a local file goes to `ExternalFileImporter`
-    /// (which detects Provider-export JSON and prompts import-vs-attach), and
-    /// anything else falls through to `DeepLinkRouter`. Uses
-    /// `ShareCoordinator.shared` — the exact instance MinisApp injects into the
-    /// environment — so `raisePendingShare()` drives the same SwiftUI flow.
+    /// Hand each opened URL to `IncomingURLRouter`, the same entry MinisApp's
+    /// `.onOpenURL` uses.
+    ///
+    /// [T-deeplink-dedupe-lock] On iOS 26 SwiftUI still delivers these URLs to
+    /// `.onOpenURL` as well, so routing them here directly ran every minis://
+    /// link twice (seen on vphone, iOS 26.6, cold and warm), and the cold
+    /// path skipped the app-lock hold that `.onOpenURL` had. The scene path
+    /// stays because some launches reached only it (5f1f6eb28: iPad AirDrop);
+    /// the router drops the second copy of one open and parks URLs while the
+    /// app is locked.
     private static func handleURLContexts(_ contexts: Set<UIOpenURLContext>, phase: String) {
         for context in contexts {
             let url = context.url
             logger.info("[Share] scene \(phase) URL: \(url.absoluteString)")
             Task { @MainActor in
-                let coordinator = ShareCoordinator.shared
-                // A .minisbak must reach the restore flow, not the attachment
-                // pipeline — canIngest() accepts any file URL, so this has to
-                // be checked first.
-                if BackupOpenRouter.handle(url) {
-                    // handled
-                } else if ExternalFileImporter.canIngest(url) {
-                    ExternalFileImporter.ingest(url, into: coordinator)
-                } else {
-                    DeepLinkRouter.handle(url: url, shareCoordinator: coordinator)
-                }
+                IncomingURLRouter.shared.receive(url, from: .scene)
             }
         }
     }

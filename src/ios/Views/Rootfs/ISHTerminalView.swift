@@ -24,12 +24,30 @@ struct ISHTerminalView: View {
     /// software keyboard can be hidden while the input view remains first
     /// responder and continues to receive hardware key events.
     @State private var softwareKeyboardVisible = false
+    /// [T-terminal-copy-all] The self-dismissing "Copied" capsule.
+    @State private var copiedToast = false
     /// URL captured from an OSC `MinisOpenURL` marker emitted by
     /// /usr/local/bin/minis-open — presented in an in-app WKWebView sheet.
     @State private var linkPreviewURL: URL?
     /// Track whether a sheet is presented so we can resign first responder
     /// and stop fighting with text fields inside the sheet.
     private var isSheetPresented: Bool { showFileBrowser || showRootfsManagement }
+
+    /// [T-terminal-copy-all] (Issue #451) Put the terminal's whole output
+    /// (scrollback + screen, as plain text) on the pasteboard, then confirm with
+    /// the "Copied" capsule and a success haptic. Built synchronously on the
+    /// main thread: the buffer is only mutated there, and ~2,000 rows take
+    /// milliseconds. An empty terminal copies nothing (no toast, no haptic).
+    private func copyAllOutput() {
+        let text = viewModel.emulator.copyableText()
+        guard !text.isEmpty else { return }
+        UIPasteboard.general.string = text
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        copiedToast = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            copiedToast = false
+        }
+    }
 
     var body: some View {
         ZStack {
@@ -89,9 +107,27 @@ struct ISHTerminalView: View {
                     guard let text = UIPasteboard.general.string, !text.isEmpty,
                           let data = text.data(using: .utf8) else { return }
                     viewModel.sendInput(data)
-                }
+                },
+                onCopyAll: { copyAllOutput() }
             )
         }
+        // [T-terminal-copy-all] Same capsule as the file browser's "Copied"
+        // (FileBrowserView), but at the TOP: the terminal ignores the keyboard
+        // safe area, so a bottom toast would sit under the keyboard.
+        .overlay(alignment: .top) {
+            if copiedToast {
+                Label(AppLocalized("Copied"), systemImage: "checkmark.circle.fill")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(.black.opacity(0.8), in: Capsule())
+                    .padding(.top, 12)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .allowsHitTesting(false)
+            }
+        }
+        .animation(.spring(response: 0.3), value: copiedToast)
         .background(Color.black)
         .navigationTitle("Minis Shell")
         .navigationBarTitleDisplayMode(.inline)
@@ -305,6 +341,15 @@ class ISHTerminalViewModel: ObservableObject {
             return
         }
 
+        // [FEAT-261107-03] Diagnostics switch: no shell runtime in this run.
+        if ISHKernel.isShellRuntimeDisabledForDiagnostics() {
+            let msg = "The shell runtime is off (Settings > Logs > Crash Diagnostics > Do Not Start the Shell Runtime).\r\n"
+            if let data = msg.data(using: .utf8) {
+                emulator.feed(data)
+            }
+            return
+        }
+
         // Boot kernel if needed
         if !ISHKernel.shared.isBooted {
             do {
@@ -336,6 +381,7 @@ class ISHTerminalViewModel: ObservableObject {
 
         stepStart = CFAbsoluteTimeGetCurrent()
         RootfsManager.shared.applyDefaultMountOverlay()
+        NetworkMountActivator.activateAll()  // [T-netmount-p2] idempotent
         logger.info("[StartShell] applyDefaultMountOverlay: \(String(format: "%.1f", (CFAbsoluteTimeGetCurrent() - stepStart) * 1000))ms")
 
         Task { @MainActor in MirrorSpeedTestViewModel.shared.autoDetectOnceIfNeeded() }

@@ -40,6 +40,15 @@ struct SessionContextMenu: View, Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.key == rhs.key }
 
     var body: some View {
+        // [FEAT-261024-04] Read state by hand: an unread chat can be marked
+        // read without opening it, any other one put back as unread to come
+        // back to later (it goes to the top of the Unread section).
+        Button {
+            actions.send(key.unread ? .markRead(key.sid) : .markUnread(key.sid))
+        } label: {
+            Label(LocalizedStringKey(key.unread ? "Mark as Read" : "Mark as Unread"),
+                  systemImage: key.unread ? "envelope.open" : "envelope.badge")
+        }
         Button {
             actions.send(.togglePin(key.sid))
         } label: {
@@ -107,6 +116,20 @@ struct SessionContextMenu: View, Equatable {
             Label(LocalizedStringKey(key.filed ? "Change Group" : "Move to Group"),
                   systemImage: key.filed ? "folder.badge.gearshape" : "folder")
         }
+        // [FEAT-261104-01] Auto-grouping filed this chat: say so, and offer
+        // the one-tap way out (which also counts as the user's own move).
+        if key.autoFiled {
+            Button {
+                actions.send(.removeFromFolder(key.sid))
+            } label: {
+                Label {
+                    Text("Remove from Group")
+                    Text("Added by Auto-Grouping")
+                } icon: {
+                    Image(systemName: "folder.badge.minus")
+                }
+            }
+        }
         if iCloudSyncVisible {
             Button {
                 actions.send(.forceSync(key.sid))
@@ -166,4 +189,8 @@ struct MenuKey: Equatable {
     /// keeping this a pure value type — see the type comment above about the
     /// use-after-free that closures/reference captures caused here.
     let filed: Bool
+    /// [FEAT-261024-04] The chat is unread: Mark as Read, else Mark as Unread.
+    var unread: Bool = false
+    /// [FEAT-261104-01] Filed by auto-grouping: the hint + Remove from Group.
+    var autoFiled: Bool = false
 }

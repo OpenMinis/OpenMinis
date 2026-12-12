@@ -55,6 +55,7 @@ enum FontScaleLevel: Int, CaseIterable, Identifiable, Comparable {
         }
     }
 
+    #if os(iOS)
     /// UIKit equivalent for applying to all UIWindows (including sheets).
     var contentSizeCategory: UIContentSizeCategory {
         switch self {
@@ -66,6 +67,7 @@ enum FontScaleLevel: Int, CaseIterable, Identifiable, Comparable {
         case .extraLarge: return .extraExtraExtraLarge
         }
     }
+    #endif
 
     static func < (lhs: FontScaleLevel, rhs: FontScaleLevel) -> Bool {
         lhs.rawValue < rhs.rawValue
@@ -144,13 +146,27 @@ final class FontSettings: ObservableObject {
         appBaseScale = FontScaleLevel(rawValue: ud.integer(forKey: Keys.appBase)) ?? .default
         // Defer to after first window is available
         DispatchQueue.main.async { [weak self] in self?.applyAppScaleToAllWindows() }
+        // [FIX-261019-19] Read before the first unlock after a reboot, these
+        // came back as the default sizes for the rest of the process.
+        if !ProtectedDataGate.isAvailable {
+            ProtectedDataGate.whenAvailable("font sizes") { [weak self] in
+                guard let self else { return }
+                let ud = UserDefaults.standard
+                // Assigning the same value is a no-op (each didSet checks).
+                self.chatInputScale = FontScaleLevel(rawValue: ud.integer(forKey: Keys.chatInput)) ?? .default
+                self.messageBaseScale = FontScaleLevel(rawValue: ud.integer(forKey: Keys.messageBase)) ?? .default
+                self.appBaseScale = FontScaleLevel(rawValue: ud.integer(forKey: Keys.appBase)) ?? .default
+            }
+        }
     }
 
     // MARK: - UIKit global application
 
     /// Override the preferred content size category on all connected UIWindows.
     /// This affects UIKit views, SwiftUI sheets, and any presented view controllers.
+    /// macOS: no-op; the Mac app scales its own fonts (PLATFORM_DIFFS M-22).
     func applyAppScaleToAllWindows() {
+        #if os(iOS)
         guard #available(iOS 17.0, *) else { return }
         // Skip if default — no need to override system traits
         guard appBaseScale != .default else {
@@ -172,6 +188,7 @@ final class FontSettings: ObservableObject {
                 window.traitOverrides.preferredContentSizeCategory = category
             }
         }
+        #endif
     }
 
     // MARK: - Reset

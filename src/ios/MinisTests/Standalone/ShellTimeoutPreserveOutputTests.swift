@@ -186,7 +186,9 @@ ck("the timeout resumes with the assembled output",
 // The mirror must be fed from the line callback, or it is always empty.
 ck("the line callback feeds the mirror", coord.contains("recordPartial(line)"))
 ck("and still forwards the line to the caller",
-   coord.range(of: "recordPartial(line)\n                lineCallback(line)") != nil)
+   // [T-shell-spawn-stall-stop] Indented one level deeper: the spawn now
+   // runs inside spawnQueue.async.
+   coord.range(of: "recordPartial(line)\n                    lineCallback(line)") != nil)
 
 // Locked, because main queue and killQueue race.
 ck("the accumulator is lock-guarded", coord.contains("let partialLock = NSLock()"))

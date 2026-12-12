@@ -30,24 +30,13 @@
 import Foundation
 import AuthenticationServices
 import CryptoKit
-import SafariServices
 import Security
+#if os(iOS)
+import SafariServices
 import UIKit
-
-/// Non-secret OAuth config stored inside servers.json (syncs with the server).
-struct MCPOAuthConfig: Codable, Hashable {
-    /// "static" = user-supplied client credentials (this implementation);
-    /// "dynamic" reserved for discovery+DCR (design-only for now).
-    var mode: String = "static"
-    var clientId: String = ""
-    var authorizationEndpoint: String = ""
-    var tokenEndpoint: String = ""
-    /// Space-separated scopes, e.g. "openid email https://www.googleapis.com/auth/calendar".
-    var scopes: String?
-    /// Custom redirect URI. Default minis-mcp://oauth/callback; Google installed
-    /// apps need the reversed-client-id scheme (com.googleusercontent.apps.X:/oauth2redirect).
-    var redirectURI: String?
-}
+#else
+import AppKit
+#endif
 
 @MainActor
 final class MCPOAuthController: NSObject, ObservableObject {
@@ -60,7 +49,12 @@ final class MCPOAuthController: NSObject, ObservableObject {
     /// CodexOAuthManager. OAuthCallbackServer is the shared implementation
     /// from ClaudeOAuthManager.swift (internal — same target).
     private var callbackServer: OAuthCallbackServer?
+    #if os(iOS)
     private weak var safariVC: SFSafariViewController?
+    #else
+    /// macOS: the sign-in page opens in the default browser (AuthBrowser).
+    private let authBrowser = AuthBrowser()
+    #endif
 
     /// [T-mcp-oauth-loopback] Fixed loopback port for MCP OAuth. Chosen clear
     /// of the ports the other managers hold: Claude 54545, Codex 1455,
@@ -82,6 +76,18 @@ final class MCPOAuthController: NSObject, ObservableObject {
         /// deliberate decision by the user is not a malfunction.
         case denied
         case exchangeFailed(String)
+        /// [T-mcp-oauth-signin] The browser page was never answered.
+        case timedOut
+        /// The sign-in page could not be shown: no window of the app is in
+        /// front. It used to return without a word and wait five minutes.
+        case noWindow
+        /// `invalid_client` / `unauthorized_client`: the authorization server
+        /// does not know this client (any more). A browser sign-in registers
+        /// again; a typed Client ID is the user's to correct.
+        case clientRejected
+        /// `invalid_grant`: the code or the refresh token was refused. The
+        /// tokens are gone; the registration is kept.
+        case grantRejected
 
         var errorDescription: String? {
             switch self {
@@ -89,6 +95,10 @@ final class MCPOAuthController: NSObject, ObservableObject {
             case .cancelled: return AppLocalized("Authorization was cancelled.")
             case .denied: return AppLocalized("Access was not granted. You can try connecting again.")
             case .exchangeFailed(let m): return m
+            case .timedOut: return AppLocalized("Sign-in timed out. You can try again.")
+            case .noWindow: return AppLocalized("Could not open the sign-in page. Bring Minis to the front and try again.")
+            case .clientRejected: return AppLocalized("The service did not accept this Client ID.")
+            case .grantRejected: return AppLocalized("The service did not accept the sign-in. Please sign in again.")
             }
         }
     }
@@ -154,6 +164,25 @@ final class MCPOAuthController: NSObject, ObservableObject {
 
     static func clientSecret(server: String) -> String? {
         keychainGet(account: "\(server)#secret").flatMap { String(data: $0, encoding: .utf8) }
+    }
+
+    // MARK: - Registration secret [T-mcp-oauth-signin]
+
+    /// The `client_secret` a dynamic registration came with, kept per
+    /// authorization server (the identity the registration belongs to) so a
+    /// second server behind the same issuer gets it too. nil or empty deletes.
+    nonisolated static func setRegistrationSecret(_ secret: String?, issuer: String) {
+        let account = "dcr#\(issuer)#secret"
+        let trimmed = (secret ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            keychainDelete(account: account)
+        } else {
+            keychainSet(Data(trimmed.utf8), account: account)
+        }
+    }
+
+    nonisolated static func registrationSecret(issuer: String) -> String? {
+        keychainGet(account: "dcr#\(issuer)#secret").flatMap { String(data: $0, encoding: .utf8) }
     }
 
     // MARK: - CLI-seeded client secret [T-mcp-cli-oauth-flags]
@@ -369,7 +398,13 @@ final class MCPOAuthController: NSObject, ObservableObject {
     /// Run the interactive authorization for `server`. Presents the system
     /// auth sheet; on success stores tokens (Keychain) and materializes the
     /// guest bridge file.
-    func authorize(server: String, oauth: MCPOAuthConfig) async throws {
+    ///
+    /// [T-mcp-oauth-signin] `expectedIssuer` is the authorization server the
+    /// sign-in discovered; a response that names another one is refused
+    /// (RFC 9207). `onExchange` is called once the browser has answered and
+    /// the token request starts.
+    func authorize(server: String, oauth: MCPOAuthConfig, expectedIssuer: String? = nil,
+                   onExchange: () -> Void = {}) async throws {
         guard !oauth.clientId.trimmingCharacters(in: .whitespaces).isEmpty else {
             throw OAuthError.badConfig(AppLocalized("Client ID is required."))
         }
@@ -439,8 +474,9 @@ final class MCPOAuthController: NSObject, ObservableObject {
             // (that's a web-app flow). Point the user at the loopback form.
             throw OAuthError.badConfig(AppLocalized("An http(s) Redirect URI must use localhost, e.g. \(Self.defaultRedirectURI)."))
         } else {
-            code = try await runSchemeFlow(authURL: authURL, scheme: scheme, state: state)
+            code = try await runSchemeFlow(authURL: authURL, scheme: scheme, state: state, expectedIssuer: expectedIssuer)
         }
+        onExchange()
 
         // Token exchange.
         var form: [String: String] = [
@@ -462,11 +498,23 @@ final class MCPOAuthController: NSObject, ObservableObject {
         req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         req.httpBody = form.map { "\($0.key)=\(Self.formEncode($0.value))" }
             .joined(separator: "&").data(using: .utf8)
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        let (data, resp) = try await NetworkSessionFactory.plain(tag: NetworkScope.mcp.tag).data(for: req)
         guard let http = resp as? HTTPURLResponse, http.statusCode < 400 else {
-            let body = String(data: data, encoding: .utf8)?.prefix(200) ?? ""
-            logger.error("[Authorize] '\(server)' token exchange HTTP \((resp as? HTTPURLResponse)?.statusCode ?? -1)")
-            throw OAuthError.exchangeFailed(AppLocalized("Token exchange failed: \(String(body))"))
+            let status = (resp as? HTTPURLResponse)?.statusCode ?? -1
+            // [T-mcp-oauth-signin] The error code decides what happens next,
+            // so it is read instead of being shown as a raw body.
+            switch MCPOAuthSignInLogic.tokenFailure(body: data, status: status) {
+            case .clientRejected:
+                logger.error("[Authorize] '\(server)' token exchange HTTP \(status): the client was rejected")
+                throw OAuthError.clientRejected
+            case .grantRejected:
+                logger.error("[Authorize] '\(server)' token exchange HTTP \(status): invalid_grant - tokens cleared")
+                Self.signOut(server: server)
+                throw OAuthError.grantRejected
+            case .other(let detail):
+                logger.error("[Authorize] '\(server)' token exchange HTTP \(status)")
+                throw OAuthError.exchangeFailed(AppLocalized("Token exchange failed: \(detail)"))
+            }
         }
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let access = obj["access_token"] as? String else {
@@ -491,29 +539,57 @@ final class MCPOAuthController: NSObject, ObservableObject {
         // Defensive cleanup of a previous failed attempt.
         callbackServer?.stop()
         callbackServer = nil
-        defer {
-            callbackServer?.stop()
-            callbackServer = nil
-            safariVC?.dismiss(animated: true)
-            safariVC = nil
-        }
+        // [T-mcp-oauth-signin] A page from the attempt before this one may
+        // still be on its way out (a rejected client is registered again and
+        // the page opens a second time right away). Presenting over a view
+        // controller that is being dismissed is dropped by UIKit without an
+        // error, and the caller then waited five minutes for a page nobody
+        // could see - found on a device. So the old page is gone, for certain,
+        // before the new one goes up, and again before this function returns.
+        await dismissSafari()
         let port = UInt16(redirectURL.port ?? Int(Self.loopbackPort))
         let path = redirectURL.path.isEmpty ? "/callback" : redirectURL.path
         let server = OAuthCallbackServer(port: port, callbackPath: path)
         callbackServer = server
-        try server.start()
-
-        presentSafari(url: authURL)
-        let result: OAuthCallbackResult
+        let answer: Result<OAuthCallbackResult, Error>
         do {
-            result = try await server.waitForCallback(timeout: 300)
+            try server.start()
+            try presentSafari(url: authURL)
+            answer = .success(try await server.waitForCallback(timeout: 300))
         } catch {
+            answer = .failure(error)
+        }
+        server.stop()
+        if callbackServer === server { callbackServer = nil }
+        await dismissSafari()
+
+        let result: OAuthCallbackResult
+        switch answer {
+        case .success(let r):
+            result = r
+        case .failure(let error as OAuthError):
+            throw error
+        case .failure(let error):
             // [T-mcp-oauth-dcr] OAuthCallbackServer is shared with the Claude /
             // Codex managers, so it reports an error-only callback as a generic
-            // provider error. Recognise the deny case here rather than widening
+            // provider error. Recognise the cases here rather than widening
             // OAuthCallbackResult, which those flows also depend on.
-            if error.localizedDescription.contains("access_denied") { throw OAuthError.denied }
-            throw error
+            // [T-mcp-oauth-signin] Closing the browser page and a page nobody
+            // answered are named too: they used to surface as the server's
+            // internal "OAuth callback cancelled" text.
+            switch MCPOAuthSignInLogic.callbackFailure(message: error.localizedDescription) {
+            case .denied: throw OAuthError.denied
+            case .cancelled: throw OAuthError.cancelled
+            case .timedOut:
+                logger.error("[Authorize] no answer from the sign-in page in 300s")
+                throw OAuthError.timedOut
+            case .clientRejected:
+                logger.error("[Authorize] the authorization page rejected the client")
+                throw OAuthError.clientRejected
+            case .other:
+                logger.error("[Authorize] callback failed: \(error.localizedDescription)")
+                throw error
+            }
         }
         guard result.state == state else {
             throw OAuthError.exchangeFailed(AppLocalized("State mismatch in the OAuth callback."))
@@ -521,8 +597,47 @@ final class MCPOAuthController: NSObject, ObservableObject {
         return result.code
     }
 
-    /// Custom-scheme fallback (e.g. Google iOS-client reversed client id).
-    private func runSchemeFlow(authURL: URL, scheme: String, state: String) async throws -> String {
+    #if os(iOS)
+    /// [T-mcp-oauth-signin] Take the sign-in page down and return once it is
+    /// really gone. Never waits longer than two seconds: a page the user has
+    /// already closed, or one UIKit never reports back on, must not hold the
+    /// sign-in up.
+    private func dismissSafari() async {
+        guard let vc = safariVC else { return }
+        safariVC = nil
+        guard vc.presentingViewController != nil || vc.isBeingDismissed else { return }
+        // Main actor only: the completion handlers and the timeout below all
+        // run there, so the flag needs no lock.
+        final class Once { var done = false }
+        let once = Once()
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            let finish: @MainActor () -> Void = {
+                guard !once.done else { return }
+                once.done = true
+                cont.resume()
+            }
+            if vc.isBeingDismissed, let coordinator = vc.transitionCoordinator {
+                coordinator.animate(alongsideTransition: nil) { _ in
+                    MainActor.assumeIsolated { finish() }
+                }
+            } else {
+                vc.dismiss(animated: true) {
+                    MainActor.assumeIsolated { finish() }
+                }
+            }
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                finish()
+            }
+        }
+    }
+    #else
+    private func dismissSafari() async {
+        authBrowser.dismiss()
+    }
+    #endif
+
+    private func runSchemeFlow(authURL: URL, scheme: String, state: String, expectedIssuer: String?) async throws -> String {
         let callbackURL: URL = try await withCheckedThrowingContinuation { cont in
             let session = ASWebAuthenticationSession(url: authURL, callbackURLScheme: scheme) { url, error in
                 if let url {
@@ -546,28 +661,203 @@ final class MCPOAuthController: NSObject, ObservableObject {
         guard cbComps?.queryItems?.first(where: { $0.name == "state" })?.value == state else {
             throw OAuthError.exchangeFailed(AppLocalized("State mismatch in the OAuth callback."))
         }
+        // [T-mcp-oauth-signin] RFC 9207: a response that names its issuer
+        // must name the one this sign-in was started with. (The loopback
+        // path cannot check it yet: the shared callback server hands back
+        // the code and the state only.)
+        let iss = cbComps?.queryItems?.first(where: { $0.name == "iss" })?.value
+        guard MCPOAuthSignInLogic.issuerMatches(expected: expectedIssuer, received: iss) else {
+            logger.error("[Authorize] the response names another issuer (\(iss ?? "")) than the one signed in to")
+            throw OAuthError.exchangeFailed(AppLocalized("The sign-in answer came from a different service than the one that was asked."))
+        }
         guard let code = cbComps?.queryItems?.first(where: { $0.name == "code" })?.value else {
             let err = cbComps?.queryItems?.first(where: { $0.name == "error" })?.value ?? "no code"
             // [T-mcp-oauth-dcr] `access_denied` is the user saying no on the
             // consent page — report it as a decision, not a raw error code.
             if err == "access_denied" { throw OAuthError.denied }
+            if err == "invalid_client" || err == "unauthorized_client" { throw OAuthError.clientRejected }
             throw OAuthError.exchangeFailed(AppLocalized("Authorization failed: \(err)"))
         }
         return code
     }
 
+    #if os(iOS)
     /// Present the authorization page in in-app Safari, on top of whatever is
     /// currently presented (the MCP form sheet). Mirrors ClaudeOAuthManager.
-    private func presentSafari(url: URL) {
-        guard let scene = UIApplication.shared.connectedScenes
-            .compactMap({ $0 as? UIWindowScene }).first,
-              let root = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController else { return }
+    /// [T-mcp-oauth-signin] The page goes up in the window the user is in:
+    /// the foreground-active scene's key window (with two windows on an iPad
+    /// the first connected scene is not necessarily that one). With no such
+    /// window this throws - it used to return, and the caller then waited
+    /// five minutes for a page that was never shown.
+    private func presentSafari(url: URL) throws {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first(where: { $0.activationState == .foregroundActive && $0.keyWindow != nil })
+            ?? scenes.first(where: { $0.activationState == .foregroundActive })
+            ?? scenes.first(where: { $0.activationState == .foregroundInactive })
+        guard let scene,
+              let root = (scene.keyWindow ?? scene.windows.first(where: { !$0.isHidden }))?.rootViewController else {
+            logger.error("[Authorize] no window to show the sign-in page in (scenes=\(scenes.count))")
+            throw OAuthError.noWindow
+        }
         var topVC = root
-        while let presented = topVC.presentedViewController { topVC = presented }
+        // A view controller on its way out cannot present (see dismissSafari).
+        while let presented = topVC.presentedViewController, !presented.isBeingDismissed { topVC = presented }
         let vc = SFSafariViewController(url: url)
         vc.delegate = self
         topVC.present(vc, animated: true)
         safariVC = vc
+    }
+    #else
+    /// macOS: open the authorization page in the default browser; the
+    /// loopback callback server receives the code as on iOS.
+    private func presentSafari(url: URL) throws {
+        authBrowser.present(url)
+    }
+    #endif
+
+    // MARK: - Browser sign-in [T-mcp-oauth-signin]
+
+    /// The steps of one sign-in, for the form's status line.
+    enum SignInPhase: Equatable {
+        case discovering
+        case registeringAgain
+        case waitingForBrowser
+        case finishing
+    }
+
+    /// "Sign in with browser" as ONE action (GitHub #432): find the
+    /// authorization server from the MCP server's own 401, register this app
+    /// with it (or reuse the registration), open the sign-in page, exchange
+    /// the code and store the tokens. `persist` saves the server entry with
+    /// the discovered `oauth` block before the page opens - the sandbox and
+    /// the `resource` parameter both read the saved entry.
+    ///
+    /// A client the authorization server no longer knows is forgotten and
+    /// registered again, once. Throws `MCPOAuthDiscovery.DiscoveryError
+    /// .dcrUnsupported` when the service has no automatic registration; every
+    /// other failure is an error the caller shows.
+    @discardableResult
+    func signIn(server: String, serverURL: String,
+                persist: (MCPOAuthConfig) -> Void,
+                progress: (SignInPhase) -> Void) async throws -> MCPOAuthConfig {
+        var forceRegister = false
+        var attempt = 0
+        while true {
+            progress(forceRegister ? .registeringAgain : .discovering)
+            let outcome = try await MCPOAuthDiscovery.discover(
+                serverURL: serverURL, redirectURI: Self.defaultRedirectURI, forceRegister: forceRegister)
+            persist(outcome.config)
+            // The registration's secret (usually none) is this server's
+            // secret now; one left by an earlier manual setup must not ride
+            // along with a client it does not belong to.
+            Self.setClientSecret(outcome.clientSecret ?? "", server: server)
+            progress(.waitingForBrowser)
+            do {
+                try await authorize(server: server, oauth: outcome.config, expectedIssuer: outcome.issuer,
+                                    onExchange: { progress(.finishing) })
+                return outcome.config
+            } catch OAuthError.clientRejected
+                        where MCPOAuthSignInLogic.registersAgain(afterClientRejectedOnAttempt: attempt, dynamic: true) {
+                logger.info("[SignIn] '\(server)': issuer=\(outcome.issuer) no longer knows this client - registering again")
+                MCPOAuthDiscovery.forgetClientId(issuer: outcome.issuer)
+                forceRegister = true
+                attempt += 1
+            }
+        }
+    }
+
+    /// "Reset Sign-In": sign out and forget the registration the entry's
+    /// `client_id` came from, so the next sign-in registers afresh.
+    static func resetSignIn(server: String, clientId: String) {
+        purge(server: server)
+        let forgotten = MCPOAuthDiscovery.forgetClient(clientId: clientId)
+        AppLogger(category: "MCPOAuth").info("[SignIn] reset for '\(server)' (registrations forgotten: \(forgotten))")
+    }
+
+    enum Freshness: Equatable {
+        /// The token is usable (or carries no expiry to judge by).
+        case fresh
+        /// It had expired and was renewed just now.
+        case renewed
+        /// It had expired and the service refused to renew it.
+        case needsSignIn
+        /// Could not tell (offline, the service did not answer).
+        case unknown
+    }
+
+    /// Whether the saved sign-in still works, renewing an expired token.
+    /// The sandbox renews tokens on its own while it talks to the server;
+    /// this is for the settings page, which would otherwise show "Signed in"
+    /// over a sign-in the service has already dropped. The sandbox's bridge
+    /// file is read first: it holds the newest tokens when the service
+    /// rotates refresh tokens.
+    func freshness(server: String, oauth: MCPOAuthConfig) async -> Freshness {
+        guard var stored = Self.tokens(server: server) else { return .needsSignIn }
+        var clientSecret = Self.clientSecret(server: server)
+        var resource = Self.resourceURI(server: server)
+        if let data = try? Data(contentsOf: Self.bridgeFileURL(server: server)),
+           let bridge = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+           let access = bridge["access_token"] as? String, !access.isEmpty {
+            stored.accessToken = access
+            stored.refreshToken = (bridge["refresh_token"] as? String) ?? stored.refreshToken
+            stored.expiresAt = (bridge["expires_at"] as? NSNumber)?.doubleValue ?? stored.expiresAt
+            clientSecret = (bridge["client_secret"] as? String) ?? clientSecret
+            resource = (bridge["resource"] as? String) ?? resource
+        }
+        guard stored.expiresAt > 0, Date().timeIntervalSince1970 > stored.expiresAt - 60 else { return .fresh }
+        guard let refresh = stored.refreshToken, !refresh.isEmpty,
+              let endpoint = URL(string: oauth.tokenEndpoint), !oauth.clientId.isEmpty else {
+            logger.info("[Refresh] '\(server)' expired and has nothing to renew it with")
+            Self.signOut(server: server)
+            return .needsSignIn
+        }
+        var form: [String: String] = [
+            "grant_type": "refresh_token",
+            "refresh_token": refresh,
+            "client_id": oauth.clientId,
+        ]
+        if let clientSecret, !clientSecret.isEmpty { form["client_secret"] = clientSecret }
+        if let resource { form["resource"] = resource }
+        var req = URLRequest(url: endpoint)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 20
+        req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        req.httpBody = form.map { "\($0.key)=\(Self.formEncode($0.value))" }
+            .joined(separator: "&").data(using: .utf8)
+        guard let (data, resp) = try? await NetworkSessionFactory.plain(tag: NetworkScope.mcp.tag).data(for: req),
+              let http = resp as? HTTPURLResponse else {
+            logger.info("[Refresh] '\(server)' could not reach the token endpoint")
+            return .unknown
+        }
+        guard http.statusCode < 400 else {
+            switch MCPOAuthSignInLogic.tokenFailure(body: data, status: http.statusCode) {
+            case .clientRejected, .grantRejected:
+                logger.error("[Refresh] '\(server)' HTTP \(http.statusCode): the sign-in is no longer accepted - signed out")
+                Self.signOut(server: server)
+                return .needsSignIn
+            case .other:
+                logger.error("[Refresh] '\(server)' HTTP \(http.statusCode)")
+                return .unknown
+            }
+        }
+        guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let access = obj["access_token"] as? String else {
+            logger.error("[Refresh] '\(server)' answered without an access_token")
+            return .unknown
+        }
+        let expiresIn = (obj["expires_in"] as? NSNumber)?.doubleValue ?? 0
+        let renewed = StoredTokens(
+            accessToken: access,
+            refreshToken: (obj["refresh_token"] as? String) ?? refresh,
+            expiresAt: expiresIn > 0 ? Date().timeIntervalSince1970 + expiresIn : 0)
+        Self.restoreTokens(renewed, server: server)
+        do {
+            try Self.materializeBridge(server: server, oauth: oauth, tokens: renewed)
+        } catch {
+            logger.error("[Refresh] '\(server)' renewed but the sandbox copy failed: \(error.localizedDescription)")
+        }
+        logger.info("[Refresh] '\(server)' renewed (expiresIn=\(Int(expiresIn))s)")
+        return .renewed
     }
 
     /// Re-materialize the bridge (e.g. after the user edits the client secret
@@ -600,23 +890,33 @@ final class MCPOAuthController: NSObject, ObservableObject {
     }
 }
 
+#if os(iOS)
 extension MCPOAuthController: SFSafariViewControllerDelegate {
     /// User closed Safari manually — stop the server, which resumes the
     /// in-flight waitForCallback with "cancelled" (OAuthCallbackServer.stop
     /// serializes against a racing successful callback, see its comments).
     nonisolated func safariViewControllerDidFinish(_ controller: SFSafariViewController) {
         MainActor.assumeIsolated {
+            // [T-mcp-oauth-signin] Only the page that is up now ends the
+            // wait: a late callback from an earlier page used to stop the
+            // server of the attempt that followed it.
+            guard controller === safariVC else { return }
             callbackServer?.stop()
         }
     }
 }
+#endif
 
 extension MCPOAuthController: ASWebAuthenticationPresentationContextProviding {
     nonisolated func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
         MainActor.assumeIsolated {
+            #if os(iOS)
             UIApplication.shared.connectedScenes
                 .compactMap { ($0 as? UIWindowScene)?.keyWindow }
                 .first ?? ASPresentationAnchor()
+            #else
+            NSApplication.shared.keyWindow ?? ASPresentationAnchor()
+            #endif
         }
     }
 }

@@ -122,13 +122,20 @@ final class EnvVarStore: ObservableObject {
     @Published private(set) var entries: [EnvVarEntry] = []
     /// [T-envvar-disable] Enabled / disabled state, see EnvVarStateBook.
     @Published private(set) var stateBook = EnvVarStateBook()
+    /// [FIX-261019-19] env-vars.json or env-vars-state.json exists but could
+    /// not be read (before the first unlock after a reboot). The empty list
+    /// is then "not read", not "no variables": nothing is saved or added
+    /// (an add used to save [new variable] over the real list, also from a
+    /// Shortcut in the background) and both files are read again when
+    /// protected data opens.
+    @Published private(set) var waitingForProtectedData = false
 
     private let fileURL: URL
     nonisolated private static let keychainService = "com.openminis.app.envvar"
 
     /// [T-envvar-disable] env-vars-state.json, beside env-vars.json.
     nonisolated static var stateFileURL: URL {
-        FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first!
+        AppDirectories.library
             .appendingPathComponent("MinisChat/env-vars-state.json")
     }
 
@@ -141,6 +148,10 @@ final class EnvVarStore: ObservableObject {
     }
 
     private func saveStateBook() {
+        guard !waitingForProtectedData else {
+            logger.error("[EnvVarStore] state save suppressed: waiting for protected data")
+            return
+        }
         do {
             let data = try JSONEncoder().encode(stateBook)
             try data.write(to: Self.stateFileURL, options: .atomic)
@@ -150,13 +161,51 @@ final class EnvVarStore: ObservableObject {
     }
 
     init() {
-        let libraryURL = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first!
+        let libraryURL = AppDirectories.library
         let baseURL = libraryURL.appendingPathComponent("MinisChat", isDirectory: true)
         try? FileManager.default.createDirectory(at: baseURL, withIntermediateDirectories: true)
         self.fileURL = baseURL.appendingPathComponent("env-vars.json")
-        self.entries = Self.loadEntries(from: fileURL)
-        self.stateBook = Self.loadStateBook()
-        scheduleLegacyRecordCleanupIfNeeded()
+        let list = ProtectedFile.decode([EnvVarEntry].self, from: fileURL)
+        let book = ProtectedFile.decode(EnvVarStateBook.self, from: Self.stateFileURL)
+        let open = ProtectedDataGate.isAvailable
+        let listDecision = ProtectedLoadDecision.decide(list, protectedDataAvailable: open)
+        let bookDecision = ProtectedLoadDecision.decide(book, protectedDataAvailable: open)
+        if listDecision.isWaiting || bookDecision.isWaiting {
+            self.waitingForProtectedData = true
+            logger.warning("[EnvVarStore] variables not readable yet (list \(list.label), state \(book.label)) - waiting for protected data; nothing is saved until then")
+            ProtectedDataGate.whenAvailable("environment variables") { [weak self] in self?.reloadAfterUnlock() }
+        } else {
+            // A missing or corrupt-while-unlocked file starts empty, as before.
+            self.entries = list.value ?? []
+            self.stateBook = book.value ?? EnvVarStateBook()
+        }
+        // The cleanup reads a UserDefaults flag and re-marks every entry
+        // dirty: meaningless (and a cloud delete) on an unread list.
+        if open { scheduleLegacyRecordCleanupIfNeeded() }
+        else { ProtectedDataGate.whenAvailable("environment variables cleanup") { [weak self] in self?.scheduleLegacyRecordCleanupIfNeeded() } }
+    }
+
+    /// [FIX-261019-19] Protected data opened: read both files again.
+    private func reloadAfterUnlock(attempt: Int = 1) {
+        guard waitingForProtectedData else { return }
+        let list = ProtectedFile.decode([EnvVarEntry].self, from: fileURL)
+        let book = ProtectedFile.decode(EnvVarStateBook.self, from: Self.stateFileURL)
+        if list.isUnreadable || book.isUnreadable {
+            guard attempt < 5 else {
+                logger.error("[EnvVarStore] variables still unreadable after \(attempt) tries")
+                return
+            }
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                self?.reloadAfterUnlock(attempt: attempt + 1)
+            }
+            return
+        }
+        entries = list.value ?? []
+        stateBook = book.value ?? EnvVarStateBook()
+        waitingForProtectedData = false
+        EnvVarRedactor.invalidateCache()
+        logger.info("[EnvVarStore] read \(entries.count) variable(s) after the unlock")
     }
 
     // MARK: - Legacy whole-file record cleanup
@@ -212,6 +261,7 @@ final class EnvVarStore: ObservableObject {
 
     /// Reload entries from disk (e.g. after iCloud sync merges new data).
     func reloadFromDisk() {
+        guard !waitingForProtectedData else { return }
         entries = Self.loadEntries(from: fileURL)
         stateBook = Self.loadStateBook()
         // [T-envvar-redactor-reload-invalidate] The iCloud whole-file merger
@@ -223,6 +273,10 @@ final class EnvVarStore: ObservableObject {
     }
 
     private func saveEntries() {
+        guard !waitingForProtectedData else {
+            logger.error("[EnvVarStore] save suppressed: the list was not readable at launch (waiting for protected data)")
+            return
+        }
         do {
             let data = try JSONEncoder().encode(entries)
             try data.write(to: fileURL, options: .atomic)
@@ -496,9 +550,13 @@ final class EnvVarStore: ObservableObject {
         case emptyText
         case tooLarge(bytes: Int)
         case storageFailed
+        /// [FIX-261019-19] The variable list cannot be read yet.
+        case waitingForUnlock
 
         var errorDescription: String? {
             switch self {
+            case .waitingForUnlock:
+                return AppLocalized("Environment variables are not available until the device has been unlocked.")
             case .invalidSuffix:
                 return AppLocalized("The name suffix may use only letters, digits and underscores (1–64 characters), e.g. SMS_CODE.")
             case .emptyText:
@@ -521,6 +579,7 @@ final class EnvVarStore: ObservableObject {
     /// Returns the variable name and whether it was newly created.
     @discardableResult
     func saveFromShortcut(suffix: String, text: String) throws -> (key: String, created: Bool) {
+        guard !waitingForProtectedData else { throw ShortcutSaveError.waitingForUnlock }
         guard let key = Self.shortcutKey(forSuffix: suffix) else { throw ShortcutSaveError.invalidSuffix }
         let value = Self.sanitizeShortcutValue(text)
         guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw ShortcutSaveError.emptyText }
@@ -546,6 +605,10 @@ final class EnvVarStore: ObservableObject {
     // MARK: - Public API
 
     func add(key: String, value: String, note: String = "") {
+        guard !waitingForProtectedData else {
+            logger.error("[EnvVarStore] add refused: the list was not readable at launch (waiting for protected data)")
+            return
+        }
         let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         guard !trimmedKey.isEmpty, Self.isValidKey(trimmedKey) else { return }
 
@@ -690,7 +753,7 @@ final class EnvVarStore: ObservableObject {
     /// For `$$NAME` references: false only when the name exists and every
     /// entry holding it is disabled. Reads the files, so callable off main.
     nonisolated static func isKeyEnabledSync(_ key: String) -> Bool {
-        let url = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first!
+        let url = AppDirectories.library
             .appendingPathComponent("MinisChat/env-vars.json")
         guard let data = try? Data(contentsOf: url),
               let entries = try? JSONDecoder().decode([EnvVarEntry].self, from: data) else { return true }
@@ -791,7 +854,7 @@ final class EnvVarStore: ObservableObject {
     nonisolated func allAsDict() -> [String: String] {
         var dict: [String: String] = [:]
         // Read entries from the JSON file directly (avoid MainActor requirement)
-        let libraryURL = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first!
+        let libraryURL = AppDirectories.library
         let fileURL = libraryURL.appendingPathComponent("MinisChat/env-vars.json")
         guard let data = try? Data(contentsOf: fileURL),
               let entries = try? JSONDecoder().decode([EnvVarEntry].self, from: data) else {

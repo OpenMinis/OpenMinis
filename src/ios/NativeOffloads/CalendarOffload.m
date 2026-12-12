@@ -8,7 +8,6 @@
 
 #import <Foundation/Foundation.h>
 #import <EventKit/EventKit.h>
-#import <UIKit/UIKit.h>
 #import <CoreLocation/CoreLocation.h>
 #import "NativeOffloadUtils.h"
 #include "kernel/native_offload.h"
@@ -178,6 +177,57 @@ static EKEventStore *eventStore(void) {
     });
     return _eventStore;
 }
+
+// BEGIN CalendarStoreSerial
+// [T-calendar-store-serial] Every apple-calendar / apple-reminders command runs
+// one at a time.
+//
+// The agent sends tool calls in parallel, so six `apple-calendar create`
+// commands arrive on six guest threads at once. Each called
+// -saveEvent:span:commit:YES on the one shared EKEventStore. Reproduced on
+// iPadOS 26 (vphone): of 6 concurrent creates 2 returned and 4 never did, and
+// from then on every command - even `list` - hung until the app was
+// restarted. The field report shows the same: six creates ran to the 15 min
+// shell timeout with one event actually saved. Alone, a create takes 0.07 s.
+//
+// Commands are short (milliseconds), so a plain lock around the whole command
+// is enough and keeps reads from interleaving with a commit. A command that
+// cannot get the lock in `kStoreLockWait` gives up with a `busy` error rather
+// than sitting until the shell timeout.
+static const NSTimeInterval kStoreLockWait = 120;
+
+static NSLock *storeLock(void) {
+    static NSLock *lock = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        lock = [[NSLock alloc] init];
+        lock.name = @"com.openminis.calendar.store";
+    });
+    return lock;
+}
+
+int calendar_store_serialized(NSString *tool, NSString *action, int stdout_fd,
+                              BOOL compact, BOOL quiet, int (^body)(void)) {
+    NSLock *lock = storeLock();
+    NSDate *start = [NSDate date];
+    if (![lock lockBeforeDate:[NSDate dateWithTimeIntervalSinceNow:kStoreLockWait]]) {
+        NSLog(@"NativeOffloads: %@ %@ gave up after %.0fs waiting for another calendar command", tool, action, kStoreLockWait);
+        NSString *msg = [NSString stringWithFormat:
+            @"Another calendar or reminders command has been running for over %.0f seconds. Run calendar commands one at a time and try again; if this repeats, restart Minis.", kStoreLockWait];
+        noff_emit_json(stdout_fd, noff_json_error(tool, action, @"busy", msg), compact, quiet);
+        return NOFF_EXIT_NOT_AVAILABLE;
+    }
+    NSTimeInterval waited = -[start timeIntervalSinceNow];
+    if (waited > 1.0) {
+        NSLog(@"NativeOffloads: %@ %@ waited %.1fs for another calendar command", tool, action, waited);
+    }
+    @try {
+        return body();
+    } @finally {
+        [lock unlock];
+    }
+}
+// END CalendarStoreSerial
 
 // [T-issue282-exact-list-match] Resolve a WRITE-target calendar/list by EXACT
 // case-insensitive title. Substring matching is fine for the list-view
@@ -652,7 +702,7 @@ int calendar_cmd_reminder_lists(int argc, char **argv, int stdout_fd, BOOL compa
     NSMutableArray *items = [NSMutableArray array];
     for (EKCalendar *cal in [eventStore() calendarsForEntityType:EKEntityTypeReminder]) {
         CGFloat r = 0, g = 0, b = 0, a = 0;
-        if (cal.CGColor) [[UIColor colorWithCGColor:cal.CGColor] getRed:&r green:&g blue:&b alpha:&a];
+        if (cal.CGColor) noff_cgcolor_rgba(cal.CGColor, &r, &g, &b, &a);
         [items addObject:@{
             @"id": cal.calendarIdentifier ?: @"",
             @"title": cal.title ?: @"",
@@ -746,7 +796,7 @@ static int cmd_calendars(int argc, char **argv, int stdout_fd, BOOL compact, BOO
     NSMutableArray *items = [NSMutableArray array];
     for (EKCalendar *cal in cals) {
         CGFloat r, g, b, a;
-        [[UIColor colorWithCGColor:cal.CGColor] getRed:&r green:&g blue:&b alpha:&a];
+        noff_cgcolor_rgba(cal.CGColor, &r, &g, &b, &a);
         [items addObject:@{
             @"id": cal.calendarIdentifier,
             @"title": cal.title,
@@ -1457,8 +1507,7 @@ static BOOL reminders_location_auth(NSString **errMsg) {
         status = manager.authorizationStatus;
     }
 
-    if (status == kCLAuthorizationStatusAuthorizedWhenInUse ||
-        status == kCLAuthorizationStatusAuthorizedAlways) {
+    if (noff_location_status_authorized(status)) {
         return YES;
     }
     if (errMsg) {
@@ -2300,6 +2349,23 @@ int calendar_cmd_delete_reminder(int argc, char **argv, int stdout_fd, BOOL comp
     return NOFF_EXIT_SUCCESS;
 }
 
+// BEGIN KnownOptions
+/// [FEAT-261030-05] Every option this tool reads, from its noff_find_arg /
+/// noff_has_flag call sites (helper wrappers and option tables included); "="
+/// marks one that takes a value. The handler rejects anything else
+/// (noff_reject_unknown_options): add an option here when the tool starts
+/// reading one. Shared with apple-reminders, whose commands are these calendar_cmd_* helpers.
+NSArray<NSString *> *calendar_known_options(void) {
+    return @[@"--alarm=", @"--calendar=", @"--days=", @"--due=", @"--end=", @"--id=",
+        @"--lat=", @"--limit=", @"--list=", @"--list-id=", @"--lng=", @"--location=",
+        @"--location-name=", @"--notes=", @"--notify=", @"--occurrence-date=", @"--parent-id=", @"--priority=",
+        @"--proximity=", @"--radius=", @"--recur=", @"--recur-count=", @"--recur-days=", @"--recur-interval=",
+        @"--recur-until=", @"--span=", @"--start=", @"--title=", @"--url=", @"--all-day",
+        @"--clear-location", @"--clear-recur", @"--clear-url", @"--completed", @"--incomplete", @"--today",
+        @"--undo"];
+}
+// END KnownOptions
+
 static int calendar_handler(int argc, char **argv,
                              int stdin_fd, int stdout_fd, int stderr_fd) {
     if (noff_has_flag(argc, argv, "--help") || noff_has_flag(argc, argv, "-h")) {
@@ -2309,6 +2375,12 @@ static int calendar_handler(int argc, char **argv,
 
     BOOL compact = noff_has_flag(argc, argv, "--compact");
     BOOL quiet = noff_has_flag(argc, argv, "-q") || noff_has_flag(argc, argv, "--quiet");
+    // [FEAT-261030-05] An option this tool does not read is an error, not ignored.
+    {
+        int bad = noff_reject_unknown_options(argc, argv, TOOL_NAME, noff_get_subcommand(argc, argv) ?: @"unknown",
+                                              calendar_known_options(), stdout_fd, compact, quiet);
+        if (bad >= 0) return bad;
+    }
 
     NSString *subcmd = noff_get_subcommand(argc, argv);
     if (!subcmd) {
@@ -2320,24 +2392,28 @@ static int calendar_handler(int argc, char **argv,
         return NOFF_EXIT_INVALID_ARGS;
     }
 
-    if ([subcmd isEqualToString:@"list"])              return cmd_list(argc, argv, stdout_fd, compact, quiet);
-    if ([subcmd isEqualToString:@"reminders"])         return calendar_cmd_reminders(argc, argv, stdout_fd, compact, quiet);
-    if ([subcmd isEqualToString:@"freebusy"])          return cmd_freebusy(argc, argv, stdout_fd, compact, quiet);
-    if ([subcmd isEqualToString:@"calendars"])         return cmd_calendars(argc, argv, stdout_fd, compact, quiet);
-    if ([subcmd isEqualToString:@"create"])            return cmd_create(argc, argv, stdout_fd, stderr_fd, compact, quiet);
-    if ([subcmd isEqualToString:@"update"])            return cmd_update(argc, argv, stdout_fd, stderr_fd, compact, quiet);
-    if ([subcmd isEqualToString:@"delete"])            return cmd_delete(argc, argv, stdout_fd, compact, quiet);
-    if ([subcmd isEqualToString:@"remind"])            return calendar_cmd_remind(argc, argv, stdout_fd, stderr_fd, compact, quiet);
-    if ([subcmd isEqualToString:@"update-reminder"])   return calendar_cmd_update_reminder(argc, argv, stdout_fd, compact, quiet);
-    if ([subcmd isEqualToString:@"complete-reminder"]) return calendar_cmd_complete_reminder(argc, argv, stdout_fd, compact, quiet);
-    if ([subcmd isEqualToString:@"delete-reminder"])   return calendar_cmd_delete_reminder(argc, argv, stdout_fd, compact, quiet);
+    // [T-calendar-store-serial] One EventKit command at a time (see
+    // calendar_store_serialized).
+    return calendar_store_serialized(TOOL_NAME, subcmd, stdout_fd, compact, quiet, ^int{
+        if ([subcmd isEqualToString:@"list"])              return cmd_list(argc, argv, stdout_fd, compact, quiet);
+        if ([subcmd isEqualToString:@"reminders"])         return calendar_cmd_reminders(argc, argv, stdout_fd, compact, quiet);
+        if ([subcmd isEqualToString:@"freebusy"])          return cmd_freebusy(argc, argv, stdout_fd, compact, quiet);
+        if ([subcmd isEqualToString:@"calendars"])         return cmd_calendars(argc, argv, stdout_fd, compact, quiet);
+        if ([subcmd isEqualToString:@"create"])            return cmd_create(argc, argv, stdout_fd, stderr_fd, compact, quiet);
+        if ([subcmd isEqualToString:@"update"])            return cmd_update(argc, argv, stdout_fd, stderr_fd, compact, quiet);
+        if ([subcmd isEqualToString:@"delete"])            return cmd_delete(argc, argv, stdout_fd, compact, quiet);
+        if ([subcmd isEqualToString:@"remind"])            return calendar_cmd_remind(argc, argv, stdout_fd, stderr_fd, compact, quiet);
+        if ([subcmd isEqualToString:@"update-reminder"])   return calendar_cmd_update_reminder(argc, argv, stdout_fd, compact, quiet);
+        if ([subcmd isEqualToString:@"complete-reminder"]) return calendar_cmd_complete_reminder(argc, argv, stdout_fd, compact, quiet);
+        if ([subcmd isEqualToString:@"delete-reminder"])   return calendar_cmd_delete_reminder(argc, argv, stdout_fd, compact, quiet);
 
-    noff_emit_help(stderr_fd, HELP_TEXT);
-    NSDictionary *err = noff_json_error(TOOL_NAME, subcmd,
-                                         NOFF_ERR_INVALID_ARGS,
-                                         [NSString stringWithFormat:@"Unknown command '%@'. Valid commands: list, reminders, freebusy, calendars, create, update, delete, remind, update-reminder, complete-reminder, delete-reminder. Use --help for details.", subcmd]);
-    noff_emit_json(stdout_fd, err, compact, quiet);
-    return NOFF_EXIT_INVALID_ARGS;
+        noff_emit_help(stderr_fd, HELP_TEXT);
+        NSDictionary *err = noff_json_error(TOOL_NAME, subcmd,
+                                             NOFF_ERR_INVALID_ARGS,
+                                             [NSString stringWithFormat:@"Unknown command '%@'. Valid commands: list, reminders, freebusy, calendars, create, update, delete, remind, update-reminder, complete-reminder, delete-reminder. Use --help for details.", subcmd]);
+        noff_emit_json(stdout_fd, err, compact, quiet);
+        return NOFF_EXIT_INVALID_ARGS;
+    });
 }
 
 void calendar_offload_register(void) {

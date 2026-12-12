@@ -122,10 +122,12 @@ check("the card seeds its @State from the cache for the question it shows",
 check("a changed body height is cached BEFORE the re-measure post; an unchanged one posts nothing",
       ordered(card, ["guard abs(h - bodyHeight) > 0.5 else { return }", "bodyHeight = h",
                      "UserAskPendingLayoutCache.setBodyHeight(h, layoutKey)",
-                     "NotificationCenter.default.post(name: .thinkingBlockToggled, object: blockId)"]))
+                     "NotificationCenter.default.post(name: .thinkingBlockToggled, object: blockId,"]))
 check("Show more/less is remembered per question",
       ordered(card, ["questionExpanded.toggle()", "UserAskPendingLayoutCache.setExpanded(questionExpanded, layoutKey)"])
-      && card.contains("questionExpanded = UserAskPendingLayoutCache.isExpanded(layoutKey)"))
+      // [FIX-261025-26] A page change reads the NEW page's key.
+      && card.contains("let key = UserAskPendingLayoutCache.key(ask.requestId, min(newIndex, ask.questions.count - 1))")
+      && card.contains("questionExpanded = UserAskPendingLayoutCache.isExpanded(key)"))
 check("the cache is plain storage, not observable (reading it never re-renders)",
       !card.contains("class UserAskPendingLayoutCache") && !pending.contains("@ObservedObject private var layoutCache"))
 

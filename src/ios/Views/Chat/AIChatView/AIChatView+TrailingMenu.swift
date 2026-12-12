@@ -12,7 +12,6 @@
 import AVFoundation
 import AVKit
 import Combine
-import GameController
 import PhotosUI
 import QuickLook
 import QuickLook
@@ -59,82 +58,111 @@ extension AIChatView {
             showUltrafast: activeModelSupportsUltrafast,
             keepAwakeEnabled: keepAwakeThisChat,
             screenSaverNowEnabled: screenSaverNowThisChat,
-            onNewChat: { requestNewChatFromMenu() },
-            // [T-chat-menu-compact-entry] Same effect as the /compact slash
-            // command (AIChatViewModel+SlashCommands case "compact").
-            onCompact: { vm.compactAll() },
-            onClearChat: { showClearChatConfirm = true },
-            onForceSync: { runForceSync() },
-            onForcePull: { showForcePullConfirm = true },
-            onOpenTerminal: { showTerminal = true },
-            onOpenBrowser: { showBrowserSheet = true },
-            onBrowseFiles: { showFileBrowser = true },
-            onSkills: { showSessionSkills = true },
-            onMCPs: { showSessionMCPs = true },
-            onMemories: { showSessionMemory = true },
-            setSpeakEnabled: { enabled in
-                cached.vm.speakEnabled = enabled
-                // Keep the persisted "Read replies" preference in lockstep.
-                VoiceOutputPreferences.isEnabled = enabled
-                if enabled {
-                    // Explicit enable from the "…" menu → open expanded.
-                    cached.vm.speechPlayerExpanded = true
-                } else {
-                    cached.vm.stopSpeech()
-                }
-            },
-            setEnhancedCache: { newValue in
-                if newValue && !UserDefaults.standard.bool(forKey: "enhancedCacheConfirmed") {
-                    showEnhancedCacheAlert = true
-                } else {
-                    cached.vm.enhancedCacheEnabled = newValue
-                }
-            },
-            // [T-codex-fast-mode] Persisted in UserDefaults; the providers read
-            // it at request-build time, so a change applies to the very next
-            // request. [T-codex-speed-tier] Tier + legacy Bool together.
-            setSpeedTier: { tier in SpeedTierSettings.setTier(tier) },
-            // [T-always-on] This chat only, in memory; cleared when the user
-            // leaves the chat (ContentView).
-            setKeepAwake: { on in
-                if let key = vm.sessionId ?? vm.draftId {
-                    AlwaysOnController.shared.setSessionOverride(on, for: key)
-                }
-            },
-            // [T-always-on-now] This chat, any time ([T-keepawake-submenu]):
-            // lasts until unchecked or the user leaves the chat.
-            setScreenSaverNow: { on in
-                if let key = vm.sessionId ?? vm.draftId {
-                    AlwaysOnController.shared.setScreenSaverNow(on, for: key)
-                }
-            },
-            onTokenUsage: { showTokenUsage = true },
-            // LastAPIRequestBody + copySessionDataToClipboard are DEBUG-only (the
-            // menu buttons that invoke these closures are #if DEBUG too); guard the
-            // bodies so Release/archive builds — where those symbols are compiled
-            // out — still link. Release keeps the closures as no-ops.
-            onCopyRequests: {
-                #if DEBUG
-                let requests = LastAPIRequestBody.shared.getAll()
-                if requests.isEmpty {
-                    UIPasteboard.general.string = "(no requests captured)"
-                } else {
-                    let all = requests.enumerated().map { idx, req in
-                        req.formatted(index: idx + 1)
-                    }.joined(separator: "\n\n")
-                    UIPasteboard.general.string = all
-                }
-                #endif
-            },
-            onCopySessionData: {
-                #if DEBUG
-                copySessionDataToClipboard()
-                #endif
-            },
-            onShare: { openSharePicker(selecting: nil) },
+            // [T-ios-crash-navmenu-installer-uaf] Every action goes through
+            // composerActions: these closures are stored by
+            // ChatNavMenuBarItemInstaller / ChatTrailingMenuButton, and one
+            // that captured AIChatView dragged a whole copy into its context.
+            // Releasing it during graph teardown destroyed that stale copy
+            // after its @State boxes were gone (1.16(4), iOS 16.2: `destroy
+            // for ChatNavMenuBarItemInstaller` -> AIChatView field destroy ->
+            // jump into freed memory). See ComposerActionChannel.
+            onNewChat: { [composerActions] in _ = composerActions.send(.menu(.newChat)) },
+            onCompact: { [composerActions] in _ = composerActions.send(.menu(.compact)) },
+            onClearChat: { [composerActions] in _ = composerActions.send(.menu(.clearChat)) },
+            onForceSync: { [composerActions] in _ = composerActions.send(.menu(.forceSync)) },
+            onForcePull: { [composerActions] in _ = composerActions.send(.menu(.forcePull)) },
+            onOpenTerminal: { [composerActions] in _ = composerActions.send(.menu(.openTerminal)) },
+            onOpenBrowser: { [composerActions] in _ = composerActions.send(.menu(.openBrowser)) },
+            onBrowseFiles: { [composerActions] in _ = composerActions.send(.menu(.browseFiles)) },
+            onSkills: { [composerActions] in _ = composerActions.send(.menu(.skills)) },
+            onMCPs: { [composerActions] in _ = composerActions.send(.menu(.mcps)) },
+            onMemories: { [composerActions] in _ = composerActions.send(.menu(.memories)) },
+            setSpeakEnabled: { [composerActions] on in _ = composerActions.send(.menu(.setSpeak(on))) },
+            setEnhancedCache: { [composerActions] on in _ = composerActions.send(.menu(.setEnhancedCache(on))) },
+            setSpeedTier: { [composerActions] tier in _ = composerActions.send(.menu(.setSpeedTier(tier))) },
+            setKeepAwake: { [composerActions] on in _ = composerActions.send(.menu(.setKeepAwake(on))) },
+            setScreenSaverNow: { [composerActions] on in _ = composerActions.send(.menu(.setScreenSaverNow(on))) },
+            onTokenUsage: { [composerActions] in _ = composerActions.send(.menu(.tokenUsage)) },
+            onCopyRequests: { [composerActions] in _ = composerActions.send(.menu(.copyRequests)) },
+            onCopySessionData: { [composerActions] in _ = composerActions.send(.menu(.copySessionData)) },
+            onShare: { [composerActions] in _ = composerActions.send(.menu(.share)) },
             // [T-in-chat-search]
-            onSearchInChat: { vm.chatSearch.activate(prefill: nil) }
+            onSearchInChat: { [composerActions] in _ = composerActions.send(.menu(.searchInChat)) }
         )
+    }
+
+    /// [T-ios-crash-navmenu-installer-uaf] The "..." menu's actions, run by
+    /// the composerActions handler (wireComposerActions) so the menu's stored
+    /// closures never capture AIChatView.
+    func handleMenuAction(_ action: ChatMenuAction) {
+        switch action {
+        case .newChat: requestNewChatFromMenu()
+        // [T-chat-menu-compact-entry] Same effect as the /compact slash
+        // command (AIChatViewModel+SlashCommands case "compact").
+        case .compact: vm.compactAll()
+        case .clearChat: showClearChatConfirm = true
+        case .forceSync: runForceSync()
+        case .forcePull: showForcePullConfirm = true
+        case .openTerminal: showTerminal = true
+        case .openBrowser: showBrowserSheet = true
+        case .browseFiles: showFileBrowser = true
+        case .skills: showSessionSkills = true
+        case .mcps: showSessionMCPs = true
+        case .memories: showSessionMemory = true
+        case .setSpeak(let enabled):
+            cached.vm.speakEnabled = enabled
+            // Keep the persisted "Read replies" preference in lockstep.
+            VoiceOutputPreferences.isEnabled = enabled
+            if enabled {
+                // Explicit enable from the "…" menu → open expanded.
+                cached.vm.speechPlayerExpanded = true
+            } else {
+                cached.vm.stopSpeech()
+            }
+        case .setEnhancedCache(let newValue):
+            if newValue && !UserDefaults.standard.bool(forKey: "enhancedCacheConfirmed") {
+                showEnhancedCacheAlert = true
+            } else {
+                cached.vm.enhancedCacheEnabled = newValue
+            }
+        // [T-codex-fast-mode] Persisted in UserDefaults; the providers read
+        // it at request-build time, so a change applies to the very next
+        // request. [T-codex-speed-tier] Tier + legacy Bool together.
+        case .setSpeedTier(let tier): SpeedTierSettings.setTier(tier)
+        // [T-always-on] This chat only, in memory; cleared when the user
+        // leaves the chat (ContentView).
+        case .setKeepAwake(let on):
+            if let key = vm.sessionId ?? vm.draftId {
+                AlwaysOnController.shared.setSessionOverride(on, for: key)
+            }
+        // [T-always-on-now] This chat, any time ([T-keepawake-submenu]):
+        // lasts until unchecked or the user leaves the chat.
+        case .setScreenSaverNow(let on):
+            if let key = vm.sessionId ?? vm.draftId {
+                AlwaysOnController.shared.setScreenSaverNow(on, for: key)
+            }
+        case .tokenUsage: showTokenUsage = true
+        // LastAPIRequestBody + copySessionDataToClipboard are DEBUG-only (so
+        // are the menu buttons that send these); Release keeps them no-ops.
+        case .copyRequests:
+            #if DEBUG
+            let requests = LastAPIRequestBody.shared.getAll()
+            if requests.isEmpty {
+                UIPasteboard.general.string = "(no requests captured)"
+            } else {
+                let all = requests.enumerated().map { idx, req in
+                    req.formatted(index: idx + 1)
+                }.joined(separator: "\n\n")
+                UIPasteboard.general.string = all
+            }
+            #endif
+        case .copySessionData:
+            #if DEBUG
+            copySessionDataToClipboard()
+            #endif
+        case .share: openSharePicker(selecting: nil)
+        case .searchInChat: vm.chatSearch.activate(prefill: nil)
+        }
     }
 
     /// [T-ios-navbar-menu-baritem] Zero-size view that keeps the "..." on the
@@ -142,10 +170,41 @@ extension AIChatView {
     @ViewBuilder
     var navBarMenuInstaller: some View {
         if ChatNavMenuBarItem.isEnabled {
-            ChatNavMenuBarItemInstaller(menu: trailingMenuButton)
+            ChatNavMenuBarItemInstaller(menu: trailingMenuButton,
+                                        onFallbackNeeded: { navMenuFallbackShown = $0 })
                 .frame(width: 0, height: 0)
                 .allowsHitTesting(false)
         }
+    }
+
+    /// [UI-261025-03] The vertical bar's bottom group (ChatVerticalBarItems):
+    /// what it shows, from the view model and the read-aloud state.
+    var chatVerticalBarKey: ChatVerticalBarKey {
+        let offBottom = !vm.messages.isEmpty && !vm.isNearBottom
+        return ChatVerticalBarKey(
+            usesVerticalBar: chatUsesVerticalBar,
+            showsScrollUp: offBottom && !vm.isAtFirstTurn,
+            showsScrollDown: offBottom,
+            sessionId: vm.sessionId)
+    }
+
+    /// [UI-261025-03] The bottom group itself. Its closures capture the view
+    /// model or singletons, never `self` (the stale AIChatView copy crash
+    /// family). Turning read replies on / off goes through the same three
+    /// writes as the composer's read-replies toggle.
+    var chatVerticalBarItems: some View {
+        ChatVerticalBarItems(
+            key: chatVerticalBarKey,
+            onScrollUp: { [vm] in vm.forceScrollToTop.send() },
+            onScrollDown: { [vm] in vm.forceScrollToBottom.send() },
+            // [UI-261025-05] The rest of read replies' controls are the
+            // shared panel's (ReadRepliesBarItem), on the global state.
+            onSetReadReplies: { [vm] on in
+                VoiceOutputState.shared.isMuted = false
+                vm.speakEnabled = on
+                VoiceOutputPreferences.isEnabled = on
+            })
+            .equatable()
     }
 
     /// [T-multi-select-share] Opens the share picker over this chat's messages as they
@@ -159,7 +218,8 @@ extension AIChatView {
         // chat folds them (and only as far, for a reply still being written).
         let folded = ChatExportContent.cells(for: messages, foldTools: true,
                                              runningMessageId: vm.toolFoldRunningMessageId,
-                                             separators: vm.toolFoldSeparators)
+                                             separators: vm.toolFoldSeparators,
+                                             resumedFloor: vm.toolFoldResumedFloor)
         let startsFolded = ToolFoldPlanner.isEnabled
         let units = ChatShareUnits.group(messages.map(ChatShareUnitSource.init(message:)))
         let unit = messageId.flatMap { ChatShareUnits.unit(containing: $0, in: units)?.id }
@@ -181,6 +241,7 @@ extension AIChatView {
     /// and a double-tap just re-mints the draft instead of creating two rows.
     private func requestNewChatFromMenu() {
         if vm.isProcessing {
+            newChatStopHasBackground = !vm.backgroundWorkSnapshot().isEmpty
             showNewChatStopConfirm = true
         } else {
             NotificationCenter.default.post(name: .newChatRequested, object: nil)

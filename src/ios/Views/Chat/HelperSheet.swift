@@ -15,14 +15,6 @@ import SwiftUI
 // from the debug RPC; the tool sheet itself is the same ToolLiveSheet every
 // other tool gets.
 
-extension Notification.Name {
-    /// Ask the on-screen chat to present the agent transcript page for a
-    /// child session. userInfo: `childSessionId`, `title`, optional
-    /// `parentSessionId`. Posted by the debug RPC and the insurance
-    /// notification tap path.
-    static let openHelperSheet = Notification.Name("openHelperSheet")
-}
-
 struct HelperSheetTarget: Identifiable, Equatable {
     let id: String          // child session id
     let title: String

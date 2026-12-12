@@ -1,5 +1,4 @@
 import Foundation
-import UIKit
 
 private let logger = AppLogger(category: "AIChatVM")
 
@@ -11,6 +10,14 @@ extension AIChatViewModel {
 
     func ensureKernelBooted() {
         guard kernelStatus == .notBooted else { return }
+        // [FEAT-261107-03] Diagnostics switch: the shell runtime stays off.
+        // The chat works; shell commands fail with
+        // ISHCoordinatorError.disabledByDiagnostics.
+        if ISHKernel.isShellRuntimeDisabledForDiagnostics() {
+            logger.info("[KernelBoot] skipped - the shell runtime is off (diagnostics switch)")
+            kernelStatus = .booted
+            return
+        }
         kernelStatus = .booting
 
         Task {
@@ -44,6 +51,9 @@ extension AIChatViewModel {
                     MinisFsRouter.shared.installHook()
                 }
                 RootfsManager.shared.applyDefaultMountOverlay()
+                // [T-netmount-p2] Network mounts attach after boot; no network
+                // is touched until something reads them. Idempotent.
+                NetworkMountActivator.activateAll()
                 Task { @MainActor in MirrorSpeedTestViewModel.shared.autoDetectOnceIfNeeded() }
                 kernelStatus = .booted
                 let totalElapsed = (CFAbsoluteTimeGetCurrent() - bootStart) * 1000
@@ -66,13 +76,17 @@ extension AIChatViewModel {
     ///   tap) means "take the draft", which is also the only case that clears
     ///   it. A programmatic caller passes its text here so the user's in-flight
     ///   draft is never read, written, or cleared.
+    /// - Parameter overrideAttachments: [FIX-261018-07] the files that go with
+    ///   `overrideText`; a programmatic prompt never takes or clears the
+    ///   composer's staged attachments.
     func enqueuePrompt(silent: Bool = false, deferUntilIdle: Bool = false,
-                       overrideText: String? = nil) {
+                       overrideText: String? = nil, overrideAttachments: [InputAttachment] = []) {
         let usingComposer = overrideText == nil
         let text = (overrideText ?? inputText).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty || !attachments.isEmpty, isProcessing else { return }
+        let pendingAttachments = usingComposer ? attachments : overrideAttachments
+        guard !text.isEmpty || !pendingAttachments.isEmpty, isProcessing else { return }
         if !silent {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            Haptics.impact(.light)
         }
         // [T-user-ask] §11.4: the user typing a new message while a question
         // waits cancels that question (dismissed, superseded_by_user_message)
@@ -81,7 +95,6 @@ extension AIChatViewModel {
         if !silent && !deferUntilIdle {
             supersedePendingUserAsk()
         }
-        let pendingAttachments = attachments
         // [T-paste-live-bubble-card] Same birth-time card plan as send(): the
         // queued bubble keeps the [Pasted#N] literal in its text and is born
         // with the chip-style cards; the drain writes the files to the
@@ -90,6 +103,7 @@ extension AIChatViewModel {
         var prompt = QueuedPrompt(text: text, attachments: pendingAttachments,
                                   pastePlan: pastePlanned.plan)
         prompt.deferUntilIdle = deferUntilIdle
+        prompt.fromComposer = usingComposer
         promptQueue.append(prompt)
         // Show in chat immediately with queued styling
         let chatMsg = ChatMessage(role: .user, content: text, isQueued: true)
@@ -101,8 +115,7 @@ extension AIChatViewModel {
         // Only the composer's own send empties the composer. A programmatic
         // prompt carried its text in `overrideText` and must leave the user's
         // draft exactly as they left it.
-        if usingComposer { inputText = "" }
-        attachments = []
+        if usingComposer { inputText = ""; attachments = [] }
         logger.info("Enqueued prompt (\(text.count)ch, \(pendingAttachments.count) attachments), queue size=\(self.promptQueue.count)")
         // [T-ios-queued-candidate-not-onscreen] Log the queued candidate text
         // (prefix 100) + a queue/messages snapshot so we can later correlate a
@@ -152,7 +165,7 @@ extension AIChatViewModel {
 
     /// iOS persistent base for all minis data (Library/MinisChat/minis/).
     nonisolated static var minisPersistentBase: URL {
-        let lib = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first!
+        let lib = AppDirectories.library
         return lib.appendingPathComponent("MinisChat/minis", isDirectory: true)
     }
 
@@ -184,7 +197,7 @@ extension AIChatViewModel {
     /// what photo-library / screenshot attachments already weigh. If the image
     /// is already at/under `maxLongEdge` we skip the resize but still JPEG-encode.
     /// Returns nil only if the image has no backing `cgImage`.
-    static func downsampledCameraJPEG(_ image: UIImage,
+    static func downsampledCameraJPEG(_ image: PlatformImage,
                                       maxLongEdge: CGFloat = 2560,
                                       quality: CGFloat = 0.82) -> Data? {
         guard image.cgImage != nil else {
@@ -201,27 +214,21 @@ extension AIChatViewModel {
         }
         let scale = maxLongEdge / longest
         let newSize = CGSize(width: (pixelW * scale).rounded(), height: (pixelH * scale).rounded())
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1.0
-        let renderer = UIGraphicsImageRenderer(size: newSize, format: format)
-        let resized = renderer.image { _ in image.draw(in: CGRect(origin: .zero, size: newSize)) }
+        let resized = image.redrawn(to: newSize)
         return resized.jpegData(compressionQuality: quality)
     }
 
     /// Resize image so its longest edge is at most `maxLongEdge` pixels.
     /// Returns nil if the image is already within bounds.
     static func resizedImageData(_ data: Data, maxLongEdge: CGFloat = 2000) -> Data? {
-        guard let image = UIImage(data: data), image.cgImage != nil else { return nil }
+        guard let image = PlatformImage(data: data), image.cgImage != nil else { return nil }
         let pixelW = image.size.width * image.scale
         let pixelH = image.size.height * image.scale
         let longest = max(pixelW, pixelH)
         guard longest > maxLongEdge else { return nil }
         let scale = maxLongEdge / longest
         let newSize = CGSize(width: pixelW * scale, height: pixelH * scale)
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1.0
-        let renderer = UIGraphicsImageRenderer(size: newSize, format: format)
-        let resized = renderer.image { _ in image.draw(in: CGRect(origin: .zero, size: newSize)) }
+        let resized = image.redrawn(to: newSize)
         return resized.jpegData(compressionQuality: 0.85)
     }
 

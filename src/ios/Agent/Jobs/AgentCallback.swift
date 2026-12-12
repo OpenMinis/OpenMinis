@@ -1,5 +1,12 @@
 import Foundation
 
+extension Notification.Name {
+    /// Posted by AgentCallbackCellView on tap. `userInfo["callback"]` is the
+    /// parsed `AgentCallback`; `userInfo["sessionId"]` the parent session it
+    /// belongs to, so only that conversation's host presents the sheet.
+    static let openAgentCallback = Notification.Name("openAgentCallback")
+}
+
 // [T-p3-agent-callback-cell] Wire format for the messages an agent injects
 // into its parent conversation: the completion report and the mid-run
 // progress reports. They still travel as USER messages (every provider
@@ -35,6 +42,16 @@ struct AgentCallback: Equatable {
         /// layout — is identical, and a second copy of that pipeline would be
         /// two things to keep in step for one differing colour and glyph.
         case scheduled
+        /// [FEAT-261028-04] A sub agent's time budget is about to run out.
+        /// Sent once per deadline while the run keeps going, so the parent
+        /// can extend it (`subagent_task action=extend`), ask the user, or
+        /// let it wrap up. Shaped like a progress report: the body is the
+        /// agent's latest message, plus the options the parent has.
+        case expiring
+        /// [FEAT-261028-04] After a restart: a sub agent the app cut off when
+        /// it was killed. Not resumed automatically (a command it was running
+        /// may have half run); the parent decides whether to resume it.
+        case interrupted
     }
 
     static let tag = "agent_callback"
@@ -88,13 +105,23 @@ struct AgentCallback: Equatable {
     /// Serialised as attributes so the parent model can read them and the
     /// callback cell / sheet can show the same identity the block shows.
     var modelIdentity: HelperModelIdentity? = nil
+    /// [FEAT-261028-04] `expiring` only: time left before the wrap-up turn
+    /// ("45s"), the budget in force including extensions, and how many
+    /// extensions it has had. `time_left` rather than `remaining`, which a
+    /// scheduled envelope already uses for its fire count.
+    var timeLeft: String?
+    var maxMinutes: Int?
+    var extensions: Int?
+    /// [FEAT-261028-04] `expiring` only: what the parent can do about it.
+    var options: String?
 
     init(kind: Kind, jobId: String, childSessionId: String?, title: String, status: String,
          tier: String?, elapsed: String?, tool: String?, activity: String?, turn: Int?,
          summary: String?, body: String, siblings: String? = nil, modelIdentity: HelperModelIdentity? = nil,
          agent: String? = nil,
          fireIndex: Int? = nil, remaining: Int? = nil, triggerLabel: String? = nil,
-         nextFireAt: String? = nil) {
+         nextFireAt: String? = nil, timeLeft: String? = nil, maxMinutes: Int? = nil,
+         extensions: Int? = nil, options: String? = nil) {
         self.kind = kind; self.jobId = jobId; self.childSessionId = childSessionId
         self.agent = agent
         self.title = title; self.status = status; self.tier = tier; self.elapsed = elapsed
@@ -102,6 +129,8 @@ struct AgentCallback: Equatable {
         self.body = body; self.siblings = siblings; self.modelIdentity = modelIdentity
         self.fireIndex = fireIndex; self.remaining = remaining; self.triggerLabel = triggerLabel
         self.nextFireAt = nextFireAt
+        self.timeLeft = timeLeft; self.maxMinutes = maxMinutes
+        self.extensions = extensions; self.options = options
     }
 
     /// The attribute subset of the identity payload carried on the tag.
@@ -125,7 +154,7 @@ struct AgentCallback: Equatable {
     static func bodyTag(for kind: Kind) -> String {
         switch kind {
         case .finished: return "result"
-        case .progress: return "last_message"
+        case .progress, .expiring, .interrupted: return "last_message"
         case .scheduled: return "prompt"
         }
     }
@@ -149,6 +178,9 @@ struct AgentCallback: Equatable {
         if let remaining, remaining >= 0 { attrs.append(("remaining", String(remaining))) }
         if let triggerLabel, !triggerLabel.isEmpty { attrs.append(("trigger", triggerLabel)) }
         if let nextFireAt, !nextFireAt.isEmpty { attrs.append(("next_fire_at", nextFireAt)) }
+        if let timeLeft, !timeLeft.isEmpty { attrs.append(("time_left", timeLeft)) }
+        if let maxMinutes, maxMinutes > 0 { attrs.append(("max_minutes", String(maxMinutes))) }
+        if let extensions, extensions >= 0, kind == .expiring { attrs.append(("extensions", String(extensions))) }
         if let id = modelIdentity {
             let payload = id.payload()
             for key in Self.identityAttrs {
@@ -165,6 +197,7 @@ struct AgentCallback: Equatable {
         lines.append("<\(bodyTag)>")
         lines.append(body)
         lines.append("</\(bodyTag)>")
+        if let options, !options.isEmpty { lines.append("<options>\(Self.escapeText(options))</options>") }
         lines.append("</\(Self.tag)>")
         return lines.joined(separator: "\n")
     }
@@ -194,6 +227,7 @@ struct AgentCallback: Equatable {
         // the instruction being injected, not a result or a progress note.
         let bodyTag = Self.bodyTag(for: kind)
         let body = element(bodyTag, in: inner) ?? String(inner).trimmingCharacters(in: .whitespacesAndNewlines)
+        let options = element("options", in: inner).map(unescapeText)
         var identityPayload: [String: Any] = [:]
         for key in identityAttrs { if let v = attrs[key] { identityPayload[key] = v } }
         if let tier = attrs["model"] { identityPayload["tier_used"] = tier }
@@ -215,7 +249,11 @@ struct AgentCallback: Equatable {
                              fireIndex: attrs["fire"].flatMap { Int($0) },
                              remaining: attrs["remaining"].flatMap { Int($0) },
                              triggerLabel: attrs["trigger"],
-                             nextFireAt: attrs["next_fire_at"])
+                             nextFireAt: attrs["next_fire_at"],
+                             timeLeft: attrs["time_left"],
+                             maxMinutes: attrs["max_minutes"].flatMap { Int($0) },
+                             extensions: attrs["extensions"].flatMap { Int($0) },
+                             options: options)
     }
 
     /// One-line stand-in for session previews / notifications, where the
@@ -224,6 +262,8 @@ struct AgentCallback: Equatable {
         let head: String = switch kind {
         case .finished: AppLocalized("Agent result")
         case .progress: AppLocalized("Agent progress")
+        case .expiring: AppLocalized("Agent time warning")
+        case .interrupted: AppLocalized("Agent interrupted")
         // [T-scheduled-task-card] Named for what it is — the scheduler firing,
         // not an agent reporting — so a session preview or notification does
         // not claim an agent produced something.
@@ -243,6 +283,7 @@ struct AgentCallback: Equatable {
         case "timeout": return AppLocalized("Timed out")
         case "failed": return AppLocalized("Failed")
         case "rejected": return AppLocalized("Rejected")
+        case "interrupted": return AppLocalized("Interrupted")
         default: return status
         }
     }

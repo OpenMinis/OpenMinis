@@ -68,7 +68,6 @@
 import Foundation
 import SQLite3
 import SwiftAnthropic
-import UIKit
 import os.log
 
 private let iCloudLogger = AppLogger(category: "iCloud")
@@ -177,7 +176,7 @@ actor ChatStore {
     ///      can query before it), but data backfills are deferred to
     ///      `runDeferredMigrations()`, called off the init path.
     init() {
-        let libraryURL = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first!
+        let libraryURL = AppDirectories.library
         let baseURL = libraryURL.appendingPathComponent("MinisChat", isDirectory: true)
         self.dbURL = baseURL.appendingPathComponent("minis.db")
         self.minisBaseURL = baseURL.appendingPathComponent("minis", isDirectory: true)
@@ -218,8 +217,8 @@ actor ChatStore {
         // Recover when protected data unlocks, plus on every foreground
         // activation (covers the unlock racing observer registration).
         // Observers stay registered after recovery; reopenIfDegraded no-ops.
-        for name in [UIApplication.protectedDataDidBecomeAvailableNotification,
-                     UIApplication.didBecomeActiveNotification] {
+        for name in [AppLifecycle.protectedDataDidBecomeAvailable,
+                     AppLifecycle.didBecomeActive] {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { _ in
                 Task { await ChatStore.shared.reopenIfDegraded() }
             }
@@ -323,7 +322,8 @@ actor ChatStore {
         let f0 = CFAbsoluteTimeGetCurrent()
         var fileCount = 0
         for sessionId in pendingSyncSessionIds {
-            fileCount += scanAndMarkSessionFiles(sessionId: sessionId)
+            // [T-sync-sessionfile-changed-only] Only what the run changed.
+            fileCount += scanAndMarkSessionFiles(sessionId: sessionId, onlyChanged: true)
         }
         let f1 = CFAbsoluteTimeGetCurrent()
         let sessionCount = pendingSyncSessionIds.count

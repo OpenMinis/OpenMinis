@@ -35,7 +35,7 @@ extension AIChatViewModel {
     static let availableSlashCommands: [SlashCommand] = [
         SlashCommand(id: "clear", icon: "trash", title: "Clear", subtitle: "Clear all messages in this session"),
         SlashCommand(id: "compact", icon: "arrow.down.right.and.arrow.up.left", title: "Compact", subtitle: "Compress conversation history into summary"),
-        SlashCommand(id: "memory", icon: "brain.head.profile", title: "Memory", subtitle: "Toggle memory writes on/off (reads unaffected)"),
+        SlashCommand(id: "memory", icon: "brain.head.profile", title: "Memory", subtitle: "Turn memory on or off for this chat"),
         SlashCommand(id: "thinking", icon: "lightbulb", title: "Thinking", subtitle: "Toggle deep thinking mode on/off"),
     ]
 
@@ -166,8 +166,13 @@ extension AIChatViewModel {
         let filter = slashFilter.lowercased()
         var commands = Self.availableSlashCommands.map { cmd -> SlashCommand in
             if cmd.id == "memory" {
-                let status = memoryEnabled ? "on" : "off"
-                return SlashCommand(id: cmd.id, icon: cmd.icon, title: cmd.title, subtitle: "Writes \(status) — tap to toggle")
+                // [FIX-261106-06] Off stops more than writes:
+                // GLOBAL.md and daily notes stop being injected and the memory
+                // tools are not offered (AgentLoop, ToolDefinitions).
+                let subtitle = memoryEnabled
+                    ? AppLocalized("Memory on: read and written in this chat. Tap to turn off.", comment: "/memory slash command")
+                    : AppLocalized("Memory off: not read or written in this chat. Tap to turn on.", comment: "/memory slash command")
+                return SlashCommand(id: cmd.id, icon: cmd.icon, title: cmd.title, subtitle: subtitle)
             }
             return cmd
         }
@@ -405,8 +410,10 @@ extension AIChatViewModel {
             if let sid = sessionId {
                 Task { await ChatStore.shared.setMemoryEnabled(sessionId: sid, enabled: memoryEnabled) }
             }
-            let status = memoryEnabled ? "enabled" : "disabled"
-            appendSystemInfo("Memory writes \(status). Reads are unaffected.", icon: "brain.head.profile")
+            appendSystemInfo(memoryEnabled
+                ? AppLocalized("Memory on for this chat: memory is read and can be written.", comment: "/memory slash command result")
+                : AppLocalized("Memory off for this chat: memory is no longer read or written.", comment: "/memory slash command result"),
+                icon: "brain.head.profile")
         case "clear":
             clearChatConfirmRequested = true
         default:

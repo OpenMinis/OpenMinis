@@ -1,4 +1,5 @@
-import UIKit
+import Foundation
+import ImageIO
 
 /// Thread-safe thumbnail cache with async loading and downsampling.
 /// Used by tool capsule previews and browser screenshots to avoid
@@ -6,7 +7,7 @@ import UIKit
 final class ThumbnailCache {
     static let shared = ThumbnailCache()
 
-    private let cache = NSCache<NSString, UIImage>()
+    private let cache = NSCache<NSString, PlatformImage>()
     private let queue = DispatchQueue(label: "ThumbnailCache.load", qos: .userInitiated, attributes: .concurrent)
     /// Tracks in-flight loads to avoid duplicate work for the same path.
     private var inFlight = Set<String>()
@@ -18,7 +19,7 @@ final class ThumbnailCache {
 
         // Auto-clear on memory warning
         NotificationCenter.default.addObserver(
-            forName: UIApplication.didReceiveMemoryWarningNotification,
+            forName: AppLifecycle.didReceiveMemoryWarning,
             object: nil, queue: nil
         ) { [weak self] _ in
             self?.removeAll()
@@ -26,7 +27,7 @@ final class ThumbnailCache {
 
         // Clear when app enters background — free memory for other apps
         NotificationCenter.default.addObserver(
-            forName: UIApplication.didEnterBackgroundNotification,
+            forName: AppLifecycle.didEnterBackground,
             object: nil, queue: nil
         ) { [weak self] _ in
             self?.removeAll()
@@ -36,7 +37,7 @@ final class ThumbnailCache {
     // MARK: - Sync (cache-only)
 
     /// Returns the cached thumbnail if available, nil otherwise.
-    func cachedThumbnail(for path: String, maxSize: CGFloat = 400) -> UIImage? {
+    func cachedThumbnail(for path: String, maxSize: CGFloat = 400) -> PlatformImage? {
         let key = cacheKey(path: path, maxSize: maxSize)
         return cache.object(forKey: key as NSString)
     }
@@ -49,7 +50,7 @@ final class ThumbnailCache {
     func loadThumbnail(
         for path: String,
         maxSize: CGFloat = 400,
-        completion: @escaping (UIImage?) -> Void
+        completion: @escaping (PlatformImage?) -> Void
     ) {
         let key = cacheKey(path: path, maxSize: maxSize)
 
@@ -100,7 +101,7 @@ final class ThumbnailCache {
 
     /// Async version for use with SwiftUI's .task modifier.
     @MainActor
-    func thumbnail(for path: String, maxSize: CGFloat = 400) async -> UIImage? {
+    func thumbnail(for path: String, maxSize: CGFloat = 400) async -> PlatformImage? {
         let key = cacheKey(path: path, maxSize: maxSize)
 
         if let cached = cache.object(forKey: key as NSString) {
@@ -120,13 +121,13 @@ final class ThumbnailCache {
     func loadThumbnail(
         for url: URL,
         maxSize: CGFloat = 400,
-        completion: @escaping (UIImage?) -> Void
+        completion: @escaping (PlatformImage?) -> Void
     ) {
         loadThumbnail(for: url.path, maxSize: maxSize, completion: completion)
     }
 
     /// Sync cached lookup by URL.
-    func cachedThumbnail(for url: URL, maxSize: CGFloat = 400) -> UIImage? {
+    func cachedThumbnail(for url: URL, maxSize: CGFloat = 400) -> PlatformImage? {
         cachedThumbnail(for: url.path, maxSize: maxSize)
     }
 
@@ -144,7 +145,7 @@ final class ThumbnailCache {
 
     /// Load image from disk and downsample to maxSize using ImageIO.
     /// This avoids decoding the full image into memory.
-    private static func loadAndDownsample(path: String, maxSize: CGFloat) -> UIImage? {
+    private static func loadAndDownsample(path: String, maxSize: CGFloat) -> PlatformImage? {
         let url = URL(fileURLWithPath: path)
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
 
@@ -158,10 +159,10 @@ final class ThumbnailCache {
         guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
             // Fallback: try loading full image (for formats ImageIO doesn't thumbnail)
             guard let data = try? Data(contentsOf: url),
-                  let img = UIImage(data: data) else { return nil }
+                  let img = PlatformImage(data: data) else { return nil }
             return img
         }
 
-        return UIImage(cgImage: cgImage)
+        return PlatformImage(cgImage: cgImage)
     }
 }

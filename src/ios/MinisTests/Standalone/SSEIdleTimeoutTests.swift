@@ -304,9 +304,10 @@ check("the watchdog is still fed only by stream events (no reset from the tick o
 check("every provider defaults to 120 through the protocol",
       agentProvider.contains("var responseIdleTimeout: TimeInterval { get }")
       && agentProvider.contains("var responseIdleTimeout: TimeInterval { TimeInterval(ResponseIdleTimeoutSetting.defaultSeconds) }"))
-check("only OpenAIAgentProvider overrides it, and only on the Chat Completions path",
-      openaiAgent.contains("guard provider.usesChatCompletionsAPI else { return TimeInterval(ResponseIdleTimeoutSetting.defaultSeconds) }")
-      && openaiAgent.contains("ResponseIdleTimeoutSetting.seconds(forInstanceId: provider.providerInstanceId)"))
+// [FIX-261029-08] Responses reads the setting too (it was fixed at 120 s).
+check("only OpenAIAgentProvider overrides it, on both API paths",
+      !openaiAgent.contains("guard provider.usesChatCompletionsAPI else { return TimeInterval(ResponseIdleTimeoutSetting.defaultSeconds) }")
+      && openaiAgent.contains("TimeInterval(ResponseIdleTimeoutSetting.seconds(forInstanceId: provider.providerInstanceId))"))
 for f in ["Providers/Anthropic/AnthropicAgentProvider.swift", "Providers/Gemini/GeminiAgentProvider.swift",
           "Providers/Antigravity/AntigravityAgentProvider.swift"] {
     check("\(f.split(separator: "/").last!) does not read the setting", !source(f).contains("responseIdleTimeout") && !source(f).contains("ResponseIdleTimeoutSetting"))
@@ -319,11 +320,12 @@ check("the activity event changes nothing in the transcript",
       sse.contains("case .streamActivity:\n                // [T-sse-idle-timeout]") && sse.contains("which is all it is for.\n                break"))
 check("SSE comment / keepalive lines never reach the parser as data",
       openaiAgent.contains("guard line.hasPrefix(\"data:\") else { return nil }"))
-check("the transport timeout is raised only for Chat Completions and only above 600 s",
-      openaiProvider.contains("if !isResponsesAPI,\n           let longer = ResponseIdleTimeoutSetting.requestTimeout(")
+check("the transport timeout is raised on both API paths, only above 600 s",
+      openaiProvider.contains("if let longer = ResponseIdleTimeoutSetting.requestTimeout(")
+      && !openaiProvider.contains("if !isResponsesAPI,\n           let longer = ResponseIdleTimeoutSetting.requestTimeout(")
       && openaiProvider.contains("request.timeoutInterval = longer"))
-check("the settings row is shown for OpenAI-compatible providers only, not for Codex sign-in",
-      detail.contains("if instance.providerType == .openAI\n                && !(instance.credentialType == .oauth && instance.effectiveCustomBaseURL == nil) {\n                responseIdleTimeoutSection(instance)"))
+check("the settings row is shown for OpenAI-compatible providers (both API formats), not for Codex sign-in",
+      detail.contains("if (instance.providerType == .openAI || instance.providerType == .openAIResponses)\n                && !(instance.credentialType == .oauth && instance.effectiveCustomBaseURL == nil) {\n                responseIdleTimeoutSection(instance)"))
 check("a custom value outside 30-3600 is not stored",
       detail.contains("typed >= ResponseIdleTimeoutSetting.minSeconds, typed <= ResponseIdleTimeoutSetting.maxSeconds else { return }"))
 check("no ProviderInstance field, so no DB column / sync / backup change",

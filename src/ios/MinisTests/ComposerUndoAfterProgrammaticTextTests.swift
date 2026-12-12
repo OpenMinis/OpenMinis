@@ -91,6 +91,31 @@ final class ComposerUndoAfterProgrammaticTextTests: XCTestCase {
         XCTAssertEqual(tv.text, "hi")
     }
 
+    /// [FIX-261022-04] The write lands inside UIKit's typing group (send from
+    /// Return, IME commit) and UIKit keeps typing before closing its group.
+    /// Clearing the undo stack right there reset the grouping level, and the
+    /// run loop's by-event close then raised "endUndoGrouping called with no
+    /// matching begin" (crashpoint 2SdAqenz-eCKdwDZeULO).
+    func testProgrammaticWriteInsideAnOpenUndoGroupDoesNotRaise() {
+        let tv = makeComposer()
+        type("hello", into: tv)
+        guard let manager = tv.undoManager else { return XCTFail("test premise: composer has an undo manager") }
+
+        var reason: NSString?
+        let ok = MinisCatchObjCException({
+            manager.beginUndoGrouping()        // UIKit's own typing group
+            tv.insertText("!")
+            tv.applyProgrammaticText("")
+            tv.insertText("x")
+            manager.endUndoGrouping()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        }, &reason)
+        XCTAssertTrue(ok, "raised: \(reason ?? "")")
+        settle()
+        XCTAssertEqual(manager.groupingLevel, 0)
+        XCTAssertNil(undoCatchingRaise(tv))
+    }
+
     func testTypingAfterAProgrammaticWriteIsStillUndoable() {
         let tv = makeComposer()
         type("old text", into: tv)

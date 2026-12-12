@@ -1,5 +1,4 @@
 import Foundation
-import UIKit
 
 private let logger = AppLogger(category: "AIChatVM")
 
@@ -48,16 +47,18 @@ extension AIChatViewModel {
 
     func beginBackgroundProcessing() {
         guard backgroundTaskID == .invalid else { return }
-        let remaining = UIApplication.shared.backgroundTimeRemaining
+        let remaining = AppLifecycle.backgroundTimeRemaining
         let remainingStr = remaining > 99999 ? "unlimited" : String(format: "%.1fs", remaining)
         let sessions = SessionActivityTracker.shared.activeSessions.count
         logger.info("[BKA][BGTask] Beginning 'AgentLoop' remaining=\(remainingStr) sessions=\(sessions)")
         backgroundSuspended = false
-        backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "AgentLoop") { [weak self] in
+        // [T-la-finish-without-grant] A held task again covers the run's end.
+        finishPendingWithoutGrant = false
+        backgroundTaskID = AppLifecycle.beginBackgroundTask(withName: "AgentLoop") { [weak self] in
             guard let self else { return }
-            let expRemaining = UIApplication.shared.backgroundTimeRemaining
+            let expRemaining = AppLifecycle.backgroundTimeRemaining
             let expRemainingStr = expRemaining > 99999 ? "unlimited" : String(format: "%.1fs", expRemaining)
-            logger.warning("[BKA][BGTask] Expiry handler fired — id=\(self.backgroundTaskID.rawValue) remaining=\(expRemainingStr) sessions=\(SessionActivityTracker.shared.activeSessions.count) silentAudio=\(BackgroundKeepAliveManager.shared.silentAudioIsPlaying) keepAliveEffective=\(BackgroundKeepAliveManager.shared.enhancedBackgroundEffective)")
+            logger.warning("[BKA][BGTask] Expiry handler fired — id=\(self.backgroundTaskID.rawValue) remaining=\(expRemainingStr) sessions=\(SessionActivityTracker.shared.activeSessions.count) silentAudio=\(KeepAlive.silentAudioIsPlaying) keepAliveEffective=\(KeepAlive.enhancedBackgroundEffective)")
             // The FINITE UIApplication background task is expiring. This is a
             // separate mechanism from the silent-audio (`audio` background mode)
             // keep-alive: when keep-alive is active the process stays alive
@@ -80,7 +81,7 @@ extension AIChatViewModel {
             // active — re-arming, NOT cancelling", and the app was killed 4 s
             // later still holding the new task. Re-arm only while the audio
             // really plays; otherwise suspend, which the user can resume.
-            let keepAlive = BackgroundKeepAliveManager.shared
+            let keepAlive = KeepAlive.self
             let expiryAction = BGTaskExpiryPolicy.decide(
                 continuedTaskRunning: keepAlive.continuedTaskRunning,
                 keepAliveConfigured: keepAlive.enhancedBackgroundEffective,
@@ -90,9 +91,12 @@ extension AIChatViewModel {
                 let expiringId = self.backgroundTaskID
                 self.backgroundTaskID = .invalid
                 if expiringId != .invalid {
-                    UIApplication.shared.endBackgroundTask(expiringId)
+                    AppLifecycle.endBackgroundTask(expiringId)
                     AIChatViewModel.noteBackgroundTaskEnded()
                 }
+                // [T-la-finish-without-grant] The run goes on without a held
+                // task; its end must still finish the Live Activity and notify.
+                self.finishPendingWithoutGrant = true
                 // [T-bka-continued-fallback] If the continued task ends first
                 // (expired, or Stop on its card), take a fresh finite task so
                 // this handler runs again without the continued branch: it
@@ -100,7 +104,7 @@ extension AIChatViewModel {
                 // resume in the foreground - rather than the app being frozen
                 // mid-request with no task held.
                 let sid = self.sessionId
-                BackgroundKeepAliveManager.shared.onContinuedTaskEndedMidRun { [weak self] in
+                KeepAlive.onContinuedTaskEndedMidRun { [weak self] in
                     guard let self, let sid, SessionActivityTracker.shared.activeSessions.contains(sid) else { return }
                     logger.info("[Background] Continued task ended mid-run — taking a fresh finite task")
                     self.beginBackgroundProcessing()
@@ -115,7 +119,7 @@ extension AIChatViewModel {
                 let expiringId = self.backgroundTaskID
                 self.backgroundTaskID = .invalid
                 if expiringId != .invalid {
-                    UIApplication.shared.endBackgroundTask(expiringId)
+                    AppLifecycle.endBackgroundTask(expiringId)
                     AIChatViewModel.noteBackgroundTaskEnded()
                 }
                 self.beginBackgroundProcessing()
@@ -135,6 +139,9 @@ extension AIChatViewModel {
                 logger.warning("[Background] Task expiring (no keep-alive) — suspending agent loop")
             }
             self.backgroundSuspended = true
+            // [FIX-261107-01] Diagnostics only: the loop suspends for the background.
+            NetCancelLog.note(.background, site: "AIChatViewModel.bgTaskExpiry", id: "sid=\(self.sessionId?.prefix(8) ?? "nil")",
+                              detail: "remaining=\(expRemainingStr) keepAlive=\(keepAlive.enhancedBackgroundEffective ? 1 : 0)")
             if !keepAlive.enhancedBackgroundEffective || audioLost {
                 BackgroundInterruptionTracker.shared.recordInterruption()
                 // [T-session-paused-badge-active-false-positive] The PAUSED badge
@@ -216,10 +223,23 @@ extension AIChatViewModel {
         // session the user already read. Gate on the assistant-turn count
         // actually having grown since we last badged, so only a run that truly
         // produced a new assistant completion re-marks unread.
-        if let sid = sessionId, !sid.isEmpty {
+        //
+        // [FIX-261027-33] Not for a sub agent's own conversation (`isHelper`):
+        // it is never a row in the sidebar's Unread section, so its dot could
+        // never be read there, yet the app-icon badge counts every unread mark.
+        if let sid = sessionId, !sid.isEmpty, !isHelper {
             let assistantTurns = agentHistory.reduce(0) { $0 + ($1.role == .assistant ? 1 : 0) }
             let hasNewCompletion = assistantTurns > lastBadgedAssistantTurnCount
-            if Self.activeSessionId == sid {
+            // [T-unread-dot-while-viewing] "Looking at it" was an id match
+            // against activeSessionId alone, which missed the open chat
+            // whenever the global held its draft id (split-view redirect) and
+            // badged the conversation on screen. See UnreadBadgePolicy.
+            if UnreadBadgePolicy.userIsViewing(
+                sessionId: sid,
+                activeSessionId: Self.activeSessionId,
+                chatOnScreen: isChatOnScreen,
+                claimedOnScreen: ViewModelCache.shared.isOnScreen(sid)
+            ) {
                 // User is looking at this session right now — they see the
                 // completion, so never badge, but DO advance the baseline so a
                 // later off-screen call for this same turn can't re-badge it.
@@ -244,11 +264,15 @@ extension AIChatViewModel {
             }
         }
 
-        guard backgroundTaskID != .invalid else { return }
+        // [T-la-finish-without-grant] Also through when the run's task was
+        // given up mid-run (`.endOnly` expiry): it used to return here, so that
+        // run never finished its Live Activity nor posted its notification.
+        guard backgroundTaskID != .invalid || finishPendingWithoutGrant else { return }
+        finishPendingWithoutGrant = false
         stopBackgroundStatusTimer()
-        let remaining = UIApplication.shared.backgroundTimeRemaining
+        let remaining = AppLifecycle.backgroundTimeRemaining
         let remainingStr = remaining > 99999 ? "unlimited" : String(format: "%.1fs", remaining)
-        logger.info("[BKA][BGTask] Ending id=\(self.backgroundTaskID.rawValue) remaining=\(remainingStr) sessions=\(SessionActivityTracker.shared.activeSessions.count) silentAudio=\(BackgroundKeepAliveManager.shared.silentAudioIsPlaying)")
+        logger.info("[BKA][BGTask] Ending id=\(self.backgroundTaskID.rawValue) remaining=\(remainingStr) sessions=\(SessionActivityTracker.shared.activeSessions.count) silentAudio=\(KeepAlive.silentAudioIsPlaying)")
 
         // Post local notification if task completed in background.
         // Await Live Activity "completed" state update BEFORE posting the
@@ -258,7 +282,7 @@ extension AIChatViewModel {
             let sid = sessionId ?? ""
             // [T-mac-dock-badge] "Away" includes a Mac where another app is in
             // front - UIKit still reports .active there.
-            let wasBackground = BackgroundKeepAliveManager.shared.userIsAway
+            let wasBackground = KeepAlive.userIsAway
             // [T-bgnotif-outcome] What the turn really ended as. This used to be
             // `messages.last?.error != nil || errorMessage != nil` alone, so a
             // turn cut off by the background-time expiry, a context-full stop
@@ -423,26 +447,51 @@ extension AIChatViewModel {
             let otherActive = SessionActivityTracker.shared.busySessions
                 .filter { $0 != sid }
             logger.info("[BKA][BGTask] otherActive=\(otherActive.count) ids=[\(otherActive.map { $0.prefix(8) }.joined(separator: ","))] keptBySchedule=\(keptBySchedule) before Task")
+            // [T-la-final-state] What the card says this run ended as. A Stop
+            // the user pressed is "stopped"; background time running out, or a
+            // resumable run, is "paused"; an error is "failed" - never the
+            // green "completed" of a normal end.
+            let liveOutcome = outcome.liveEndOutcome(userStopped: userDidCancel,
+                                                     backgroundTimeExpired: backgroundTimeExpired)
+            // An interrupted row is labelled by the widget; "Task paused. Open
+            // the session…" is the notification's wording, not the card's.
+            let liveMessage = liveOutcome.isInterrupted ? "" : responseSummary
+            // [T-la-finish-single-flight] The card may still be keyed by the
+            // draft id the run started under (`__new__…`): the activity is
+            // requested before the real session exists, and a run that ends
+            // within the push throttle never re-keys it. The tracker's alias
+            // is gone by now (cleared as the session went inactive), so give
+            // the details under both ids.
+            let liveKeys = [sid, draftId ?? ""].filter { !$0.isEmpty }
+            let liveMessages = Dictionary(liveKeys.map { ($0, liveMessage) }, uniquingKeysWith: { a, _ in a })
+            let liveOutcomes = Dictionary(liveKeys.map { ($0, liveOutcome) }, uniquingKeysWith: { a, _ in a })
+            // [T-bka-continued-card-final] The iOS 26 task card shows the result
+            // too, synchronously: the card stays up only for the finish hold.
+            if !sid.isEmpty, !keptBySchedule {
+                KeepAlive.continuedSessionEnded(
+                    sessionId: sid, fallbackTitle: fallbackTitle, message: liveMessage, outcome: liveOutcome)
+            }
             Task {
                 if keptBySchedule {
-                    BackgroundKeepAliveManager.shared.updateLiveActivityIfNeeded(source: "scheduledRunEnded")
-                } else if outcome == .interrupted {
-                    // [T-bgnotif-outcome] Not done, so never the green
-                    // "completed" resting state: end the activity when nothing
-                    // else runs, else re-sync it to what is still live.
-                    if otherActive.isEmpty {
-                        AgentLiveActivityManager.shared.endActivity()
-                    } else {
-                        BackgroundKeepAliveManager.shared.updateLiveActivityIfNeeded(source: "turnInterrupted")
-                    }
+                    KeepAlive.LiveActivity.updateIfNeeded(source: "scheduledRunEnded")
                 } else if otherActive.isEmpty {
-                    await AgentLiveActivityManager.shared.finishActivity(
-                        lastMessages: sid.isEmpty ? [:] : [sid: responseSummary]
+                    // [T-bgnotif-outcome] An interrupted run is not done, so it
+                    // never gets the green resting state: the finish shows it
+                    // stopped / paused and ends the activity with `.default`
+                    // (it used to end `.immediate`, leaving no trace).
+                    // [T-la-finish-single-flight] Returns only once the final
+                    // state was pushed - including when the keep-alive
+                    // manager's finish got there first - so endBackgroundTask
+                    // below can never run ahead of it.
+                    await KeepAlive.LiveActivity.finishActivity(
+                        lastMessages: liveMessages,
+                        outcomes: liveOutcomes
                     )
                 } else {
-                    AgentLiveActivityManager.shared.markSessionCompleted(
+                    KeepAlive.LiveActivity.markSessionCompleted(
                         sessionId: sid,
-                        lastMessage: responseSummary
+                        lastMessage: liveMessage,
+                        outcome: liveOutcome
                     )
                 }
                 let sessionTitle: String
@@ -453,14 +502,18 @@ extension AIChatViewModel {
                     sessionTitle = fallbackTitle
                 }
                 if !suppressGenericNotification {
-                    BackgroundKeepAliveManager.shared.postBackgroundTaskNotification(
+                    KeepAlive.postBackgroundTaskNotification(
                         sessionTitle: sessionTitle, responseSummary: responseSummary, sessionId: sid, outcome: outcome, wasBackground: wasBackground,
                         scheduledJobId: scheduledJobId
                     )
                 }
                 await MainActor.run {
                     // Bookkeeping was already decremented synchronously above.
-                    UIApplication.shared.endBackgroundTask(bgTaskID)
+                    // `.invalid` when the task was given up mid-run
+                    // ([T-la-finish-without-grant]).
+                    if bgTaskID != .invalid {
+                        AppLifecycle.endBackgroundTask(bgTaskID)
+                    }
                 }
             }
         }
@@ -475,8 +528,8 @@ extension AIChatViewModel {
         let timer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] timer in
             guard let self else { timer.invalidate(); return }
             // Only log when actually in background
-            guard UIApplication.shared.applicationState != .active else { return }
-            let remaining = UIApplication.shared.backgroundTimeRemaining
+            guard !AppLifecycle.isActive else { return }
+            let remaining = AppLifecycle.backgroundTimeRemaining
             guard remaining < 99999 else {
                 // Background task ended — stop timer
                 timer.invalidate()
@@ -617,12 +670,12 @@ extension AIChatViewModel {
     /// so the next iteration can proceed.
     func waitIfBackgroundSuspended() async {
         // If enhanced background keep-alive is active, skip suspension entirely
-        if BackgroundKeepAliveManager.shared.enhancedBackgroundEffective { return }
+        if KeepAlive.enhancedBackgroundEffective { return }
         guard backgroundSuspended else { return }
 
         // If the app is already in the foreground (user returned before we got here),
         // just clear the flag, re-register background task, and continue.
-        if UIApplication.shared.applicationState == .active {
+        if AppLifecycle.isActive {
             logger.info("[Background] App already active — resuming immediately")
             backgroundSuspended = false
             beginBackgroundProcessing()
@@ -644,7 +697,7 @@ extension AIChatViewModel {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             self.foregroundContinuation = continuation
             self.foregroundObserver = NotificationCenter.default.addObserver(
-                forName: UIApplication.willEnterForegroundNotification,
+                forName: AppLifecycle.willEnterForeground,
                 object: nil,
                 queue: .main
             ) { [weak self] _ in
@@ -674,7 +727,7 @@ extension AIChatViewModel {
             // any state other than .background means we may have missed the
             // signal — resume through the same idempotent drain the
             // observer uses.
-            if UIApplication.shared.applicationState != .background {
+            if !AppLifecycle.isInBackground {
                 logger.warning("[Background] App left .background before observer registration — resuming immediately (missed willEnterForeground)")
                 self.backgroundSuspended = false
                 self.beginBackgroundProcessing()
@@ -814,7 +867,10 @@ extension AIChatViewModel {
         // the per-bubble stop button was a NOOP for a hung `navigate` — it bailed
         // here because runningCommandPids was empty. Bail only when NONE apply,
         // so random taps don't poison the flag for a future real invocation.
-        let browserLoading = browserTabPool.hasLoadingTab
+        // [T-stop-scope] Only the tabs THIS session drives: the pool is
+        // shared with the chat's sub agents, and a Stop on the chat's tool
+        // bubble (or a turn-only Stop) cancelled their page loads too.
+        let browserLoading = browserTabPool.hasLoadingTab(owner: sessionId)
         // [T-shell-stop-abandon] Ask the coordinator too: `runningCommandPids`
         // is one slot that concurrent tools overwrite and the first Stop
         // clears, so a command still stuck after that first tap left every
@@ -831,7 +887,7 @@ extension AIChatViewModel {
         // manager's navigationContinuation, so the awaited browserTabPool
         // .execute(action:) returns and the hung tool call completes.
         if browserLoading {
-            let n = browserTabPool.stopAllLoading()
+            let n = browserTabPool.stopLoading(owner: sessionId)
             logger.info("⏹️ stopCurrentCommand — stopped \(n) loading browser tab(s)")
         }
         // Stop ALL currently running shells — concurrent tool execution
@@ -894,6 +950,8 @@ extension AIChatViewModel {
         toolLoopDetector.reset()
 
         if let sessionId {
+            // [FEAT-261108-03] A cleared chat loses its floating windows.
+            NotificationCenter.default.post(name: .chatSessionDidClear, object: sessionId)
             Task { await ISHExecutionCoordinator.shared.sessionDidTerminate(sessionId: sessionId) }
             BrowserTabPool.deletePersistedData(for: sessionId)
             BrowserUseOffloadBridge.releasePool(forSession: sessionId)
@@ -987,5 +1045,41 @@ enum BackgroundTurnOutcome: Equatable, CustomStringConvertible {
     private static func hasText(_ s: String?) -> Bool {
         !(s?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
     }
+
+    /// [T-la-final-state] The Live Activity's final state for this outcome. A
+    /// Stop the user pressed is "stopped"; background time running out, or a
+    /// resumable run, is "paused" (expiry wins, as in `decide`); an error is
+    /// "failed" - never the green "completed" of a normal end.
+    func liveEndOutcome(userStopped: Bool, backgroundTimeExpired: Bool) -> LiveSessionEndOutcome {
+        switch self {
+        case .completed: return .completed
+        case .failed: return .failed
+        case .interrupted: return userStopped && !backgroundTimeExpired ? .stopped : .paused
+        }
+    }
 }
 // END BackgroundTurnOutcome
+
+// BEGIN UnreadBadgePolicy
+/// [T-unread-dot-while-viewing] Whether the user is looking at a session at
+/// the moment its run finishes - if so it gets no red unread dot. User report
+/// 2026-10-14: the dot appeared on the conversation that was open on screen,
+/// so it was usually already read.
+///
+/// Any one of three signals is enough:
+///   - `activeSessionId` names it (the chat frontmost in the main UI);
+///   - its own AIChatView is on screen, whatever id the selection holds
+///     (split view redirects a draft-born session's selection back to its
+///     draft id, so the id match alone missed it);
+///   - a surface claimed it on screen (a sub agent open in HelperSheet).
+enum UnreadBadgePolicy {
+    static func userIsViewing(
+        sessionId: String,
+        activeSessionId: String?,
+        chatOnScreen: Bool,
+        claimedOnScreen: Bool
+    ) -> Bool {
+        activeSessionId == sessionId || chatOnScreen || claimedOnScreen
+    }
+}
+// END UnreadBadgePolicy

@@ -13,7 +13,6 @@
 import Foundation
 import SQLite3
 import SwiftAnthropic
-import UIKit
 import os.log
 
 // MARK: - UI Conversion
@@ -287,7 +286,12 @@ extension RawMessage {
                 // orphaned tool_uses (app killed / run cancelled before the result
                 // was persisted) and are marked .cancelled.
                 let block = AssistantBlock(kind: kind, content: content, toolStatus: .running, toolUseId: tu.toolUseId)
-                block.toolSummary = tu.description
+                // [FIX-261031-16] Rows saved before `title` was read have no
+                // description; take it from the stored arguments.
+                block.toolSummary = tu.description ?? {
+                    let stored = extractStringParam("title", from: tu.input)
+                    return stored.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : stored
+                }()
                 block.toolInputArgs = tu.input
                 // Restore browserURL: use arg URL or inherit from last browser block
                 if case .browserTool = kind {
@@ -457,6 +461,147 @@ extension RawMessage {
     }
 }
 
+// BEGIN UserMessageTime
+/// [FIX-261029-09] The current time the model is told, on the user's prompts
+/// instead of in the system prompt.
+///
+/// GH #503 / #357 / #216: "Current time (approximate)" sat in the middle of
+/// the system prompt, so each hourly refresh changed the start of every
+/// request and the whole cached prefix (system prompt + full history) had to
+/// be read again: a ~300k-token chat re-prefilled for minutes. Now each prompt
+/// the user sends carries the minute it was sent, and the prefix before the
+/// newest prompt never changes.
+///
+/// The stamp is stored with the message (RawMessage.sentTime) and re-sent as
+/// stored: recomputing it (or its time zone) on a later request would change
+/// the history again.
+///
+/// [FIX-261029-22] Not every prompt gets one: a prompt is stamped only when
+/// more than `restampInterval` has passed since the session's last stamp
+/// (isDue), so a burst of prompts in the same minute no longer repeats the
+/// same note. "The last stamp" is the newest user message in the history that
+/// HAS a sentTime - not the newest user message: 10:00 stamped, 10:05 and
+/// 10:10 not, 10:16 stamped (16 minutes after 10:00). Rows that never get a
+/// stamp (a sub agent's report, anything in a sub agent's session) have no
+/// sentTime, so they take no part. The decision is made once, at send, and
+/// stored; it is never revisited, so an edit or delete later in the chat does
+/// not re-stamp what stays (an edited prompt is re-sent through send() and is
+/// decided again as a new prompt). Messages written before this change with
+/// no sentTime stay unstamped. With iCloud sync each device decides on its
+/// own (no lock): a message synced in keeps the stamp it was sent with.
+enum UserMessageTime {
+    /// A prompt is stamped when MORE than this has passed since the last
+    /// stamp (exactly 15:00 is not). Part of the system prompt's wording, so
+    /// changing it changes the cached prefix of every chat once.
+    static let restampInterval: TimeInterval = 15 * 60
+
+#if DEBUG
+    /// Debug builds only: shifts the clock the stamp decision and the stamp
+    /// itself use (chat.prompt `clockOffsetSeconds`), so a > 15-minute gap
+    /// can be tested without waiting. 0 = the real clock.
+    nonisolated(unsafe) static var debugClockOffset: TimeInterval = 0
+#endif
+
+    /// The clock for stamping.
+    static func now() -> Date {
+#if DEBUG
+        return Date().addingTimeInterval(debugClockOffset)
+#else
+        return Date()
+#endif
+    }
+
+    /// "2026-10-29 10:42 +08:00": minute, numeric UTC offset.
+    static func stamp(_ date: Date, timeZone: TimeZone = .current) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.calendar = Calendar(identifier: .gregorian)
+        f.timeZone = timeZone
+        f.dateFormat = "yyyy-MM-dd HH:mm xxx"
+        return f.string(from: date)
+    }
+
+    /// The instant a stored stamp names (its minute, start of the minute),
+    /// read with its own offset, so a stamp written in another time zone (a
+    /// flight, another device) compares as absolute time. nil when it does
+    /// not parse.
+    static func date(fromStamp stamp: String) -> Date? {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.calendar = Calendar(identifier: .gregorian)
+        f.dateFormat = "yyyy-MM-dd HH:mm xxx"
+        return f.date(from: stamp)
+    }
+
+    /// The session's last stamp: the sentTime of the newest user message that
+    /// has one. `history` is (is a user message, its sentTime), oldest first.
+    static func lastStamp(in history: [(isUser: Bool, sentTime: String?)]) -> String? {
+        history.last(where: { $0.isUser && $0.sentTime != nil })?.sentTime
+    }
+
+    /// Whether a prompt eligible for a stamp (`stamps(callbackKind:)`) gets
+    /// one now. Yes when the session has no stamp yet (a new chat, a chat from
+    /// before stamps), when the last one does not parse, or when the clock is
+    /// behind it (rather one note too many than a message the model would
+    /// place wrongly); otherwise only when more than `interval` has passed.
+    /// The stamp is read at the start of its minute, so "within 15 minutes of
+    /// the stamp" holds for the time the model reads, not just the instant.
+    static func isDue(now: Date, lastStamp: String?, interval: TimeInterval = restampInterval) -> Bool {
+        guard let lastStamp, let last = date(fromStamp: lastStamp) else { return true }
+        let elapsed = now.timeIntervalSince(last)
+        return elapsed < 0 || elapsed > interval
+    }
+
+    /// What the model reads at the end of the prompt.
+    static func note(_ stamp: String) -> String { "[Current time: \(stamp)]" }
+
+    /// [PAR-261107-01] Whether a prompt gets a stamp: text a person wrote
+    /// (typed, queued, edited and re-sent, Shortcuts / CLI) and a scheduled
+    /// task's fire (`kind="scheduled"`, GH #201), which is treated as a user
+    /// message: it fires at a time the user chose, and the model needs today's
+    /// date for it. Same rule as typed text - only when due (isDue), the
+    /// delivery time, never in a sub agent's session or without text. Every
+    /// other `<agent_callback>` (a sub agent's report, progress note, expiry
+    /// warning, interruption) is machine-written and gets none.
+    /// `callbackKind` is the `<agent_callback kind=...>` of the prompt, nil
+    /// when it is not one.
+    static func stamps(callbackKind: String?) -> Bool {
+        callbackKind == nil || callbackKind == "scheduled"
+    }
+
+    /// [FIX-261029-23] Whether the prompt has text the user wrote. A prompt
+    /// with none (an image, a file, attachments only) never gets a stamp, so
+    /// it never gains a part that is just the note and reads the same with
+    /// or without one. Text that is only spaces and line breaks counts as
+    /// none: stamped, it would again be a message of the note alone. `text`
+    /// is what the user typed (send's trimmed input, a queued prompt's
+    /// text), not the parts: those also hold app-written text
+    /// ("[attached image: ...]", the <user-attached-files> block, reminders).
+    static func hasText(_ text: String) -> Bool {
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// [FIX-261107-09] The text `hasText` is asked about. For a scheduled
+    /// task's fire (`callbackKind == "scheduled"`) it is the task's own prompt:
+    /// the envelope body without the lines the runner writes
+    /// (`[Scheduled task "…" · fire …]`, the preset-tool note), via
+    /// `ScheduledTaskDetailModel.cleanPrompt`. A fire whose task prompt is
+    /// empty (a rerun target) is then not stamped, like an image alone - the
+    /// same rule as Android's `stampText` and Windows' `stamp_text`. Any other
+    /// prompt is judged as it is. The mid-task reminder is a part of its own,
+    /// never in this text.
+    static func stampText(_ text: String, callbackKind: String?, callbackBody: String?) -> String {
+        guard callbackKind == "scheduled" else { return text }
+        return ScheduledTaskDetailModel.cleanPrompt(callbackBody ?? "")
+    }
+
+    /// `text` with the note appended (the last text part of the prompt).
+    static func appending(to text: String, stamp: String) -> String {
+        text.isEmpty ? note(stamp) : text + "\n\n" + note(stamp)
+    }
+}
+// END UserMessageTime
+
 // BEGIN SystemReminderStripper
 /// [T-user-bubble-reminder-strip] `<system-reminder>…</system-reminder>` is a
 /// reserved, model-only tag: the app and the model put notes for the model in
@@ -599,6 +744,8 @@ extension RawMessage {
         // and then 404'd on. Items come back without `encrypted_content` by
         // design (see ReasoningEcho.persistableJSON).
         msg.reasoningEcho = ReasoningEcho(persistedJSON: reasoningEchoJSON)
+        // [FIX-261029-09] The stored send time, re-sent as it was.
+        msg.sentTime = sentTime
         return msg
     }
 }

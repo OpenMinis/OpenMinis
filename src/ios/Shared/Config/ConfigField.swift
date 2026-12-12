@@ -83,7 +83,8 @@ enum ConfigValue: Codable, Hashable, Equatable, CustomStringConvertible {
     /// leak through the audit/confirm surfaces — the red line is "writable, not
     /// readable". A `$$ENV` reference is left intact (it's a pointer, not the
     /// secret); a literal value collapses to a fixed mask.
-    static let secretObjectKeys: Set<String> = ["apiKey", "oauthToken", "manualOAuthToken"]
+    /// [FEAT-261019-01] `password` (proxies) and `authKey` (Tailscale) too.
+    static let secretObjectKeys: Set<String> = ["apiKey", "oauthToken", "manualOAuthToken", "password", "authKey"]
 
     /// Returns a copy with every `secretObjectKeys` value masked. `$$VAR`
     /// references pass through (not secret); any other non-empty string becomes

@@ -17,7 +17,6 @@ import CryptoKit
 import Foundation
 import ImageIO
 import SQLite3
-import UIKit
 import os.log
 
 extension AIChatViewModel {
@@ -118,6 +117,11 @@ extension AIChatViewModel {
     }
 
     /// Turn read-replies off entirely, stopping playback.
+    /// [T-shortcut-speech-silence] See `SpeechControlling.silenceCurrentTurn`.
+    func silenceCurrentTurn() {
+        if turnSpeechOverride == .on { turnSpeechOverride = .auto }
+    }
+
     func disableSpeech(resetSpeed: Bool) {
         stopSpeech()
         speakEnabled = false
@@ -125,6 +129,8 @@ extension AIChatViewModel {
         if resetSpeed {
             VoiceOutputPreferences.speedMultiplier = 1.0
             speechSpeed = 1.0
+            // stopSpeech() above synced the OLD speed; publish the reset one.
+            syncSpeechStateToGlobal()
         }
     }
 
@@ -143,6 +149,13 @@ extension AIChatViewModel {
     /// controller so global-capsule actions forward here.
     func syncSpeechStateToGlobal(registerActive: Bool = false) {
         if registerActive { VoiceOutputState.shared.registerActive(self) }
+        // [T-tts-rate-after-relaunch] The persisted speed is what every engine
+        // plays at (read per unit / utterance). This VM's copy was taken when it
+        // was created, so a chat opened before the speed changed elsewhere would
+        // otherwise push its stale value and the capsule would show a speed that
+        // is not being played.
+        let persisted = VoiceOutputPreferences.speedMultiplier
+        if speechSpeed != persisted { speechSpeed = persisted }
         VoiceOutputState.shared.syncState(reading: isReadingAloud,
                                           paused: speechPaused,
                                           speed: speechSpeed)
@@ -156,7 +169,7 @@ extension AIChatViewModel {
         isReadingAloud = false
         // End the reply-TTS intent (coordinator drops .replyTTS; if nothing else
         // needs audio it deactivates the session).
-        AudioSessionCoordinator.shared.end(.replyTTS)
+        AudioSessionPlatform.end(.replyTTS)
         syncSpeechStateToGlobal()
     }
 
@@ -176,7 +189,7 @@ extension AIChatViewModel {
             // The cloud path releases inside stopSession only when the WHOLE
             // queue is idle — ending it here would tear the audio session out
             // from under another session's still-playing audio.
-            AudioSessionCoordinator.shared.end(.replyTTS)
+            AudioSessionPlatform.end(.replyTTS)
         }
         syncSpeechStateToGlobal()
     }
@@ -211,13 +224,13 @@ extension AIChatViewModel {
         syncSpeechStateToGlobal(registerActive: true)
         // Reply TTS (System + cloud are the SAME source/intent) — declare it once
         // up front; the resolved provider then picks the engine.
-        AudioSessionCoordinator.shared.begin(.replyTTS)
+        AudioSessionPlatform.begin(.replyTTS)
         if useCloudTTS {
             VoiceOutputPlayer.shared.enqueue(text, sessionId: sessionId ?? "")
             return
         }
-        if BackgroundKeepAliveManager.shared.backgroundSpeakEnabled {
-            BackgroundKeepAliveManager.shared.stopSilentAudio()
+        if KeepAlive.backgroundSpeakEnabled {
+            KeepAlive.stopSilentAudio()
             speechSynthesizer.delegate = speechDelegate
         }
         if speechSynthesizer.isSpeaking {
@@ -334,18 +347,21 @@ extension AIChatViewModel {
         // Strip emoji / non-speakable glyphs before TTS.
         let text = VoiceTextSanitizer.sanitize(rawText)
         guard canSpeakNow, !text.isEmpty else {
-            VoiceLog.log("speakQueued SKIP — speakEnabled=\(speakEnabled) isCapturing=\(AudioSessionCoordinator.shared.isCapturing) empty=\(text.isEmpty)")
+            VoiceLog.log("speakQueued SKIP — speakEnabled=\(speakEnabled) isCapturing=\(AudioSessionPlatform.isCapturing) empty=\(text.isEmpty)")
             return
         }
         isReadingAloud = true
         syncSpeechStateToGlobal(registerActive: true)
-        AudioSessionCoordinator.shared.begin(.replyTTS)
+        AudioSessionPlatform.begin(.replyTTS)
         if useCloudTTS {
-            VoiceOutputPlayer.shared.enqueue(text, sessionId: sessionId ?? "")
+            // [T-shortcut-speech-mode] The player re-checks the persisted global
+            // switch; a turn forced "on" has already passed `canSpeakNow`.
+            VoiceOutputPlayer.shared.enqueue(text, sessionId: sessionId ?? "",
+                                             ignoreGlobalSwitch: turnSpeechOverride == .on)
             return
         }
-        if BackgroundKeepAliveManager.shared.backgroundSpeakEnabled {
-            BackgroundKeepAliveManager.shared.stopSilentAudio()
+        if KeepAlive.backgroundSpeakEnabled {
+            KeepAlive.stopSilentAudio()
             speechSynthesizer.delegate = speechDelegate
         }
         let utterance = makeUtterance(text)
@@ -359,15 +375,29 @@ extension AIChatViewModel {
     /// track) was inherited and left System TTS silent / un-ducked.
     @MainActor
     static func ensureSpeechPlaybackSession() {
-        AudioSessionCoordinator.shared.begin(.replyTTS)
+        AudioSessionPlatform.begin(.replyTTS)
     }
 
     /// Whether reply TTS may speak right now: enabled AND the mic isn't capturing
     /// (capture and playback are mutually exclusive — no echo / session fight).
+    ///
+    /// [T-shortcut-speech-mode] The current turn's `turnSpeechOverride` is folded
+    /// in here, so streaming text, the end-of-turn flush and tool announcements
+    /// (all of which go through `speakQueued` / `feedDynamicTTS`) obey the same
+    /// rule.
     private var canSpeakNow: Bool {
-        // Enabled AND not muted AND not capturing. `canPlay` folds in the temporary
-        // mute (capsule speaker) on top of the full on/off `isEnabled`.
-        VoiceOutputState.shared.canPlay && !VoiceModePreference.shared.isCapturing
+        let state = VoiceOutputState.shared
+        return TurnSpeechGate.canSpeak(turnSpeechOverride,
+                                       globalEnabled: state.isEnabled,
+                                       muted: state.isMuted,
+                                       capturing: VoiceModePreference.shared.isCapturing)
+    }
+
+    /// [T-shortcut-speech-mode] Whether this turn wants its reply read at all,
+    /// before mute / capture are considered. The streaming loop uses it to decide
+    /// whether to segment text for TTS; `canSpeakNow` still has the last word.
+    var turnWantsReplySpeech: Bool {
+        TurnSpeechGate.wantsSpeech(turnSpeechOverride, globalEnabled: speakEnabled)
     }
 
     /// True when a configured cloud TTS model is selected (not the offline System
@@ -385,7 +415,7 @@ extension AIChatViewModel {
 
     /// Create an AVSpeechUtterance with the user's speech settings applied.
     private func makeUtterance(_ text: String) -> AVSpeechUtterance {
-        let mgr = BackgroundKeepAliveManager.shared
+        let mgr = KeepAlive.self
         let utterance = AVSpeechUtterance(string: text)
         let lang = text.range(of: "\\p{Han}", options: .regularExpression) != nil ? "zh-CN" : "en-US"
         // Stage 1: if the user picked a SPECIFIC System voice model in the Voice
@@ -407,8 +437,58 @@ extension AIChatViewModel {
         // [T-readaloud-volume] The read-aloud volume (shared with cloud TTS).
         // Fixed per utterance once queued, so a slider change applies from the
         // next sentence queued after it.
-        utterance.volume = SystemVoicePreferences.volume
+        // An utterance's volume stops at 1.0; the boost above 100% only
+        // exists where the audio goes through VoiceOutputPlayer.
+        utterance.volume = ReadAloudVolume.playerVolume(SystemVoicePreferences.volume)
         VoiceLog.log(String(format: "TTS system utterance volume=%.2f chars=%d", utterance.volume, text.count))
         return utterance
     }
 }
+
+// BEGIN TurnSpeechGate
+/// [T-shortcut-speech-mode] Per-turn read-aloud choice (OpenMinis#463).
+///
+/// A Shortcut can ask for one run to be spoken or kept silent without touching
+/// the app-wide "Read Replies" switch (`VoiceOutputState.isEnabled`), which is
+/// persisted and stops all playback when flipped. The choice belongs to the
+/// prompt, not the session: it is set when that prompt starts a turn (or is
+/// taken off the queue) and dropped when the turn ends.
+enum TurnSpeechOverride: String, Equatable, Sendable {
+    /// Follow the app's Read Replies setting — the behaviour before #463.
+    case auto
+    /// Do not read this turn aloud.
+    case off
+    /// Read this turn aloud even when Read Replies is off.
+    case on
+
+    /// The choice for a batch of queued prompts delivered as one turn. Only a
+    /// batch whose prompts all asked for the same thing keeps it; a mix (e.g. a
+    /// Shortcut's "off" plus a follow-up the user typed) falls back to `.auto`,
+    /// so nobody else's message inherits a Shortcut's choice.
+    static func forBatch(_ modes: [TurnSpeechOverride]) -> TurnSpeechOverride {
+        guard let first = modes.first, modes.allSatisfy({ $0 == first }) else { return .auto }
+        return first
+    }
+}
+
+enum TurnSpeechGate {
+    /// Whether the turn wants speech at all, before mute / capture.
+    static func wantsSpeech(_ mode: TurnSpeechOverride, globalEnabled: Bool) -> Bool {
+        switch mode {
+        case .auto: return globalEnabled
+        case .off: return false
+        case .on: return true
+        }
+    }
+
+    /// Whether reply TTS may speak right now.
+    ///
+    /// `.on` only stands in for the Read Replies switch. The capsule's temporary
+    /// mute is the user saying "quiet now" and still wins, and the microphone
+    /// stays exclusive: playback during capture would echo into the recording.
+    static func canSpeak(_ mode: TurnSpeechOverride, globalEnabled: Bool,
+                         muted: Bool, capturing: Bool) -> Bool {
+        wantsSpeech(mode, globalEnabled: globalEnabled) && !muted && !capturing
+    }
+}
+// END TurnSpeechGate

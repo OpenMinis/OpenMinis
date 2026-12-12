@@ -143,7 +143,7 @@ check("QueuedPrompt carries reminderSent, default false",
       (between(models, "struct QueuedPrompt: Identifiable {", "\n}") ?? "").contains("var reminderSent: Bool = false"))
 check("candidates parse the queued text with AgentCallback.parse and read deferUntilIdle / reminderSent",
       pp.contains("let callback = AgentCallback.parse(prompt.text.trimmingCharacters(in: .whitespacesAndNewlines))")
-      && pp.contains("deferUntilIdle: prompt.deferUntilIdle,") && pp.contains("reminderSent: prompt.reminderSent)"))
+      && pp.contains("deferUntilIdle: prompt.deferUntilIdle,") && pp.contains("reminderSent: prompt.reminderSent,"))
 let inject = between(loop, "[T-queued-callback-reminder] A finished sub agent's result is", "[T-request-imgsize-primary-path]") ?? ""
 check("injection block found (after the persona reminder, before the request is measured)",
       !inject.isEmpty && ordered(loop, ["[PersonaReminder] appended", "QueuedCallbackReminder.pending(", "recordContextDispatch(history: contextHistory"]))
@@ -154,10 +154,17 @@ check("injection rewrites the request copy only",
 check("no history / message writes happen in the reminder helpers",
       !(between(pp, "func historyAppendingRequestReminder(", "/// The scheduled fire a queued prompt carries") ?? "x").contains("agentHistory"))
 let helper = between(pp, "static func historyAppendingRequestReminder(", "/// The scheduled fire a queued prompt carries") ?? ""
-check("placement: last message must be a user turn",
-      helper.contains("history[lastIdx].role == .user else { return nil }"))
-check("placement: tool_result content first, user text otherwise, nothing else",
-      ordered(helper, ["case .toolResult = parts[$0]", "content: content + suffix", "case .text = parts[$0]", ".text(existing + suffix)", "return nil"]))
+// [FIX-261030-16] A tail that cannot carry the reminder no longer drops it:
+// a synthetic user message (request copy only) carries it instead.
+check("placement: a non-user tail gets a synthetic user message carrying the reminder",
+      helper.contains("let synthetic = history + [AgentMessage(role: .user, parts: [.text(reminder)])]")
+      && helper.contains("history[lastIdx].role == .user else { return synthetic }")
+      && !helper.contains("return nil"))
+check("placement: tool_result content first, user text otherwise, a synthetic user message last",
+      ordered(helper, ["case .toolResult = parts[$0]", "content: content + suffix", "case .text = parts[$0]", ".text(existing + suffix)", "return synthetic"]))
+check("the caller always injects and logs the synthetic case; nothing is skipped",
+      inject.contains("let withReminder = Self.historyAppendingRequestReminder(reminder, to: contextHistory)")
+      && inject.contains("as a synthetic user message (tail role=") && !inject.contains("SKIPPED"))
 check("tool_result rebuilt with every field (no laundering of readback / image)",
       helper.contains("isOffloadReadback: isReadback") && helper.contains("imageData: imageData, imageMimeType: imageMimeType"))
 let dispatch = between(loop, "if let preset = takePresetToolStream(tools: tools) {", "noteEffectiveEntry(activeEntryId)") ?? ""

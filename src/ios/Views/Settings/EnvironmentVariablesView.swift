@@ -1,5 +1,7 @@
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#endif
 
 struct EnvironmentVariablesView: View {
     @StateObject private var store = EnvVarStore.shared
@@ -27,14 +29,17 @@ struct EnvironmentVariablesView: View {
     }
 
     var body: some View {
-        List {
+        SettingsList {
             Section {
                 Toggle("Privacy Mode", isOn: $privacy.enabled)
             } footer: {
                 Text("When enabled, any environment variable value that appears in shell-execute output is replaced with a masked form (e.g. `sk-1********ajhks`) before reaching the model. Values shorter than 8 characters become all `*`. The user-visible output in chat is unchanged.")
             }
 
-            if store.entries.isEmpty {
+            // [FIX-261019-19] Not "no variables": the list was not readable yet.
+            if store.waitingForProtectedData {
+                ProtectedDataWaitingNotice()
+            } else if store.entries.isEmpty {
                 Section {
                     VStack(spacing: 8) {
                         Image(systemName: "terminal")
@@ -68,6 +73,7 @@ struct EnvironmentVariablesView: View {
                 } label: {
                     Image(systemName: "plus")
                 }
+                .disabled(store.waitingForProtectedData)
             }
         }
         .sheet(isPresented: $showingAddSheet) {
@@ -178,7 +184,7 @@ struct EnvironmentVariablesView: View {
                 .buttonStyle(.plain)
 
                 Button {
-                    UIPasteboard.general.string = "\(entry.key)=\(currentValue)"
+                    Pasteboard.string = "\(entry.key)=\(currentValue)"
                     withAnimation { copiedId = entry.id }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                         withAnimation { if copiedId == entry.id { copiedId = nil } }
@@ -247,6 +253,8 @@ private struct EnvVarFormSheet: View {
     @State private var note = ""
     @State private var enabled = true
     @State private var showingDeleteConfirm = false
+    /// [FEAT-261029-01] Value typed into a password field; see the Value section.
+    @State private var valueHidden = true
     @FocusState private var focusedField: Field?
 
     private enum Field: Hashable { case key, value, note }
@@ -285,16 +293,46 @@ private struct EnvVarFormSheet: View {
                         // flatten it on save.
                         TextField("Value", text: $value, axis: .vertical)
                             .lineLimit(1...8)
-                            .font(.system(.body, design: .monospaced))
+                            .monospacedInput(value)
                             .autocorrectionDisabled()
                             .focused($focusedField, equals: .value)
                     } else {
-                        TextField("Value", text: $value)
-                            .font(.system(.body, design: .monospaced))
+                        // [FEAT-261029-01] The value can be typed into a
+                        // password field so a secret is not shown on screen
+                        // (screen sharing, someone looking over a shoulder).
+                        // Always starts hidden, adding and editing alike; the
+                        // eye shows it as plain text for reading and typing.
+                        HStack {
+                            Group {
+                                if valueHidden {
+                                    SecureField("Value", text: $value)
+                                } else {
+                                    TextField("Value", text: $value)
+                                }
+                            }
+                            .monospacedInput(value)
                             .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
                             .focused($focusedField, equals: .value)
                             .submitLabel(.next)
                             .onSubmit { focusedField = .note }
+
+                            Button {
+                                // Swapping the field drops focus; give it back
+                                // so the keyboard stays up while typing.
+                                let wasFocused = focusedField == .value
+                                valueHidden.toggle()
+                                if wasFocused {
+                                    DispatchQueue.main.async { focusedField = .value }
+                                }
+                            } label: {
+                                Image(systemName: valueHidden ? "eye" : "eye.slash")
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(valueHidden ? AppLocalized("Show Value") : AppLocalized("Hide Value"))
+                        }
                     }
                 }
 
@@ -382,10 +420,14 @@ private struct EnvVarFormSheet: View {
             // Resign any first responder owned by the presenting view tree so
             // UIKit doesn't hand the keyboard back to it when the sheet's
             // TextField asks for focus.
+            #if os(macOS)
+            NSApp.keyWindow?.makeFirstResponder(nil)
+            #else
             UIApplication.shared.sendAction(
                 #selector(UIResponder.resignFirstResponder),
                 to: nil, from: nil, for: nil
             )
+            #endif
             // Wait for the sheet's present/detent animation to settle before
             // requesting focus. 0.45s covers both .medium and .large detents
             // on slower devices; if the sheet is dismissed sooner, .task is

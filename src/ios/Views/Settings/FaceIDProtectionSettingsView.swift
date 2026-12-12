@@ -13,6 +13,14 @@
 import SwiftUI
 
 struct FaceIDProtectionSettingsView: View {
+    /// How a chat is locked: a long press in the list on iOS, the sidebar's
+    /// right-click menu on the Mac (M-7).
+    #if os(macOS)
+    private static let lockHint: LocalizedStringKey = "Right-click a chat in the sidebar to lock it."
+    #else
+    private static let lockHint: LocalizedStringKey = "Long-press a session in the list to lock it."
+    #endif
+
     @ObservedObject private var store = SessionLockStore.shared
     @AppStorage(SessionLockDefaultsKey.enabled) private var enabled: Bool = false
     @AppStorage(SessionLockDefaultsKey.idleSeconds) private var idleSeconds: Int = 300
@@ -73,7 +81,7 @@ struct FaceIDProtectionSettingsView: View {
                 Toggle(isOn: $enabled) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Lock Sessions")
-                        Text("Long-press a session in the list to lock it.")
+                        Text(Self.lockHint)
                             .font(.system(size: 12))
                             .foregroundStyle(.secondary)
                     }

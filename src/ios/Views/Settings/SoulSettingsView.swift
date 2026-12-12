@@ -22,7 +22,6 @@ struct SoulSettingsView: View {
     @State private var lang: String = SoulMetadata.default.lang
     @State private var bodyText: String = ""
     @State private var saveError: String? = nil
-    @State private var didJustSave: Bool = false
     @State private var showRestoreConfirm: Bool = false
     @State private var showForceSyncDone: Bool = false
     @StateObject private var loadedRef = LoadedFileRef()
@@ -47,13 +46,14 @@ struct SoulSettingsView: View {
 
             Section(AppLocalized("Identity")) {
                 LabeledContent(AppLocalized("Name")) {
-                    TextField("Minis", text: $name)
+                    SettingsFormField("Minis", text: $name, name: Text(AppLocalized("Name")))
                         .multilineTextAlignment(.trailing)
                         .textInputAutocapitalization(.words)
                         .submitLabel(.done)
                 }
                 LabeledContent(AppLocalized("Style")) {
-                    TextField(AppLocalized("e.g. Warm, direct, opinionated"), text: $style)
+                    SettingsFormField(AppLocalized("e.g. Warm, direct, opinionated"), text: $style,
+                                      name: Text(AppLocalized("Style")))
                         .multilineTextAlignment(.trailing)
                 }
                 Picker(AppLocalized("Language"), selection: $lang) {
@@ -138,17 +138,6 @@ struct SoulSettingsView: View {
             photoItem: $photoItem,
             iconError: $iconError
         ))
-        .overlay(alignment: .bottom) {
-            if didJustSave {
-                Text(AppLocalized("Saved"))
-                    .font(.footnote.weight(.medium))
-                    .padding(.horizontal, 14).padding(.vertical, 8)
-                    .background(Color.green.opacity(0.85), in: Capsule())
-                    .foregroundStyle(.white)
-                    .padding(.bottom, 24)
-                    .transition(.opacity)
-            }
-        }
     }
 
     // MARK: - Subviews
@@ -246,6 +235,7 @@ struct SoulSettingsView: View {
             TextEditor(text: $bodyText)
                 .frame(minHeight: 220)
                 .font(.system(.body, design: .monospaced))
+                .settingsFieldAccessibilityLabel(AppLocalized("Personality Prompt"))
                 .scrollContentBackground(.hidden)
             // SwiftUI's TextEditor has no native placeholder. We render
             // a greyed hint on top when the body is empty + not being
@@ -253,13 +243,17 @@ struct SoulSettingsView: View {
             // to the editor below.
             if bodyText.isEmpty {
                 Text(AppLocalized("Describe the personality and voice you want for your agent"))
-                    .font(.system(.body, design: .monospaced))
+                    // Proportional in Arabic / Persian, which the
+                    // monospaced font draws as unjoined letters.
+                    .monospacedInput("")
                     .foregroundStyle(.tertiary)
                     .padding(.top, 8)
                     .padding(.leading, 5)
                     .allowsHitTesting(false)
             }
         }
+        // [FEAT-261105-11] SOUL.md source stays left-to-right.
+        .keepsLeftToRight()
     }
 
     /// Footer under the personality editor. Renders a green count when the
@@ -335,10 +329,9 @@ struct SoulSettingsView: View {
             try SoulStore.save(f)
             loadedRef.value = f
             saveError = nil
-            withAnimation { didJustSave = true }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                withAnimation { didJustSave = false }
-            }
+            // [UI-261105-01] Same floating "Saved" toast as the GLOBAL.md and
+            // SKILL.md editors (it also stays above the keyboard).
+            MinisToast.show(AppLocalized("Saved"))
         } catch {
             saveError = "Save failed: \(error.localizedDescription)"
         }
@@ -572,7 +565,7 @@ private struct SoulIconEditing: ViewModifier {
     private func applyPickedImage(_ item: PhotosPickerItem) async {
         defer { photoItem = nil }
         guard let data = try? await item.loadTransferable(type: Data.self),
-              let image = UIImage(data: data) else {
+              let image = PlatformImage(data: data) else {
             await MainActor.run { iconError = AppLocalized("That image couldn't be read.") }
             return
         }

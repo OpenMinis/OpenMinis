@@ -37,7 +37,8 @@ func run(_ exe: String, _ args: [String]) -> (Int32, String) {
     return (p.terminationStatus, String(decoding: d, as: UTF8.self))
 }
 
-let card = source("Views/Chat/UserAskCardView.swift")
+// The card view, plus the model and stores it uses (moved to Agent/Chat/UserAskStores.swift).
+let card = source("Views/Chat/UserAskCardView.swift") + "\n" + source("Agent/Chat/UserAskStores.swift")
 guard let block = between(card, "// BEGIN UserAskRetryRule", "// END UserAskRetryRule") else {
     print("❌ UserAskRetryRule block not found"); exit(1)
 }

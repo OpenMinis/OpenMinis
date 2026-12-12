@@ -203,7 +203,10 @@ do {
     let http = source("Providers/Anthropic/OAuthHTTPClient.swift")
     if oai.isEmpty || op.isEmpty || res.isEmpty || http.isEmpty { print("  ⏭  sources not readable") } else {
         check("prompt_cache_key gate exists", oai.contains("static func shouldSendPromptCacheKey(for provider: OpenAIProvider) -> Bool {\n        if provider.customBaseURL == nil && !provider.isAzure { return true }\n        return provider.forceResponsesAPI"))
-        checkEq("both chat and Responses paths use the gate", oai.components(separatedBy: "if Self.shouldSendPromptCacheKey(for: provider) {").count - 1, 2)
+        // [FIX-261029-10] The builders call the gate through sendsPromptCacheKey,
+        // which adds Azure GPT-5.6+ / GPT-6 (AzurePromptCacheKeyTests).
+        checkEq("both chat and Responses paths use the gate", oai.components(separatedBy: "if Self.sendsPromptCacheKey(for: provider, modelId: model.id) {").count - 1, 2)
+        check("…which still starts from this allowlist", oai.contains("shouldSendPromptCacheKey(for: provider)\n            || azureSharesPromptCacheKey(isAzure: provider.isAzure, modelId: modelId)"))
         check("unified gateways are one concept incl. Venice", op.contains("return base.contains(\"volces\") || base.contains(\"ark.\")\n            || base.contains(\"api.venice.ai\")"))
         check("the unified rule uses root reasoning_effort only", res.contains("wireFormat: .reasoningEffort(offValue: ctx.offEffort),\n                label: \"unified-gateway(ark|azure|venice)\""))
         check("…and is registered BEFORE the deepseek-v4 sibling rule", res.range(of: "label: \"unified-gateway(ark|azure|venice)\"")!.lowerBound < res.range(of: "label: \"deepseek-v4-official\"")!.lowerBound)

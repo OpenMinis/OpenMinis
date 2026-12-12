@@ -15,6 +15,62 @@ private let shareLog = AppLogger(category: "Share")
 private let draftLog = AppLogger(category: "DraftSession")
 
 extension ContentView {
+    // MARK: - Layout swap held while a screen is presented [FIX-261107-20]
+
+    /// The layout to show for a size class that asks for `target` (two
+    /// columns or not). The split view and the stack each host their own
+    /// AIChatView, so swapping them tears down the chat's presentation state
+    /// and dismisses whatever it presented - a rotation on an iPhone Plus /
+    /// Pro Max (compact in portrait, regular in landscape) closed an open PDF
+    /// preview. While the window has a presented screen, the current layout
+    /// is kept; `waitForPresentationThenRecheckLayout` applies the swap when
+    /// that screen is closed.
+    func wideLayoutHeldForPresentation(_ target: Bool) -> Bool {
+        Self.resolveWideLayout(
+            target: target,
+            current: isWideLayout,
+            screenPresented: target != isWideLayout && Self.windowHasPresentedScreen()
+        )
+    }
+
+    /// Pure decision behind `wideLayoutHeldForPresentation` (unit-tested).
+    static func resolveWideLayout(target: Bool, current: Bool, screenPresented: Bool) -> Bool {
+        guard target != current, screenPresented else { return target }
+        return current
+    }
+
+    /// True when a sheet / full-screen cover / Quick Look is presented over
+    /// the window's root.
+    @MainActor
+    static func windowHasPresentedScreen() -> Bool {
+        guard let scene = SceneMetrics.activeWindowScene() else { return false }
+        return scene.windows.contains { window in
+            window.isKeyWindow && window.rootViewController.map(presentsScreen) == true
+        }
+    }
+
+    /// A controller, or one of its children, has presented another one (a
+    /// child that defines its own presentation context presents for itself).
+    @MainActor
+    private static func presentsScreen(_ controller: UIViewController) -> Bool {
+        if controller.presentedViewController != nil { return true }
+        return controller.children.contains(where: presentsScreen)
+    }
+
+    /// Runs whenever the size class changes. If the swap it asks for was
+    /// held for a presented screen, wait until that screen is gone, then make
+    /// `body` evaluate the layout again. Polls at a low rate only while a
+    /// swap is pending; cancelled when the size class changes again.
+    @MainActor
+    func waitForPresentationThenRecheckLayout(target: Bool) async {
+        guard target != isWideLayout else { return }
+        while !Task.isCancelled && Self.windowHasPresentedScreen() {
+            try? await Task.sleep(nanoseconds: 400_000_000)
+        }
+        guard !Task.isCancelled, target != isWideLayout else { return }
+        presentationLayoutRecheck &+= 1
+    }
+
     // MARK: - Split Layout (iPad / wide window)
 
     var splitLayout: some View {
@@ -29,13 +85,43 @@ extension ContentView {
         // session-switch / tap lag is a separate issue (ChatSession Array `==`
         // in SwiftUI's transaction flush; an A/B test confirmed the font
         // injection is not its cause), so per-column injection is safe here.
-        NavigationSplitView(columnVisibility: $columnVisibility) {
+        NavigationSplitView(columnVisibility: Self.columnVisibilityBinding($storedColumnVisibility)) {
             sessionList(useNavigationLinks: false)
                 .appFontScale()
         } detail: {
             detailView
                 .appFontScale()
+                // [FIX-261025-20] Leading-edge swipe to show the hidden list
+                // column where the split view's own swipe does not respond.
+                .background(SidebarEdgeSwipe(stored: $storedColumnVisibility))
+                // [UI-261029-01] The chat asks it before focusing by itself.
+                .environment(\.listDrawerPresence, listDrawerPresence)
         }
+    }
+
+    /// [UI-261025-04] The split view's column visibility over its stored
+    /// form. Only writes made while the app is active are kept: the user
+    /// tapping the sidebar button. What the system sets while laying the
+    /// window out in the background (snapshots) is not remembered. Static,
+    /// capturing only the storage binding (the stale ContentView copy crash
+    /// family).
+    static func columnVisibilityBinding(_ stored: Binding<String>) -> Binding<NavigationSplitViewVisibility> {
+        Binding(
+            get: {
+                switch stored.wrappedValue {
+                case "detailOnly": return .detailOnly
+                case "doubleColumn": return .doubleColumn
+                default: return .all
+                }
+            },
+            set: { visibility in
+                guard UIApplication.shared.applicationState == .active else { return }
+                switch visibility {
+                case .detailOnly: stored.wrappedValue = "detailOnly"
+                case .doubleColumn: stored.wrappedValue = "doubleColumn"
+                default: stored.wrappedValue = "all"
+                }
+            })
     }
 
     // MARK: - Stack Layout (iPhone / narrow window)
@@ -110,17 +196,16 @@ extension ContentView {
                     draftLog.info("🔑DRAFT detailView DISAPPEAR id=\(id)")
                 }
         } else {
-            VStack(spacing: 12) {
-                Image(systemName: "bubble.left.and.bubble.right")
-                    .font(.system(size: 48))
-                    .foregroundStyle(.secondary)
-                Text("No Conversation Selected")
-                    .font(.title3.bold())
-                Text("Select a conversation or start a new one")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            SplitDetailPlaceholder(kind: detailPlaceholderKind)
         }
+    }
+
+    /// [UI-261025-10] Which empty detail to show. `didInitialLoad` is set at
+    /// the end of the launch task, after the launch screen's restore of a
+    /// chat (`openSession`) has already run - so "loading" hands over to the
+    /// restored chat directly, without "No Conversation Selected" between.
+    private var detailPlaceholderKind: SplitDetailPlaceholder.Kind {
+        if !didInitialLoad { return .loading }
+        return sessions.isEmpty ? .nothingToSelect : .notSelected
     }
 }

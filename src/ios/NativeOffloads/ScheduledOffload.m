@@ -30,7 +30,7 @@
 static NSString *const TOOL_NAME = @"minis-scheduled";
 
 static NSString *const HELP_TEXT =
-    @"minis-scheduled - Schedule prompts to run later in Minis (best effort while the app is alive)\n"
+    @"minis-scheduled - Schedule prompts to run later in Minis (saved across app restarts)\n"
      "\n"
      "USAGE:\n"
      "  minis-scheduled list\n"
@@ -41,7 +41,8 @@ static NSString *const HELP_TEXT =
      "                         [--time HH:MM] [--repeat once|daily|weekdays|custom --days mon,tue,...]\n"
      "                         [--start YYYY-MM-DD] [--end YYYY-MM-DD] # cron window\n"
      "                         [--of <jobId>]                         # on-completion\n"
-     "                         [--session <id>] [--message <id>] [--model <entry_id>] [--disabled]\n"
+     "                         [--session <id>] [--message <id>] [--model entry:<id>|<entry_id>|<model_id>] [--disabled]\n"
+     "                         # --model: --target new only; a bare model id only when one entry serves it\n"
      "                         [--thinking off|low|medium|high|xhigh]\n"
      "                         [--command \"<shell>\" [--command-timeout 2m]]  # prefilled first step\n"
      "                         [--tool shell_execute --tool-args '{\"command\":\"...\"}']\n"
@@ -77,10 +78,12 @@ static NSString *const HELP_TEXT =
      "another chat, a new chat, a rerun, a helper). Check it; if it is not what the user asked for,\n"
      "`delete --id` and create again with the right --target.\n"
      "\n"
-     "IMPORTANT: timers live in the app process only. If Minis is killed by the system the timer is\n"
-     "gone; a reminder notification registered at creation is the only thing that survives, and it\n"
-     "says the task was DUE, not that it ran. For guaranteed background execution use an Apple\n"
-     "Shortcuts automation instead.\n"
+     "IMPORTANT: tasks are saved. If Minis is killed, the next launch restores them; a run missed\n"
+     "while the app was not running runs once then (a calendar time missed by more than 30 minutes\n"
+     "is skipped), and a run that was in progress when the app stopped is not repeated. Nothing runs\n"
+     "while the app is not running: the reminder notification registered at creation says the task\n"
+     "was DUE, not that it ran. For an exact time with the app closed, use an Apple Shortcuts\n"
+     "automation instead.\n"
      "\n"
      "EXAMPLES:\n"
      "  minis-scheduled create --prompt \"Check the build status\" --interval 10m --count 6 --label build-watch\n"
@@ -171,6 +174,21 @@ static int cmd_with_id(NSString *action, int argc, char **argv, int stdout_fd, i
     return NOFF_EXIT_SUCCESS;
 }
 
+// BEGIN KnownOptions
+/// [FEAT-261030-05] Every option this tool reads, from its noff_find_arg /
+/// noff_has_flag call sites (helper wrappers and option tables included); "="
+/// marks one that takes a value. The handler rejects anything else
+/// (noff_reject_unknown_options): add an option here when the tool starts
+/// reading one.
+static NSArray<NSString *> *known_options(void) {
+    return @[@"--after=", @"--command=", @"--command-timeout=", @"--count=", @"--days=", @"--end=",
+        @"--id=", @"--interval=", @"--label=", @"--message=", @"--model=", @"--of=",
+        @"--prompt=", @"--repeat=", @"--session=", @"--shell=", @"--shell-timeout=", @"--start=",
+        @"--target=", @"--thinking=", @"--time=", @"--tool=", @"--tool-args=", @"--trigger=",
+        @"-l=", @"-m=", @"-p=", @"-r=", @"-t=", @"--disabled"];
+}
+// END KnownOptions
+
 static int scheduled_handler(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
     if (noff_has_flag(argc, argv, "--help") || noff_has_flag(argc, argv, "-h")) {
         noff_emit_help(stderr_fd, HELP_TEXT);
@@ -178,6 +196,12 @@ static int scheduled_handler(int argc, char **argv, int stdin_fd, int stdout_fd,
     }
     BOOL compact = noff_has_flag(argc, argv, "--compact");
     BOOL quiet = noff_has_flag(argc, argv, "-q") || noff_has_flag(argc, argv, "--quiet");
+    // [FEAT-261030-05] An option this tool does not read is an error, not ignored.
+    {
+        int bad = noff_reject_unknown_options(argc, argv, TOOL_NAME, noff_get_subcommand(argc, argv) ?: @"unknown",
+                                              known_options(), stdout_fd, compact, quiet);
+        if (bad >= 0) return bad;
+    }
     NSString *sub = noff_get_subcommand(argc, argv) ?: @"list";
 
     if ([sub isEqualToString:@"list"]) {

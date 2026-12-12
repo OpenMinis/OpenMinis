@@ -55,7 +55,8 @@ func run(_ exe: String, _ args: [String]) -> (Int32, String) {
     return (p.terminationStatus, String(decoding: data, as: UTF8.self))
 }
 
-let layoutSrc = source("Agent/MessageList/MessageListLayout.swift")
+// The layout, plus ChatScrollActivity (moved to Agent/Chat/ChatScrollActivity.swift).
+let layoutSrc = source("Agent/MessageList/MessageListLayout.swift") + "\n" + source("Agent/Chat/ChatScrollActivity.swift")
 let listSrc = messageListV3Source()
 let refreshSrc = source("Views/ContentView/ContentView+SessionRefresh.swift")
 let contentSrc = source("Views/ContentView/ContentView.swift")

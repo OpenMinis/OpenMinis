@@ -27,9 +27,12 @@ struct FollowUpSessionIntent: AppIntent {
     @Parameter(title: "Send Notifications", description: "When enabled, posts a system notification when the task starts and again when it finishes. Turn this off for automations that run silently. The app's global task-notification setting still applies.", default: true)
     var sendCompletionNotification: Bool
 
+    @Parameter(title: "Read Replies", description: "Automatic follows the app's Read replies setting. On reads this run aloud even when that setting is off. Off keeps this run silent.", default: .auto)
+    var speechMode: ShortcutSpeechMode
+
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<SendPromptResult> & ProvidesDialog {
-        BackgroundKeepAliveManager.shared.setup()
+        KeepAlive.setup()
 
         // [T-shortcuts-eager-keepalive] AppIntent-woken processes get very
         // little wall-clock time before iOS suspends them. The normal
@@ -38,7 +41,7 @@ struct FollowUpSessionIntent: AppIntent {
         // publisher never fires before suspend and silent-audio keep-alive
         // never starts. Arm it HERE, synchronously, before any await —
         // strictly no-op unless the user has enhancedBackgroundEffective on.
-        let eagerResult = BackgroundKeepAliveManager.shared.armEagerlyForShortcut(
+        let eagerResult = KeepAlive.armEagerlyForShortcut(
             sessionId: session.id, caller: "FollowUpSessionIntent")
         // [T-shortcuts-diag-and-pending] Snapshot everything relevant to a
         // future post-mortem AND write a persistent pending-run marker that
@@ -97,21 +100,24 @@ struct FollowUpSessionIntent: AppIntent {
 
         // Add file attachments if provided
         logger.info("📎 FollowUp files param: \(files == nil ? "nil" : "\(files!.count) files")")
+        // The files travel with the prompt, not through the composer, whose
+        // staged files are the user's (FIX-261018-07).
+        var promptFiles: [InputAttachment] = []
         if let intentFiles = files {
             for (i, file) in intentFiles.enumerated() {
                 let name = SendPromptIntent.resolvedFileName(for: file)
                 let dataSize = file.data.count
                 logger.info("📎 FollowUp file[\(i)]: name=\(name) dataSize=\(dataSize) type=\(file.type?.identifier ?? "nil")")
-                vm.addDataAttachment(data: file.data, fileName: name)
+                if let a = vm.makeDataAttachment(data: file.data, fileName: name) { promptFiles.append(a) }
             }
         }
-        logger.info("📎 FollowUp vm.attachments after add: \(vm.attachments.count)")
+        logger.info("📎 FollowUp prompt files: \(promptFiles.count)")
 
         // [T-programmatic-prompt-no-composer] Carry the prompt as an
         // argument: this is the user's live session vm, and assigning
         // `inputText` would overwrite (then clear) a draft they are in the
         // middle of typing.
-        vm.send(overrideText: prompt)
+        vm.send(overrideText: prompt, attachments: promptFiles, speech: speechMode.turnOverride)
         logger.info("📎 FollowUp send() called, isProcessing=\(vm.isProcessing)")
 
         let sid = vm.sessionId ?? session.id
@@ -226,6 +232,7 @@ struct FollowUpSessionIntent: AppIntent {
             \.$files
             \.$waitForResult
             \.$sendCompletionNotification
+            \.$speechMode
         }
     }
 }

@@ -17,7 +17,12 @@ struct ContextPolicy {
     let compactThreshold: Int
     /// When true, reaching the limit shows "start new session / clear" instead of compact.
     let exhaustedOnly: Bool
-    /// Whether user-initiated manual compact is allowed.
+    /// Whether a compaction summary is viable at this window size: once a
+    /// request no longer fits, `check` compacts (true) or reports exhausted
+    /// (false, < 32K). [FIX-261106-06] Despite the name, the manual compact
+    /// actions (/compact, Compact Above) do not consult it; they are offered
+    /// at every window size. Kept under this name because ContextPolicyTests
+    /// and the overflow rule in `check` read it.
     let manualCompactAllowed: Bool
 
     /// [T-ctx-user-cap] A user-chosen group cap is NOT the same thing as a
@@ -497,6 +502,125 @@ enum ContextSizeMeter {
 
     /// Markers that a byte-size rejection also matches.
     static let byteAmbiguousMarkers: Set<String> = ["exceeds the maximum", "request too large"]
+
+    // MARK: [FIX-261029-04] Byte-size rejections (OpenMinis#485)
+
+    /// What a provider refused for its BYTE size: the whole body, or an image.
+    enum RequestTooLargeKind: Equatable { case payload, image }
+
+    /// One image too big, or too many images. Same list as Android's
+    /// RequestTooLargeGuard.IMAGE_MARKERS and Windows' IMAGE_MARKERS.
+    static let imageTooLargeMarkers = [
+        "image too large", "image is too large", "image file is too large",
+        "image exceeds", // Anthropic: "image exceeds 5 MB maximum: 6291456 bytes > 5242880 bytes"
+        "image dimensions exceed", // Anthropic: "image dimensions exceed max allowed size: 8000 pixels"
+        "too many images",
+        "max bytes per data-uri", // DashScope
+        "图片过大", "图片太大", "图像过大", "图片大小超过", "图片尺寸超过", "图片数量超过", "图片数量过多",
+    ]
+
+    /// The whole request body too big. Same list as Android's PAYLOAD_MARKERS.
+    static let payloadTooLargeMarkers = [
+        "payload too large", "request entity too large",
+        "content too large", // RFC 9110's name for 413
+        "request too large", "request_too_large", "body too large", "body is too large",
+        "request payload size exceeds", // Gemini
+        "maximum allowed number of bytes", // Anthropic
+        "请求体过大", "请求体太大", "请求过大", "请求体积过大", "请求内容过大", "请求数据过大",
+        "请求体超过", "请求体大小超过", "请求大小超过",
+    ]
+
+    /// Statuses whose text is never about the request's size (auth, not
+    /// found, timeout, rate limit - OpenAI's 429 "Request too large ...
+    /// tokens per min" is a quota).
+    static let neverSizeStatuses: Set<Int> = [401, 403, 404, 408, 429]
+
+    /// [FIX-261029-04] The kind of byte-size refusal `text` is, or nil when it
+    /// is not one - including a context-length overflow, which stays with
+    /// `isContextOverflow`. The status comes from the text the providers
+    /// write (`[413] …`, `HTTP 413: …`, `Gemini API error 413: …`); callers pass
+    /// only `.providerError` texts, so auth and rate-limit errors never reach
+    /// here.
+    static func requestTooLargeKind(_ text: String) -> RequestTooLargeKind? {
+        let lower = text.lowercased()
+        let status = Self.leadingStatus(lower)
+        if let status, status < 400 || neverSizeStatuses.contains(status) { return nil }
+        if isContextOverflow(text) { return nil }
+        if imageTooLargeMarkers.contains(where: { lower.contains($0) }) { return .image }
+        if lower.range(of: #"image (?:file )?size[^.\n]{0,40}(?:exceed|too large|too big|limit|maximum)"#,
+                       options: .regularExpression) != nil { return .image }
+        if status == 413 { return .payload }
+        if payloadTooLargeMarkers.contains(where: { lower.contains($0) }) { return .payload }
+        // "413" quoted by a relay wrapping its upstream, not inside a number or a token count.
+        if lower.range(of: #"(?<![0-9.])413(?![0-9])(?!\s*tokens?\b)"#, options: .regularExpression) != nil {
+            return .payload
+        }
+        return nil
+    }
+
+    /// [FIX-261029-04] What one request may carry in images: the default
+    /// (25 MB, no extra per-image cap - AIChatViewModel.kRequestImageMaxBytes),
+    /// or lowered for a session after a too-large refusal.
+    struct RequestImageLimits: Equatable {
+        var totalBytes: Int
+        /// Base64 size above which an image is left out; nil = only kPerImageMaxBytes.
+        var perImageBytes: Int?
+        static let standard = RequestImageLimits(totalBytes: 25 * 1024 * 1024, perImageBytes: nil)
+    }
+
+    /// [FIX-261029-04] The images a request carries as bytes (base64-measured).
+    struct SentImages: Equatable {
+        var count: Int
+        var bytes: Int
+        var largestBytes: Int
+    }
+
+    /// [FIX-261029-04] Request totals after a refusal, then per-image caps for
+    /// "one image too large". Same values as Android's ImageBudgetLadder and
+    /// Windows' IMAGE_LADDER_*.
+    static let imageTotalSteps = [8 * 1024 * 1024, 2 * 1024 * 1024, 0]
+    static let imagePerImageSteps = [2 * 1024 * 1024, 512 * 1024]
+
+    /// [FIX-261029-04] The next, smaller image limits to resend with, or nil
+    /// when nothing smaller can be sent (the request carried no image bytes,
+    /// or the total is already 0). For an image refusal the per-image cap
+    /// steps first, so only the oversized image goes. A step that would not
+    /// change the request is skipped.
+    static func nextImageLimits(_ current: RequestImageLimits, kind: RequestTooLargeKind,
+                                sent: SentImages) -> RequestImageLimits? {
+        guard sent.count > 0 else { return nil }
+        var next = current
+        if kind == .image {
+            let cap = current.perImageBytes ?? Int.max
+            if let step = imagePerImageSteps.first(where: { $0 < cap && $0 < sent.largestBytes }) {
+                next.perImageBytes = step
+                return next
+            }
+        }
+        guard let total = imageTotalSteps.first(where: { $0 < current.totalBytes && $0 < sent.bytes }) else { return nil }
+        next.totalBytes = total
+        return next
+    }
+
+    /// "8MB", "25MB, 512KB per image", "0MB".
+    static func imageBudgetLabel(_ limits: RequestImageLimits) -> String {
+        func size(_ b: Int) -> String {
+            b >= 1024 * 1024 ? "\(b / (1024 * 1024))MB" : (b > 0 ? "\(b / 1024)KB" : "0MB")
+        }
+        return size(limits.totalBytes) + (limits.perImageBytes.map { ", \(size($0)) per image" } ?? "")
+    }
+
+    /// The HTTP status a provider error text starts with, if any.
+    private static func leadingStatus(_ lower: String) -> Int? {
+        let patterns = [#"^\[(\d{3})\]"#, #"^http (\d{3})"#, #"^gemini api error (\d{3})"#]
+        for p in patterns {
+            guard let re = try? NSRegularExpression(pattern: p),
+                  let m = re.firstMatch(in: lower, range: NSRange(lower.startIndex..., in: lower)),
+                  let r = Range(m.range(at: 1), in: lower) else { continue }
+            return Int(lower[r])
+        }
+        return nil
+    }
 
     /// The token count the provider says the rejected request had, when its
     /// message states one. Rejections name two numbers — the limit and the

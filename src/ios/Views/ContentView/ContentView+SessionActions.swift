@@ -11,6 +11,8 @@
 
 import SwiftUI
 
+private let draftLog = AppLogger(category: "DraftSession")
+
 extension ContentView {
     // MARK: - Delete Info
 
@@ -72,6 +74,31 @@ extension ContentView {
 
     // MARK: - Actions
 
+    /// [INV-261108-02 round 3] A new chat's page left (popped / another chat
+    /// selected) without anything ever being sent. If it got a session anyway
+    /// (a skill / MCP toggle, a creation that raced), that session is empty:
+    /// delete it like a sidebar delete, so the list does not collect empty
+    /// "New Chat" rows. Not when the chat is still on screen, is now shown
+    /// under its real id, or has text / attachments / a run in progress (see
+    /// emptyNewChatSessionToDiscard).
+    func discardEmptyNewChatIfLeft(draftId: String, incomingId: String?) {
+        guard Self.isNewSessionId(draftId),
+              let vm = ViewModelCache.shared.vm(forDraftId: draftId),
+              let sid = vm.sessionId, incomingId != sid else { return }
+        Task { @MainActor in
+            // Let a pop / push settle: a page pushed over the chat and popped
+            // straight back must not lose it.
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            guard vm.chatOnScreenCount == 0,
+                  let empty = await vm.emptyNewChatSessionToDiscard(), empty == sid,
+                  vm.chatOnScreenCount == 0 else { return }
+            draftLog.info("🔑DRAFT discard empty new-chat session sid=\(sid.prefix(8)) draft=\(draftId.prefix(16)) — left without sending")
+            removeSessionRows { $0.id == sid }
+            await Self.tearDownForDeletion([sid])
+            await ChatStore.shared.deleteSession(sid)
+        }
+    }
+
     func deleteSession(_ session: ChatSession) {
         // "Currently displayed" must use the same matching as the sidebar
         // highlight (isSessionHighlighted): a session created from a draft this
@@ -85,12 +112,30 @@ extension ContentView {
         if isSessionHighlighted(session.id) {
             selectedSessionId = nil
         }
-        withAnimation {
-            sessions.removeAll { $0.id == session.id }
-        }
+        removeSessionRows { $0.id == session.id }
         Task { @MainActor in
             await Self.tearDownForDeletion([session.id])
             await ChatStore.shared.deleteSession(session.id)
+        }
+    }
+
+    /// [FIX-261107-10] Removes deleted rows from the list. iOS 17+ animates it
+    /// as before. iOS 16 removes them without an animation: an animated root
+    /// transaction here is the one every header geometry callback, probe
+    /// onDisappear and onChange(of: sessions) runs inside while the rows
+    /// animate out, and with position-keyed sections (keysByPosition) one
+    /// delete moves every section below it (INV-261107-07 candidate 3). The
+    /// cost on iOS 16 is the row fade-out only.
+    func removeSessionRows(where shouldRemove: (ChatSession) -> Bool) {
+        if #unavailable(iOS 17) {
+            IOS16TxnProbe.tag(.deleteRows)
+            withTransaction(Transaction(animation: nil)) {
+                sessions.removeAll(where: shouldRemove)
+            }
+            return
+        }
+        withAnimation {
+            sessions.removeAll(where: shouldRemove)
         }
     }
 
@@ -137,9 +182,7 @@ extension ContentView {
         if ids.contains(where: { isSessionHighlighted($0) }) {
             selectedSessionId = nil
         }
-        withAnimation {
-            sessions.removeAll { ids.contains($0.id) }
-        }
+        removeSessionRows { ids.contains($0.id) }
         // Clear deleteInfo to signal onDismiss that deletion occurred;
         // isSelecting and selectedIds are reset in sheet's onDismiss to avoid animation conflicts.
         deleteInfo = nil

@@ -11,6 +11,8 @@
 
 import SwiftUI
 
+private let refreshLogger = AppLogger(category: "SessionRefresh")
+
 extension ContentView {
     /// [T-ios-session-coldload-listsessions-block] Refresh the session list to
     /// pick up any preview change in the session the user just left, but only
@@ -22,6 +24,20 @@ extension ContentView {
     /// single trailing scan.
     func scheduleOutgoingPreviewRefresh() {
         outgoingPreviewRefreshWork?.cancel()
+        // [PERF-261030-01] Back on the list with a search showing: skip it. It
+        // re-diffs the whole list (50-90 ms with ~2000 rows, see
+        // refreshSessionList) right as the pop animation lands, and it brings
+        // nothing new: the rows (search results included - they are
+        // `sessions` filtered by searchMatchedIds) read the in-memory sessions,
+        // which .sessionDidUpdate / .sessionDidCreate / sync / pin / delete /
+        // edit already refreshed while the chat was on top (ContentView keeps
+        // receiving them under the chat). This refresh is the belt-and-braces
+        // one; it runs when the search ends (flushRefreshDeferredForSearch).
+        if isSearching {
+            outgoingRefreshDeferredForSearch = true
+            refreshLogger.info("[SessionRefresh] pop refresh deferred: search showing")
+            return
+        }
         let work = DispatchWorkItem {
             refreshSessionList()
         }
@@ -41,6 +57,13 @@ extension ContentView {
         // it; never start one under a fling. Every trigger funnels through here.
         if ChatScrollActivity.isMoving {
             ChatScrollActivity.runWhenStill("home.refreshSessionList") { refreshSessionList() }
+            return
+        }
+        // [FIX-261018-18] Never re-diff the list under a drag and drop: UIKit's
+        // reorder timer looks up the dragged row by its original index path and
+        // aborts when that cell is gone (see HomeListDragGuard).
+        if HomeListDragGuard.isDragInFlight() {
+            HomeListDragGuard.runWhenNoDrag("home.refreshSessionList") { refreshSessionList() }
             return
         }
         guard !sessionRefreshInFlight else {
@@ -72,12 +95,22 @@ extension ContentView {
         Task(priority: .utility) { @MainActor in
             // [T-p1-delegate-task] Hidden child sessions never reach the
             // sidebar; they are entered from their parent's helper block.
-            sessions = await ChatStore.shared.listSessions().filter { !$0.isChild }
+            let freshSessions = await ChatStore.shared.listSessions().filter { !$0.isChild }
+            let freshFolders = await ChatStore.shared.listFolders()
+            // [FIX-261018-18] A drag that began while this refresh was reading
+            // the store: publish nothing now, run it again once the drag ends.
+            if HomeListDragGuard.isDragInFlight() {
+                sessionRefreshInFlight = false
+                sessionRefreshPending = false
+                HomeListDragGuard.runWhenNoDrag("home.refreshSessionList") { refreshSessionList() }
+                return
+            }
+            sessions = freshSessions
             // [T-ios-moveto-seed] Keep the picker's seed current: this refresh
             // runs on every list-affecting change, so the snapshot tracks the
             // sidebar rather than going stale after the first load.
             ViewModelCache.noteSessionsLoaded(sessions)
-            folders = await ChatStore.shared.listFolders()
+            folders = freshFolders
             sessionRefreshInFlight = false
             lastRefreshFinishedAt = Date()
             if sessionRefreshPending {

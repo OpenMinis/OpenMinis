@@ -41,9 +41,15 @@ let bg = source("Agent/Chat/AIChatViewModel+BackgroundTask.swift")
 guard let block = between(bg, "// BEGIN BackgroundTurnOutcome", "// END BackgroundTurnOutcome") else {
     print("❌ BackgroundTurnOutcome block not found"); exit(1)
 }
+// [T-la-final-state] The block maps outcomes onto the Live Activity's enum.
+guard let endOutcome = between(source("Shared/LiveSessionModels.swift"),
+                               "// BEGIN LiveSessionEndOutcome", "// END LiveSessionEndOutcome") else {
+    print("❌ LiveSessionEndOutcome block not found"); exit(1)
+}
 
 let harness = """
 import Foundation
+\(endOutcome)
 \(block)
 var fails = 0
 func CHECK(_ label: String, _ ok: Bool) { print("  \\(ok ? "✅" : "❌") \\(label)"); if !ok { fails += 1 } }
@@ -94,6 +100,23 @@ CHECK("context full with a reply -> failed (not completed)",
       outcome([Row(role: .user), Row(role: .assistant, error: "Context is full"), Row(role: .systemInfo)], canResume: true) == .failed)
 CHECK("context full before any reply -> interrupted (not completed)",
       outcome([Row(role: .user), Row(role: .systemInfo)], canResume: true) == .interrupted)
+
+print("[4] Live Activity final state [T-la-final-state]")
+CHECK("completed -> completed (the only green check)",
+      BackgroundTurnOutcome.completed.liveEndOutcome(userStopped: false, backgroundTimeExpired: false) == .completed)
+CHECK("failed -> failed, also when the user had stopped",
+      BackgroundTurnOutcome.failed.liveEndOutcome(userStopped: true, backgroundTimeExpired: false) == .failed)
+CHECK("user Stop -> stopped",
+      BackgroundTurnOutcome.interrupted.liveEndOutcome(userStopped: true, backgroundTimeExpired: false) == .stopped)
+CHECK("background time ran out -> paused, even after a Stop (expiry wins)",
+      BackgroundTurnOutcome.interrupted.liveEndOutcome(userStopped: true, backgroundTimeExpired: true) == .paused)
+CHECK("resumable -> paused",
+      BackgroundTurnOutcome.interrupted.liveEndOutcome(userStopped: false, backgroundTimeExpired: false) == .paused)
+CHECK("stopped / paused end the activity; completed / failed linger",
+      LiveSessionEndOutcome.stopped.isInterrupted && LiveSessionEndOutcome.paused.isInterrupted
+      && !LiveSessionEndOutcome.completed.isInterrupted && !LiveSessionEndOutcome.failed.isInterrupted)
+CHECK("no outcome but completed draws the green check glyph",
+      [LiveSessionEndOutcome.failed, .stopped, .paused].allSatisfy { $0.symbolName != LiveSessionEndOutcome.completed.symbolName })
 exit(fails == 0 ? 0 : 1)
 """
 
@@ -124,12 +147,16 @@ check("the state comes from BackgroundTurnOutcome.decide with this turn's reply"
 check("an interrupted turn says paused, not the partial text",
       end.contains("if outcome == .interrupted {") && end.contains("AppLocalized(\"Task paused. Open the session to continue.\")"))
 check("the notification gets the outcome", end.contains("outcome: outcome, wasBackground: wasBackground"))
-let liveActivity = between(end, "} else if outcome == .interrupted {", "} else if otherActive.isEmpty {") ?? ""
+// [T-la-final-state] An interrupted turn is never the green "completed" card:
+// it maps to stopped / paused (block above, exercised in the harness), and that
+// outcome is what reaches the Live Activity on both paths.
 check("an interrupted turn never flips the Live Activity to completed",
-      liveActivity.contains("AgentLiveActivityManager.shared.endActivity()")
-      && !liveActivity.contains("finishActivity") && !liveActivity.contains("markSessionCompleted"))
+      end.contains("let liveOutcome = outcome.liveEndOutcome(userStopped: userDidCancel,")
+      && end.contains("let liveOutcomes = Dictionary(liveKeys.map { ($0, liveOutcome) }") && end.contains("outcomes: liveOutcomes")
+      && end.contains("outcome: liveOutcome")
+      && block.contains("case .interrupted: return userStopped && !backgroundTimeExpired ? .stopped : .paused"))
 check("scheduled runs keep their in-place path first",
-      end.contains("if keptBySchedule {\n                    BackgroundKeepAliveManager.shared.updateLiveActivityIfNeeded(source: \"scheduledRunEnded\")\n                } else if outcome == .interrupted {"))
+      end.contains("if keptBySchedule {\n                    KeepAlive.LiveActivity.updateIfNeeded(source: \"scheduledRunEnded\")\n                } else if otherActive.isEmpty {"))
 
 let manager = source("Agent/Background/BackgroundKeepAliveManager.swift")
 check("titles: failed / paused / completed marks by outcome",
@@ -138,7 +165,7 @@ check("privacy mode has neutral paused variants",
       manager.contains("case .interrupted: content.title = AppLocalized(\"⏸ Task paused\")")
       && manager.contains("case .interrupted: base = AppLocalized(\"1 task paused\")"))
 check("Shortcuts suppression still gates the post",
-      end.contains("if !suppressGenericNotification {\n                    BackgroundKeepAliveManager.shared.postBackgroundTaskNotification("))
+      end.contains("if !suppressGenericNotification {\n                    KeepAlive.postBackgroundTaskNotification("))
 
 let loop = source("Agent/Chat/AIChatViewModel+AgentLoop.swift")
 check("context-full stop records its reason on this turn's reply, then stops as before",

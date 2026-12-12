@@ -37,6 +37,35 @@ enum FolderPickerOrder {
 }
 // END FolderPickerOrder
 
+/// [FIX-261108-01] The global auto-grouping switch as the first row of the
+/// Move-to-Group sheet's Groups list, above every group. Says "global"
+/// outright so it is not read as a setting of the group being created above
+/// it. [FEAT-261108-19] It is the only auto-grouping switch: with it on,
+/// every group may receive new chats (no per-group switch any more).
+struct GlobalAutoGroupingRow: View {
+    @Binding var isOn: Bool
+    var body: some View {
+        Toggle(isOn: $isOn) {
+            HStack(spacing: 8) {
+                ZStack {
+                    Circle()
+                        .fill(Color(UIColor.tertiarySystemFill))
+                        .frame(width: 40, height: 40)
+                    Image(systemName: "bolt.fill")
+                        .foregroundStyle(isOn ? Color.accentColor : .secondary)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Global Auto-Grouping")
+                        .foregroundStyle(Color(UIColor.label))
+                    Text("Files new chats into your groups automatically, based on their title and content. Also in Settings.")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Color(UIColor.secondaryLabel))
+                }
+            }
+        }
+    }
+}
+
 /// A pending "move sessions to folder" interaction, presented as a sheet.
 struct FolderPickerRequest: Identifiable {
     let id = UUID()
@@ -78,6 +107,9 @@ struct FolderPickerSheet: View {
 
     @State private var newFolderName = ""
     @State private var newFolderDesc = ""
+    /// [FIX-261108-01] The global switch (first Groups row). Same key as
+    /// Settings and minis-config `chat.autoGrouping`; @AppStorage observes it.
+    @AppStorage(AutoGroupingSetting.key) private var autoGroupingOn = AutoGroupingSetting.defaultValue
     @FocusState private var nameFieldFocused: Bool
     @Environment(\.dismiss) private var dismiss
     @State private var suggesting = false
@@ -106,6 +138,8 @@ struct FolderPickerSheet: View {
                         .onChange(of: newFolderDesc) { v in
                             if v.count > 100 { newFolderDesc = String(v.prefix(100)) }
                         }
+                    // [FEAT-261108-19] No auto-grouping switch in the form: the
+                    // only one is global, the first row of the Groups list.
                     // ✨ AI suggest — nothing auto-applies. A merge suggestion
                     // renders as its own confirm row below; a create
                     // suggestion prefills the name field and waits for the
@@ -175,15 +209,14 @@ struct FolderPickerSheet: View {
                     }
                 }
 
-                // Rendered when there is anything to put in it: existing groups to
-                // pick from, or a membership the "No Group" row can clear. Both
-                // empty (no folders and the target is unfiled) means no section at
-                // all, rather than a bare "Groups" header over nothing.
-                if !items.isEmpty || anyFiled {
-                    Section("Groups") {
+                // [FIX-261108-01] Always rendered: its first row is the global
+                // auto-grouping switch, so the section is never empty.
+                Section("Groups") {
+                    GlobalAutoGroupingRow(isOn: $autoGroupingOn)
                     // "No Group" — the explicit way to end up ungrouped.
                     //
-                    // FIRST row of the Groups section, not a trailing section, for
+                    // First destination row of the Groups section (right under the
+                    // global auto-grouping switch), not a trailing section, for
                     // two reasons. (1) Reachability: measured on an iPhone 11, a
                     // trailing section put this row at y≈940 while the .medium
                     // detent ends at 896 — the accessibility tree reported
@@ -260,7 +293,6 @@ struct FolderPickerSheet: View {
                                 }
                             }
                         }
-                    }
                 }
             }
             // Explicitly typed: a bare ternary of two literals infers `String`,

@@ -228,7 +228,7 @@ check("iPhone row keeps navigation, drag, regen overlay, folder background and t
        "FolderMemberRowBackground(isLast: isLastInFolder)", "SessionContextMenu(", ".equatable()",
        ".listRowInsets(EdgeInsets())", ".listRowSeparator(.hidden)", "HomeListPerf.rowBuilt()"].allSatisfy(stackBody.contains))
 check("iPad row keeps selection tag, highlight band, draft menu id, drag, regen overlay",
-      [".tag(session.id)", "if let menuSid {", "UnevenRoundedRectangle(", "isHighlighted ? Self.highlightFill",
+      [".tag(session.id)", "if let menuSid {", "if isHighlighted {", "SessionRowFill(inFolder: inFolder, isLastInFolder: isLastInFolder,\n                                   color: Self.highlightFill)",
        ".draggable(session.id)", "if isRegeneratingTitle {", "HomeListPerf.rowBuilt()"].allSatisfy(splitBody.contains)
       && sessionList.contains("let menuSid = Self.isNewSessionId(session.id) ? newSessionRealId : session.id"))
 check("row structs hold values only - no closures capturing ContentView",

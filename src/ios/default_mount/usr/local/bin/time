@@ -1,0 +1,72 @@
+#!/bin/sh
+# Minis: guard in front of busybox `time` (/usr/bin/time -> /bin/busybox).
+#
+# busybox `time` vforks and, when exec fails, the child calls exit() instead
+# of _exit(). The child shares the parent's memory, so musl's exit lock stays
+# taken: on Alpine 3.21 (busybox 1.37, musl 1.2.5) the parent prints its
+# summary and then waits on that futex for ever; with musl 1.2.6 it crashes
+# instead. Reproduced on real Alpine Linux, so not an iSH fault. An agent
+# that runs `time missing-cmd 2>&1 | head` then waits out the whole shell
+# timeout (DOC-261108-02).
+#
+# This wrapper finds the command the way execvp would; when it cannot be run
+# it reports busybox's message and status itself and never starts busybox
+# `time`. Everything else is handed over unchanged.
+
+real=/usr/bin/time
+
+# Skip `time`'s own options to reach the command: -v -p -a (may be grouped),
+# -f FMT / -o FILE (value attached or separate), `--`.
+i=1
+while [ $i -le $# ]; do
+    eval "a=\${$i}"
+    case $a in
+        --) i=$((i + 1)); break ;;
+        -f|-o) i=$((i + 2)) ;;
+        -[vpa]*[fo]) i=$((i + 2)) ;;
+        -?*) i=$((i + 1)) ;;
+        *) break ;;
+    esac
+done
+[ $i -le $# ] || exec "$real" "$@"
+eval "cmd=\${$i}"
+
+# Where execvp would find it ("" = nowhere).
+resolve() {
+    case $1 in
+        */*) [ -e "$1" ] && printf '%s\n' "$1"; return ;;
+    esac
+    old_ifs=$IFS; IFS=:
+    for d in ${PATH:-/usr/local/bin:/usr/bin:/bin}; do
+        if [ -f "${d:-.}/$1" ] && [ -x "${d:-.}/$1" ]; then
+            IFS=$old_ifs; printf '%s\n' "${d:-.}/$1"; return
+        fi
+    done
+    IFS=$old_ifs
+}
+
+fail() {
+    echo "time: can't execute '$cmd': $1" >&2
+    echo "Command exited with non-zero status $2" >&2
+    exit "$2"
+}
+
+path=$(resolve "$cmd")
+[ -n "$path" ] || fail "No such file or directory" 127
+[ -d "$path" ] && fail "Permission denied" 126
+[ -x "$path" ] || fail "Permission denied" 126
+
+# A script whose interpreter is missing fails exec with ENOENT as well.
+first=$(head -c 256 "$path" 2>/dev/null | head -n 1)
+case $first in
+    '#!'*)
+        interp=${first#\#!}
+        interp=${interp# }
+        interp=${interp%% *}
+        if [ -n "$interp" ] && ! [ -x "$interp" ]; then
+            fail "No such file or directory" 127
+        fi
+        ;;
+esac
+
+exec "$real" "$@"

@@ -11,7 +11,6 @@
 import Foundation
 import SQLite3
 import SwiftAnthropic
-import UIKit
 import os.log
 
 private let logger = AppLogger(category: "ChatStore")
@@ -37,14 +36,19 @@ extension ChatStore {
         // a stream that aborts before producing any text or tool_use leaves an
         // assistant row with empty parts. On the next turn DeepSeek/OpenAI-compat
         // servers reject that history with `400 content or tool_calls must be set`.
+        // [FIX-261030-11 F5] Except an error carrier: persistErrorInfo stores
+        // an empty assistant row whose only content is error_info, so an early
+        // failure's banner survives a reload. This filter used to drop it, so
+        // that error was never stored. It is safe to keep: every provider skips
+        // an assistant turn with nothing to echo when it builds a request.
         let messages = messages.filter { msg in
             guard msg.role == .assistant else { return true }
-            return msg.parts.contains { part in
+            return StoredAssistantRow.isKept(hasEchoableContent: msg.parts.contains { part in
                 switch part {
                 case .text(let s): return !s.isEmpty
                 case .toolUse, .toolResult, .mediaRef: return true
                 }
-            }
+            }, errorInfo: msg.errorInfo)
         }
         guard !messages.isEmpty else {
             logger.info("[Store] appendMessages: all messages dropped after empty-assistant filter")
@@ -55,8 +59,8 @@ extension ChatStore {
         logger.info("[Store] appendMessages enter count=\(messages.count) dbOpen=\(dbOK) sid=\(firstSid)")
 
         let sql = """
-            INSERT INTO messages (id, session_id, role, parts_json, created_at, token_usage, sort_order, reasoning_content, stream_interrupt_count, updated_at, error_info, part_flags, model_id, model_display_name, provider_type, provider_instance_id, reasoning_echo)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO messages (id, session_id, role, parts_json, created_at, token_usage, sort_order, reasoning_content, stream_interrupt_count, updated_at, error_info, part_flags, model_id, model_display_name, provider_type, provider_instance_id, reasoning_echo, sent_time)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """
 
         exec("BEGIN TRANSACTION")
@@ -108,6 +112,7 @@ extension ChatStore {
                 bindOptionalText(stmt, index: 16, value: message.providerInstanceId)
                 // [T-responses-echo-persist]
                 bindOptionalText(stmt, index: 17, value: message.reasoningEchoJSON)
+                bindOptionalText(stmt, index: 18, value: message.sentTime)  // [FIX-261029-09]
                 let stepRC = sqlite3_step(stmt)
                 if stepRC != SQLITE_DONE {
                     let errMsg = String(cString: sqlite3_errmsg(db))
@@ -179,7 +184,7 @@ extension ChatStore {
     func loadMessages(sessionId: String) -> [RawMessage] {
         let totalStart = CFAbsoluteTimeGetCurrent()
         let sql = """
-            SELECT id, session_id, role, parts_json, created_at, token_usage, reasoning_content, stream_interrupt_count, sort_order, error_info, model_id, model_display_name, provider_type, provider_instance_id, reasoning_echo
+            SELECT id, session_id, role, parts_json, created_at, token_usage, reasoning_content, stream_interrupt_count, sort_order, error_info, model_id, model_display_name, provider_type, provider_instance_id, reasoning_echo, sent_time
             FROM messages WHERE session_id = ? ORDER BY sort_order ASC, created_at ASC, id ASC
         """
         var stmt: OpaquePointer?
@@ -240,6 +245,8 @@ extension ChatStore {
                 msg.reasoningEchoJSON = sqlite3_column_text(stmt, 14).map { String(cString: $0) }
                 msg.providerType = sqlite3_column_text(stmt, 12).map { String(cString: $0) }
                 msg.providerInstanceId = sqlite3_column_text(stmt, 13).map { String(cString: $0) }
+                // [FIX-261029-09] Re-sent as stored, never recomputed.
+                msg.sentTime = sqlite3_column_text(stmt, 15).map { String(cString: $0) }
                 messages.append(msg)
             }
         } else {
@@ -425,28 +432,24 @@ extension ChatStore {
         return result
     }
 
-    /// [T-ios-session-paused-badge-hardkill] The interrupted-tail predicate,
-    /// factored out so it stays identical to `loadSession`'s inline logic. Keep
-    /// the two in sync if either changes.
+    /// [T-ios-session-paused-badge-hardkill] The list's interrupted-tail
+    /// predicate (the .paused badge). [FIX-261030-11] Both readers - this and
+    /// the open chat's `recheckCanResumeFromHistory` (Resume) - now ask
+    /// `InterruptedTail.shape`; they had drifted (only the chat knew an
+    /// unanswered user turn), so a chat could offer Resume with no badge.
     static func isInterruptedTail(role: MessageRole, parts: [ContentPart]) -> Bool {
-        if role == .user {
-            let allToolResults = !parts.isEmpty && parts.allSatisfy {
-                if case .toolResult = $0 { return true }; return false
+        interruptedTailShape(role: role, parts: parts) != nil
+    }
+
+    static func interruptedTailShape(role: MessageRole, parts: [ContentPart]) -> InterruptedTail.Shape? {
+        InterruptedTail.shape(isUser: role == .user, parts: parts.map {
+            switch $0 {
+            case .text(let t): return .text(t)
+            case .toolUse: return .toolUse
+            case .toolResult: return .toolResult
+            case .mediaRef: return .other
             }
-            let isContinueMessage = parts.count == 1 && {
-                if case .text(let t) = parts.first,
-                   t.contains("The user stopped the previous response") {
-                    return true
-                }
-                return false
-            }()
-            return allToolResults || isContinueMessage
-        } else if role == .assistant {
-            return parts.contains {
-                if case .toolUse = $0 { return true }; return false
-            }
-        }
-        return false
+        })
     }
 
     func deleteMessages(sessionId: String) {
@@ -647,3 +650,75 @@ extension ChatStore {
         }
     }
 }
+
+// BEGIN InterruptedTail
+/// [FIX-261030-11] What the last stored row of a conversation says about the
+/// run that wrote it: nil when the run finished, else why it did not. The one
+/// rule for the session list's .paused badge (`ChatStore.isInterruptedTail`)
+/// and the open chat's Resume (`recheckCanResumeFromHistory`); a source guard
+/// in InterruptedTailTests keeps both on it.
+///
+/// Nothing of an assistant reply reaches the store before its request ends,
+/// so a crash in the middle of a plain-text round leaves the user turn as the
+/// tail (`unansweredUser`), and one in the middle of a tool round leaves the
+/// tool results or the tool call. The callers exclude a session whose loop is
+/// running right now (SessionActivityTracker / !isProcessing): its tail has
+/// the same shape while it waits for the model.
+enum InterruptedTail {
+    /// A part, reduced to what the rule reads.
+    enum Part: Equatable {
+        case text(String)
+        case toolUse
+        case toolResult
+        case other
+    }
+
+    enum Shape: String, Equatable {
+        /// User row of tool results: the next model call never happened.
+        case toolResults = "tool_results"
+        /// The synthetic "Continue" row written by Stop.
+        case stopContinue = "stop_continue"
+        /// [T-ios-orphan-user-tail GH#262/#263] A plain user turn with no
+        /// reply after it: the process died before the reply was stored.
+        case unansweredUser = "unanswered_user"
+        /// Assistant row asking for tools that never ran.
+        case pendingToolUse = "pending_tool_use"
+        /// Assistant row with nothing in it: the carrier row an early error
+        /// leaves (persistErrorInfo). Resumable, as the user turn before it
+        /// was when that row could not be stored.
+        case emptyAssistant = "empty_assistant"
+    }
+
+    static let stopContinueMarker = "The user stopped the previous response"
+
+    static func shape(isUser: Bool, parts: [Part]) -> Shape? {
+        if isUser {
+            if !parts.isEmpty && parts.allSatisfy({ $0 == .toolResult }) { return .toolResults }
+            if parts.count == 1, case .text(let t) = parts[0], t.contains(stopContinueMarker) { return .stopContinue }
+            return .unansweredUser
+        }
+        if parts.contains(.toolUse) { return .pendingToolUse }
+        let hasContent = parts.contains {
+            switch $0 {
+            case .text(let t): return !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            case .toolUse, .toolResult, .other: return true
+            }
+        }
+        return hasContent ? nil : .emptyAssistant
+    }
+}
+// END InterruptedTail
+
+// BEGIN StoredAssistantRow
+/// [FIX-261030-11 F5] Which assistant rows `appendMessages` stores: one with
+/// content the model could echo back, or an error carrier (no content, an
+/// error_info) - the row persistErrorInfo writes for a turn that failed before
+/// any output.
+enum StoredAssistantRow {
+    static func isKept(hasEchoableContent: Bool, errorInfo: String?) -> Bool {
+        if hasEchoableContent { return true }
+        guard let errorInfo else { return false }
+        return !errorInfo.isEmpty
+    }
+}
+// END StoredAssistantRow

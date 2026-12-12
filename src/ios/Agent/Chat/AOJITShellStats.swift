@@ -50,9 +50,14 @@ enum AOJITShellStats {
         }
     }
 
-    /// Taken before the command starts.
+    /// Taken before the command starts. Holds the raw report, not a parsed
+    /// Snapshot: a command can run for minutes, and a 1.15/1.16 crash on
+    /// iOS 16 (Dictionary.subscript.getter in format, line 106) was the
+    /// before-snapshot's [String: Coverage] read back corrupted at the end.
+    /// One plain string kept across the command and parsed only when the
+    /// line is written leaves no dictionary alive for that whole time.
     struct Token {
-        let before: Snapshot
+        let beforeReport: String
         let start: Date
         let othersAtStart: Int
         let startsAtStart: Int
@@ -79,7 +84,7 @@ enum AOJITShellStats {
             starts += 1
             return (others, starts)
         }
-        return Token(before: Snapshot(report: text), start: Date(), othersAtStart: others, startsAtStart: startsNow)
+        return Token(beforeReport: text, start: Date(), othersAtStart: others, startsAtStart: startsNow)
     }
 
     static func end(_ token: Token?, command: String, exitCode: Int) async {
@@ -89,7 +94,7 @@ enum AOJITShellStats {
             inFlight -= 1
             return token.othersAtStart + (starts - token.startsAtStart)
         }
-        let line = format(before: token.before, after: Snapshot(report: text),
+        let line = format(before: Snapshot(report: token.beforeReport), after: Snapshot(report: text),
                           seconds: Date().timeIntervalSince(token.start), exitCode: exitCode,
                           overlap: overlap, command: command)
         logger.info(line)

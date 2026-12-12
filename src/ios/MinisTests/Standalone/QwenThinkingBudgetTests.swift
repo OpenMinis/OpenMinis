@@ -234,7 +234,7 @@ do {
             check("…no thinking_budget written in that branch", !code.contains("thinking_budget"))
             check("…it does write enable_thinking", code.contains("body[\"enable_thinking\"] = ctx.level.isEnabled"))
         }
-        check("isDashScope is a host check on the base URL", op.contains("return base.contains(\"dashscope\")"))
+        check("isDashScope is a host check on the base URL", op.contains("BailianEndpoint.matches(customBaseURL)"))
         check("resolver context carries isDashScope", res.contains("var isDashScope: Bool"))
     }
 }

@@ -61,7 +61,7 @@ enum ImageExport {
             guard let data = try? Data(contentsOf: url) else { return nil }
             return make(data: data, name: url.lastPathComponent)
         case .remote(let url):
-            guard let (data, response) = try? await URLSession.shared.data(from: url) else { return nil }
+            guard let (data, response) = try? await NetworkSessionFactory.plain().data(from: url) else { return nil }
             let name = response.suggestedFilename ?? url.lastPathComponent
             return make(data: data, name: name)
         case .markdown(let raw):
@@ -221,10 +221,14 @@ struct MessageImageGallery: View {
     @State private var chromeVisible: Bool = true
 
     private enum SaveStatus { case idle, saving, saved, failed }
+    /// [FEAT-261108-03 G11] Told each time the page changes (a floating
+    /// window reopens the gallery at the page it was closed on).
+    var onPageChange: ((Int) -> Void)? = nil
 
-    init(items: [GalleryItem], startIndex: Int) {
+    init(items: [GalleryItem], startIndex: Int, onPageChange: ((Int) -> Void)? = nil) {
         self.items = items
         self.startIndex = startIndex
+        self.onPageChange = onPageChange
         // Clamp in case the caller passes a stale/out-of-range index.
         let clamped = max(0, min(startIndex, max(items.count - 1, 0)))
         _currentIndex = State(initialValue: clamped)
@@ -254,7 +258,8 @@ struct MessageImageGallery: View {
                         item: item,
                         image: loaded[item.id],
                         onDismiss: { dismiss() },
-                        onSingleTap: { toggleChrome() }
+                        onSingleTap: { toggleChrome() },
+                        onFloat: FloatingWindowStore.shared.canFloatInActiveChat ? { floatGallery() } : nil
                     )
                     .tag(index)
                     .task(id: item.id) {
@@ -295,6 +300,7 @@ struct MessageImageGallery: View {
             .zIndex(10)
         }
         .onChange(of: currentIndex) { _ in
+            onPageChange?(currentIndex)
             // Reset per-image chrome state when swiping between pages so the
             // new image starts in an untouched state.
             saveStatus = .idle
@@ -312,6 +318,14 @@ struct MessageImageGallery: View {
         chromeVisible.toggle()
     }
 
+    /// [FEAT-261108-03] The set, at the current page, in a floating window
+    /// (the button, or a long pull-down on a page).
+    private func floatGallery() {
+        let aspect = currentImage.map { $0.size.width / max($0.size.height, 1) }
+        let content = FloatingImageContent(items: items, startIndex: currentIndex, aspect: aspect)
+        if FloatingWindowStore.shared.openInActiveChat(content, after: 0.3) { dismiss() }
+    }
+
     @ViewBuilder
     private var chromeTopBar: some View {
         HStack(alignment: .center) {
@@ -320,6 +334,16 @@ struct MessageImageGallery: View {
             }
 
             Spacer()
+
+            // [FEAT-261108-03] The set, at the current page, in a floating window.
+            if FloatingWindowStore.shared.canFloatInActiveChat {
+                Button {
+                    floatGallery()
+                } label: {
+                    chromeIcon("pip.enter")
+                }
+                .accessibilityLabel(AppLocalized("Floating Window"))
+            }
 
             Button {
                 guard let img = currentImage else { return }
@@ -430,6 +454,7 @@ private struct GalleryPage: View {
     let image: UIImage?
     let onDismiss: () -> Void
     let onSingleTap: () -> Void
+    var onFloat: (() -> Void)? = nil
 
     var body: some View {
         ZStack {
@@ -439,7 +464,8 @@ private struct GalleryPage: View {
                     image: image,
                     onDismiss: onDismiss,
                     horizontalDragLocked: true,
-                    onSingleTap: onSingleTap
+                    onSingleTap: onSingleTap,
+                    onFloat: onFloat
                 )
             } else {
                 ProgressView()

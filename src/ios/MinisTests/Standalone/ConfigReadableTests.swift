@@ -349,6 +349,7 @@ check("launch validation runs after registration", source("Shared/Config/ConfigR
 let genericAllowList: [String] = []
 let configSources = ["Shared/Config/ConfigRegistry+Builtins.swift"]
     + ["Groups", "Models", "Providers", "EnvVars", "ThinkingRules", "SubAgents"].map { "Shared/Config/Collections/\($0)Collection.swift" }
+    + ["Agent/Network/NetworkConfigFields.swift"]   // [FEAT-261019-01] Settings › Network
 let genericUses = configSources.flatMap { matches(#"\.generic\(reason: "([^"]*)"\)"#, in: source($0)) }
 check("no registration uses .generic(reason:) beyond the allow-list (\(genericUses))",
       Set(genericUses).isSubset(of: Set(genericAllowList)))

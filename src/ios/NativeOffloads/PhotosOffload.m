@@ -10,7 +10,6 @@
 #import <Foundation/Foundation.h>
 #import <Photos/Photos.h>
 #import <PhotosUI/PhotosUI.h>
-#import <UIKit/UIKit.h>
 #import <CoreLocation/CoreLocation.h>
 #import "NativeOffloadUtils.h"
 #include "kernel/native_offload.h"
@@ -297,7 +296,8 @@ static int cmd_near(int argc, char **argv, int stdout_fd, int stderr_fd, BOOL co
     }
 
     NSString *latStr = noff_find_arg(argc, argv, "--lat");
-    NSString *lonStr = noff_find_arg(argc, argv, "--lon");
+    // [FEAT-261030-05] --lng: the spelling the CLI spec and apple-location use.
+    NSString *lonStr = noff_find_arg(argc, argv, "--lon") ?: noff_find_arg(argc, argv, "--lng");
     if (!latStr || !lonStr) {
         noff_emit_help(stderr_fd, HELP_TEXT);
         NSDictionary *err = noff_json_error(TOOL_NAME, @"near",
@@ -711,12 +711,12 @@ static int cmd_export(int argc, char **argv, int stdout_fd, int stderr_fd, BOOL 
     imgOpts.resizeMode = PHImageRequestOptionsResizeModeFast;
     imgOpts.networkAccessAllowed = YES;
 
-    __block UIImage *exportedImage = nil;
+    __block id exportedImage = nil;
     [[PHImageManager defaultManager] requestImageForAsset:asset
                                                targetSize:targetSize
                                               contentMode:PHImageContentModeAspectFit
                                                   options:imgOpts
-                                            resultHandler:^(UIImage *img, NSDictionary *info) {
+                                            resultHandler:^(id img, NSDictionary *info) {
         exportedImage = img;
     }];
 
@@ -729,7 +729,7 @@ static int cmd_export(int argc, char **argv, int stdout_fd, int stderr_fd, BOOL 
         return NOFF_EXIT_ERROR;
     }
 
-    NSData *jpegData = UIImageJPEGRepresentation(exportedImage, 0.85);
+    NSData *jpegData = noff_image_jpeg(exportedImage, 0.85);
     if (!jpegData) {
         NSDictionary *err = noff_json_error(TOOL_NAME, @"export",
                                              NOFF_ERR_INTERNAL_ERROR,
@@ -753,8 +753,8 @@ static int cmd_export(int argc, char **argv, int stdout_fd, int stderr_fd, BOOL 
     NSMutableDictionary *data = [NSMutableDictionary dictionary];
     data[@"path"] = guestPath;
     data[@"size_bytes"] = @(jpegData.length);
-    data[@"width"] = @((NSInteger)exportedImage.size.width);
-    data[@"height"] = @((NSInteger)exportedImage.size.height);
+    data[@"width"] = @((NSInteger)noff_image_size(exportedImage).width);
+    data[@"height"] = @((NSInteger)noff_image_size(exportedImage).height);
     data[@"media_type"] = isVideo ? @"video" : @"photo";
     data[@"format"] = sizeStr;
     if (isVideo) {
@@ -1335,6 +1335,20 @@ static int cmd_delete(int argc, char **argv, int stdout_fd, int stderr_fd, BOOL 
 
 #pragma mark - Handler & Registration
 
+// BEGIN KnownOptions
+/// [FEAT-261030-05] Every option this tool reads, from its noff_find_arg /
+/// noff_has_flag call sites (helper wrappers and option tables included); "="
+/// marks one that takes a value. The handler rejects anything else
+/// (noff_reject_unknown_options): add an option here when the tool starts
+/// reading one.
+static NSArray<NSString *> *known_options(void) {
+    return @[@"--album=", @"--album-name=", @"--assets=", @"--days=", @"--end=", @"--id=",
+        @"--ids=", @"--lat=", @"--limit=", @"--lng=", @"--lon=", @"--name=",
+        @"--path=", @"--paths=", @"--radius=", @"--size=", @"--start=", @"--type=",
+        @"--confirm"];
+}
+// END KnownOptions
+
 static int photos_handler(int argc, char **argv,
                            int stdin_fd, int stdout_fd, int stderr_fd) {
     if (noff_has_flag(argc, argv, "--help") || noff_has_flag(argc, argv, "-h")) {
@@ -1344,6 +1358,12 @@ static int photos_handler(int argc, char **argv,
 
     BOOL compact = noff_has_flag(argc, argv, "--compact");
     BOOL quiet = noff_has_flag(argc, argv, "-q") || noff_has_flag(argc, argv, "--quiet");
+    // [FEAT-261030-05] An option this tool does not read is an error, not ignored.
+    {
+        int bad = noff_reject_unknown_options(argc, argv, TOOL_NAME, noff_get_subcommand(argc, argv) ?: @"unknown",
+                                              known_options(), stdout_fd, compact, quiet);
+        if (bad >= 0) return bad;
+    }
 
     NSString *subcmd = noff_get_subcommand(argc, argv);
     if (!subcmd) {

@@ -10,6 +10,10 @@
 //   [2] source guards: performFetch stamps the limits + flag, applyDevData
 //       only fills what a flagged model left nil, ModelEntry carries the flag,
 //       LLMModel's field is Optional (old saves still decode)
+//   [3] [T-anthropic-list-reported-limits] the Anthropic-type list
+//       (AnthropicModelsAPI.performFetch) reads the same limits from the same
+//       issue #438 sample (Android ReportedModelLimitsTest, FIX-261018-03);
+//       an Anthropic list with no limit fields builds the model as before
 //
 // Run: swift ReportedModelLimitsTests.swift   (needs swiftc)
 import Foundation
@@ -77,6 +81,12 @@ CHECK("zero / negative / null / bool / junk -> absent", {
 CHECK("a zero top-level falls through to limit.context", L(#"{"data":[{"id":"a","context_length":0,"limit":{"context":64000}}]}"#).context == 64_000)
 CHECK("nothing reported -> both nil", { let l = L(#"{"data":[{"id":"a","owned_by":"x"}]}"#); return l.context == nil && l.output == nil }())
 CHECK("only output reported -> context nil", { let l = L(#"{"data":[{"id":"a","max_output_tokens":8192}]}"#); return l.context == nil && l.output == 8_192 }())
+// [3] Anthropic-shaped bodies through the same parser the Anthropic list uses.
+CHECK("[3] Anthropic list: issue #438 body -> 1000000 / 393216", issue.context == 1_000_000 && issue.output == 393_216)
+CHECK("[3] Anthropic list with display_name and no limits -> both nil", {
+    let l = L(#"{"data":[{"id":"cn:some-unknown-model-xyz","display_name":"X","type":"model","created_at":"2025-01-01T00:00:00Z"}]}"#)
+    return l.context == nil && l.output == nil
+}())
 CHECK("huge float does not trap", L(#"{"data":[{"id":"a","context_length":1e300}]}"#).context == nil)
 exit(fails == 0 ? 0 : 1)
 """#
@@ -109,6 +119,15 @@ check("applyDevData keeps a reported maxOutputTokens", apply.contains("!(keepRep
 check("keepReported keyed on the flag", apply.contains("model.limitsReportedByEndpoint == true"))
 check("no unconditional overwrite left", !apply.contains("if let ctx = devModel.limit?.context {"))
 check("LLMModel.limitsReportedByEndpoint is Optional (old saves decode)", types.contains("var limitsReportedByEndpoint: Bool?"))
+let anthropic = source("Providers/Anthropic/AnthropicModelsAPI.swift")
+let aFetch = between(anthropic, "private static func performFetch", "// MARK: - Models Cache") ?? ""
+check("[3] Anthropic performFetch reads ModelListParsing.reportedLimits", aFetch.contains("ModelListParsing.reportedLimits(of: item)"))
+check("[3] Anthropic performFetch only flags when something was reported", aFetch.contains("if limits.context != nil || limits.output != nil"))
+check("[3] Anthropic performFetch stamps the flag before enrichModels",
+      { guard let s = aFetch.range(of: "limitsReportedByEndpoint = true"),
+              let e = aFetch.range(of: "ModelsDevAPI.enrichModels(raw)") else { return false }
+        return s.lowerBound < e.lowerBound }())
+check("[3] Anthropic model still built from id + display_name", aFetch.contains(#"LLMModel(id: id, displayName: displayName, provider: "Anthropic")"#))
 check("ModelEntry.model rebuild carries the flag", entry.contains("rebuilt.limitsReportedByEndpoint = baseModel.limitsReportedByEndpoint"))
 
 print(failures == 0 ? "\nALL PASSED" : "\n\(failures) FAILED")

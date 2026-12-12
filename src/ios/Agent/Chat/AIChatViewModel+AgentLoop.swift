@@ -19,7 +19,6 @@ import CryptoKit
 import Foundation
 import ImageIO
 import SQLite3
-import UIKit
 import os.log
 
 private let logger = AppLogger(category: "AIChatVM")
@@ -49,6 +48,114 @@ extension AIChatViewModel {
             if block.kind == .thinking { continue }
             if case .streaming = block.toolStatus { continue }
             if case .running = block.toolStatus { continue }
+            kept.append(block)
+        }
+        message.blocks = kept
+    }
+
+    /// Whether a finished request produced nothing the loop can use: no text,
+    /// no tool call. Shared by the agent loop (`isEmptyResponse`) and the
+    /// group fallback (`streamWithGroupFallbackUntilContent`) so the two
+    /// cannot disagree again.
+    ///
+    /// [T-ios-reasoning-only-silent-exit] The fallback kept its own copy
+    /// with a `!hasReasoning` exemption after 627f7c403 dropped it here, so
+    /// a reasoning-only stop that reached the fallback was returned as
+    /// content and the run ended silently (B15 R1).
+    static func isEmptyStreamResult(_ r: StreamResult) -> Bool {
+        // [T-ios-reasoning-only-empty-turn] A turn that produced ONLY
+        // reasoning — no text, no tool call — and then stopped is not a
+        // legitimate turn, it is a stall the user sees as "the run just
+        // ended".
+        //
+        // `!hasReasoning` was added by 5af31fe21 so "reasoning-only
+        // legitimate turns still pass", and that case is real: with
+        // interleaved thinking the model emits a reasoning block and
+        // then CALLS A TOOL, so the turn continues. What distinguishes
+        // it is the stop reason — `.toolUse` means the loop goes on and
+        // the reasoning was a prelude to work. `.endTurn` (or a nil
+        // stop) with nothing but reasoning means the model finished
+        // while owing an answer, which is exactly the GPT-5.6 Terra /
+        // Codex OAuth failure reported after a sub-agent callback: one
+        // round of empty reasoning, stop, no text, no tool call.
+        //
+        // So the reasoning exemption now applies only to a turn that
+        // actually continues. Keeping it any broader let the
+        // pathological case skip the empty-response classifier
+        // entirely: no reminder, no transient retry, no group
+        // fallback — the turn was treated as a SUCCESS and the run
+        // silently ended.
+        //
+        // [T-ios-tooluse-stop-no-entries] The `.toolUse` exemption is
+        // gone too. Tool entries are appended while the stream runs
+        // (at each tool block's end, see processStreamEvents), so by
+        // the time this runs a turn that really called a tool already
+        // has a non-empty `toolEntries` and is not empty anyway. The
+        // exemption therefore only ever matched `.toolUse` with ZERO
+        // entries — e.g. a proxy whose tool_call deltas lack `index`
+        // are skipped but `finish_reason` still says tool_calls — and
+        // that turn then fell into `guard !toolEntries.isEmpty` and
+        // ended the run silently, while the same shape without
+        // reasoning was retried.
+        return r.assistantText.isEmpty && r.toolEntries.isEmpty
+            && !r.isStreamInterrupted
+            && r.stopReason != .maxTokens
+            // A refusal (Anthropic safety classifier decline) is deterministic:
+            // the content is empty but retrying the identical request just gets
+            // declined again and burns tokens. Don't route it through the
+            // transient-retry / group-fallback path; let the .refusal branch in
+            // the stop-reason handler surface it directly. [T-ios-fable5-empty-response]
+            && r.stopReason != .refusal
+            // [T-ios-dsml-leak] A DeepSeek tool call lost in the reasoning is
+            // not an empty turn: the no-tool exit resends the SAME request.
+            // Treating it as empty would inject the reminder (rewriting the
+            // history it must resend), spend the per-run reminder flag, or
+            // advance the group fallback past a model that is fine.
+            && !isDsmlLeak(r)
+    }
+
+    /// [T-ios-dsml-leak] This request's result is a DeepSeek tool call that
+    /// leaked into the reasoning channel (see `DsmlLeak`): no text, no tool
+    /// call, a clean stop, DSML markup in the reasoning.
+    static func isDsmlLeak(_ r: StreamResult) -> Bool {
+        DsmlLeak.isLeak(
+            turnHasText: !r.assistantText.isEmpty,
+            hasToolCalls: !r.toolEntries.isEmpty,
+            endedNormally: r.stopReason == .endTurn,
+            reasoning: r.reasoningContent
+        )
+    }
+
+    /// [T-ios-reasoning-only-wording] The provider error raised when an empty
+    /// result survives the reminder round or the transient retries. It feeds
+    /// the group fallback, and its text shows up in the fallback trail
+    /// ("Provider error: …") and in the group-exhausted error. A model that
+    /// answered with thinking only is not an overloaded server, so say what
+    /// happened; a truly empty result keeps the old wording. A DSML leak never
+    /// gets here (`isEmptyStreamResult` exempts it). If nothing recovers, the
+    /// no-tool exit shows the empty-turn hint with Resume.
+    static func emptyResultFailureMessage(_ r: StreamResult, afterReminder: Bool) -> String {
+        let reasoningOnly = !(r.reasoningContent ?? "").isEmpty
+        if afterReminder {
+            return reasoningOnly
+                ? "The model returned only its thinking after a tool result, even after a reminder — no reply and no tool call."
+                : "The model returned no response after a tool result, even after a reminder. It may be overloaded — please retry or switch models."
+        }
+        return reasoningOnly ? "The model returned only its thinking — no reply and no tool call." : "Server is overloaded"
+    }
+
+    /// [T-ios-dsml-leak] Remove a leaked turn's blocks from the bubble: its
+    /// thinking (the leaked markup) and any empty text block it opened. Only
+    /// blocks at or after `from` — the boundary where this request started —
+    /// so earlier turns of the same bubble are untouched.
+    @MainActor
+    static func dropDsmlLeakBlocks(_ message: ChatMessage, from: Int) {
+        let lowerBound = max(0, min(from, message.blocks.count))
+        guard lowerBound < message.blocks.count else { return }
+        var kept = Array(message.blocks[0..<lowerBound])
+        for block in message.blocks[lowerBound...] {
+            if block.kind == .thinking { continue }
+            if block.kind == .text && block.content.isEmpty { continue }
             kept.append(block)
         }
         message.blocks = kept
@@ -88,6 +195,8 @@ extension AIChatViewModel {
     }
 
     func runAgentLoop(resumingAt existingMsgIdx: Int? = nil, committedBlocks: Int? = nil) async throws {
+        helperActiveLoops += 1   // [FIX-261102-13]
+        defer { helperActiveLoops -= 1 }
         do {
             try await runAgentLoopCore(resumingAt: existingMsgIdx, committedBlocks: committedBlocks)
         } catch {
@@ -208,6 +317,9 @@ extension AIChatViewModel {
         logger.info("[UserAsk] exposure=\(userAskDecision.exposed) deferred=\(userAskDecision.deferred) reason=\(userAskDecision.reason)")
         var tools = makeAgentTools()
         var helperWrapUpInjected = false
+        // [FEAT-261028-04] The wrap-up above was for the time budget (not the
+        // turn cap), so an extension may take it back.
+        var helperWrapUpForBudget = false
         // [T-user-ask-fallback] The text-ask nudge was sent in this run (once).
         var textAskNudgeSent = false
         // [T-subagent-turn-countdown] Fired once, a few rounds before the cliff.
@@ -290,9 +402,16 @@ extension AIChatViewModel {
         // first request, and none once it ends, however it ends.
         toolFoldRunningMessageId = nil
         toolFoldSeparators.removeAll()
+        toolFoldResumedFloor.removeAll()
         defer {
             toolFoldRunningMessageId = nil
             toolFoldSeparators.removeAll()
+            toolFoldResumedFloor.removeAll()
+        }
+        // [FIX-261030-11] Resuming a stored row: what it already holds is
+        // finished and stays folded, whatever its block ids are now.
+        if existingMsgIdx != nil, messages.indices.contains(msgIdx), messages[msgIdx].role == .assistant {
+            toolFoldResumedFloor[runMsgId] = committedBlocks ?? messages[msgIdx].blocks.count
         }
         /// Track how many blocks were already committed to agentHistory
         /// so subsequent iterations only add new blocks.
@@ -465,6 +584,9 @@ extension AIChatViewModel {
         // accepted response below, or a different session's calibration.
         // [T-p1-delegate-task] Helpers get a much tighter ceiling (design §4.3).
         let turnCap = helperConfig?.maxTurns ?? Self.maxAgentTurns
+        // [T-ios-dsml-leak] Resends spent on DeepSeek tool calls that leaked
+        // into the reasoning channel (see DsmlLeak). Per run, as on Android.
+        var dsmlLeakRetries = 0
         loopLabel: while turnCount < turnCap {
             defer { turnCount += 1 }
             // [T-ios-switch-model-next-request] The user picked another model
@@ -512,9 +634,24 @@ extension AIChatViewModel {
             // text)", pushing the parent to dig through the child transcript
             // itself. Take the tools away for this one turn and ask for the
             // deliverable, the way a person would say "time's up, write it up".
+            // [FEAT-261028-04] The parent extended the budget after asking
+            // for the wrap-up. Drop the request; if the tool-less wrap-up turn
+            // already ran, give the tools back (the extension's own message
+            // arrives as a steer below and keeps the loop going).
+            if helperConfig != nil, helperWrapUpRevoked {
+                helperWrapUpRevoked = false
+                helperWrapUpRequested = false
+                if helperWrapUpInjected, helperWrapUpForBudget {
+                    helperWrapUpInjected = false
+                    helperWrapUpForBudget = false
+                    tools = makeAgentTools()
+                }
+                logger.info("[subagent_task] budget extended — wrap-up revoked turn=\(turnCount + 1)/\(turnCap)")
+            }
             if helperConfig != nil, !helperWrapUpInjected,
                helperWrapUpRequested || turnCount == turnCap - 1 {
                 helperWrapUpInjected = true
+                helperWrapUpForBudget = helperWrapUpRequested
                 tools = []
                 let note = Self.helperWrapUpPrompt(reason: helperWrapUpRequested ? .budget : .turns)
                 if let lastIdx = agentHistory.indices.last, agentHistory[lastIdx].role == .user {
@@ -524,6 +661,9 @@ extension AIChatViewModel {
                 }
                 logger.info("[delegate_task] wrap-up turn injected reason=\(helperWrapUpRequested ? "budget" : "turns") turn=\(turnCount + 1)/\(turnCap)")
             }
+            // [FIX-261102-13] The call about to go out, for the budget watcher.
+            // The wrap-up turn is not such a call: it has the whole grace.
+            if helperConfig != nil { helperAwaitingModel = !helperWrapUpInjected }
             // [T-subagent-turn-countdown] Warn BEFORE the tools are gone.
             //
             // The wrap-up block above is a cliff: it fires on the last round
@@ -551,6 +691,21 @@ extension AIChatViewModel {
                         agentHistory.append(AgentMessage(role: .user, parts: [.text(note)]))
                     }
                     logger.info("[subagent_task] turn budget warning injected remaining=\(remaining) turn=\(turnCount + 1)/\(turnCap)")
+                }
+            }
+            // [FEAT-261028-04] The time notice: the warning shortly before the
+            // budget runs out, or an extension. Same request-only path as the
+            // turn countdown above; skipped on the wrap-up turn, which says it
+            // more forcefully.
+            if helperConfig != nil, let notice = helperBudgetNotice {
+                helperBudgetNotice = nil
+                if !helperWrapUpInjected {
+                    if let lastIdx = agentHistory.indices.last, agentHistory[lastIdx].role == .user {
+                        agentHistory[lastIdx].parts.append(.text(notice))
+                    } else {
+                        agentHistory.append(AgentMessage(role: .user, parts: [.text(notice)]))
+                    }
+                    logger.info("[subagent_task] budget notice injected turn=\(turnCount + 1)/\(turnCap)")
                 }
             }
             // [T-sub-agents-steer] Deliver any course corrections the parent
@@ -582,33 +737,7 @@ extension AIChatViewModel {
                 //
                 // Written as its own message rather than folded into the
                 // preceding one, so it keeps its own row, timestamp and cell.
-                let steerMsg = AgentMessage(role: .user, parts: [.text(note)])
-                let steerIdx = agentHistory.count
-                agentHistory.append(steerMsg)
-                let uiMsg = ChatMessage(role: .user, content: note)
-                uiMsg.historyAnchorId = steerMsg.anchorId  // [T-edit-anchor-link]
-                // Insert BEFORE the assistant message this turn is streaming
-                // into, not at the end. `runAgentLoop` appends that assistant
-                // bubble before the loop starts, so `messages` already ends
-                // with it — appending put the correction visually AFTER the
-                // reply it was meant to steer, at the very bottom of the
-                // transcript, reading as though it arrived too late to matter.
-                // It belongs where a person's interjection would go: above the
-                // turn that answers it.
-                let insertAt = (msgIdx >= 0 && msgIdx <= messages.count) ? msgIdx : messages.count
-                messages.insert(uiMsg, at: insertAt)
-                // The assistant message this loop writes into just shifted down
-                // by one. Not adjusted by hand: the LOOP-RESYNC guard a few
-                // lines below already re-finds it by `runMsgId` on exactly this
-                // condition (`messages[msgIdx].id != runMsgId`) and runs in the
-                // same iteration. Incrementing here too would move the index
-                // past the message and leave the resync nothing wrong to fix.
-                if let raw = await buildRawMessage(steerMsg) {
-                    await ChatStore.shared.appendMessages([raw])
-                    if steerIdx < agentHistory.count {
-                        agentHistory[steerIdx].dbMessageId = raw.id
-                    }
-                }
+                await appendHelperNote(note, beforeMessageAt: msgIdx)
                 logger.info("[subagent_task] steer delivered count=\(steers.count) turn=\(turnCount + 1)/\(turnCap)")
             }
             // [LoopHeartbeat] (#181) One line per loop iteration. If the loop
@@ -957,15 +1086,29 @@ extension AIChatViewModel {
             // that lists them again, with the same text, on its retry.
             var queuedCallbackReminderIds: [UUID] = []
             do {
-                let pendingCallbacks = QueuedCallbackReminder.pending(queuedCallbackReminderCandidates())
-                if let reminder = QueuedCallbackReminder.text(for: pendingCallbacks) {
+                let candidates = queuedCallbackReminderCandidates()
+                // [FEAT-261028-04] A queued time warning rides the same request
+                // reminder: the parent can extend from inside its turn instead
+                // of learning about it after the wrap-up has begun.
+                let pendingCallbacks = QueuedCallbackReminder.pending(candidates)
+                    + QueuedCallbackReminder.pendingExpiring(candidates)
+                let reminderText = [QueuedCallbackReminder.text(for: QueuedCallbackReminder.pending(candidates)),
+                                    QueuedCallbackReminder.expiringText(for: QueuedCallbackReminder.pendingExpiring(candidates))]
+                    .compactMap { $0 }.joined(separator: "\n")
+                if !reminderText.isEmpty {
+                    let reminder = reminderText
                     let jobs = pendingCallbacks.map { $0.jobId.prefix(8) }.joined(separator: ",")
-                    if let withReminder = Self.historyAppendingRequestReminder(reminder, to: contextHistory) {
-                        contextHistory = withReminder
-                        queuedCallbackReminderIds = pendingCallbacks.map(\.promptId)
-                        logger.info("[CallbackReminder] injected jobs=[\(jobs)] queue=\(self.promptQueue.count)")
+                    // [FIX-261030-16] Never skipped any more: a tail that cannot
+                    // carry it gets a synthetic user message (request copy only).
+                    let tailRole = contextHistory.last?.role.rawValue ?? "nil"
+                    let withReminder = Self.historyAppendingRequestReminder(reminder, to: contextHistory)
+                    let synthetic = withReminder.count > contextHistory.count
+                    contextHistory = withReminder
+                    queuedCallbackReminderIds = pendingCallbacks.map(\.promptId)
+                    if synthetic {
+                        logger.info("[CallbackReminder] injected jobs=[\(jobs)] as a synthetic user message (tail role=\(tailRole), not stored) queue=\(self.promptQueue.count)")
                     } else {
-                        logger.warning("[CallbackReminder] SKIPPED jobs=[\(jobs)] — request tail is not a user/tool_result turn (role=\(contextHistory.last?.role.rawValue ?? "nil"))")
+                        logger.info("[CallbackReminder] injected jobs=[\(jobs)] queue=\(self.promptQueue.count)")
                     }
                 }
             }
@@ -1150,49 +1293,7 @@ extension AIChatViewModel {
             // HTTP 200) and the endTurn-with-zero-output path (OpenAI gpt-5.5
             // on long contexts: `finish_reason=stop` with no text/tool/reasoning).
             func isEmptyResponse(_ r: StreamResult) -> Bool {
-                // [T-ios-reasoning-only-empty-turn] A turn that produced ONLY
-                // reasoning — no text, no tool call — and then stopped is not a
-                // legitimate turn, it is a stall the user sees as "the run just
-                // ended".
-                //
-                // `!hasReasoning` was added by 5af31fe21 so "reasoning-only
-                // legitimate turns still pass", and that case is real: with
-                // interleaved thinking the model emits a reasoning block and
-                // then CALLS A TOOL, so the turn continues. What distinguishes
-                // it is the stop reason — `.toolUse` means the loop goes on and
-                // the reasoning was a prelude to work. `.endTurn` (or a nil
-                // stop) with nothing but reasoning means the model finished
-                // while owing an answer, which is exactly the GPT-5.6 Terra /
-                // Codex OAuth failure reported after a sub-agent callback: one
-                // round of empty reasoning, stop, no text, no tool call.
-                //
-                // So the reasoning exemption now applies only to a turn that
-                // actually continues. Keeping it any broader let the
-                // pathological case skip the empty-response classifier
-                // entirely: no reminder, no transient retry, no group
-                // fallback — the turn was treated as a SUCCESS and the run
-                // silently ended.
-                //
-                // [T-ios-tooluse-stop-no-entries] The `.toolUse` exemption is
-                // gone too. Tool entries are appended while the stream runs
-                // (at each tool block's end, see processStreamEvents), so by
-                // the time this runs a turn that really called a tool already
-                // has a non-empty `toolEntries` and is not empty anyway. The
-                // exemption therefore only ever matched `.toolUse` with ZERO
-                // entries — e.g. a proxy whose tool_call deltas lack `index`
-                // are skipped but `finish_reason` still says tool_calls — and
-                // that turn then fell into `guard !toolEntries.isEmpty` and
-                // ended the run silently, while the same shape without
-                // reasoning was retried.
-                return r.assistantText.isEmpty && r.toolEntries.isEmpty
-                    && !r.isStreamInterrupted
-                    && r.stopReason != .maxTokens
-                    // A refusal (Anthropic safety classifier decline) is deterministic:
-                    // the content is empty but retrying the identical request just gets
-                    // declined again and burns tokens. Don't route it through the
-                    // transient-retry / group-fallback path; let the .refusal branch in
-                    // the stop-reason handler surface it directly. [T-ios-fable5-empty-response]
-                    && r.stopReason != .refusal
+                Self.isEmptyStreamResult(r)
             }
 
             // Process SSE stream events on a background thread to keep
@@ -1206,7 +1307,8 @@ extension AIChatViewModel {
                 let result = try await processStreamEvents(
                     stream: stream,
                     msgIdx: msgIdx,
-                    provider: provider
+                    provider: provider,
+                    promptTokens: dispatchInputTokens
                 )
                 // Detect empty responses — the stream completed without producing any
                 // content blocks or a stop reason.  This happens when the Anthropic API
@@ -1266,13 +1368,25 @@ extension AIChatViewModel {
                         msgIdx = resynced
                     }
                     let reminderHistory = applyRequestImageBudget(tailIsToolResult ? historyWithEmptyToolResultReminder() : historyWithEmptyCallbackReminder())
-                    let reminderStream: AsyncThrowingStream<AgentStreamEvent, Error>
+                    // [T-b13-reminder-always] Under the Always strategy the
+                    // reminder round does not stay on the model that just came
+                    // back empty: it goes straight to the next member (owner
+                    // decision, B13 R3). With no other member to go to, and
+                    // under the limited strategy, it is sent to the same model
+                    // as before.
+                    let reminderGroup = activeGroupId.flatMap { ProviderConfigStore.shared.group(for: $0) }
+                    let reminderStrategy = reminderGroup?.fallbackStrategy ?? .limited
+                    let reminderHasNextMember: Bool = {
+                        guard let group = reminderGroup, let eid = activeEntryId else { return false }
+                        return ModelGroupRouter.nextFallback(group: group, currentEntryId: eid, store: ProviderConfigStore.shared) != nil
+                    }()
+                    let reminderResult: StreamResult
                     if providerProblem(forEntryId: activeEntryId) != nil {
                         // [T-provider-live-check] The provider went away since
                         // the request above: the reminder goes through the
                         // group path, which moves to the next member (or fails
                         // with the reason).
-                        reminderStream = try await streamWithGroupFallback(
+                        let reminderStream = try await streamWithGroupFallback(
                             provider: provider,
                             messages: reminderHistory,
                             baseSystemPrompt: baseSystemPrompt,
@@ -1285,8 +1399,35 @@ extension AIChatViewModel {
                             activeEntryId: &activeEntryId
                         )
                         await applyFallbackSwitch()
+                        reminderResult = try await processStreamEvents(
+                            stream: reminderStream,
+                            msgIdx: msgIdx,
+                            provider: provider,
+                            promptTokens: dispatchInputTokens
+                        )
+                    } else if reminderStrategy == .always, reminderHasNextMember {
+                        logger.error("🔀STREAM always-strategy: reminder round goes to the next member, not the one that came back empty")
+                        if let eid = activeEntryId, let entry = ProviderConfigStore.shared.entry(for: eid) {
+                            let inst = ProviderConfigStore.shared.instance(for: entry.providerInstanceId)?.label ?? entry.model.provider
+                            fallbackReasons.append((model: entry.model.displayName, instance: inst, reason: AppLocalized("Empty response")))
+                        }
+                        reminderResult = try await streamWithGroupFallbackUntilContent(
+                            provider: provider,
+                            messages: reminderHistory,
+                            baseSystemPrompt: baseSystemPrompt,
+                            systemPrompt: userSystemPrompt,
+                            tools: tools,
+                            model: activeModel,
+                            lastContextTokens: dispatchInputTokens,
+                            chatMessage: messages[msgIdx],
+                            msgIdx: msgIdx,
+                            activeGroupId: &activeGroupId,
+                            activeEntryId: &activeEntryId,
+                            skipCurrent: true
+                        )
+                        await applyFallbackSwitch()
                     } else {
-                        reminderStream = try await streamWithAutoRetry(
+                        let reminderStream = try await streamWithAutoRetry(
                             provider: provider,
                             messages: reminderHistory,
                             systemPrompt: userSystemPrompt,
@@ -1295,18 +1436,19 @@ extension AIChatViewModel {
                             chatMessage: messages[msgIdx],
                             entryId: activeEntryId
                         )
+                        reminderResult = try await processStreamEvents(
+                            stream: reminderStream,
+                            msgIdx: msgIdx,
+                            provider: provider,
+                            promptTokens: dispatchInputTokens
+                        )
                     }
-                    let reminderResult = try await processStreamEvents(
-                        stream: reminderStream,
-                        msgIdx: msgIdx,
-                        provider: provider
-                    )
                     if isEmptyResponse(reminderResult) {
                         // Still empty after the nudge — a genuine failure, not a
                         // transient blip. Surface it clearly instead of silently
                         // looping so the user knows why the chat stopped.
                         logger.error("🔁STREAM still empty after <system-reminder> retry — reporting error")
-                        throw LLMError.providerError(message: "The model returned no response after a tool result, even after a reminder. It may be overloaded — please retry or switch models.")
+                        throw LLMError.providerError(message: Self.emptyResultFailureMessage(reminderResult, afterReminder: true))
                     }
                     // Recovered — proceed with the reminder round's content.
                     streamResult = reminderResult
@@ -1314,6 +1456,11 @@ extension AIChatViewModel {
                     streamResult = result
                 }
             } catch let streamError as LLMError where streamError.isRetryable || streamError.isFallbackable {
+                if StopRouting.endsRun(taskCancelled: Task.isCancelled, userStopped: userDidCancel) {
+                    // [FIX-261031-04] Stopped mid-stream: no retry, no fallback.
+                    StreamTraceRegistry.shared.noteUserStop(fallback: "suppressed", at: "midstream")
+                    throw CancellationError()
+                }
                 // [T-fallback-midstream-fallbackable] `isRetryable` and
                 // `isFallbackable` are DISJOINT sets (see LLMError's two
                 // switches): retryable = networkError/transientError,
@@ -1360,6 +1507,12 @@ extension AIChatViewModel {
                     reason: Self.retryLogReason(streamError),
                     model: retryLogModelLabel(entryId: activeEntryId)
                 ), key: retryLogKey)
+                // [FIX-261107-22] A sub agent re-sends with the stall note and
+                // any queued steer; both paths below re-find msgIdx by id.
+                if let note = helperNotesBeforeResend(after: streamError) {
+                    await appendHelperNote(note, beforeMessageAt: msgIdx)
+                    logger.info("[subagent_task] note before re-send (\(note.count) chars)")
+                }
                 // If group uses "always" fallback strategy, skip auto-retry and go straight
                 // to group fallback for mid-stream errors too.
                 let midStreamFbStrategy = activeGroupId
@@ -1371,8 +1524,26 @@ extension AIChatViewModel {
                 // rather than spending the retry ladder). Retrying the SAME
                 // model on a 400/401 cannot succeed — the request is malformed
                 // or the key is bad — and on a 429 it is actively harmful.
-                if midStreamFbStrategy == .always || streamError.isFallbackable {
-                    logger.error("🔀STREAM \(midStreamFbStrategy == .always ? "always-strategy" : "fallbackable error"), skipping autoRetry — direct group fallback: \(streamError.localizedDescription)")
+                // [FIX-261106-09] (INV-261106-03 P0) Always with no other member:
+                // a network-type break takes the auto-retry ladder below (3 s
+                // first, as the limited strategy does), not the loop's "ask the
+                // same member again at once" - which was one immediate re-send
+                // and then a failure shown to the user.
+                let midStreamHasNextMember: Bool = {
+                    guard let group = activeGroupId.flatMap({ ProviderConfigStore.shared.group(for: $0) }),
+                          let eid = activeEntryId else { return false }
+                    return ModelGroupRouter.nextFallback(group: group, currentEntryId: eid, store: ProviderConfigStore.shared) != nil
+                }()
+                let alwaysUsesLadder = midStreamFbStrategy == .always
+                    && AlwaysStrategyRetryRule.midStreamUsesLadder(
+                        isRetryable: streamError.isRetryable,
+                        isFallbackable: streamError.isFallbackable,
+                        hasNextMember: midStreamHasNextMember)
+                if alwaysUsesLadder {
+                    logger.error("🔀STREAM strategy=always no other member to fall back to — using auto-retry ladder: \(streamError.localizedDescription)")
+                }
+                if (midStreamFbStrategy == .always && !alwaysUsesLadder) || streamError.isFallbackable {
+                    logger.error("🔀STREAM strategy=\(midStreamFbStrategy.rawValue) \(midStreamFbStrategy == .always ? "always-strategy" : "fallbackable error"), skipping autoRetry — direct group fallback: \(streamError.localizedDescription)")
                     if let eid = activeEntryId, let entry = ProviderConfigStore.shared.entry(for: eid) {
                         let inst = ProviderConfigStore.shared.instance(for: entry.providerInstanceId)?.label ?? entry.model.provider
                         fallbackReasons.append((model: entry.model.displayName, instance: inst, reason: streamError.fallbackReason))
@@ -1384,6 +1555,10 @@ extension AIChatViewModel {
                         throw streamError
                     }
                     msgIdx = resynced
+                    // [T-b13-always-skip] Under Always the member that just
+                    // failed (empty or broken) is not asked again: the loop
+                    // starts at the next one. A fallbackable error under the
+                    // limited strategy keeps the previous behaviour.
                     streamResult = try await streamWithGroupFallbackUntilContent(
                         provider: provider,
                         messages: applyRequestImageBudget(effectiveAgentHistory()),
@@ -1395,7 +1570,12 @@ extension AIChatViewModel {
                         chatMessage: messages[msgIdx],
                         msgIdx: msgIdx,
                         activeGroupId: &activeGroupId,
-                        activeEntryId: &activeEntryId
+                        activeEntryId: &activeEntryId,
+                        // [FIX-261029-08] A 429 is not answered by asking the
+                        // same model again at once: the next member if there
+                        // is one, else one retry after the server's wait.
+                        skipCurrent: midStreamFbStrategy == .always || streamError.rateLimitInfo != nil,
+                        priorError: streamError
                     )
                     await applyFallbackSwitch()
                 } else {
@@ -1414,21 +1594,28 @@ extension AIChatViewModel {
                             tools: tools,
                             maxTokens: dynamicMaxTokens(provider: provider, model: activeModel, lastContextTokens: dispatchInputTokens),
                             chatMessage: messages[msgIdx],
-                            entryId: activeEntryId
+                            entryId: activeEntryId,
+                            // [FIX-261029-08] The broken request went out: wait
+                            // 3 s before re-sending it (GH #503).
+                            afterAbandoned: streamError
                         )
                         let retryResult = try await processStreamEvents(
                             stream: retryStream,
                             msgIdx: msgIdx,
-                            provider: provider
+                            provider: provider,
+                            promptTokens: dispatchInputTokens
                         )
                         // If the retried stream is also empty, the provider is persistently
                         // failing (e.g. Anthropic overloaded).  Trigger group fallback.
                         if isEmptyResponse(retryResult) {
                             logger.error("🔁STREAM autoRetry also returned empty — triggering group fallback")
-                            throw LLMError.providerError(message: "Server is overloaded")
+                            throw LLMError.providerError(message: Self.emptyResultFailureMessage(retryResult, afterReminder: false))
                         }
                         streamResult = retryResult
-                    } catch let retryError as LLMError where retryError.isFallbackable || retryError.isRetryable {
+                    } catch let rawRetryError as LLMError where rawRetryError.isFallbackable || rawRetryError.isRetryable {
+                        // [FIX-261029-08] A 429 on the re-send names the error
+                        // that made the re-send necessary (the stall, say).
+                        let retryError = rawRetryError.withRateLimitCause(streamError)
                         // Auto-retry exhausted or still empty — attempt group fallback.
                         logger.error("🔀STREAM retries exhausted, attempting group fallback: \(retryError.localizedDescription)")
                         if let eid = activeEntryId, let entry = ProviderConfigStore.shared.entry(for: eid) {
@@ -1456,6 +1643,11 @@ extension AIChatViewModel {
                             reason: Self.retryLogReason(retryError),
                             model: retryLogModelLabel(entryId: activeEntryId)
                         ), key: retryLogKey)
+                        // [FIX-261107-22] Same as before the first re-send.
+                        if let note = helperNotesBeforeResend(after: retryError) {
+                            await appendHelperNote(note, beforeMessageAt: msgIdx)
+                            logger.info("[subagent_task] note before fallback re-send (\(note.count) chars)")
+                        }
                         // Re-resync after MainActor.run before the messages[msgIdx]
                         // read below — see outer catch for rationale.
                         guard let resynced2 = messages.firstIndex(where: { $0.id == runMsgId }) else {
@@ -1476,7 +1668,12 @@ extension AIChatViewModel {
                             chatMessage: messages[msgIdx],
                             msgIdx: msgIdx,
                             activeGroupId: &activeGroupId,
-                            activeEntryId: &activeEntryId
+                            activeEntryId: &activeEntryId,
+                            skipCurrent: retryError.rateLimitInfo != nil,
+                            priorError: retryError,
+                            // [FIX-261106-09] The ladder above is spent: under
+                            // Always the group path must not run it again.
+                            retryLadderSpent: true
                         )
                         await applyFallbackSwitch()
                     }
@@ -1498,8 +1695,28 @@ extension AIChatViewModel {
             if droppedBridgeEcho {
                 logger.warning("[Bridge] model echoed a bridge text (\(streamResult.assistantText.count) chars) — dropped, kept \(assistantText.count) chars after it")
             }
-            let toolEntries = streamResult.toolEntries
             let stopReason = streamResult.stopReason
+            // [FIX-261018-12] A refused response can carry tool calls the model
+            // emitted before the classifier stopped it (field log 2026-10-18:
+            // shell + browser calls, then stop_reason=refusal). They are not run:
+            // the run is over, and running them left no error at all — the loop
+            // left through the post-tool exit, which had no refusal case, so the
+            // chat just stopped. Their blocks leave the bubble and the turn takes
+            // the no-tool path, which reports the refusal.
+            var toolEntries = streamResult.toolEntries
+            if stopReason == .refusal, !toolEntries.isEmpty {
+                let refusedIds = Set(toolEntries.map(\.id))
+                if msgIdx >= 0, msgIdx < messages.count {
+                    let start = min(committedBlockCount, messages[msgIdx].blocks.count)
+                    let kept = messages[msgIdx].blocks[start...].filter { block in
+                        guard let tid = block.toolUseId else { return true }
+                        return !refusedIds.contains(tid)
+                    }
+                    messages[msgIdx].blocks.replaceSubrange(start..., with: kept)
+                }
+                logger.warning("Refused response carried \(toolEntries.count) tool call(s) [\(toolEntries.map(\.name).joined(separator: ","))] — dropped, not executed")
+                toolEntries = []
+            }
             turnUsage = streamResult.turnUsage
             noteToolFoldRequestEnded(messageId: runMsgId, startBlockIds: foldRequestStartBlockIds)
             logger.info("📐 Context after API: latestContextTokens=\(turnUsage.latestContextTokens) (in:\(turnUsage.inputTokens) cache_read:\(turnUsage.cacheReadTokens) cache_create:\(turnUsage.cacheCreationTokens))")
@@ -1558,7 +1775,7 @@ extension AIChatViewModel {
                 // [DIAG-FINAL-1] Final text flush — this is the last chance to push
                 // content to the UI before streaming ends. If this is skipped or
                 // deferred (e.g. streamingUIUpdatesSuspended), the cell stays empty.
-                logger.info("[StreamEnd] FINAL FLUSH text len=\(assistantText.count) blockContent len=\(messages[msgIdx].blocks[textBlockIdx].content.count) uiSuspended=\(streamingUIUpdatesSuspended) appState=\(UIApplication.shared.applicationState.rawValue)")
+                logger.info("[StreamEnd] FINAL FLUSH text len=\(assistantText.count) blockContent len=\(messages[msgIdx].blocks[textBlockIdx].content.count) uiSuspended=\(streamingUIUpdatesSuspended) appState=\(AppLifecycle.stateDescription)")
                 setStreamingTextBlockContent(
                     msgIdx: msgIdx,
                     blockIdx: textBlockIdx,
@@ -1708,6 +1925,49 @@ extension AIChatViewModel {
             guard !toolEntries.isEmpty else {
                 logger.info("Agent loop ending — no tool calls. stopReason=\(String(describing: stopReason))")
 
+                // [T-ios-dsml-leak] DeepSeek wrote its tool call while still
+                // thinking: the markup and the argument body landed in
+                // reasoning_content, tool_calls is empty and the turn "stopped".
+                // That is a malformed tool call, not an answer and not an empty
+                // turn — resend the same request (up to DsmlLeak.maxRetries).
+                // The leaked turn is removed from agentHistory and its thinking
+                // blocks from the bubble first, so the markup is never replayed
+                // to the model or persisted. Runs BEFORE the turn is persisted.
+                // isEmptyStreamResult lets a leak through every earlier path
+                // (main, reminder, retry, group fallback), so they all end here.
+                var dsmlLeakGaveUp = false
+                if Self.isDsmlLeak(streamResult), let dsmlMarker = DsmlLeak.marker(streamResult.reasoningContent) {
+                    Self.dropDsmlLeakBlocks(messages[msgIdx], from: prevCommittedBlockCount)
+                    committedBlockCount = messages[msgIdx].blocks.count
+                    self.committedBlockCount = committedBlockCount
+                    let completion = turnUsage.outputTokens
+                    let reasoningTokens = turnUsage.reasoningTokens.map(String.init) ?? "nil"
+                    let gap = turnUsage.reasoningTokens.map { String(completion - $0) } ?? "nil"
+                    let reasoningLen = (streamResult.reasoningContent ?? "").count
+                    switch DsmlLeak.next(retriesSoFar: dsmlLeakRetries) {
+                    case .retry(let attempt):
+                        dsmlLeakRetries = attempt
+                        if assistantAgentIdx < agentHistory.count {
+                            agentHistory.remove(at: assistantAgentIdx)
+                        }
+                        logger.warning("[dsml-leak] turn=\(turnCount) retry=\(attempt)/\(DsmlLeak.maxRetries) marker=\(dsmlMarker) completion=\(completion) reasoning=\(reasoningTokens) gap=\(gap) reasoningLen=\(reasoningLen) model=\(activeModel.id) — resending the same request")
+                        messages[msgIdx].isAwaitingModelResponse = true
+                        continue loopLabel
+                    case .giveUp:
+                        logger.warning("[dsml-leak] turn=\(turnCount) retries exhausted (\(DsmlLeak.maxRetries)) marker=\(dsmlMarker) completion=\(completion) reasoning=\(reasoningTokens) gap=\(gap) reasoningLen=\(reasoningLen) model=\(activeModel.id) — stopping with a notice, Resume offered")
+                        // Keep the (empty) turn so the row and its notice persist,
+                        // but never its reasoning: that is the leaked markup.
+                        if assistantAgentIdx < agentHistory.count {
+                            agentHistory[assistantAgentIdx].reasoningContent = nil
+                            agentHistory[assistantAgentIdx].reasoningEcho = nil
+                        }
+                        assistantMessage.reasoningContent = nil
+                        assistantMessage.reasoningEcho = nil
+                        dsmlLeakGaveUp = true
+                    }
+                }
+                // [T-ios-dsml-leak] end
+
                 // [T-ios-stale-resume-banner] This turn produced a complete
                 // assistant reply, so the conversation is no longer in an
                 // interrupted/resumable state. canResume is only cleared at the
@@ -1755,11 +2015,20 @@ extension AIChatViewModel {
                     // tools) succeeds while a real conversation returns empty. Retrying the
                     // identical request just gets declined again, so we surface it directly
                     // and steer the user to switch models rather than looping.
-                    logger.warning("Agent loop ended with stop_reason=refusal — model declined the request")
-                    messages[msgIdx].error = AppLocalized("The model declined to respond to this request. Try rephrasing, or switch to a different model.")
-                    canResume = true
+                    logger.warning("Agent loop ended with stop_reason=refusal — model declined the request (category=\(streamResult.refusalCategory ?? "nil"))")
+                    messages[msgIdx].error = Self.refusalErrorText(category: streamResult.refusalCategory,
+                                                                    explanation: streamResult.refusalExplanation)
+                    // [FIX-261018-12] No Resume: resuming re-sends the same
+                    // context and is declined again (field log: the "continue"
+                    // after a refusal was refused too).
+                    canResume = false
                 } else if stopReason == .endTurn && assistantText.isEmpty
-                            && (streamResult.reasoningContent ?? "").isEmpty
+                            // [T-ios-reasoning-only-silent-exit] No reasoning
+                            // exemption: a stop with only reasoning is an empty
+                            // turn too. It gets here when the reminder and the
+                            // retries were spent (or the group fallback returned
+                            // it), and used to end the run silently — no error,
+                            // canResume left false just above. (Android e664f4092.)
                             // [T-bridge-echo-drop] The model did answer — with a
                             // copied bridge line, now dropped. Not an empty reply.
                             && !droppedBridgeEcho
@@ -1774,7 +2043,12 @@ extension AIChatViewModel {
                     // with no text/tool/reasoning. Surface it instead of silently
                     // dropping (ChatStore's empty-assistant filter would otherwise
                     // erase the row entirely).
-                    logger.warning("Agent loop ended at endTurn with empty content")
+                    let reasoningOnlyChars = (streamResult.reasoningContent ?? "").count
+                    if reasoningOnlyChars > 0 {
+                        logger.warning("[ReasoningOnly] Agent loop ended at endTurn with only reasoning (\(reasoningOnlyChars) chars, no text, no tool call) — reporting empty turn, Resume offered")
+                    } else {
+                        logger.warning("Agent loop ended at endTurn with empty content")
+                    }
                     // [T-error-persist-ios] If the context is nearly full, the empty
                     // response is most likely a context-overflow symptom — steer the
                     // user toward compacting rather than a blind retry.
@@ -1792,6 +2066,14 @@ extension AIChatViewModel {
                     } else {
                         messages[msgIdx].error = AppLocalized("Model returned an empty response. Please try again or switch models.")
                     }
+                    canResume = true
+                }
+
+                // [T-ios-dsml-leak] give-up notice: both resends leaked too. It
+                // replaces whatever the chain above chose (the empty-turn hint
+                // would blame the provider) and offers Resume.
+                if dsmlLeakGaveUp {
+                    messages[msgIdx].error = AppLocalized(DsmlLeak.giveUpNotice)
                     canResume = true
                 }
 
@@ -1969,7 +2251,17 @@ extension AIChatViewModel {
             // [T-user-ask-observe] With the model that wrote it, like the final
             // reply row: a tool-call row used to get model_id NULL, so per-model
             // counts of tool use (user_ask included) were impossible.
-            let deferredAssistantRaw = await buildRawMessage(assistantMessage, thoughtSignatures: sigMap,
+            //
+            // [T-usage-metrics] With THIS request's usage. The row used to be
+            // written without it, so only the final reply of a turn carried
+            // usage and every tool iteration before it (often most of the
+            // turn's tokens) was missing from the usage page and from a
+            // reloaded session's totals. `turnUsage` holds this one request
+            // (replaced, not accumulated, per request above). Nothing is
+            // written when the provider reported no usage at all.
+            let deferredAssistantRaw = await buildRawMessage(assistantMessage,
+                                                             tokenUsage: turnUsage.usageReceived ? turnUsage : nil,
+                                                             thoughtSignatures: sigMap,
                                                              modelEntryId: activeEntryId)
             // Phase B: write the DB id back into agentHistory immediately — even though
             // we defer the actual appendMessages to batch with the tool results below,
@@ -1993,6 +2285,7 @@ extension AIChatViewModel {
             var toolResultParts: [AgentContentPart] = []
             var pendingSnapshots: [String: (toolName: String, snapshot: ToolSnapshot)] = [:]
             var cancelledDuringToolExecution = false
+            helperAwaitingModel = false   // [FIX-261102-13] the model call is over
 
             // Image budget for this batch of tool results.
             //
@@ -2084,7 +2377,7 @@ extension AIChatViewModel {
                         }
                         logger.info("[BatchOrder] \(tu.name) [\(idx)] waited \(String(format: "%.2f", Date().timeIntervalSince(waitStart)))s for writer(s) \(earlierWriters) in the same batch")
                     }
-                    logger.info("[ToolLifecycle] DISPATCHED toolId=\(tu.id.prefix(20)) tool=\(tu.name) sid=\(self.sessionId?.prefix(8) ?? "nil") appState=\(UIApplication.shared.applicationState == .active ? "fg" : "bg") suspended=\(self.streamingUIUpdatesSuspended) isProcessing=\(self.isProcessing)")
+                    logger.info("[ToolLifecycle] DISPATCHED toolId=\(tu.id.prefix(20)) tool=\(tu.name) sid=\(self.sessionId?.prefix(8) ?? "nil") appState=\(AppLifecycle.isActive ? "fg" : "bg") suspended=\(self.streamingUIUpdatesSuspended) isProcessing=\(self.isProcessing)")
                     group.addTask { [weak self] in
                         guard let self else {
                             // Self torn down mid-batch: synthesize a cancelled outcome
@@ -2280,6 +2573,15 @@ extension AIChatViewModel {
 
             // If stop reason was end_turn (not tool_use), break
             if stopReason != .toolUse {
+                // [FIX-261018-12] Refused responses drop their tool calls above
+                // and never get here; should one ever arrive, it must still say so
+                // instead of ending silently.
+                if stopReason == .refusal {
+                    logger.warning("Agent loop stopped after tools: stop_reason=refusal (category=\(streamResult.refusalCategory ?? "nil"))")
+                    messages[msgIdx].error = Self.refusalErrorText(category: streamResult.refusalCategory,
+                                                                    explanation: streamResult.refusalExplanation)
+                    canResume = false
+                }
                 // maxTokens: the model ran out of output tokens mid-response.
                 // Show a warning and enable Resume so the user can continue.
                 if stopReason == .maxTokens {
@@ -2312,11 +2614,11 @@ extension AIChatViewModel {
         // finalizeAtTurnLimit. (Earlier draft used `turnCount >= max` which
         // false-positived: the `defer { turnCount += 1 }` runs even on break,
         // so a happy-path break on the final allowed iteration would inflate
-        // turnCount to max and slap a fake "200 turns hit" error on every
+        // turnCount to max and slap a fake "turn limit hit" error on every
         // ordinary completion — exactly the v1.4.0-dev bug user hit.)
         if hitTurnLimit, msgIdx >= 0, msgIdx < messages.count {
             // [T-agent-wrapup-turn] Report the cap that actually applied: a
-            // helper stops at helperConfig.maxTurns, not the 200 of a
+            // helper stops at helperConfig.maxTurns, not the maxAgentTurns of a
             // normal chat, and it is not "runaway" — its wrap-up turn simply
             // did not produce a final answer.
             logger.warning("⚠️ runAgentLoop hit turnCap=\(turnCap) — finalizing as resumable")
@@ -2365,5 +2667,88 @@ extension AIChatViewModel {
             }
         }
 
+    }
+}
+
+// MARK: - Refusal message  [FIX-261018-12]
+
+extension AIChatViewModel {
+    /// The error shown when the provider refuses a request. With the
+    /// provider's category it names the policy and says that resending will not
+    /// help; the provider's own explanation (English, from the API) follows.
+    static func refusalErrorText(category: String?, explanation: String?) -> String {
+        var text: String
+        if let category, !category.isEmpty {
+            text = AppLocalized("Blocked by the model provider's usage policy (category: \(category)). Continuing or rephrasing in this chat will likely be blocked again — switch to a different model, or start a new chat.")
+        } else {
+            text = AppLocalized("The model declined to respond to this request. Try rephrasing, or switch to a different model.")
+        }
+        if let explanation = explanation?.trimmingCharacters(in: .whitespacesAndNewlines), !explanation.isEmpty {
+            text += "\n\n" + explanation
+        }
+        return text
+    }
+}
+
+extension AIChatViewModel {
+    /// [T-subagent-steer-visible] A note to a sub agent (a course correction,
+    /// or the app's own note before a re-send) as a real user message in the
+    /// child's transcript, inserted above the assistant message at `msgIdx`
+    /// and persisted. The caller re-finds its assistant message by id after
+    /// this: it moved down by one.
+    func appendHelperNote(_ note: String, beforeMessageAt msgIdx: Int) async {
+        let steerMsg = AgentMessage(role: .user, parts: [.text(note)])
+        let steerIdx = agentHistory.count
+        agentHistory.append(steerMsg)
+        let uiMsg = ChatMessage(role: .user, content: note)
+        uiMsg.historyAnchorId = steerMsg.anchorId  // [T-edit-anchor-link]
+        // Insert BEFORE the assistant message this turn is streaming
+        // into, not at the end. `runAgentLoop` appends that assistant
+        // bubble before the loop starts, so `messages` already ends
+        // with it — appending put the correction visually AFTER the
+        // reply it was meant to steer, at the very bottom of the
+        // transcript, reading as though it arrived too late to matter.
+        // It belongs where a person's interjection would go: above the
+        // turn that answers it.
+        let insertAt = (msgIdx >= 0 && msgIdx <= messages.count) ? msgIdx : messages.count
+        messages.insert(uiMsg, at: insertAt)
+        // The assistant message this loop writes into just shifted down
+        // by one. Not adjusted by hand: the LOOP-RESYNC guard a few
+        // lines below already re-finds it by `runMsgId` on exactly this
+        // condition (`messages[msgIdx].id != runMsgId`) and runs in the
+        // same iteration. Incrementing here too would move the index
+        // past the message and leave the resync nothing wrong to fix.
+        if let raw = await buildRawMessage(steerMsg) {
+            await ChatStore.shared.appendMessages([raw])
+            if steerIdx < agentHistory.count {
+                agentHistory[steerIdx].dbMessageId = raw.id
+            }
+        }
+    }
+
+    /// [FIX-261107-22] Shown to a sub agent with the re-send after its stream
+    /// stalled. On a test iPhone Duo (2026-11-07) three children stalled 9 times
+    /// while writing a whole SVG in one file_write; the same children finished
+    /// once told to write in parts of about 4 KB.
+    static let helperStallRetryNotice = "[Note from the app: your last request was cut off because the model sent nothing for a long time, and it is being sent again. This usually happens while a very large tool input is being written, such as a whole file or a long script in one call. Keep every tool call small: write a large file in parts of about 4 KB (file_write with append=true), or generate it with a short script, then carry on.]"
+
+    /// [FIX-261107-22] What goes in before a sub agent re-sends a request that
+    /// failed mid-stream: the stall note (once per run) and any course
+    /// corrections the parent queued. Without this a steer waited for the next
+    /// turn, and the re-send - the very request that had stalled - went out
+    /// again unchanged.
+    func helperNotesBeforeResend(after error: LLMError) -> String? {
+        guard helperConfig != nil else { return nil }
+        var notes: [String] = []
+        if !helperStallHintSent,
+           SubAgentTerminationRules.isStallError(error.errorDescription ?? error.localizedDescription) {
+            helperStallHintSent = true
+            notes.append(Self.helperStallRetryNotice)
+        }
+        if !pendingSteerMessages.isEmpty {
+            notes += pendingSteerMessages.map { "[Course correction from the delegating agent] \($0)" }
+            pendingSteerMessages.removeAll()
+        }
+        return notes.isEmpty ? nil : notes.joined(separator: "\n")
     }
 }

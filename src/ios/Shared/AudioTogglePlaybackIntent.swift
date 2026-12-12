@@ -10,9 +10,9 @@ import Foundation
 /// the read-aloud engine directly — `VoiceOutputState` lives only in the main app
 /// and is invisible to the widget compilation unit. Instead the intent posts a
 /// Darwin notification (a lightweight, App-Group-scoped cross-process signal).
-/// The main app observes it (in `VoiceOutputState`) and calls
-/// `VoiceOutputState.shared.togglePause()`, which routes to the active System
-/// TTS controller or the cloud VoiceOutputPlayer.
+/// The main app observes it (in `VoiceOutputState`) and toggles
+/// `VoiceOutputState.shared.isMuted` - the same persisted mute the in-app
+/// capsule's speaker button toggles [T-la-mute-sync].
 ///
 /// A `LiveActivityIntent`'s `perform()` runs in the app's process — iOS launches
 /// the app in the background to service it when tapped from the Lock Screen /
@@ -23,16 +23,19 @@ enum AudioTogglePlaybackBridge {
     static let darwinNotificationName = "com.openminis.app.liveActivity.audioToggle"
 }
 
-/// [T-ios-live-activity-audio-toggle] Live Activity button intent that toggles
-/// play/pause on the app's global audio (TTS reply narration or attachment
-/// playback) WITHOUT opening the app. Requires iOS 17+ (`Button(intent:)` in a
+/// [T-ios-live-activity-audio-toggle] Live Activity button intent that mutes or
+/// un-mutes read-aloud WITHOUT opening the app. [T-la-mute-sync] It used to
+/// pause/resume only the reply being read, so the next reply spoke again and
+/// the app's speaker button never showed "muted"; it now toggles the app's
+/// persisted mute, exactly like that button. Requires iOS 17+ (`Button(intent:)` in a
 /// Live Activity). On iOS 16.x the widget shows status only and never references
 /// this type, so gating it behind `@available(iOS 17.0, *)` keeps the 16 path
 /// compiling.
 @available(iOS 17.0, *)
+@available(macOS, unavailable)  // Live Activities do not exist on macOS (PLATFORM_DIFFS M-21).
 struct AudioTogglePlaybackIntent: LiveActivityIntent {
-    static var title: LocalizedStringResource = "Play or Pause Narration"
-    static var description = IntentDescription("Toggles play/pause on Minis audio narration from the Live Activity.")
+    static var title: LocalizedStringResource = "Mute or Unmute Narration"
+    static var description = IntentDescription("Mutes or unmutes Minis read-aloud from the Live Activity, like the speaker button in the app.")
     /// Never bring the app to the foreground — the whole point is to control
     /// playback from the Lock Screen / Dynamic Island in place.
     static var openAppWhenRun = false
@@ -40,7 +43,7 @@ struct AudioTogglePlaybackIntent: LiveActivityIntent {
     func perform() async throws -> some IntentResult {
         // Post an App-Group-scoped Darwin notification. The main app process
         // (kept alive by audio playback in the background) observes it and calls
-        // VoiceOutputState.shared.togglePause(). We deliberately avoid referencing
+        // VoiceOutputState.shared.handleLiveActivityToggle(). We deliberately avoid referencing
         // main-app types here so this compiles inside the widget extension too.
         let center = CFNotificationCenterGetDarwinNotifyCenter()
         CFNotificationCenterPostNotification(

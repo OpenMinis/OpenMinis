@@ -32,6 +32,11 @@ struct InlineVoiceInputView: View {
     /// voice panel shows it in its status line for a few seconds; see
     /// `voiceUsageHint` for the display rules.
     var contextUsageHint: ContextUsageHint? = nil
+    /// [FIX-261025-25] The chat page's visible area, which caps the panel
+    /// (`maxPanelHeight`). Observed, so the cap is recomputed the moment the
+    /// window, the screen, the orientation or the keyboard changes it. The ask-user card's dictation
+    /// panel passes none: an unmeasured room leaves the 60% cap alone.
+    @ObservedObject var room: ComposerRoom = ComposerRoom()
     /// The hint currently on the status line, or nil for the normal label.
     @State private var voiceUsageHint: ContextUsageHint? = nil
     /// Last hint generation this panel acted on, so re-renders carrying the
@@ -39,10 +44,33 @@ struct InlineVoiceInputView: View {
     @State private var voiceUsageHintGeneration = 0
     /// Tear down voice mode (X button / done).
 
-    @FocusState private var editFocused: Bool
+    /// Whether the transcript editor holds the keyboard. [FIX-261027-04] A
+    /// plain flag kept by `TranscriptEditor` (a UITextView, which a
+    /// @FocusState cannot drive): setting it true focuses the editor, the
+    /// editor reports every begin and end of editing back.
+    @State private var editFocused = false
+    /// [FIX-261027-04] Height of the editor's text (its content size), and of
+    /// the status row under it, for the edit layout's band and chrome.
+    @State private var editContentHeight: CGFloat = 0
+    @State private var editStatusRowHeight: CGFloat = 22
+    /// [FIX-261027-04] Set once the tool preview has had time to leave after
+    /// the editor asked for its room (`ComposerRoom.toolPreviewYielded`); only
+    /// then may the transcript step down a text size for want of room.
+    @State private var editYieldSettled = false
     /// [T-voice-bg-fg-gap] Last global frame this panel reported — read by the
     /// keyboard/lifecycle log lines so position is visible at event edges.
     @State private var lastPanelFrame: CGRect = .zero
+    /// [FIX-261025-25] How far below the composer stack's top this panel's
+    /// top sits (the tool preview, attachments and padding above it).
+    @State private var panelChromeAbove: CGFloat = 0
+    /// [FIX-261025-25] The cap in force: `measuredPanelCap`, taken over only
+    /// when it moves by more than `ComposerRoom.settleTolerance` (see there).
+    @State private var settledPanelCap: CGFloat?
+    /// [FIX-261025-25] Step of `transcriptStyles` the transcript is set in.
+    @State private var transcriptTier = 0
+    /// [FIX-261025-25] Width the transcript text wraps at, for `fittingTier`.
+    @State private var transcriptTextWidth: CGFloat = 0
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     /// Resolved currently-active engine + its group, refreshed when the user
     /// switches via the selector.
     @State private var activeModelLabel: String = ""
@@ -65,7 +93,14 @@ struct InlineVoiceInputView: View {
     /// the boundary is reached. @StateObject: owned by this view, and it must
     /// survive the editing↔non-editing branch swap (the probe re-attaches to the
     /// new ScrollView, but the state object itself stays put).
-    @StateObject private var transcriptScroll = TranscriptScrollState()
+    ///
+    /// [FIX-261025-25] Handed in by AIChatView, whose swipe-to-send reads it
+    /// too; the ask-user card's dictation panel passes none.
+    @ObservedObject var transcriptScroll: TranscriptScrollState = TranscriptScrollState()
+    /// [FIX-261025-25] The transcript band's frame in `panelSpace`, so a drag
+    /// that starts on it can be told from one that starts elsewhere.
+    @State private var transcriptBandFrame: CGRect = .zero
+    private static let panelSpace = "voicePanel"
     /// [T-voice-edit-keyboard-dismiss] True between a real panel-drag's onChanged
     /// and its onEnded. Distinguishes a genuine finger drag from the synthetic
     /// terminal onEnded SwiftUI emits when the drag modifier's priority branch
@@ -145,7 +180,170 @@ struct InlineVoiceInputView: View {
     }
 
     /// Hard ceiling: the whole panel may not exceed 60% of the screen height.
-    private var maxPanelHeight: CGFloat { UIScreen.main.bounds.height * 0.6 }
+    ///
+    /// [FIX-261025-25] ...nor make the composer stack it sits in (tool
+    /// preview, input bar) taller than `ComposerRoom.composerShare` of the
+    /// visible area. 60% of the scene alone ignored everything else on the
+    /// page: with the transcript editor's keyboard up (or on a short screen -
+    /// a phone in landscape, the iPhone Duo's outer screen) the panel ran up
+    /// under the navigation bar and the status bar and its first lines could
+    /// not be seen. The 60% stays as the upper bound, so where there is room
+    /// (a phone held upright, keyboard down, no tool preview) nothing changes.
+    ///
+    /// On a short visible area (a phone in landscape: ~300pt) that share
+    /// leaves the band no line at all, so the panel may then go past it - but
+    /// only as far as two lines of transcript need, and never past the top
+    /// of the visible area.
+    private var maxPanelHeight: CGFloat { settledPanelCap ?? measuredPanelCap }
+
+    /// The cap as measured this pass; `settledPanelCap` follows it.
+    private var measuredPanelCap: CGFloat {
+        if viewModel.isEditingTranscript { return editPanelCap }
+        let sceneCap = SceneMetrics.bounds.height * 0.6
+        guard lastPanelFrame.height > 0,
+              let fit = room.maxHeight(partBottom: lastPanelFrame.maxY, chromeAbove: panelChromeAbove),
+              let fitAll = room.maxHeight(partBottom: lastPanelFrame.maxY, chromeAbove: panelChromeAbove, share: 1)
+        else { return sceneCap }
+        let twoLines = Self.expandedBaseHeight + Self.expandedChromeOverhead + Self.transcriptTwoLines
+        return min(sceneCap, max(fit, min(twoLines, fitAll)))
+    }
+
+    /// [FIX-261025-25] Band height of two lines of `.body` text.
+    private static let transcriptTwoLines: CGFloat = 44
+
+    // MARK: Edit layout [FIX-261027-04]
+    //
+    // While the transcript is edited by keyboard the panel is the transcript
+    // and its status row only: dictation is paused, so the large mic and the
+    // model chip have nothing to do, and the composer's own button row below
+    // the panel (+, /, keyboard / mic, send) stays. On a short page - the
+    // iPhone Duo's outer screen with the keyboard up leaves ~220pt between
+    // the navigation bar and the keyboard - the display layout's fixed 170pt
+    // plus the tool preview above did not fit: the cap squeezed the panel
+    // below its own content, which then spilled out over its top edge under
+    // the tool preview, and the text being edited could not be seen
+    // (INV-261027-05).
+    //
+    // The band shows at least `editMinLines` lines. Where the page has less
+    // room, it is found in this order: the tool preview above the composer
+    // leaves while editing (`ComposerRoom.toolPreviewYielded`), then the
+    // panel may take the whole visible height instead of its 85% share, and
+    // only then does the text step down a size. The panel is never shorter
+    // than its own content, and it is clipped, so nothing is drawn above it.
+
+    /// Lines of transcript the editor always shows.
+    private static let editMinLines: CGFloat = 3
+    /// The editor's text inset, top and bottom (`TranscriptEditor`).
+    private static let editTextInset: CGFloat = 4
+
+    /// Everything in the edit layout but the band: the vertical padding
+    /// (8 + 8), the controls' top padding (6), one row gap and the status row.
+    private var editChrome: CGFloat {
+        16 + 6 + Self.expandedStackSpacing + editStatusRowHeight
+    }
+
+    private func editLineHeight(tier: Int) -> CGFloat {
+        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(dynamicTypeSize))
+        return UIFont.preferredFont(forTextStyle: Self.transcriptUIStyles[tier], compatibleWith: traits).lineHeight
+    }
+
+    /// The band that shows `editMinLines` lines in style `tier`.
+    private func editMinBand(tier: Int) -> CGFloat {
+        ceil(Self.editMinLines * editLineHeight(tier: tier)) + 2 * Self.editTextInset
+    }
+
+    /// Room for the band within the composer's share of the visible area
+    /// (or another `share` of it); nil before it has been measured.
+    private func editBandRoom(share: CGFloat = ComposerRoom.composerShare) -> CGFloat? {
+        guard lastPanelFrame.height > 0,
+              let fit = room.maxHeight(partBottom: lastPanelFrame.maxY, chromeAbove: panelChromeAbove, share: share)
+        else { return nil }
+        return fit - editChrome
+    }
+
+    /// Whether the editor wants the tool preview's room: its share of the
+    /// page holds fewer than `editMinLines` lines.
+    private var editWantsToolPreviewRoom: Bool {
+        guard viewModel.isEditingTranscript, let band = editBandRoom() else { return false }
+        return band < editMinBand(tier: transcriptTier)
+    }
+
+    /// The edit layout's panel cap: the share of the visible area when the
+    /// band fits in it, all of it when not, and in no case less than the
+    /// panel's own content (`editChrome` + the minimum band) or more than the
+    /// 60% scene ceiling - unless that ceiling is itself below the content.
+    private var editPanelCap: CGFloat {
+        let minimum = editChrome + editMinBand(tier: transcriptTier)
+        let sceneCap = SceneMetrics.bounds.height * 0.6
+        guard let shareBand = editBandRoom(), let allBand = editBandRoom(share: 1) else {
+            return max(minimum, sceneCap)
+        }
+        let band = shareBand >= editMinBand(tier: transcriptTier) ? shareBand : allBand
+        return max(minimum, min(sceneCap, editChrome + band))
+    }
+
+    /// Step the transcript down one size when, with the tool preview gone
+    /// and the whole visible area in use, the band still holds fewer than
+    /// `editMinLines` lines.
+    private func shrinkEditorIfShort() {
+        guard viewModel.isEditingTranscript, editYieldSettled,
+              transcriptTier < Self.transcriptStyles.count - 1,
+              let allBand = editBandRoom(share: 1),
+              allBand < editMinBand(tier: transcriptTier) else { return }
+        transcriptTier += 1
+        VoiceLog.log("[panel-edit] band \(Int(allBand))pt holds under \(Int(Self.editMinLines)) lines → \(Self.transcriptStyles[transcriptTier])")
+    }
+
+    /// [FIX-261025-25] Text styles the transcript steps down through when it
+    /// no longer fits its band: body (17pt at the default size), subheadline
+    /// (15pt), footnote (13pt). Text styles rather than point sizes, so every
+    /// step follows Dynamic Type - an accessibility size shrinks from its own
+    /// body size. Footnote is the floor: below 13pt a long dictation stops
+    /// being readable at a glance, and three steps keep each change rare. At
+    /// the floor the band scrolls, pinned to the newest text, as before.
+    ///
+    /// A step is taken only when the text measured in the current style
+    /// overflows the band, and steps only go down while one transcript lasts
+    /// - more text never brings a larger size back, so the size never pumps
+    /// as words arrive. It goes back up when the transcript is cleared, or
+    /// when the band itself grows (keyboard down, rotation, a bigger screen)
+    /// enough for a larger style to fit, which `fittingTier` measures before
+    /// anything is shown in it.
+    private static let transcriptStyles: [Font.TextStyle] = [.body, .subheadline, .footnote]
+    private static let transcriptUIStyles: [UIFont.TextStyle] = [.body, .subheadline, .footnote]
+
+    private var transcriptFont: Font { .system(Self.transcriptStyles[transcriptTier]) }
+
+    /// The largest style whose wrapped text fits `cap`, measured with TextKit
+    /// at the band's width and the current Dynamic Type size; the smallest if
+    /// none does. Nil before the width is known.
+    private func fittingTier(for cap: CGFloat) -> Int? {
+        guard transcriptTextWidth > 0 else { return nil }
+        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(dynamicTypeSize))
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        for (tier, style) in Self.transcriptUIStyles.enumerated() {
+            let font = UIFont.preferredFont(forTextStyle: style, compatibleWith: traits)
+            let height = (viewModel.transcript as NSString).boundingRect(
+                with: CGSize(width: transcriptTextWidth, height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                attributes: [.font: font, .paragraphStyle: paragraph],
+                context: nil).height
+            if ceil(height) <= cap { return tier }
+        }
+        return Self.transcriptStyles.count - 1
+    }
+
+    /// Step down one style if the transcript, measured in its current style,
+    /// overflows the band. Not while editing: the editor does not report its
+    /// height, and a change of size under the caret would be disorienting.
+    private func shrinkTranscriptIfOverflowing(height: CGFloat) {
+        guard !viewModel.isEditingTranscript,
+              transcriptTier < Self.transcriptStyles.count - 1,
+              height > transcriptMaxHeight + 1 else { return }
+        transcriptTier += 1
+        VoiceLog.log("[panel-font] transcript \(Int(height))pt over band \(Int(transcriptMaxHeight))pt → \(Self.transcriptStyles[transcriptTier])")
+    }
 
     /// Tallest the transcript band may grow before it starts scrolling.
     /// [T-ios-voice-transcript-blank-band] Subtract the in-frame chrome too, so
@@ -153,7 +351,10 @@ struct InlineVoiceInputView: View {
     /// clipped by it (the cap is applied by `min(maxPanelHeight, …)` in
     /// `effectiveHeight`, which would otherwise silently shave the band).
     private var transcriptMaxHeight: CGFloat {
-        max(40, maxPanelHeight - Self.expandedBaseHeight - Self.expandedChromeOverhead)
+        if viewModel.isEditingTranscript {
+            return max(editMinBand(tier: transcriptTier), maxPanelHeight - editChrome)
+        }
+        return max(40, maxPanelHeight - Self.expandedBaseHeight - Self.expandedChromeOverhead)
     }
 
     /// [T-ios-voice-transcript-blank-band] Chrome that lives INSIDE the panel's
@@ -173,44 +374,41 @@ struct InlineVoiceInputView: View {
     /// Visible transcript band height = content height, clamped to the cap.
     private var transcriptBandHeight: CGFloat {
         guard viewModel.isEditingTranscript || !viewModel.transcript.isEmpty else { return 0 }
+        // [FIX-261027-04] The editor's own content height, at least the
+        // minimum band (`transcriptMaxHeight` is never below it).
+        if viewModel.isEditingTranscript {
+            return min(max(editContentHeight, editMinBand(tier: transcriptTier)), transcriptMaxHeight)
+        }
         return min(max(transcriptContentHeight, Self.transcriptMinHeight), transcriptMaxHeight)
     }
 
     /// [T-voice-scroll-gesture-priority] Should the panel's drag gesture step
     /// aside and let the transcript ScrollView have the touch?
     ///
-    /// This is evaluated at gesture-ATTACH time (per body pass), when the drag
-    /// direction is not yet known — so it cannot consult the direction-specific
-    /// `shouldAbsorbDrag(dy:)`. It yields whenever the content is scrollable and
-    /// NOT sitting on the boundary this panel would hand off from.
+    /// [FIX-261025-25] Whenever the transcript can scroll at all - at its top
+    /// as well. This used to hand the touch back to the panel at the top
+    /// boundary (`isScrollable && !atTop`), so that a downward pull there
+    /// could collapse it. But the panel's high-priority drag then took EVERY
+    /// vertical drag on a transcript scrolled to its top, upward ones too: the
+    /// text could not be scrolled back down, and the drag did nothing either
+    /// (the old onEnded found the content not at its bottom and dropped it).
+    /// The pull past the top is now read from the scroll view's own pan
+    /// (`TranscriptScrollProbe`, `pullDownCount`), which sees exactly the part
+    /// of the drag the content could no longer follow.
     ///
-    /// Why the boundary must be checked here and not merely in `onEnded`: a
-    /// SwiftUI ScrollView BOUNCES, so it keeps the touch even when pinned at its
-    /// end. A parent gesture left at default priority would therefore never fire
-    /// and collapse/exit-edit would become unreachable on any scrollable
-    /// transcript. The panel has to reclaim HIGH priority at the boundary.
-    ///
-    /// The hand-off boundary differs per mode, and each mode only ever hands off
-    /// in ONE direction, which is what makes a direction-agnostic test correct
-    /// here:
-    ///   • editing → exit-edit is a DOWNWARD drag, handed off at the TOP.
-    ///   • expanded → collapse is a DOWNWARD drag, handed off at the TOP.
-    ///   • compact → expand is an UPWARD drag; the compact panel shows no
-    ///     transcript band at all, so there is no scroll to arbitrate with.
-    /// So in every case where a transcript is on screen, the panel only needs the
-    /// touch at the TOP boundary. Away from the top we yield, and the ScrollView
-    /// scrolls — including a drag DOWN from mid-content back toward the top.
-    ///
-    /// When the transcript is too short to scroll, this is false and the panel
-    /// behaves exactly as it did before this change.
+    /// When the transcript is too short to scroll this is false, and the panel
+    /// takes the drag as before: down collapses, up is swipe-to-send.
     private var panelDragAbsorbedByScroll: Bool {
-        transcriptScroll.isScrollable && !transcriptScroll.atTop
+        transcriptScroll.isScrollable
     }
 
     /// Effective panel height per mode. Expand grows with the transcript up to the
     /// 60%-screen cap, after which the transcript scrolls internally.
     private var effectiveHeight: CGFloat {
         guard expanded else { return Self.compactHeight }
+        // [FIX-261027-04] The edit layout: the band and its chrome, nothing
+        // capped below what they need.
+        if viewModel.isEditingTranscript { return editChrome + transcriptBandHeight }
         let band = transcriptBandHeight
         // [T-ios-voice-transcript-blank-band] Reserve the in-frame chrome, not
         // just `band + 8`.
@@ -241,57 +439,29 @@ struct InlineVoiceInputView: View {
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity)
         .frame(height: effectiveHeight)
+        // [FIX-261027-04] While editing, nothing is drawn outside the panel.
+        // The display layout is left unclipped: the mic's recording rings
+        // and the stall pill may reach past its edges.
+        .clipShape(PanelEditClip(active: viewModel.isEditingTranscript))
         .background(
             // Long-press a blank area → Paste. Placed on a background
             // layer so it doesn't compete with interactive child views
             // (VoiceDeleteButton's UILongPressGestureRecognizer, mic
             // button, etc.) for gesture priority.
+            //
+            // [FIX-261027-03] One fixed item; the pasteboard is read only
+            // when it is tapped. The menu's content is built during `body`,
+            // and asking `hasImages` / `hasStrings` there is a synchronous
+            // XPC on every body pass - one stalled for 10s under thermal
+            // pressure and the scene-update watchdog killed the app
+            // (0x8BADF00D, adding an image in voice mode).
             Color.clear
                 .contentShape(Rectangle())
                 .contextMenu {
-                    if UIPasteboard.general.hasImages, onPasteImage != nil {
-                        Button {
-                            guard let images = UIPasteboard.general.images else { return }
-                            for image in images { onPasteImage?(image) }
-                            VoiceLog.log("voice panel paste: \(images.count) image(s)")
-                        } label: {
-                            Label("Paste Image", systemImage: "photo.on.rectangle")
-                        }
-                    }
-                    if UIPasteboard.general.hasStrings {
-                        Button {
-                            guard var text = UIPasteboard.general.string, !text.isEmpty else { return }
-                            // [T-paste-placeholder] Long paste: stash in the
-                            // vm buffer and append only the `[pasted#N]`
-                            // literal to the transcript (it rides into the
-                            // composer text and expands at send). Replaces
-                            // the old inline copy of the .txt conversion —
-                            // threshold now shared via PastePlaceholder.
-                            if PastePlaceholder.isLong(text), let onPasteLongText {
-                                let chars = text.count
-                                if let placeholder = onPasteLongText(text) {
-                                    VoiceLog.log("voice panel paste: long text (\(chars) chars) → \(placeholder)")
-                                    text = placeholder
-                                } else {
-                                    // [T-paste-huge-to-file] nil = the paste became
-                                    // a .txt attachment. Appending `text` here would
-                                    // dump the whole paste into the transcript, which
-                                    // is exactly what the attachment exists to avoid.
-                                    VoiceLog.log("voice panel paste: huge text (\(chars) chars) → file attachment, transcript unchanged")
-                                    return
-                                }
-                            }
-                            let base = viewModel.transcript
-                            let joined = base.isEmpty ? text : (base + text)
-                            viewModel.setTranscript(joined)
-                            if !expanded {
-                                VoiceLog.log("paste → expand")
-                                withAnimation(.easeInOut(duration: 0.28)) { expanded = true }
-                            }
-                            VoiceLog.log("voice panel paste: +\(text.count) chars")
-                        } label: {
-                            Label("Paste", systemImage: "doc.on.clipboard")
-                        }
+                    Button {
+                        pasteFromPasteboard()
+                    } label: {
+                        Label("Paste", systemImage: "doc.on.clipboard")
                     }
                 }
         )
@@ -353,6 +523,7 @@ struct InlineVoiceInputView: View {
         // ScrollView is gone (see transcriptArea) — two recognizers racing to call
         // endEditing(resume:) at different thresholds is the likeliest source of
         // the isEditingTranscript flapping in earlier device logs.
+        .coordinateSpace(name: Self.panelSpace)
         .modifier(PanelDragGestureModifier(
             // [T-voice-edit-gesture-exclusive] In edit mode the modifier installs
             // NO gesture, so this whole handler only ever runs when NOT editing.
@@ -375,11 +546,14 @@ struct InlineVoiceInputView: View {
 
                 let dy = value.translation.height
                 guard abs(dy) > 18, abs(value.translation.width) < 110 else { return }
-                // Only a real drag (had a paired onChanged) that started at the
-                // scroll boundary may move the panel.
+                // Only a real drag (had a paired onChanged) may move the panel.
                 guard began else { return }
-                if transcriptScroll.shouldAbsorbDrag(dy: dy) {
-                    VoiceLog.log("[voice-gesture] panel drag absorbed by transcript scroll (dy=\(Int(dy)))")
+                // [FIX-261025-25] A drag on a transcript that scrolls is the
+                // transcript's (its pull past the top collapses, see
+                // `pullDownCount`); one that starts anywhere else in the panel
+                // moves the panel whatever the transcript's scroll position.
+                if transcriptScroll.isScrollable, transcriptBandFrame.contains(value.startLocation) {
+                    VoiceLog.log("[voice-gesture] drag on the scrolling transcript left to it (dy=\(Int(dy)))")
                     return
                 }
                 if dy > 0 {
@@ -396,6 +570,32 @@ struct InlineVoiceInputView: View {
             }
         ))
         .animation(.easeInOut(duration: 0.28), value: expanded)
+        // [FIX-261025-25] Pulled down past the transcript's top: collapse.
+        .onChange(of: transcriptScroll.pullDownCount) { _ in
+            guard expanded, !viewModel.isEditingTranscript else { return }
+            VoiceLog.log("[voice-gesture] pull past the transcript's top → collapse")
+            withAnimation(.easeInOut(duration: 0.28)) { expanded = false }
+        }
+        // [FIX-261027-04] The editor's share of the page holds fewer than its
+        // minimum lines: the tool preview leaves until editing ends. Latched,
+        // since the room it frees would otherwise call it straight back.
+        .onChange(of: editWantsToolPreviewRoom) { wants in
+            guard wants, !room.toolPreviewYielded else { return }
+            room.toolPreviewYielded = true
+            VoiceLog.log("[panel-edit] band under \(Int(Self.editMinLines)) lines → tool preview yields")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                guard viewModel.isEditingTranscript else { return }
+                editYieldSettled = true
+            }
+        }
+        .onChange(of: editYieldSettled) { _ in shrinkEditorIfShort() }
+        .onChange(of: Int(editBandRoom(share: 1) ?? 0)) { _ in shrinkEditorIfShort() }
+        // [FIX-261025-25] Every change of the cap, with what it came from.
+        .onChange(of: measuredPanelCap) { measured in
+            guard let cap = ComposerRoom.settle(measured, over: settledPanelCap) else { return }
+            settledPanelCap = cap
+            VoiceLog.log("[panel-cap] maxPanel=\(Int(cap)) bandCap=\(Int(transcriptMaxHeight)) scene=\(Int(SceneMetrics.bounds.height)) visible=\(Int(room.visible.minY))…\(Int(room.visible.maxY)) panelBottom=\(Int(lastPanelFrame.maxY)) chromeAbove=\(Int(panelChromeAbove))")
+        }
         .background(
             GeometryReader { geo in
                 Color.clear
@@ -408,6 +608,9 @@ struct InlineVoiceInputView: View {
                         lastPanelFrame = f
                         VoiceLog.log("[panel-layout] frame y=\(Int(f.minY))…\(Int(f.maxY)) x=\(Int(f.minX))…\(Int(f.maxX)) w=\(Int(f.width)) h=\(Int(f.height)) expanded=\(expanded)")
                     }
+                    // [FIX-261025-25] Read in the same pass as the frame.
+                    .onAppear { panelChromeAbove = geo.frame(in: .named(ComposerRoom.stackSpace)).minY }
+                    .onChange(of: geo.frame(in: .named(ComposerRoom.stackSpace)).minY) { panelChromeAbove = $0 }
             }
         )
         // [T-voice-bg-fg-gap] (b) Keyboard notifications relative to this panel —
@@ -490,6 +693,7 @@ struct InlineVoiceInputView: View {
             // toggle, session switch) while the transcript editor still holds the
             // keyboard. Releasing focus here alone is not enough — the view is
             // already leaving — so force the responder down as well.
+            room.toolPreviewYielded = false
             if editFocused {
                 editFocused = false
                 Self.releaseKeyboardResponder(reason: "panel-disappear")
@@ -523,6 +727,9 @@ struct InlineVoiceInputView: View {
             let wasFocused = editFocused
             VoiceLog.log("[voice-edit] isEditingTranscript→\(isEditing) editFocused=\(wasFocused)")
             guard !isEditing else { return }
+            // [FIX-261027-04] The tool preview comes back with the display layout.
+            room.toolPreviewYielded = false
+            editYieldSettled = false
             editFocused = false
             // Only force the responder down when OUR editor actually held it.
             // `editFocused` is true only for this panel's transcript TextField, so
@@ -546,6 +753,24 @@ struct InlineVoiceInputView: View {
                     VoiceLog.log("external input → expand (text=\(newValue.count) chars)")
                     withAnimation(.easeInOut(duration: 0.28)) { expanded = true }
                 }
+            }
+        }
+        // [FIX-261025-25] A cleared transcript starts again at full size.
+        .onChange(of: viewModel.transcript.isEmpty) { isEmpty in
+            if isEmpty, transcriptTier != 0 {
+                transcriptTier = 0
+                VoiceLog.log("[panel-font] transcript cleared → body")
+            }
+        }
+        // [FIX-261025-25] A band that shrank may need a smaller style; one
+        // that grew may fit a larger one again.
+        .onChange(of: transcriptMaxHeight) { cap in
+            guard !viewModel.isEditingTranscript, !viewModel.transcript.isEmpty else { return }
+            if transcriptTier > 0, let fit = fittingTier(for: cap), fit < transcriptTier {
+                VoiceLog.log("[panel-font] band now \(Int(cap))pt → \(Self.transcriptStyles[fit])")
+                transcriptTier = fit
+            } else {
+                shrinkTranscriptIfOverflowing(height: transcriptContentHeight)
             }
         }
         .onChange(of: viewModel.transcript) { newValue in
@@ -607,6 +832,45 @@ struct InlineVoiceInputView: View {
         activeGroupName = VoiceProviderResolver.inputGroupName()
     }
 
+    /// [FIX-261027-03] The long-press menu's Paste: images when the pasteboard
+    /// holds any (and the composer takes them), its text otherwise, nothing
+    /// when it is empty. Read here, on the tap, never while building the view.
+    private func pasteFromPasteboard() {
+        let pasteboard = UIPasteboard.general
+        if onPasteImage != nil, pasteboard.hasImages, let images = pasteboard.images, !images.isEmpty {
+            for image in images { onPasteImage?(image) }
+            VoiceLog.log("voice panel paste: \(images.count) image(s)")
+            return
+        }
+        guard var text = pasteboard.string, !text.isEmpty else {
+            VoiceLog.log("voice panel paste: pasteboard has no image or text, nothing pasted")
+            return
+        }
+        // [T-paste-placeholder] Long paste: stash in the vm buffer and append
+        // only the `[pasted#N]` literal to the transcript (it rides into the
+        // composer text and expands at send). Threshold shared via
+        // PastePlaceholder.
+        if PastePlaceholder.isLong(text), let onPasteLongText {
+            let chars = text.count
+            if let placeholder = onPasteLongText(text) {
+                VoiceLog.log("voice panel paste: long text (\(chars) chars) → \(placeholder)")
+                text = placeholder
+            } else {
+                // [T-paste-huge-to-file] nil = the paste became a .txt
+                // attachment; the transcript stays as it is.
+                VoiceLog.log("voice panel paste: huge text (\(chars) chars) → file attachment, transcript unchanged")
+                return
+            }
+        }
+        let base = viewModel.transcript
+        viewModel.setTranscript(base.isEmpty ? text : (base + text))
+        if !expanded {
+            VoiceLog.log("paste → expand")
+            withAnimation(.easeInOut(duration: 0.28)) { expanded = true }
+        }
+        VoiceLog.log("voice panel paste: +\(text.count) chars")
+    }
+
     // MARK: - Compact mode (just the centered mic, no hints / no chip)
 
     private var compactBody: some View {
@@ -634,6 +898,9 @@ struct InlineVoiceInputView: View {
             if viewModel.isEditingTranscript || !viewModel.transcript.isEmpty {
                 transcriptArea
                     .frame(height: transcriptBandHeight)
+                    .onGeometryChange(for: CGRect.self) { proxy in
+                        proxy.frame(in: .named(Self.panelSpace))
+                    } action: { transcriptBandFrame = $0 }
             }
 
             // ── Status line (with Exit chip while editing). ──
@@ -681,7 +948,15 @@ struct InlineVoiceInputView: View {
             }
             .animation(.easeInOut(duration: 0.2), value: viewModel.state)
             .animation(.easeInOut(duration: 0.2), value: viewModel.isEditingTranscript)
+            // [FIX-261027-04] For `editChrome`.
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
+                guard h > 0, abs(h - editStatusRowHeight) > 0.5 else { return }
+                editStatusRowHeight = h
+            }
 
+            // [FIX-261027-04] The edit layout ends with the status row: the
+            // mic, the model chip and the error pill are for dictating.
+            if !viewModel.isEditingTranscript {
             // Absorbs spare vertical space so the controls below are pushed to the
             // bottom of the panel. When transcript text grows, this spacer shrinks
             // first — controls stay pinned — before the panel expands upward.
@@ -750,6 +1025,7 @@ struct InlineVoiceInputView: View {
 
             // ── Active ASR model chip. ──
             modelChip
+            }
         }
         .padding(.top, 6)
     }
@@ -779,67 +1055,51 @@ struct InlineVoiceInputView: View {
         // both branches uniformly (if/else is a statement, not chainable).
         Group {
         if viewModel.isEditingTranscript {
-            // [T-voice-edit-nested-scroll] NO outer ScrollView here.
-            // `TextField(axis: .vertical)` is backed by a UITextView, which IS a
-            // UIScrollView. Wrapping it in a SwiftUI ScrollView nested two
-            // scrollers: `.fixedSize(vertical:)` asked SwiftUI for the field's
-            // full intrinsic height, but the UITextView still clipped itself to
-            // the band height and kept its own scrolling, while the outer
-            // ScrollView measured content that "fit" and refused to scroll. With
-            // a transcript taller than the band, the text above the caret became
-            // unreachable by EITHER scroller — the reported "can't drag the top
-            // half back into view" freeze. The text view scrolls itself here,
-            // which also restores native caret-tracking that the wrapped form
-            // lost.
-            TextField("", text: Binding(
-                get: { viewModel.transcript },
-                set: { viewModel.setTranscript($0); inputText = $0 }
-            ), axis: .vertical)
-                .focused($editFocused)
-                .font(.body)
-                .multilineTextAlignment(.center)
-                .foregroundStyle(ChatColors.primaryText)
-                .onAppear { editFocused = true }
-                .toolbar {
-                    ToolbarItemGroup(placement: .keyboard) {
-                        Spacer()
-                        Button {
-                            // [T-voice-panel-gap-after-edit] Focus teardown is
-                            // owned by the isEditingTranscript observer (which
-                            // also force-resigns the responder). Clearing
-                            // `editFocused` here as well would make the observer
-                            // see focus already false and skip that release.
-                            viewModel.endEditing(resume: false)
-                        } label: {
-                            Text("Done", comment: "Finish transcript editing")
-                                .font(.body.weight(.semibold))
-                        }
-                    }
+            // [T-voice-edit-nested-scroll] NO outer ScrollView here: the
+            // editor is a UITextView, which scrolls itself. Nesting it in a
+            // SwiftUI ScrollView made the text above the caret unreachable by
+            // either scroller.
+            //
+            // [FIX-261027-04] A UITextView of our own instead of
+            // `TextField(axis: .vertical)`: it fills the band and scrolls in
+            // it, reports its content height (the band follows the text, at
+            // least `editMinLines` lines), starts with the caret at the end
+            // of the transcript scrolled into view, and keeps the caret in
+            // view whenever the selection or the band's height changes - the
+            // keyboard coming up shrinks the band under the caret. The
+            // keyboard's Done bar is gone: on iOS 26 it floats over the
+            // composer's button row, and the status row's Exit does the same.
+            TranscriptEditor(
+                text: viewModel.transcript,
+                font: UIFont.preferredFont(
+                    forTextStyle: Self.transcriptUIStyles[transcriptTier],
+                    compatibleWith: UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(dynamicTypeSize))),
+                inset: Self.editTextInset,
+                isFocused: $editFocused,
+                onTextChange: { viewModel.setTranscript($0); inputText = $0 },
+                onContentHeight: { h in
+                    guard abs(h - editContentHeight) > 0.5 else { return }
+                    editContentHeight = h
                 }
-                // Fill the band and let the text view scroll inside it. Without
-                // an explicit height the field would size to its content and
-                // overflow the fixed-height band instead of scrolling.
+            )
+                .onAppear { editFocused = true }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 // [T-voice-scroll-gesture-priority] Boundary probe (zero-size,
                 // non-interactive) — reports the text view's scroll position to
-                // the panel gesture. In this branch the enclosing UIScrollView
-                // IS the UITextField's text view, which is exactly the scroller
-                // the panel drag must yield to while editing.
+                // the panel gesture.
                 .background(TranscriptScrollProbe(state: transcriptScroll).frame(width: 0, height: 0))
             // [T-voice-edit-gesture-exclusive] NO drag recognizer on the editor.
             // While editing, the panel installs no gesture (PanelDragGestureModifier
             // isEditing:true) and this branch adds none either — so the ONLY things
-            // recognizing touches here are the TextField's own native gestures
+            // recognizing touches here are the text view's own native gestures
             // (caret, selection, internal scroll). Exiting edit is an explicit
-            // action, not a drag: the keyboard toolbar's "Done" button above
-            // (and the top-right control / send). This is the "edit mode is
-            // mutually exclusive with panel gestures" behaviour the user asked for,
-            // replacing the earlier drag-to-exit that kept colliding with scroll.
+            // action, not a drag: the status row's Exit (and the top-right
+            // control / send).
         } else {
             ScrollViewReader { proxy in
                 ScrollView(.vertical, showsIndicators: true) {
                     Text(viewModel.transcript)
-                        .font(.body)
+                        .font(transcriptFont)
                         .foregroundStyle(ChatColors.primaryText)
                         .multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
@@ -848,6 +1108,7 @@ struct InlineVoiceInputView: View {
                             Color.clear.preference(key: TranscriptContentHeightKey.self,
                                                    value: geo.size.height)
                         })
+                        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { transcriptTextWidth = $0 }
                         .contextMenu {
                             Button(role: .destructive) {
                                 viewModel.clearTranscript()
@@ -882,6 +1143,15 @@ struct InlineVoiceInputView: View {
                         }
                     }
                     transcriptContentHeight = h
+                    // Next turn: a style change made inside this callback
+                    // re-measures the text in the same frame, and SwiftUI
+                    // drops that second update of the preference - the band
+                    // then kept the old, taller height around smaller text.
+                    DispatchQueue.main.async { shrinkTranscriptIfOverflowing(height: transcriptContentHeight) }
+                }
+                // [FIX-261025-25] Keep the newest text in view across a size step.
+                .onChange(of: transcriptTier) { _ in
+                    proxy.scrollTo("voiceTranscriptTail", anchor: .bottom)
                 }
                 // Auto-scroll to the newest text as it streams in.
                 .onChange(of: viewModel.transcript) { _ in
@@ -1085,8 +1355,14 @@ struct InlineVoiceInputView: View {
                         // needed". Saying "No corrections needed" here disguises
                         // an outage as a semantic verdict (exactly how the
                         // adaptive-thinking token-burn bug stayed hidden).
-                        MinisToast.show(AppLocalized("Correction failed, original kept",
-                                               comment: "Voice: AI correction call failed (timeout/error); transcript left unchanged"),
+                        // [T-voice-correction-fallback] The same notice, plus which
+                        // models failed and why (the chat's existing reason words)
+                        // when every candidate was tried.
+                        let base = AppLocalized("Correction failed, original kept",
+                                                comment: "Voice: AI correction call failed (timeout/error); transcript left unchanged")
+                        let detail = suggestion.failureDetail ?? ""
+                        MinisToast.show(detail.isEmpty ? base : base + "\n" + detail,
+                                        duration: detail.isEmpty ? 1.6 : 4,
                                         systemImage: "exclamationmark.triangle.fill")
                     } else {
                         // Model genuinely found nothing to fix — tell the user so
@@ -1181,7 +1457,7 @@ struct InlineVoiceInputView: View {
 
                 switch viewModel.state {
                 case .recording:
-                    InlineMiniWaveform(levels: viewModel.waveformLevels)
+                    LiveInlineMiniWaveform(source: viewModel.waveform)
                         .frame(width: expanded ? 38 : 26, height: expanded ? 24 : 18)
                 default:
                     if showCancelIcon {
@@ -1465,6 +1741,16 @@ private struct TranscriptContentHeightKey: PreferenceKey {
     }
 }
 
+/// Observes the level stream on its own, so a level update re-renders only the
+/// bars, not `InlineVoiceInputView` or the chat screen around it.
+private struct LiveInlineMiniWaveform: View {
+    @ObservedObject var source: VoiceWaveformLevels
+
+    var body: some View {
+        InlineMiniWaveform(levels: source.levels)
+    }
+}
+
 private struct InlineMiniWaveform: View {
     let levels: [Float]
 
@@ -1518,21 +1804,185 @@ final class TranscriptScrollState: ObservableObject {
     /// True when the content is scrolled to (or past) the bottom.
     @Published var atBottom = true
 
-    /// Should the panel-level drag yield to the transcript's own scrolling?
-    ///
-    /// `dy > 0` is a downward finger drag, which scrolls content toward its TOP;
-    /// it must be absorbed by the ScrollView while there is still room above.
-    /// `dy < 0` drags up, scrolling toward the BOTTOM; absorbed while room below.
-    /// A non-scrollable transcript never absorbs anything.
-    func shouldAbsorbDrag(dy: CGFloat) -> Bool {
-        guard isScrollable else { return false }
-        return dy > 0 ? !atTop : !atBottom
-    }
+    /// [FIX-261025-25] Bumped each time a drag on the transcript is pulled
+    /// down past its top by `pullToCollapse` or more; the panel collapses.
+    @Published private(set) var pullDownCount = 0
+    /// Finger travel past the top that counts as a pull, not a bounce.
+    nonisolated static let pullToCollapse: CGFloat = 60
+
+    func pulledDownAtTop() { pullDownCount += 1 }
 
     func update(isScrollable: Bool, atTop: Bool, atBottom: Bool) {
         if self.isScrollable != isScrollable { self.isScrollable = isScrollable }
         if self.atTop != atTop { self.atTop = atTop }
         if self.atBottom != atBottom { self.atBottom = atBottom }
+    }
+}
+
+/// [FIX-261027-04] The voice panel's clip: its own bounds while the
+/// transcript is edited, nothing (a rect far beyond them) otherwise. One
+/// shape either way, so turning it on and off keeps the panel's identity.
+private struct PanelEditClip: Shape {
+    var active: Bool
+
+    func path(in rect: CGRect) -> Path {
+        Path(active ? rect : rect.insetBy(dx: -10_000, dy: -10_000))
+    }
+}
+
+/// [FIX-261027-04] The transcript editor: a UITextView that fills the band
+/// and scrolls in it, with the caret kept in view.
+///
+/// - Starts with the caret after the last character, scrolled into view.
+/// - Scrolls the selection into view whenever it changes, and whenever the
+///   view's height changes (the keyboard coming up shrinks the band).
+/// - Reports its content height, for the band to follow the text.
+/// - `isFocused` true focuses it; the view reports every begin and end of
+///   editing back into it. Only a change of the binding moves the
+///   responder, so a tap that starts editing before the binding catches up
+///   is not undone.
+private struct TranscriptEditor: UIViewRepresentable {
+    let text: String
+    let font: UIFont
+    let inset: CGFloat
+    @Binding var isFocused: Bool
+    let onTextChange: (String) -> Void
+    let onContentHeight: (CGFloat) -> Void
+
+    func makeUIView(context: Context) -> EditorView {
+        let view = EditorView()
+        view.delegate = context.coordinator
+        view.backgroundColor = .clear
+        view.textColor = .label
+        view.textAlignment = .center
+        view.font = font
+        view.adjustsFontForContentSizeCategory = false
+        view.text = text
+        view.isScrollEnabled = true
+        view.textContainerInset = UIEdgeInsets(top: inset, left: 0, bottom: inset, right: 0)
+        view.textContainer.lineFragmentPadding = 0
+        view.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+        view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        view.onLayout = { [weak coordinator = context.coordinator] view in coordinator?.didLayout(view) }
+        view.wantsFocus = isFocused
+        context.coordinator.requestedFocus = isFocused
+        return view
+    }
+
+    func updateUIView(_ view: EditorView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.parent = self
+        if view.font != font {
+            view.font = font
+            coordinator.reportHeight(of: view)
+        }
+        // A change from outside (a paste from the panel's menu): take it,
+        // caret at the end. Not while the keyboard is composing.
+        if view.text != text, view.markedTextRange == nil {
+            view.text = text
+            coordinator.placeCaretAtEnd(of: view)
+        }
+        view.wantsFocus = isFocused
+        guard coordinator.requestedFocus != isFocused else { return }
+        coordinator.requestedFocus = isFocused
+        if isFocused {
+            if view.window != nil, !view.isFirstResponder { view.becomeFirstResponder() }
+        } else if view.isFirstResponder {
+            view.resignFirstResponder()
+        }
+    }
+
+    static func dismantleUIView(_ view: EditorView, coordinator: Coordinator) {
+        view.onLayout = nil
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+    final class EditorView: UITextView {
+        var wantsFocus = false
+        var onLayout: ((EditorView) -> Void)?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard wantsFocus, window != nil else { return }
+            // Next turn: the view is in the window, but SwiftUI is still
+            // placing it.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.wantsFocus, self.window != nil, !self.isFirstResponder else { return }
+                self.becomeFirstResponder()
+            }
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            onLayout?(self)
+        }
+    }
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var parent: TranscriptEditor
+        /// The binding's value the responder was last moved for.
+        var requestedFocus = false
+        private var placedInitialCaret = false
+        private var lastHeight: CGFloat = 0
+        private var lastContentHeight: CGFloat = 0
+
+        init(parent: TranscriptEditor) {
+            self.parent = parent
+        }
+
+        func textViewDidBeginEditing(_ textView: UITextView) {
+            if !placedInitialCaret {
+                placedInitialCaret = true
+                placeCaretAtEnd(of: textView)
+            }
+            setFocused(true)
+        }
+
+        func textViewDidEndEditing(_ textView: UITextView) {
+            setFocused(false)
+        }
+
+        func textViewDidChange(_ textView: UITextView) {
+            parent.onTextChange(textView.text)
+            reportHeight(of: textView)
+        }
+
+        func textViewDidChangeSelection(_ textView: UITextView) {
+            textView.scrollRangeToVisible(textView.selectedRange)
+        }
+
+        func didLayout(_ view: UITextView) {
+            reportHeight(of: view)
+            guard abs(view.bounds.height - lastHeight) > 0.5 else { return }
+            lastHeight = view.bounds.height
+            if view.isFirstResponder { view.scrollRangeToVisible(view.selectedRange) }
+        }
+
+        func placeCaretAtEnd(of view: UITextView) {
+            view.selectedRange = NSRange(location: (view.text as NSString).length, length: 0)
+            view.scrollRangeToVisible(view.selectedRange)
+        }
+
+        /// The text's height with its insets, reported on the next turn (it
+        /// changes during layout and typing, when SwiftUI state must not).
+        func reportHeight(of view: UITextView) {
+            guard view.bounds.width > 0 else { return }
+            let height = ceil(view.contentSize.height)
+            guard abs(height - lastContentHeight) > 0.5 else { return }
+            lastContentHeight = height
+            DispatchQueue.main.async { [weak self] in self?.parent.onContentHeight(height) }
+        }
+
+        /// Mirror the responder into the binding, on the next turn: the
+        /// delegate is called while SwiftUI may be updating the view.
+        private func setFocused(_ focused: Bool) {
+            requestedFocus = focused
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.parent.isFocused != focused else { return }
+                self.parent.isFocused = focused
+            }
+        }
     }
 }
 
@@ -1585,6 +2035,10 @@ private struct TranscriptScrollProbe: UIViewRepresentable {
                 }
                 self.detach()
                 self.scrollView = sv
+                // [FIX-261025-25] Watch the scroll view's own pan for a pull
+                // past the top. An added target observes only; it does not
+                // change how the pan recognizes or what it scrolls.
+                sv.panGestureRecognizer.addTarget(self, action: #selector(Coordinator.pan(_:)))
                 // Observe the three properties that define the boundary state.
                 // KVO (not a delegate) so we never take over UIScrollView's
                 // delegate, which SwiftUI itself owns.
@@ -1607,7 +2061,38 @@ private struct TranscriptScrollProbe: UIViewRepresentable {
         func detach() {
             observations.forEach { $0.invalidate() }
             observations.removeAll()
+            scrollView?.panGestureRecognizer.removeTarget(self, action: #selector(Coordinator.pan(_:)))
             scrollView = nil
+            pullAnchor = nil
+        }
+
+        /// [FIX-261025-25] Finger translation at the moment this drag found
+        /// the content at its top, or nil while it is not there.
+        private var pullAnchor: CGFloat?
+
+        /// [FIX-261025-25] Only what the finger travels down AFTER the
+        /// content reached its top counts toward a collapse - a drag that
+        /// scrolls back up through the text and keeps going hands over at
+        /// the boundary, and the scroll it did first is not counted.
+        @objc func pan(_ pan: UIPanGestureRecognizer) {
+            guard let sv = scrollView else { return }
+            let ty = pan.translation(in: sv).y
+            switch pan.state {
+            case .began, .changed:
+                let atTop = sv.contentOffset.y <= -sv.adjustedContentInset.top + 1
+                if !atTop {
+                    pullAnchor = nil
+                } else if pullAnchor == nil {
+                    pullAnchor = ty
+                }
+            case .ended:
+                if let anchor = pullAnchor, ty - anchor >= TranscriptScrollState.pullToCollapse {
+                    MainActor.assumeIsolated { state.pulledDownAtTop() }
+                }
+                pullAnchor = nil
+            default:
+                pullAnchor = nil
+            }
         }
 
         @MainActor
