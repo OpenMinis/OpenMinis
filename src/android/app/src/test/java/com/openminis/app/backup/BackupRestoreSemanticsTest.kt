@@ -63,7 +63,6 @@ class BackupRestoreSemanticsTest {
             if (want.has("baseDisplayName")) {
                 assertEquals("baseModel of $key is the API's, not the backup's", want.getString("baseDisplayName"), got.baseModel.displayName)
             }
-            if (want.optBoolean("absentSinceKept")) assertNotNull("absentSince of $key is kept", got.absentSince)
         }
     }
 

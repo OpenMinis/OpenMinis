@@ -19,8 +19,7 @@ import org.json.JSONObject
  *    only the cached image-endpoint probe stays local when the mode matches.
  *  - entries: union by `{instanceId}/{modelId}`, non-custom entries included.
  *    On the same key the backup's `overrides` and `isHidden` win, with no
- *    timestamp comparison; `baseModel` (the API's truth) and `absentSince`
- *    stay the device's.
+ *    timestamp comparison; `baseModel` (the API's truth) stays the device's.
  *  - groups: a same-id group takes the backup's name, strategies, thinking
  *    level, context limits and member order, local-only members appended. A
  *    backup group whose NAME matches a local group with another id is merged
@@ -87,6 +86,36 @@ object BackupProviderMerge {
             skipped = pkg.size - added.size - changed.size,
         )
     }
+
+    /**
+     * [FIX-261031-08, GH #366] A provider the backup ADDED that looks like one
+     * this device already had: same type, same address. A package from
+     * another device carries its own instance ids, so restoring an iOS backup
+     * on an Android phone set up with the same vendor leaves two of it - and
+     * two copies of every model, one of them often without a key.
+     *
+     * Merging them is not done here: instances are matched by id on purpose
+     * (B01, owner decision 2026-10-15) because two instances of one vendor
+     * may be two accounts, and folding one into the other would have to
+     * rewrite every entry, group, chat binding and scheduled task that names
+     * it. The restore report names the pair instead, so the user can delete
+     * the extra one.
+     */
+    data class LookAlike(val backupLabel: String, val localLabel: String)
+
+    fun lookAlikes(result: Result): List<LookAlike> {
+        val instances = result.config.instances
+        val existing = instances.filter { it.id !in result.instancesAdded }
+        return instances.filter { it.id in result.instancesAdded }.mapNotNull { added ->
+            existing.firstOrNull {
+                it.providerType == added.providerType && addressKey(it) == addressKey(added)
+            }?.let { LookAlike(added.label, it.label) }
+        }
+    }
+
+    /** The instance's base URL without the parts that do not change where it points. */
+    private fun addressKey(i: ProviderInstance): String =
+        i.customBaseURL.orEmpty().trim().lowercase().trimEnd('/').removeSuffix("/v1").trimEnd('/')
 
     private fun key(e: ModelEntry) = "${e.providerInstanceId}/${e.baseModel.id}"
 

@@ -131,7 +131,11 @@ class BackupCompactMarkerVersionParityTest {
 
     @Test
     fun `message keys are camelCase Swift property names, never snake_case`() {
-        val iosNames = storedProps("struct RawMessage: ").map { it.name }.toSet()
+        // [FIX-261105-09] iOS writes and reads a MessageV2 line through
+        // BackupMessageRecord: RawMessage's keys plus its own (createdAtMs).
+        val iosNames = storedProps("struct RawMessage: ").map { it.name }.toSet() +
+            storedProps("struct BackupMessageRecord: ").map { it.name }.filter { it != "message" }
+        assertTrue("createdAtMs is iOS's: $iosNames", "createdAtMs" in iosNames)
         val rec = BackupExporter.messageRecord(
             message.copy(modelId = "m", modelDisplayName = "M", providerType = "openAI", providerInstanceId = "P"),
         ).jsonObject

@@ -5,6 +5,7 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import com.openminis.app.logging.AppLogger
 import java.io.File
+import java.io.OutputStream
 
 /**
  * [T-android-backup-local-folder] Delivers a finished `.minisbak` package to a
@@ -26,7 +27,8 @@ import java.io.File
  * interrupted write (process death, storage full, an SD card pulled) must not
  * leave a truncated file under a name the restore picker accepts. The restore
  * list matches `.minisbak` exactly, so a leftover `.partial` reads as scratch
- * rather than as a corrupt backup.
+ * rather than as a corrupt backup. A provider that cannot rename gets the
+ * final name directly - see [LocalFolderWriter] (FIX-261029-02, #496).
  */
 class LocalFolderDelivery(private val context: Context) {
 
@@ -61,65 +63,44 @@ class LocalFolderDelivery(private val context: Context) {
         }.getOrNull() ?: throw DeliveryException("That folder is no longer available.")
 
         val name = packageFile.name
-        val partialName = "$name.$PARTIAL_SUFFIX"
+        val mode = LocalFolderWriter(saf).write(parentDoc, name, packageFile, isCancelled, onProgress)
 
-        // Re-delivering the same backup id, or retrying after a failure, must
-        // not accumulate "name (1).minisbak" copies: SAF's createDocument
-        // de-duplicates names silently rather than overwriting.
-        deleteChild(parentDoc, partialName)
+        AppLogger.info(TAG, "[LocalDest] wrote $name (${packageFile.length()} bytes, $mode) to $treeUri")
+    }
 
-        val partial = runCatching {
-            DocumentsContract.createDocument(
-                context.contentResolver, parentDoc, MIME_TYPE, partialName,
-            )
-        }.getOrNull() ?: throw DeliveryException(
-            // A persisted permission outlives the folder: an SD card removed, a
-            // USB drive unplugged, the directory deleted in a file manager. All
-            // of them surface here, so say the folder is unreachable rather
-            // than leaking a provider-specific exception.
-            "Couldn't create a file in that folder — it may have been moved or removed.",
-        )
+    /** [FIX-261029-02] The SAF calls [LocalFolderWriter] needs. */
+    private val saf = object : LocalFolderWriter.Ops<Uri> {
+        override fun deleteChild(parent: Uri, displayName: String) =
+            this@LocalFolderDelivery.deleteChild(parent, displayName)
 
-        val total = packageFile.length()
-        try {
-            context.contentResolver.openOutputStream(partial, "w")?.use { out ->
-                packageFile.inputStream().use { input ->
-                    val buf = ByteArray(DEFAULT_BUFFER_SIZE)
-                    var sent = 0L
-                    while (true) {
-                        if (isCancelled()) throw DeliveryException("Delivery stopped.")
-                        val read = input.read(buf)
-                        if (read <= 0) break
-                        out.write(buf, 0, read)
-                        sent += read
-                        onProgress?.invoke(sent, total)
-                    }
-                    // The provider buffers; without this the rename below can
-                    // promote a file whose tail is still in flight, producing a
-                    // `.minisbak` that fails to unzip.
-                    out.flush()
-                }
-            } ?: throw DeliveryException("Couldn't open that folder for writing.")
-        } catch (e: Exception) {
-            // Leave nothing half-written behind under any name.
-            runCatching { DocumentsContract.deleteDocument(context.contentResolver, partial) }
-            throw if (e is DeliveryException) e
-            else DeliveryException(e.message ?: "Couldn't write to that folder.")
-        }
-
-        // Replacing an existing package of the same name is deliberate: the
-        // name carries the backup id, so a same-name file IS this backup being
-        // re-delivered. SAF will not rename onto an existing name.
-        deleteChild(parentDoc, name)
-        val renamed = runCatching {
-            DocumentsContract.renameDocument(context.contentResolver, partial, name)
+        override fun create(parent: Uri, displayName: String): Uri? = runCatching {
+            DocumentsContract.createDocument(context.contentResolver, parent, MIME_TYPE, displayName)
         }.getOrNull()
-        if (renamed == null) {
-            runCatching { DocumentsContract.deleteDocument(context.contentResolver, partial) }
-            throw DeliveryException("Couldn't finish writing to that folder.")
-        }
 
-        AppLogger.info(TAG, "[LocalDest] wrote $name ($total bytes) to $treeUri")
+        // Unknown (no row, no column, a query that throws) counts as
+        // supported: the rename is then tried, and a failure still falls
+        // back to a direct write.
+        override fun supportsRename(doc: Uri): Boolean = runCatching {
+            context.contentResolver.query(
+                doc, arrayOf(DocumentsContract.Document.COLUMN_FLAGS), null, null, null,
+            )?.use { c ->
+                if (!c.moveToFirst() || c.isNull(0)) return@use true
+                c.getInt(0) and DocumentsContract.Document.FLAG_SUPPORTS_RENAME != 0
+            } ?: true
+        }.getOrDefault(true)
+
+        override fun openOutput(doc: Uri): OutputStream? =
+            context.contentResolver.openOutputStream(doc, "w")
+
+        override fun rename(doc: Uri, displayName: String): Uri? = runCatching {
+            DocumentsContract.renameDocument(context.contentResolver, doc, displayName)
+        }.onFailure {
+            AppLogger.warning(TAG, "[LocalDest] rename refused: ${it.message}")
+        }.getOrNull()
+
+        override fun delete(doc: Uri) {
+            runCatching { DocumentsContract.deleteDocument(context.contentResolver, doc) }
+        }
     }
 
     /**
@@ -219,7 +200,6 @@ class LocalFolderDelivery(private val context: Context) {
 
     companion object {
         private const val TAG = "Backup"
-        private const val PARTIAL_SUFFIX = "partial"
 
         /**
          * `.minisbak` has no registered MIME type. octet-stream keeps SAF from

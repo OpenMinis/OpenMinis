@@ -35,6 +35,8 @@ object BackupRestoreFiles {
         var notDownloadedInPackage: Int = 0,
         /** Entries refused because their path escaped the category root. */
         var rejectedPaths: Int = 0,
+        /** [PAR-261101-06] Entries the device refused to write. */
+        var writeFailures: Int = 0,
     )
 
     /**
@@ -67,6 +69,15 @@ object BackupRestoreFiles {
                 continue
             }
 
+            // [PAR-261101-06] The first pass, text only: it needs no
+            // filesystem, and a refusal says why.
+            val lexical = BackupPathRules.lexical(entry.path)
+            if (lexical != null) {
+                AppLogger.error(TAG, "[Restore] REJECTED path (${lexical.label}): ${entry.path}")
+                result.rejectedPaths += 1
+                continue
+            }
+
             val dest = destinationFor(entry.path) ?: continue
 
             // Path traversal via index CONTENT.
@@ -82,16 +93,26 @@ object BackupRestoreFiles {
             // Checked on the canonical path, which is what the filesystem will
             // actually use.
             if (!isContained(dest, root)) {
-                AppLogger.error(TAG, "[Restore] REJECTED path escaping its category root: ${entry.path}")
+                AppLogger.error(TAG, "[Restore] REJECTED path (${BackupPathRules.Rejection.ESCAPES_ROOT.label}): ${entry.path}")
                 result.rejectedPaths += 1
                 continue
             }
 
             if (entry.isDirectory == true) {
-                dest.mkdirs()
+                if (!dest.mkdirs() && !dest.isDirectory) {
+                    AppLogger.error(TAG, "[Restore] could not create directory ${entry.path}")
+                    result.writeFailures += 1
+                }
                 continue
             }
-            val sha = entry.sha256 ?: continue
+            val sha = entry.sha256
+            if (sha == null) {
+                // Not a tombstone and not a directory: a file the index names
+                // with no content. Counted, like a missing blob.
+                AppLogger.error(TAG, "[Restore] index line has no content hash: ${entry.path}")
+                result.missingBlobs += 1
+                continue
+            }
             val blob = File(File(File(packageRoot, "blobs"), sha.take(2)), sha)
             if (!blob.isFile) {
                 AppLogger.info(
@@ -106,6 +127,19 @@ object BackupRestoreFiles {
             if (writeViaStagedSwap(blob, dest, entry.path)) {
                 result.written += 1
                 result.bytes += entry.size
+                // [PAR-261101-06] A restored script stays executable; an older
+                // package recorded no mode, so a "#!" file gets 0755.
+                if (category == BackupCategory.SKILLS) {
+                    (entry.mode ?: BackupPathRules.shebangMode(dest))?.let { mode ->
+                        if (!BackupPathRules.applyMode(dest, mode)) {
+                            AppLogger.warning(TAG, "[Restore] could not set the mode of ${entry.path}")
+                        }
+                    }
+                }
+            } else {
+                // It used to vanish uncounted (a name too long for this
+                // filesystem, for one).
+                result.writeFailures += 1
             }
         }
         return result

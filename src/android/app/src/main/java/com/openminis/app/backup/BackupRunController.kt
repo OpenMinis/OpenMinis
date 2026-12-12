@@ -223,7 +223,11 @@ object BackupRunController {
                             includeCredentials = true,
                             passphrase = request.passphrase,
                         ),
-                    ) { line -> progress(line) }
+                    ) { line -> progress(line) }.also { done ->
+                        // [FIX-261116-B-Android] What went in by name (the
+                        // Soul, each sub agent), in the record itself.
+                        done.notes.forEach { note(it.line, problem = it.isProblem) }
+                    }
                 }
 
                 // Deliver to every enabled destination. A failure never
@@ -397,7 +401,11 @@ object BackupRunController {
     private fun recordSavedToDevice(context: Context, backupId: String, name: String) {
         if (backupId.isEmpty()) return
         val history = BackupHistory.get(context)
-        val rec = history.records().firstOrNull { it.backupId == backupId } ?: return
+        // [T-android-backup-history-loader] The published snapshot, not a
+        // `records()` call: this runs on the controller's main-dispatcher
+        // scope, and `records()` consulted the store file from whatever thread
+        // called it.
+        val rec = history.recordsFlow.value.firstOrNull { it.backupId == backupId } ?: return
         val line = context.getString(R.string.backup_saved_to_device_log, name)
         writeHistory(
             history,

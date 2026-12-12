@@ -337,10 +337,16 @@ data class BackupFileIndexEntry(
      */
     val skipped: String? = null,
     val isDirectory: Boolean? = null,
+    /**
+     * [PAR-261101-06] Permission bits, as a decimal number (493 = 0o755 for a
+     * skill's script), so a restore can bring back the executable bit. Same
+     * field as iOS's. Absent on anything but a skill's file.
+     */
+    val mode: Int? = null,
 ) {
     companion object {
-        fun file(path: String, size: Long, sha256: String, category: BackupCategory) =
-            BackupFileIndexEntry(path, size, sha256, category.key)
+        fun file(path: String, size: Long, sha256: String, category: BackupCategory, mode: Int? = null) =
+            BackupFileIndexEntry(path, size, sha256, category.key, mode = mode)
 
         /**
          * A file the size cap excluded — no sha256 (the bytes aren't in the
