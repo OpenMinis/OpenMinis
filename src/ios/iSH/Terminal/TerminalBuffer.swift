@@ -514,3 +514,51 @@ final class TerminalBuffer {
         return 1
     }
 }
+
+// MARK: - Plain text export [T-terminal-copy-all] (Issue #451)
+
+// BEGIN terminal-plain-text
+/// What the plain-text export needs from a cell. TerminalCell conforms; the
+/// Standalone test conforms a tiny stub, so this block compiles without UIKit.
+protocol TerminalPlainTextCell {
+    var character: Character { get }
+    var isWideTrailer: Bool { get }
+}
+
+/// The terminal's text as a user would copy it: "Copy All" in the terminal's
+/// quick-command bar puts this on the pasteboard.
+enum TerminalPlainText {
+    /// [lines] (oldest first) as text, one line per row:
+    /// - the placeholder cell after a wide character (CJK, emoji) is skipped,
+    ///   so "中文" is not copied as "中 文";
+    /// - trailing spaces are dropped from every row (erase / blank lines fill
+    ///   rows with spaces);
+    /// - empty rows at the bottom (the screen below the cursor) are dropped;
+    ///   empty rows between content stay.
+    /// A row that was soft-wrapped is copied as two lines: the buffer keeps no
+    /// wrap flag (known limit, Issue #451 follow-up).
+    static func text<C: TerminalPlainTextCell>(_ lines: [[C]]) -> String {
+        var rows: [String] = []
+        rows.reserveCapacity(lines.count)
+        for line in lines {
+            var s = ""
+            for cell in line where !cell.isWideTrailer { s.append(cell.character) }
+            while s.last == " " { s.removeLast() }
+            rows.append(s)
+        }
+        while let last = rows.last, last.isEmpty { rows.removeLast() }
+        return rows.joined(separator: "\n")
+    }
+}
+// END terminal-plain-text
+
+extension TerminalCell: TerminalPlainTextCell {}
+
+extension TerminalBuffer {
+    /// The buffer's text: the scrollback (oldest first) then the screen.
+    /// Main thread, like every other read and write of the buffer (output is
+    /// fed to the emulator on the main queue).
+    func plainText(includeScrollback: Bool = true) -> String {
+        TerminalPlainText.text(includeScrollback && scrollbackEnabled ? scrollback + grid : grid)
+    }
+}

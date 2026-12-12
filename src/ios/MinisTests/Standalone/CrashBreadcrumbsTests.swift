@@ -51,6 +51,9 @@ try! #"""
 #import <signal.h>
 #import <unistd.h>
 #import "CrashBreadcrumbs.h"
+// [INV-261110-02] setSlot also feeds the crash-info thread name
+// (CrashSignalHandler.m, not linked here).
+void minis_crash_info_set_field(const char *key, const char *value) { (void)key; (void)value; }
 int main(int argc, char **argv) {
     @autoreleasepool {
         NSString *mode = [NSString stringWithUTF8String:argv[1]];
@@ -98,12 +101,17 @@ int main(int argc, char **argv) {
     }
     return 0;
 }
+// [FEAT-261107-03] CrashBreadcrumbs.m registers canaries with
+// CrashSignalHandler.m, which this program does not link.
+void minis_canary_register(volatile void *canary, unsigned long long magic, const char *name, int arm) {}
 """#.write(to: harness, atomically: true, encoding: .utf8)
 
 let bin = tmp.appendingPathComponent("crumbs").path
 let (cs, co) = run("/usr/bin/xcrun", ["clang", "-fobjc-arc", "-framework", "Foundation",
                                       "-I", ios.appendingPathComponent("Diagnostics").path,
-                                      "-o", bin, harness.path, ios.appendingPathComponent("Diagnostics/CrashBreadcrumbs.m").path])
+                                      "-I", ios.appendingPathComponent("Shared/Platform").path,
+                                      "-o", bin, harness.path, ios.appendingPathComponent("Diagnostics/CrashBreadcrumbs.m").path,
+                                      ios.appendingPathComponent("Shared/Platform/MinisAppDirectories.m").path])
 guard cs == 0 else { print("❌ build failed:\n\(co)"); exit(1) }
 var env = ProcessInfo.processInfo.environment
 env["CFFIXED_USER_HOME"] = home.path

@@ -202,6 +202,10 @@ enum ResourceDiagnostics {
     }
 
     private static func sampleAndLog() {
+        // [T-ish-freeze-watch] Tick BEFORE sampling: if snapshot() blocks,
+        // [CPUTop] reports this sampler silent. The log lines below are
+        // skipped while nothing moves, so their absence alone proves nothing.
+        ISHKernel.noteSamplerTick(0)
         let s = snapshot()
         let uptime = Int(Date().timeIntervalSince(startTime))
 

@@ -165,4 +165,10 @@ typedef void (^ISHShellCompletionCallback)(ISHShellExecutionResult *result);
 
 @end
 
+/// [T-ish-freeze-watch] CLOCK_MONOTONIC_RAW time (ns) since which at least
+/// one `executeExecutable` call has been in progress without returning, or 0
+/// when none is. A healthy kernel answers a spawn in milliseconds; one that
+/// has been waiting for minutes is the freeze detector's evidence. Lock-free.
+uint64_t ISHShellSpawnPendingSinceNs(void);
+
 NS_ASSUME_NONNULL_END

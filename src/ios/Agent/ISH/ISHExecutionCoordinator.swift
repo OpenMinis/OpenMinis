@@ -14,11 +14,16 @@ struct ISHCommandResult {
 enum ISHCoordinatorError: Error, LocalizedError {
     case kernelNotBooted
     case noSession
+    /// [FEAT-261107-03] The diagnostics switch keeps the shell runtime off.
+    case disabledByDiagnostics
 
     var errorDescription: String? {
         switch self {
         case .kernelNotBooted: return "iSH kernel is not booted"
         case .noSession: return "No session ID provided"
+        case .disabledByDiagnostics:
+            return "The shell runtime is turned off by a diagnostics switch (Settings > Logs > Crash Diagnostics > "
+                + "Do Not Start the Shell Runtime). Shell commands are unavailable until the user turns it off and restarts Minis."
         }
     }
 }
@@ -55,6 +60,22 @@ actor ISHExecutionCoordinator {
     /// Serial on purpose: concurrent sweeps would contend on the same kernel
     /// lock and multiply the wait rather than shorten it.
     static let killQueue = DispatchQueue(label: "com.openminis.ish.killpg", qos: .userInitiated)
+
+    /// [T-shell-spawn-stall-stop] Where `runCommand` calls
+    /// `ISHShellExecutor.executeExecutable`, instead of on the actor.
+    ///
+    /// Serial, like the actor it replaces for this call: spawns stay one at a
+    /// time, and a wedged kernel blocks one thread here rather than one per
+    /// queued command. Stop and the timeout are armed before a command is
+    /// queued here, so a spawn stuck in this queue - or waiting behind one
+    /// that is - can still be stopped or time out.
+    static let spawnQueue = DispatchQueue(label: "com.openminis.ish.spawn", qos: .userInitiated)
+
+    /// [T-shell-spawn-stall-stop] Shortest wait before a spawn that has not
+    /// returned is given up on, even when the command's own timeout is
+    /// shorter: a healthy spawn takes milliseconds, and a tiny timeout must
+    /// not turn a slow-but-working spawn into "the terminal did not respond".
+    static let spawnStallFloor: TimeInterval = 10
 
     /// [T-ish-shell-timeout-preserve-output] Cap on the partial output a
     /// timed-out command may hand back.
@@ -133,7 +154,8 @@ actor ISHExecutionCoordinator {
         pidCallback: @escaping (Int32) -> Void
     ) async throws -> ISHCommandResult {
         guard ISHKernel.shared.isBooted else {
-            throw ISHCoordinatorError.kernelNotBooted
+            throw ISHKernel.isShellRuntimeDisabledForDiagnostics()
+                ? ISHCoordinatorError.disabledByDiagnostics : ISHCoordinatorError.kernelNotBooted
         }
 
         // Register ourselves in the in-flight table purely for
@@ -450,68 +472,6 @@ actor ISHExecutionCoordinator {
                 return (partialLines[partialHead...].joined(separator: "\n"), partialTruncated)
             }
 
-            let pid = ISHShellExecutor.executeExecutable(
-                "/bin/sh",
-                arguments: nil,
-                // [T-envvar-disable] Always the current set, even empty. The
-                // executor adds nothing for nil today (no fallback to the
-                // kernel's terminal environment), but an explicit dictionary
-                // keeps "exactly the enabled variables" independent of that.
-                environment: customEnv,
-                stdinData: stdinData,
-                fsContext: fsContext,
-                lineCallback: { line, _ in
-                recordPartial(line)
-                lineCallback(line)
-            }, completion: { [weak self] result in
-                guard claimResume() else { return }
-                timeoutWork?.cancel()
-                Self.unregisterAbandon(myId)
-
-                Task { await self?.recordInflightPid(sessionId: sessionId, id: myId, pid: 0) }
-
-                var output = result.output
-                let errOutput = result.errorOutput
-                if !errOutput.isEmpty {
-                    output += (output.isEmpty ? "" : "\n") + errOutput
-                }
-
-                if result.exitCode != 0 && !output.contains("exit code") {
-                    output += "\n(exit code: \(result.exitCode))"
-                }
-
-                if output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    output = "(command completed with no output)"
-                }
-
-                logger.info("Command completed. Exit code: \(result.exitCode), output: \(output.count) chars")
-                continuation.resume(returning: ISHCommandResult(output: output, exitCode: Int(result.exitCode)))
-            })
-
-            if pid < 0 {
-                guard claimResume() else { return }
-                let errorMsg: String
-                switch ISHShellExecutorError(rawValue: Int(pid)) {
-                case .processCreationFailed:
-                    errorMsg = "Failed to create process"
-                case .execFailed:
-                    errorMsg = "Failed to execute command"
-                case .timeout:
-                    errorMsg = "Command timed out"
-                case .cancelled:
-                    errorMsg = "Command cancelled"
-                default:
-                    errorMsg = "Execution error (code: \(pid))"
-                }
-                logger.error("ISHShellExecutor failed: \(errorMsg)")
-                continuation.resume(returning: ISHCommandResult(output: "Error: \(errorMsg)", exitCode: -1))
-                return
-            }
-
-            // Track PID
-            Task { await self.recordInflightPid(sessionId: sessionId, id: myId, pid: pid) }
-            pidCallback(pid)
-
             /// Hand back what the command printed, then why the transcript
             /// stops. The notice goes AFTER the output: the model reads in
             /// order, and the last thing it should see is why it ends.
@@ -527,6 +487,13 @@ actor ISHExecutionCoordinator {
                 return kept + "\n\n" + notice
             }
 
+            // [T-shell-spawn-stall-stop] The pid as the spawn hands it over.
+            // Stop and the timeout are armed BEFORE the spawn (below), so
+            // they can fire while it has not returned; SpawnHandoff decides,
+            // under one lock, whether they act on a pid or end a call that
+            // never started - and then reaps a pid that arrives too late.
+            let handoff = SpawnHandoff()
+
             // [T-shell-stop-abandon] Stop sends the kill, but a task blocked
             // inside a host syscall (an iCloud / File Provider folder waiting
             // to sync) cannot act on it until that call returns - possibly
@@ -541,6 +508,12 @@ actor ISHExecutionCoordinator {
                 Self.unregisterAbandon(myId)
                 Task { await self.recordInflightPid(sessionId: sessionId, id: myId, pid: 0) }
                 pidCallback(0)
+                guard let pid = handoff.endUnlessSpawned() else {
+                    let notice = SpawnHandoff.notStartedMessage(.stopped)
+                    logger.warning("[ShellStop] stopped before the spawn returned sid=\(sessionId.prefix(8)) — the terminal did not answer the spawn request")
+                    continuation.resume(returning: ISHCommandResult(output: notice, exitCode: -1))
+                    return
+                }
                 let notice = "[Stopped by user. The command did not exit within \(Int(Self.stopAbandonGrace))s of the stop signal - it is probably blocked in file I/O (for example an iCloud folder waiting to sync) - so Minis stopped waiting for it.]"
                 let output = outputEndingWith(notice, emptyNotice: notice)
                 logger.warning("[ShellStop] abandoned pid=\(pid) sid=\(sessionId.prefix(8)) — no exit \(Self.stopAbandonGrace)s after stop")
@@ -562,6 +535,12 @@ actor ISHExecutionCoordinator {
                 // stuck in host I/O outlived its own timeout.
                 Task { await self?.recordInflightPid(sessionId: sessionId, id: myId, pid: 0) }
                 pidCallback(0)
+                guard let pid = handoff.endUnlessSpawned() else {
+                    let notice = SpawnHandoff.notStartedMessage(.timedOut(seconds: Int(max(effectiveTimeout, Self.spawnStallFloor))))
+                    logger.warning("Command timed out after \(max(effectiveTimeout, Self.spawnStallFloor))s before its spawn returned sid=\(sessionId.prefix(8)) — the terminal did not answer the spawn request")
+                    continuation.resume(returning: ISHCommandResult(output: notice, exitCode: -1))
+                    return
+                }
                 let notice = "[Command timed out after \(Int(effectiveTimeout))s"
                 let timedOutput = outputEndingWith(
                     notice + " — above is partial output captured before the timeout]",
@@ -582,12 +561,120 @@ actor ISHExecutionCoordinator {
                 }
             }
             timeoutWork = work
+            // [T-shell-spawn-stall-stop] The timeout itself is armed when the
+            // spawn returns a pid (below), so it counts from the start of the
+            // command exactly as it always has - a short `timeout` still means
+            // "start, then stop after N s", never "did not start". What is armed
+            // HERE, before the spawn, is only a guard for the spawn never
+            // returning: it fires after the timeout or `spawnStallFloor`,
+            // whichever is longer, and does nothing once a pid exists.
+            let spawnGuard = DispatchWorkItem {
+                guard handoff.currentPid == 0, !work.isCancelled else { return }
+                work.perform()
+            }
             // Not on killQueue (see above): a blocked kill there must not
             // delay the timeout itself.
             DispatchQueue.global(qos: .utility).asyncAfter(
-                deadline: .now() + effectiveTimeout,
-                execute: work
+                deadline: .now() + max(effectiveTimeout, Self.spawnStallFloor),
+                execute: spawnGuard
             )
+
+            // [T-shell-spawn-stall-stop] The spawn runs on spawnQueue, not
+            // here on the actor. When the iSH kernel wedges (field 2026-10-13:
+            // no fork for 30 min), executeExecutable never returns; on the
+            // actor that held every later command out of execute(), so none of
+            // them registered anything Stop or a timeout could reach. Now the
+            // actor is free, Stop and the timeout above end the call, and the
+            // stuck spawn only holds spawnQueue - which is serial, so spawns
+            // stay one at a time exactly as they were on the actor, and a
+            // wedged kernel costs one blocked thread, not one per command.
+            // We stop WAITING for a stuck spawn; nothing can interrupt it.
+            // Immutable copy for the spawn closure (armed above, never
+            // reassigned). DispatchWorkItem is not marked Sendable, but
+            // cancel() is documented thread-safe, which is all this does.
+            nonisolated(unsafe) let armedTimeout = work
+            Self.spawnQueue.async { [weak self] in
+                let pid = ISHShellExecutor.executeExecutable(
+                    "/bin/sh",
+                    arguments: nil,
+                    // [T-envvar-disable] Always the current set, even empty. The
+                    // executor adds nothing for nil today (no fallback to the
+                    // kernel's terminal environment), but an explicit dictionary
+                    // keeps "exactly the enabled variables" independent of that.
+                    environment: customEnv,
+                    stdinData: stdinData,
+                    fsContext: fsContext,
+                    lineCallback: { line, _ in
+                    recordPartial(line)
+                    lineCallback(line)
+                }, completion: { [weak self] result in
+                    guard claimResume() else { return }
+                    armedTimeout.cancel()
+                    Self.unregisterAbandon(myId)
+
+                    Task { await self?.recordInflightPid(sessionId: sessionId, id: myId, pid: 0) }
+
+                    var output = result.output
+                    let errOutput = result.errorOutput
+                    if !errOutput.isEmpty {
+                        output += (output.isEmpty ? "" : "\n") + errOutput
+                    }
+
+                    if result.exitCode != 0 && !output.contains("exit code") {
+                        output += "\n(exit code: \(result.exitCode))"
+                    }
+
+                    if output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        output = "(command completed with no output)"
+                    }
+
+                    logger.info("Command completed. Exit code: \(result.exitCode), output: \(output.count) chars")
+                    continuation.resume(returning: ISHCommandResult(output: output, exitCode: Int(result.exitCode)))
+                })
+
+                switch handoff.spawnReturned(pid) {
+                case .running(let pid):
+                    // Track PID
+                    Task { await self?.recordInflightPid(sessionId: sessionId, id: myId, pid: pid) }
+                    pidCallback(pid)
+                    // The command's own timeout, from now (see spawnGuard).
+                    DispatchQueue.global(qos: .utility).asyncAfter(
+                        deadline: .now() + effectiveTimeout,
+                        execute: armedTimeout
+                    )
+                case .reapLate(let late):
+                    // Stop or the timeout already answered the tool while this
+                    // spawn was stuck; the process it finally made has no one
+                    // waiting for it. Reap it; its completion (if any) finds
+                    // the resume claimed and does nothing.
+                    logger.warning("[ShellStop] spawn returned pid=\(late) after the call had ended sid=\(sessionId.prefix(8)) — reaping it")
+                    Self.killQueue.async {
+                        ISHShellExecutor.killProcessGroup(late)
+                        ISHShellExecutor.finalizeTimedOutPid(late)
+                    }
+                case .failed(let code):
+                    guard claimResume() else { return }
+                    armedTimeout.cancel()
+                    Self.unregisterAbandon(myId)
+                    let errorMsg: String
+                    switch ISHShellExecutorError(rawValue: Int(code)) {
+                    case .processCreationFailed:
+                        errorMsg = "Failed to create process"
+                    case .execFailed:
+                        errorMsg = "Failed to execute command"
+                    case .timeout:
+                        errorMsg = "Command timed out"
+                    case .cancelled:
+                        errorMsg = "Command cancelled"
+                    default:
+                        errorMsg = "Execution error (code: \(code))"
+                    }
+                    logger.error("ISHShellExecutor failed: \(errorMsg)")
+                    continuation.resume(returning: ISHCommandResult(output: "Error: \(errorMsg)", exitCode: -1))
+                case .lateFailure:
+                    break
+                }
+            }
         }
     }
 
@@ -630,14 +717,19 @@ actor ISHExecutionCoordinator {
         // routed dynamically by MinisFsRouter's path-translate hook based on
         // the calling task's fs_context, so they don't need a static mount and
         // don't need to be swapped on session change.
-        let subdirs: [(persistDir: URL, linuxDir: String)] = [
-            (AIChatViewModel.minisMemoryPersistentDir, AIChatViewModel.minisMemoryLinuxDir),
-            (AIChatViewModel.minisSkillsPersistentDir, AIChatViewModel.minisSkillsLinuxDir),
-            (AIChatViewModel.minisSharedPersistentDir, AIChatViewModel.minisSharedLinuxDir),
-            (AIChatViewModel.minisMcpServersPersistentDir, AIChatViewModel.minisMcpServersLinuxDir),
+        // [DOC-261103-01] The built-in manual: refreshed from the app bundle
+        // when its VERSION changed, then bound read-only (fakefs gives EROFS
+        // on any write, see MinisManual).
+        MinisManual.syncIfNeeded()
+        let subdirs: [(persistDir: URL, linuxDir: String, readOnly: Bool)] = [
+            (AIChatViewModel.minisMemoryPersistentDir, AIChatViewModel.minisMemoryLinuxDir, false),
+            (AIChatViewModel.minisSkillsPersistentDir, AIChatViewModel.minisSkillsLinuxDir, false),
+            (AIChatViewModel.minisSharedPersistentDir, AIChatViewModel.minisSharedLinuxDir, false),
+            (AIChatViewModel.minisMcpServersPersistentDir, AIChatViewModel.minisMcpServersLinuxDir, false),
+            (MinisManual.hostDir, MinisManual.linuxDir, true),
         ]
 
-        for (idx, (persistDir, linuxDir)) in subdirs.enumerated() {
+        for (idx, (persistDir, linuxDir, readOnly)) in subdirs.enumerated() {
             logger.info("MOUNT [\(idx)] === Mounting subdir ===")
             logger.info("MOUNT [\(idx)] linuxDir        = \"\(linuxDir)\"")
             logger.info("MOUNT [\(idx)] linuxDir.count  = \(linuxDir.count)")
@@ -671,9 +763,10 @@ actor ISHExecutionCoordinator {
                         logger.info("MOUNT [\(idx)] symlink already correct, skipping removal")
                     }
                 } else if lstatOk {
-                    // Real file or directory — migrate contents to persistent storage, then remove
+                    // Real file or directory — migrate contents to persistent storage, then remove.
+                    // Not into the read-only manual: its contents come from the app only.
                     let isDir = (lstatBuf.st_mode & S_IFMT) == S_IFDIR
-                    if isDir {
+                    if isDir && !readOnly {
                         logger.info("MOUNT [\(idx)] migrating real dir to persistDir")
                         if let enumerator = fm.enumerator(at: hostDir, includingPropertiesForKeys: nil, options: []) {
                             while let srcURL = enumerator.nextObject() as? URL {
@@ -709,8 +802,10 @@ actor ISHExecutionCoordinator {
             let persistContents = (try? fm.contentsOfDirectory(atPath: persistDir.path)) ?? []
             logger.info("MOUNT [\(idx)] persistDir has \(persistContents.count) items: \(persistContents.joined(separator: ", "))")
 
-            logger.info("MOUNT [\(idx)] calling bindMountPath(\"\(linuxDir)\", toHostPath: \"\(persistDir.path)\")")
-            let err = ISHKernel.shared.bindMountPath(linuxDir, toHostPath: persistDir.path)
+            logger.info("MOUNT [\(idx)] calling bindMountPath(\"\(linuxDir)\", toHostPath: \"\(persistDir.path)\", readOnly: \(readOnly))")
+            let err = readOnly
+                ? ISHKernel.shared.bindMountPath(linuxDir, toHostPath: persistDir.path, readOnly: true)
+                : ISHKernel.shared.bindMountPath(linuxDir, toHostPath: persistDir.path)
             if err < 0 {
                 logger.error("MOUNT [\(idx)] bind mount FAILED: \(linuxDir) -> \(persistDir.path) err=\(err)")
             } else {
@@ -1223,3 +1318,76 @@ actor ISHExecutionCoordinator {
         logger.info("MOUNT batchEnsureFakefsMetadata: \(entries.count) checked, \(inserted) inserted")
     }
 }
+
+// BEGIN SpawnHandoff
+/// [T-shell-spawn-stall-stop] Hands a command's pid from its spawn (on
+/// `ISHExecutionCoordinator.spawnQueue`) to its Stop / timeout paths, which
+/// are armed before the spawn and may fire while it has not returned.
+///
+/// Both sides take the same lock, so exactly one of these happens:
+///   - the spawn returns first: Stop / timeout see its pid and act on it as
+///     they always have;
+///   - Stop / timeout come first: the call ends as "did not start", and the
+///     pid the spawn returns afterwards is handed back to be reaped.
+/// The caller still decides who answers the tool through its own
+/// `claimResume()`; this only decides what a pid means.
+final class SpawnHandoff: @unchecked Sendable {
+    enum Arrival: Equatable {
+        /// Normal path: the command is running under this pid.
+        case running(Int32)
+        /// The call already ended; kill and finalize this pid.
+        case reapLate(Int32)
+        /// The spawn failed (negative executor code) - the call should end with it.
+        case failed(Int32)
+        /// The spawn failed after the call had already ended: nothing to do.
+        case lateFailure
+    }
+
+    enum NotStartedReason: Equatable {
+        case stopped
+        case timedOut(seconds: Int)
+    }
+
+    private let lock = NSLock()
+    private var pid: Int32 = 0
+    private var ended = false
+
+    /// The pid if the spawn has returned one, else 0.
+    var currentPid: Int32 {
+        lock.lock(); defer { lock.unlock() }
+        return pid
+    }
+
+    /// For Stop / the timeout, after they won the resume. Returns the running
+    /// pid to act on, or nil when the spawn has not returned - the call is
+    /// then marked ended, and a pid that arrives later is reaped.
+    func endUnlessSpawned() -> Int32? {
+        lock.lock(); defer { lock.unlock() }
+        if pid > 0 { return pid }
+        ended = true
+        return nil
+    }
+
+    /// For the spawn, with what `executeExecutable` returned.
+    func spawnReturned(_ result: Int32) -> Arrival {
+        lock.lock(); defer { lock.unlock() }
+        if ended { return result > 0 ? .reapLate(result) : .lateFailure }
+        if result > 0 {
+            pid = result
+            return .running(result)
+        }
+        return .failed(result)
+    }
+
+    /// What the model reads when its command never got a process.
+    static func notStartedMessage(_ reason: NotStartedReason) -> String {
+        let why: String
+        switch reason {
+        case .stopped: why = "stopped by the user"
+        case .timedOut(let s): why = "timed out after \(s)s"
+        }
+        return "Command did not start: the terminal did not respond to the spawn request (\(why)). "
+            + "Nothing ran. Other shell commands may hang the same way until the app is restarted."
+    }
+}
+// END SpawnHandoff

@@ -31,8 +31,9 @@ static ssize_t write_file(const char *path, const char *buf, size_t size) {
 
 void FsApplyOverlay(void) {
     // Locate RootfsPatch.bundle inside the app bundle
-    NSBundle *patchBundle = [NSBundle bundleWithURL:
-        [NSBundle.mainBundle URLForResource:@"RootfsPatch" withExtension:@"bundle"]];
+    // bundleWithURL: throws on a nil URL, so look the URL up first.
+    NSURL *patchURL = [NSBundle.mainBundle URLForResource:@"RootfsPatch" withExtension:@"bundle"];
+    NSBundle *patchBundle = patchURL ? [NSBundle bundleWithURL:patchURL] : nil;
     if (patchBundle == nil) {
         NSLog(@"[RootfsPatch] bundle not found, skipping overlay");
         return;

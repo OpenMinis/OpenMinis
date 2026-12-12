@@ -5,7 +5,15 @@
 //  Data structures for the terminal emulator
 //
 
+#if canImport(UIKit)
 import UIKit
+/// The palette's colour type: UIColor on iOS, NSColor in the native Mac app
+/// (which shares this file and the emulator, but draws with its own view).
+typealias TerminalPlatformColor = UIColor
+#else
+import AppKit
+typealias TerminalPlatformColor = NSColor
+#endif
 
 // MARK: - Colors
 
@@ -18,29 +26,29 @@ enum TerminalColor: Equatable {
 
 /// Standard xterm 256-color palette
 struct TerminalPalette {
-    static let colors: [UIColor] = {
-        var palette = [UIColor]()
+    static let colors: [TerminalPlatformColor] = {
+        var palette = [TerminalPlatformColor]()
         palette.reserveCapacity(256)
 
         // 0-7: Standard colors
-        palette.append(UIColor(red: 0/255, green: 0/255, blue: 0/255, alpha: 1))       // Black
-        palette.append(UIColor(red: 205/255, green: 0/255, blue: 0/255, alpha: 1))     // Red
-        palette.append(UIColor(red: 0/255, green: 205/255, blue: 0/255, alpha: 1))     // Green
-        palette.append(UIColor(red: 205/255, green: 205/255, blue: 0/255, alpha: 1))   // Yellow
-        palette.append(UIColor(red: 0/255, green: 0/255, blue: 238/255, alpha: 1))     // Blue
-        palette.append(UIColor(red: 205/255, green: 0/255, blue: 205/255, alpha: 1))   // Magenta
-        palette.append(UIColor(red: 0/255, green: 205/255, blue: 205/255, alpha: 1))   // Cyan
-        palette.append(UIColor(red: 229/255, green: 229/255, blue: 229/255, alpha: 1)) // White
+        palette.append(TerminalPlatformColor(red: 0/255, green: 0/255, blue: 0/255, alpha: 1))       // Black
+        palette.append(TerminalPlatformColor(red: 205/255, green: 0/255, blue: 0/255, alpha: 1))     // Red
+        palette.append(TerminalPlatformColor(red: 0/255, green: 205/255, blue: 0/255, alpha: 1))     // Green
+        palette.append(TerminalPlatformColor(red: 205/255, green: 205/255, blue: 0/255, alpha: 1))   // Yellow
+        palette.append(TerminalPlatformColor(red: 0/255, green: 0/255, blue: 238/255, alpha: 1))     // Blue
+        palette.append(TerminalPlatformColor(red: 205/255, green: 0/255, blue: 205/255, alpha: 1))   // Magenta
+        palette.append(TerminalPlatformColor(red: 0/255, green: 205/255, blue: 205/255, alpha: 1))   // Cyan
+        palette.append(TerminalPlatformColor(red: 229/255, green: 229/255, blue: 229/255, alpha: 1)) // White
 
         // 8-15: Bright colors
-        palette.append(UIColor(red: 127/255, green: 127/255, blue: 127/255, alpha: 1)) // Bright Black
-        palette.append(UIColor(red: 255/255, green: 0/255, blue: 0/255, alpha: 1))     // Bright Red
-        palette.append(UIColor(red: 0/255, green: 255/255, blue: 0/255, alpha: 1))     // Bright Green
-        palette.append(UIColor(red: 255/255, green: 255/255, blue: 0/255, alpha: 1))   // Bright Yellow
-        palette.append(UIColor(red: 92/255, green: 92/255, blue: 255/255, alpha: 1))   // Bright Blue
-        palette.append(UIColor(red: 255/255, green: 0/255, blue: 255/255, alpha: 1))   // Bright Magenta
-        palette.append(UIColor(red: 0/255, green: 255/255, blue: 255/255, alpha: 1))   // Bright Cyan
-        palette.append(UIColor(red: 255/255, green: 255/255, blue: 255/255, alpha: 1)) // Bright White
+        palette.append(TerminalPlatformColor(red: 127/255, green: 127/255, blue: 127/255, alpha: 1)) // Bright Black
+        palette.append(TerminalPlatformColor(red: 255/255, green: 0/255, blue: 0/255, alpha: 1))     // Bright Red
+        palette.append(TerminalPlatformColor(red: 0/255, green: 255/255, blue: 0/255, alpha: 1))     // Bright Green
+        palette.append(TerminalPlatformColor(red: 255/255, green: 255/255, blue: 0/255, alpha: 1))   // Bright Yellow
+        palette.append(TerminalPlatformColor(red: 92/255, green: 92/255, blue: 255/255, alpha: 1))   // Bright Blue
+        palette.append(TerminalPlatformColor(red: 255/255, green: 0/255, blue: 255/255, alpha: 1))   // Bright Magenta
+        palette.append(TerminalPlatformColor(red: 0/255, green: 255/255, blue: 255/255, alpha: 1))   // Bright Cyan
+        palette.append(TerminalPlatformColor(red: 255/255, green: 255/255, blue: 255/255, alpha: 1)) // Bright White
 
         // 16-231: 6x6x6 color cube
         for r in 0..<6 {
@@ -49,7 +57,7 @@ struct TerminalPalette {
                     let rv: CGFloat = r == 0 ? 0 : CGFloat(55 + 40 * r) / 255.0
                     let gv: CGFloat = g == 0 ? 0 : CGFloat(55 + 40 * g) / 255.0
                     let bv: CGFloat = b == 0 ? 0 : CGFloat(55 + 40 * b) / 255.0
-                    palette.append(UIColor(red: rv, green: gv, blue: bv, alpha: 1))
+                    palette.append(TerminalPlatformColor(red: rv, green: gv, blue: bv, alpha: 1))
                 }
             }
         }
@@ -57,20 +65,20 @@ struct TerminalPalette {
         // 232-255: Grayscale ramp
         for i in 0..<24 {
             let v = CGFloat(8 + 10 * i) / 255.0
-            palette.append(UIColor(red: v, green: v, blue: v, alpha: 1))
+            palette.append(TerminalPlatformColor(red: v, green: v, blue: v, alpha: 1))
         }
 
         return palette
     }()
 
     /// Default foreground color (light gray)
-    static let defaultForeground = UIColor(red: 204/255, green: 204/255, blue: 204/255, alpha: 1)
+    static let defaultForeground = TerminalPlatformColor(red: 204/255, green: 204/255, blue: 204/255, alpha: 1)
 
     /// Default background color (black)
-    static let defaultBackground = UIColor.black
+    static let defaultBackground = TerminalPlatformColor.black
 
-    /// Resolve a TerminalColor to a UIColor
-    static func resolve(_ color: TerminalColor, isForeground: Bool, bold: Bool = false) -> UIColor {
+    /// Resolve a TerminalColor to a platform colour
+    static func resolve(_ color: TerminalColor, isForeground: Bool, bold: Bool = false) -> TerminalPlatformColor {
         switch color {
         case .default:
             return isForeground ? defaultForeground : defaultBackground
@@ -81,7 +89,7 @@ struct TerminalPalette {
             }
             return colors[Int(idx)]
         case .rgb(let r, let g, let b):
-            return UIColor(red: CGFloat(r)/255, green: CGFloat(g)/255, blue: CGFloat(b)/255, alpha: 1)
+            return TerminalPlatformColor(red: CGFloat(r)/255, green: CGFloat(g)/255, blue: CGFloat(b)/255, alpha: 1)
         }
     }
 }

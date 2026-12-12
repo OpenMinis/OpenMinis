@@ -3,6 +3,7 @@
 //
 
 #import "HangDetector.h"
+#import "MinisAppDirectories.h"
 
 #import <CoreFoundation/CoreFoundation.h>
 #import <mach/mach.h>
@@ -248,8 +249,7 @@ static void persistHangStackToDisk(NSMutableArray<HangFrame *> *frames, double b
     static NSString *cachedPath = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        NSArray<NSString *> *dirs = NSSearchPathForDirectoriesInDomains(
-            NSApplicationSupportDirectory, NSUserDomainMask, YES);
+        NSArray<NSString *> *dirs = @[MinisApplicationSupportDirectory()];
         if (dirs.count > 0) {
             cachedPath = [dirs[0] stringByAppendingPathComponent:@"last_hang_snapshot.txt"];
         }

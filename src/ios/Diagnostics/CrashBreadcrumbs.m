@@ -1,10 +1,15 @@
 #import "CrashBreadcrumbs.h"
+#import "MinisAppDirectories.h"
 
 #import <fcntl.h>
 #import <os/lock.h>
 #import <sys/mman.h>
 #import <sys/time.h>
 #import <unistd.h>
+#import "CrashSignalHandler.h"
+
+// [FEAT-261107-03] Canaries in this file's __data and __bss (DiagCore).
+MINIS_DIAG_CANARIES(crumbs, 7, 8)
 
 // [T-crash-breadcrumbs] File layout (all little-endian, fixed size):
 //   header   64 bytes   magic, version, pid, launch time, next sequence
@@ -89,7 +94,7 @@ static void copy_cstr(uint8_t *dst, size_t cap, const char *s) {
 @implementation CrashBreadcrumbs
 
 + (NSString *)directory {
-    NSString *support = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject
+    NSString *support = MinisApplicationSupportDirectory()
         ?: NSTemporaryDirectory();
     return [support stringByAppendingPathComponent:@"Crumbs"];
 }
@@ -145,7 +150,11 @@ static void copy_cstr(uint8_t *dst, size_t cap, const char *s) {
     uint64_t ms = now_ms();
     os_unfair_lock_lock(&gLock);
     CrumbHeader *h = (CrumbHeader *)gMap;
-    BOOL coalesce = h->nextSeq > 0 && strncmp(gLastKind, k, sizeof(gLastKind)) == 0 && ms - gLastMs < kCoalesceMs;
+    // [FEAT-261030-03] net.* lines are never coalesced: each names its own
+    // task / request / session, and a burst of them (an agent step opening
+    // several streams) would otherwise keep only the last one's ids.
+    BOOL coalesce = h->nextSeq > 0 && strncmp(k, "net.", 4) != 0
+        && strncmp(gLastKind, k, sizeof(gLastKind)) == 0 && ms - gLastMs < kCoalesceMs;
     uint64_t seq = coalesce ? h->nextSeq - 1 : h->nextSeq;
     gLastRepeat = coalesce ? gLastRepeat + 1 : 1;
     char line[kEntrySize];
@@ -172,6 +181,9 @@ static void copy_cstr(uint8_t *dst, size_t cap, const char *s) {
     os_unfair_lock_lock(&gLock);
     copy_cstr(gMap + kHeaderSize + kSlotSize * (size_t)i, kSlotSize, line);
     os_unfair_lock_unlock(&gLock);
+    // [INV-261110-02] The page / sheet slot also goes into the crash
+    // annotation, so the system crash log names the screen.
+    minis_crash_info_set_field(slot.UTF8String, value.UTF8String);
 }
 
 + (NSString *)hash8:(NSString *)value {

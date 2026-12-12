@@ -7,8 +7,15 @@
 
 #import "ISHShellExecutor.h"
 #import "ISHKernel.h"
+#import "../Diagnostics/CrashSignalHandler.h"   // minis_ish_diag_borrow_*
+#import "Minis-Swift.h"   // MinisNetworkShellEnvironment (Settings > Network)
+
+// [FEAT-261107-03] Canaries in this file's __data and __bss (DiagCore).
+MINIS_DIAG_CANARIES(shellexec, 5, 6)
 
 #include <poll.h>
+#include <stdatomic.h>
+#include <time.h>
 #include <libkern/OSAtomic.h>
 #include "ish/kernel/init.h"
 #include "ish/kernel/calls.h"
@@ -331,6 +338,29 @@ static int32_t _sweptContexts = 0;
                         completion:completion];
 }
 
+// [T-ish-freeze-watch] Spawns in progress, and when the current run of
+// "at least one in progress" began. Every executeExecutable entry/exit goes
+// through spawn_pending_enter / the cleanup handler below.
+static _Atomic int g_spawn_pending;
+static _Atomic uint64_t g_spawn_pending_since_ns;
+
+uint64_t ISHShellSpawnPendingSinceNs(void) {
+    return atomic_load_explicit(&g_spawn_pending, memory_order_relaxed) > 0
+        ? atomic_load_explicit(&g_spawn_pending_since_ns, memory_order_relaxed) : 0;
+}
+
+static int spawn_pending_enter(void) {
+    if (atomic_fetch_add_explicit(&g_spawn_pending, 1, memory_order_relaxed) == 0)
+        atomic_store_explicit(&g_spawn_pending_since_ns, clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW), memory_order_relaxed);
+    return 0;
+}
+
+static void spawn_pending_leave(int *unused) {
+    (void)unused;
+    if (atomic_fetch_sub_explicit(&g_spawn_pending, 1, memory_order_relaxed) == 1)
+        atomic_store_explicit(&g_spawn_pending_since_ns, 0, memory_order_relaxed);
+}
+
 + (int)executeExecutable:(NSString *)executable
                arguments:(NSArray<NSString *> *)arguments
              environment:(NSDictionary<NSString *, NSString *> *)environment
@@ -338,6 +368,9 @@ static int32_t _sweptContexts = 0;
                fsContext:(uint64_t)fsContext
             lineCallback:(ISHShellLineCallback)lineCallback
               completion:(ISHShellCompletionCallback)completion {
+    // Counted on every return path, including the early ones.
+    __attribute__((cleanup(spawn_pending_leave))) int spawnPending = spawn_pending_enter();
+    (void)spawnPending;
 
     // Bail out if the iSH kernel hasn't booted yet. become_new_init_child()
     // calls pid_get_task(1) and then assert(init != NULL); on a non-booted
@@ -366,11 +399,15 @@ static int32_t _sweptContexts = 0;
     fcntl([ctx stderrPipe][0], F_SETFL, O_NONBLOCK);
 
     struct task *saved_current = current;
+    // [FEAT-261027-15] This GCD worker runs kernel code (and do_execve renames
+    // it) until `current` is restored below.
+    minis_ish_diag_borrow_begin();
 
     // Create new process
     int err = become_new_init_child();
     if (err < 0) {
         current = saved_current;
+        minis_ish_diag_borrow_end();
         [ctx cleanup];
         NSLog(@"ISHShellExecutor: become_new_init_child failed: %d", err);
         return ISHShellExecutorErrorProcessCreationFailed;
@@ -392,6 +429,7 @@ static int32_t _sweptContexts = 0;
         if (pipe(stdinPipe) < 0) {
             NSLog(@"ISHShellExecutor[stdin]: pipe() failed: %s", strerror(errno));
             current = saved_current;
+            minis_ish_diag_borrow_end();
             [ctx cleanup];
             return ISHShellExecutorErrorProcessCreationFailed;
         }
@@ -407,6 +445,7 @@ static int32_t _sweptContexts = 0;
             NSLog(@"ISHShellExecutor[stdin]: fd creation failed: %s", strerror(errno));
             if (stdinData) { close(stdinPipe[0]); close(stdinPipe[1]); }
             current = saved_current;
+            minis_ish_diag_borrow_end();
             [ctx cleanup];
             return ISHShellExecutorErrorProcessCreationFailed;
         }
@@ -426,6 +465,7 @@ static int32_t _sweptContexts = 0;
         if (real_fd < 0) {
             NSLog(@"ISHShellExecutor[stdout]: dup() failed: %s", strerror(errno));
             current = saved_current;
+            minis_ish_diag_borrow_end();
             [ctx cleanup];
             return ISHShellExecutorErrorProcessCreationFailed;
         }
@@ -440,6 +480,7 @@ static int32_t _sweptContexts = 0;
         if (real_fd < 0) {
             NSLog(@"ISHShellExecutor[stderr]: dup() failed: %s", strerror(errno));
             current = saved_current;
+            minis_ish_diag_borrow_end();
             [ctx cleanup];
             return ISHShellExecutorErrorProcessCreationFailed;
         }
@@ -493,6 +534,7 @@ static int32_t _sweptContexts = 0;
             size_t len = strlen(str) + 1;
             if (pos + len >= sizeof(argv_buf) - 1) {
                 current = saved_current;
+                minis_ish_diag_borrow_end();
                 [ctx cleanup];
                 NSLog(@"ISHShellExecutor: argv too long");
                 return ISHShellExecutorErrorExecFailed;
@@ -520,7 +562,7 @@ static int32_t _sweptContexts = 0;
 
     ENVP_APPEND("TERM=xterm-256color");
     ENVP_APPEND("HOME=/root");
-    ENVP_APPEND("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/opt/bin");
+    ENVP_APPEND("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/opt/bin:/usr/local/minis-custom/bin");
     ENVP_APPEND("LANG=C.UTF-8");
     ENVP_APPEND("CHARSET=UTF-8");
     ENVP_APPEND("ENV=/etc/profile");
@@ -531,6 +573,19 @@ static int32_t _sweptContexts = 0;
     // webbrowser.open(...)"` and similar non-login shell invocations reach
     // /usr/local/bin/minis-open which emits an OSC marker parsed by the host.
     ENVP_APPEND("BROWSER=/usr/local/bin/minis-open");
+    // [T-ios-java-defaults] HotSpot default that suits the emulated guest: C1
+    // only. Measured on vphone with OpenJDK 17 (2026-10-15): javac of 4 files
+    // 17.3-19.3 s with the default tiered C2, 6.2-6.7 s with C1 only; an
+    // integer loop 2.2-2.4 s vs 0.43 s - C2 itself is costly to run under
+    // emulation (long FP-heavy loops can still do better on C2; pass
+    // -XX:TieredStopAtLevel=4). No collector is preset: with C1 only, SerialGC
+    // was no faster than G1 (javac 6.2-6.5 vs 6.4-6.7 s, startup ~0.2 s slower)
+    // and a preset collector makes every command line that picks its own
+    // (-XX:+UseG1GC, -XX:+UseParallelGC) fail with "Multiple garbage collectors
+    // selected". JAVA_TOOL_OPTIONS (not JDK_JAVA_OPTIONS) so javac/jar/build
+    // tools and JDK 8 get it too; the command line still wins, and the JVM
+    // prints "Picked up JAVA_TOOL_OPTIONS: ..." on stderr when it applies.
+    ENVP_APPEND("JAVA_TOOL_OPTIONS=-XX:TieredStopAtLevel=1");
 
     // Inject device timezone so iSH userspace sees local time.
     // Use POSIX TZ format with a fixed name to avoid abbreviations like "GMT+8"
@@ -553,15 +608,35 @@ static int32_t _sweptContexts = 0;
     }
 
     // Runtime compatibility env vars (matches xX_main_Xx.h / kernel/exec.c)
+#if TARGET_OS_OSX
+    // [FEAT-261027-17] Not GOMAXPROCS, PYTHONMALLOC and node's zero_free.so in
+    // the Hypervisor.framework VM: libish leaves them out there and only adds
+    // what is unset, so these would override it (see ISHKernel.m).
+    const bool vm = ISHEngineIsVM();
+#else
+    const bool vm = false;
+#endif
     ENVP_APPEND("GODEBUG=asyncpreemptoff=1");
-    ENVP_APPEND("GOMAXPROCS=2");
+    if (!vm) ENVP_APPEND("GOMAXPROCS=2");
     ENVP_APPEND("NO_COLOR=1");
-    ENVP_APPEND("PYTHONMALLOC=malloc");
+    if (!vm) ENVP_APPEND("PYTHONMALLOC=malloc");
     ENVP_APPEND("PYTHONDONTWRITEBYTECODE=1");
 
     // Node-specific: LD_PRELOAD for zero_free.so
-    if (is_node) {
+    if (is_node && !vm) {
         ENVP_APPEND("LD_PRELOAD=/lib/zero_free.so");
+    }
+
+    // [T-net-ios-phase3] Settings > Network, "iSH Shell" scope: proxy
+    // variables pointing at the app's local SOCKS5 entry (empty when the
+    // route is direct). Before the custom environment so a caller can
+    // override or clear them.
+    {
+        NSDictionary<NSString *, NSString *> *proxyEnv = [MinisNetworkShellEnvironment proxyVariables];
+        for (NSString *key in proxyEnv) {
+            NSString *entry = [NSString stringWithFormat:@"%@=%@", key, proxyEnv[key]];
+            ENVP_APPEND(entry.UTF8String);
+        }
     }
 
     // Custom environment
@@ -581,6 +656,7 @@ static int32_t _sweptContexts = 0;
     err = do_execve(exec_path, exec_argc, argv_buf, envp);
     if (err < 0) {
         current = saved_current;
+        minis_ish_diag_borrow_end();
         [ctx cleanup];
         NSLog(@"ISHShellExecutor: do_execve failed: %d", err);
         return ISHShellExecutorErrorExecFailed;
@@ -591,6 +667,7 @@ static int32_t _sweptContexts = 0;
     ctx.result.pid = ctx.guestPid;
     task_start(task);
     current = saved_current;
+    minis_ish_diag_borrow_end();
 
     // Register context
     @synchronized(_activeExecutions) {

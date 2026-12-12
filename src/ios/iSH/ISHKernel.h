@@ -34,6 +34,9 @@ typedef void (^ISHCommandCompletionCallback)(NSString *output, NSError * _Nullab
 /// @param rootPath fakefs root directory path (containing data/ and meta.db)
 /// @return 0 on success, negative error code on failure
 - (int)bootWithRootPath:(NSString *)rootPath;
+/// [FEAT-261107-03] What `bootWithRootPath:` returns while the diagnostics
+/// switch keeps the shell runtime off.
+extern const int ISHKernelBootDisabledByDiagnostics;
 
 /// [T-ios-aojit] AOJIT: run the AOT images linked into the app (libish_aot.a)
 /// instead of the gadget engine for the guest modules they cover. On by
@@ -42,6 +45,14 @@ typedef void (^ISHCommandCompletionCallback)(NSString *output, NSError * _Nullab
 /// compiled afterwards are affected, i.e. commands started from then on.
 + (BOOL)isAOJITEnabled;
 + (void)setAOJITEnabled:(BOOL)enabled;
+
+/// [FEAT-261107-03] Diagnostics switch "Do Not Start the Shell Runtime"
+/// (Settings > Logs > Crash Diagnostics), for an A/B test of whether a crash
+/// happens without iSH. Off unless the user turned it on (`diagDisableShellRuntime`
+/// in the standard defaults). Read once per run and kept, so turning it on or
+/// off takes effect at the next launch; while it is on, `bootWithRootPath:`
+/// does nothing and returns `ISHKernelBootDisabledByDiagnostics`.
++ (BOOL)isShellRuntimeDisabledForDiagnostics;
 /// The runtime's own report (same text as /proc/ish/jit in the guest): mode,
 /// abi, each image (ok / rejected) and blocks / AOT hits per module.
 + (NSString *)aojitStatusReport;
@@ -66,6 +77,12 @@ typedef void (^ISHCommandCompletionCallback)(NSString *output, NSError * _Nullab
 /// Send input string to the terminal
 /// @param input Input string
 - (void)sendInputString:(NSString *)input;
+
+/// SIGKILL every process in the console shell's session (the shell, its
+/// jobs, and anything they started that kept the session). A closed
+/// terminal tab uses it so a job that ignores Ctrl+C and the typed `exit`
+/// does not keep running unseen. Returns how many processes were signalled.
+- (int)killConsoleSession;
 
 /// Set terminal window size
 /// @param columns Number of columns (character width)
@@ -182,7 +199,7 @@ typedef NSString * _Nullable (^ISHPathReverseHandler)(NSString *hostPath);
 - (void)disableCPUThrottle;
 
 /// [T-ish-bg-cpu-governor] Start the closed-loop background CPU governor
-/// (see docs/internal/ish-bg-cpu-governor-design.md): samples process-wide CPU at
+/// : samples process-wide CPU at
 /// 4 Hz into a 60s sliding window and dynamically drives the throttle
 /// ratio (GREEN full speed / YELLOW proportional / RED hard brake) to keep
 /// the window under the iOS background kill budget with margin. Call on
@@ -204,6 +221,99 @@ typedef NSString * _Nullable (^ISHPathReverseHandler)(NSString *hostPath);
 /// and guest anonymous memory in bytes. Cheap enough for every 15 s.
 - (void)getGuestProcessCount:(int *)processCount anonBytes:(int64_t *)anonBytes;
 
+
 @end
+
+@interface ISHKernel (FreezeWatch)
+/// [T-ish-freeze-watch] Seconds the guest has made no progress while a spawn
+/// waited (see kernel/freeze_watch.h), or 0 when it is not frozen. Updated
+/// by the [CPUTop] sampler every 10 s; lock-free.
+- (NSInteger)guestFrozenForSeconds;
+
+/// [T-ish-freeze-watch] Guest processes created and not yet reaped, from a
+/// lock-free kernel counter (no pids_lock, unlike getGuestProcessCount).
+- (NSInteger)liveGuestProcessCount;
+
+/// [T-ish-freeze-watch] Host samplers that run on their own queue report
+/// each tick here, so the [CPUTop] sampler can say when one has gone silent
+/// (a sampler blocked on a kernel lock writes nothing to say so itself).
+/// slot: 0 = [PortMonitor]/[ResourceTrack].
++ (void)noteSamplerTick:(NSInteger)slot;
+
+@end
+
+@interface ISHKernel (GuestListeners)
+/// [FIX-261020-03] DEBUG fault injection: replace every guest TCP listener's
+/// host socket with a dead endpoint, which leaves it the way iOS leaves a
+/// socket it reclaimed while the app was suspended (port gone, kqueue says
+/// readable, accept fails). The
+/// [ListenSpin] backstop / resume rebuild should then restore it. Returns
+/// the number of listeners hit, or -1 when the pid table was busy.
+- (NSInteger)debugBreakGuestListeners;
+@end
+
+/// [T-netfs-host-call] Network mounts: iSH's netfs served by the Go netfs
+/// package in Rclone.xcframework. iSH links neither; this category fills
+/// iSH's host-callback table (deps/ish/fs/netfs.h) with thin C adapters, on
+/// the first mount — nothing is installed for a user without network mounts.
+@interface ISHKernel (Netfs)
+/// Mount the network mount configured under `mountID` (MinisNetfsConfigure)
+/// at `point`, e.g. "/var/minis/mounts/nas". `source` is display-only and is
+/// shown in /proc/mounts — never put a credential in it. Returns 0 or a
+/// negative errno.
+- (int)netfsMountAt:(NSString *)point source:(NSString *)source mountID:(NSString *)mountID;
+- (int)netfsUnmountAt:(NSString *)point;
+@end
+
+/// [FEAT-261020-07] Transparent forwarding of guest TCP connections to the
+/// app's local network entry (deps/ish fs/xnet.h): a guest connect() whose
+/// destination is in the hook list is handed to the entry's SOCKS5 port, so
+/// programs that ignore proxy variables (ssh, nc, static binaries) follow
+/// Settings > Network too. The state is global to the kernel: these may be
+/// called from any thread, before or after boot. Off until enabled.
+@interface ISHKernel (TransparentNet)
+/// The entry; port 0 or a nil password unconfigures (nothing is hooked).
+/// With appendConnID each connection authenticates as "<username>~x<id>".
+/// Returns 0 or a negative errno.
++ (int)xnetConfigureEntryPort:(uint16_t)port
+                     username:(NSString *)username
+                     password:(nullable NSString *)password
+                 appendConnID:(BOOL)appendConnID;
+/// The route snapshot: CIDRs or addresses. Exempt wins over hook. Returns 0,
+/// or a negative errno when an entry does not parse (the old one is kept).
++ (int)xnetSetRoutesGeneration:(uint64_t)generation
+                          hook:(NSArray<NSString *> *)hook
+                        exempt:(NSArray<NSString *> *)exempt
+                     selfAddrs:(NSArray<NSString *> *)selfAddrs
+                    failClosed:(BOOL)failClosed;
+/// [T-xnet-stage2] The full snapshot (ish_xnet_set_routes2): udpHook is what
+/// UDP goes through the entry, resolvers the shell's nameservers (their port
+/// 53 is DNS: to the entry with dnsIntercept, directly otherwise).
++ (int)xnetSetRoutesGeneration:(uint64_t)generation
+                          hook:(NSArray<NSString *> *)hook
+                        exempt:(NSArray<NSString *> *)exempt
+                       udpHook:(NSArray<NSString *> *)udpHook
+                     resolvers:(NSArray<NSString *> *)resolvers
+                  dnsIntercept:(BOOL)dnsIntercept
+                     selfAddrs:(NSArray<NSString *> *)selfAddrs
+                    failClosed:(BOOL)failClosed;
+/// The nameservers of the shell's /etc/resolv.conf (the host file it is
+/// bound to), in order; scope suffixes ("%en0") removed.
++ (NSArray<NSString *> *)xnetGuestResolvers;
++ (void)xnetSetEnabled:(BOOL)enabled;
++ (BOOL)xnetEnabled;
+/// ish_xnet_stats as numbers (booleans as 0/1). No addresses, no secrets.
++ (NSDictionary<NSString *, NSNumber *> *)xnetStats;
+/// The same as "key value" lines (/proc/ish/xnet).
++ (NSString *)xnetDescribe;
+@end
+
+#if TARGET_OS_OSX
+/// [FEAT-261027-17] Whether guest code runs in the Hypervisor.framework VM
+/// (iSH for Mac) rather than the JIT. Decided by the boot's first exec; false
+/// before the boot settles it, with an older libish, with ISH_HVF=0 /
+/// -ISHForceJIT, or without the com.apple.security.hypervisor entitlement.
+bool ISHEngineIsVM(void);
+#endif
 
 NS_ASSUME_NONNULL_END

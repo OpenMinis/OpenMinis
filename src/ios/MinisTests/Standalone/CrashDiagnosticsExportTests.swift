@@ -4,7 +4,8 @@
 // (Diagnostics/CrashDiagnosticsExport.swift), both compiled as shipped.
 //
 //   [1] sanitizeForExport: sk- keys, Bearer tokens, Authorization values (log
-//       and JSON form), URL query parameters, e-mail addresses
+//       and JSON form), URL query parameters, e-mail addresses, the home
+//       folder (~) and /Users/<name> paths of .ips reports (FEAT-261108-05)
 //   [2] sanitizeLogForExport: an old-format log keeps each entry's first line
 //       (with the body size) but drops the pretty-printed request body lines
 //       after "[URLProtocol] Body (...)" and "📤 Anthropic Request"; other
@@ -56,6 +57,10 @@ out("URL", LogRedaction.sanitizeForExport("GET https://api.example.com/v1/models
 out("URL_NOQ", LogRedaction.sanitizeForExport("POST https://api.anthropic.com/v1/messages"))
 out("EMAIL", LogRedaction.sanitizeForExport("user ethan.smith+test@example.co.uk logged in"))
 out("PLAIN", LogRedaction.sanitizeForExport("[CellSizing] idx=219 held=122.0 actual=61.3"))
+// [FEAT-261108-05] Home paths, as a macOS .ips report and a hang record carry them.
+out("HOME", LogRedaction.sanitizeForExport("\(NSHomeDirectory())/Library/Logs/x.log"))
+out("IPS", LogRedaction.sanitizeForExport(#"{"procPath":"/Users/jane.doe/Applications/Minis.app/Contents/MacOS/Minis","usedImages":[{"path":"/Users/jane.doe/Library/Developer/Xcode/DerivedData/Minis.debug.dylib"}]}"#))
+out("USERS_ROOT", LogRedaction.sanitizeForExport("ls /Users/ and /Users/Shared/x"))
 
 let oldLog = """
 [17:34:58] 2026-10-01 17:34:58.678 Minis[1:2] [AnthropicAgent] [INFO] stream START model=claude-sonnet-5-5
@@ -126,6 +131,11 @@ check("URL query parameters dropped, path kept", r["URL"] == "GET https://api.ex
 check("a URL without a query is untouched", r["URL_NOQ"] == "POST https://api.anthropic.com/v1/messages")
 check("e-mail addresses", r["EMAIL"] == "user <email> logged in")
 check("ordinary diagnostics untouched", r["PLAIN"] == "[CellSizing] idx=219 held=122.0 actual=61.3")
+check("the app's home folder becomes ~", r["HOME"] == "~/Library/Logs/x.log")
+check(".ips paths lose the account name",
+      r["IPS"] == #"{"procPath":"/Users/<user>/Applications/Minis.app/Contents/MacOS/Minis","usedImages":[{"path":"/Users/<user>/Library/Developer/Xcode/DerivedData/Minis.debug.dylib"}]}"#)
+check("a bare /Users/ is kept; any other folder there is replaced",
+      r["USERS_ROOT"] == "ls /Users/ and /Users/<user>/x")
 
 print("▶️  2. sanitizeLogForExport")
 let log = (r["LOG"] ?? "").replacingOccurrences(of: "⏎", with: "\n")
@@ -166,13 +176,47 @@ check("debug.crashDiag.list / read dispatched and registered",
       rpc.contains("case \"debug.crashDiag.list\":") && rpc.contains("case \"debug.crashDiag.read\":")
       && reg.contains("name: \"debug.crashDiag.list\"") && reg.contains("name: \"debug.crashDiag.read\""))
 check("the RPC returns the same sanitised text as the view", rpc.contains("CrashDiagnostics.read(id: id)"))
-let view = source("Views/Settings/CrashDiagnosticsView.swift")
+let view = source("Views/Settings/CrashDiagnosticsView.swift") + source("Diagnostics/CrashDiagnostics.swift")
 check("CrashDiagnostics.read sanitises", view.contains("return LogRedaction.sanitizeForExport(rawText(item))"))
 check("export goes through CrashDiagnosticsExport (sanitising writer + system zip)",
       view.contains("CrashDiagnosticsExport.writeBundle(sources") && view.contains("CrashDiagnosticsExport.zip(folder:"))
 let reporter = source("Diagnostics/CrashReporter.swift")
 check("crash contexts are archived (last 5), not deleted at launch",
       reporter.contains("Self.archivePreviousCrashContext()") && reporter.contains("names.dropFirst(5)"))
+
+print("▶️  7. crash summary lines [INV-261110-02, G]")
+let diagSrc = source("Diagnostics/CrashDiagnostics.swift")
+if let r0 = diagSrc.range(of: "// BEGIN CrashSummaryLines (CrashDiagnosticsExportTests compiles this block)"),
+   let r1 = diagSrc.range(of: "// END CrashSummaryLines") {
+    let block = String(diagSrc[r0.upperBound..<r1.lowerBound])
+    let summaryMain = tmp.appendingPathComponent("summary.swift")
+    try! ("import Foundation\nenum CrashDiagnostics {\n" + block + "\n}\n" + #"""
+    var report = (1...45).map { "head \($0)" }
+    report += ["noise a", "Type:    SIGSEGV in the foreground", "[fpwalk] frames=40211 outermost=24: x", "[x20node] addr=0x1 length=8000",
+               "12 1794 stack.low chat-body headroom=300KB of 1008KB ipad ios16", "13 1795 plist.long site=chat env=812",
+               "14 1796 net.fail something", "[page] 1794 chat:1a2b3c4d"]
+    report += (1...300).map { "15 1797 txn.long len=\($0)" }
+    let s = CrashDiagnostics.crashSummaryLines(report.joined(separator: "\n"))
+    print("FIRST40\t\(s.prefix(40) == report.prefix(40) ? 1 : 0)")
+    print("KEPT\t\(["Type:", "[fpwalk]", "[x20node]", " stack.low ", " plist.long", "[page]"].allSatisfy { k in s.contains { $0.contains(k) } } ? 1 : 0)")
+    print("DROPPED\t\(s.contains("noise a") || s.contains { $0.contains("net.fail") } ? 0 : 1)")
+    print("CAP\t\(s.count)")
+    """#).write(to: summaryMain, atomically: true, encoding: .utf8)
+    let sbin = tmp.appendingPathComponent("summary").path
+    let (scs, sco) = run("/usr/bin/xcrun", ["swiftc", "-o", sbin, summaryMain.path])
+    if scs != 0 { check("crash summary block compiles \(sco)", false) } else {
+        let (_, sout) = run(sbin, [])
+        var sr: [String: String] = [:]
+        for line in sout.split(separator: "\n") { let p = line.split(separator: "\t"); if p.count == 2 { sr[String(p[0])] = String(p[1]) } }
+        check("summary keeps the report's first 40 lines", sr["FIRST40"] == "1")
+        check("…then type, fpwalk, x20 node, stack.low, plist and page lines", sr["KEPT"] == "1")
+        check("…and drops the rest", sr["DROPPED"] == "1")
+        check("…at most 160 lines", sr["CAP"] == "160")
+    }
+} else { check("CrashSummaryLines block found", false) }
+check("the summary is sanitised like the export and shared through the same sheet",
+      diagSrc.contains("try LogRedaction.sanitizeForExport(text).write(to: url, atomically: true, encoding: .utf8)")
+      && source("Views/Settings/CrashDiagnosticsView.swift").contains("if let url = CrashDiagnostics.latestCrashSummary() { exportURL = url } else { noCrashReport = true }"))
 
 print("")
 print(failures == 0 ? "✅ ALL PASSED" : "❌ \(failures) FAILURE(S)\n\(out)")

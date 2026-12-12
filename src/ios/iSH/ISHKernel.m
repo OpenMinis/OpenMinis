@@ -35,6 +35,8 @@ static NSString *const AOJITEnabledDefaultsKey = @"aojitEnabled";
 #include "ish/fs/fd.h"
 #include "ish/emu/cpu.h"
 #include "ish/kernel/mm.h"
+#include "ish/kernel/freeze_watch.h"   // [T-ish-freeze-watch]
+#import "ISHShellExecutor.h"            // ISHShellSpawnPendingSinceNs
 #include <os/proc.h>
 #include <pthread.h>
 #include <sys/mman.h>
@@ -46,12 +48,31 @@ static NSString *const AOJITEnabledDefaultsKey = @"aojitEnabled";
 #include <setjmp.h>
 #include <unistd.h>     // usleep
 #import <mach/mach.h>   // task_info / TASK_VM_INFO (phys_footprint)
+
+/// Bytes this process can still allocate: the jetsam budget on iOS
+/// (`os_proc_available_memory`, 0 when unknown). macOS has no per-process
+/// budget, so it reports the system's free, inactive and purgeable memory.
+#if TARGET_OS_IOS
+#include <os/proc.h>
+#endif
+static size_t ish_available_memory(void) {
+#if TARGET_OS_IOS
+    return os_proc_available_memory();
+#else
+    vm_statistics64_data_t vm;
+    mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
+    if (host_statistics64(mach_host_self(), HOST_VM_INFO64, (host_info64_t)&vm, &count) != KERN_SUCCESS) return 0;
+    return (size_t)(vm.free_count + vm.inactive_count + vm.purgeable_count) * (size_t)vm_kernel_page_size;
+#endif
+}
 #include <execinfo.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <resolv.h>
 #import <SystemConfiguration/SystemConfiguration.h>
+#import "NativeOffloadUtils.h"
+#import "MinisAppDirectories.h"
 #import "FFmpegOffload.h"
 #import "CalendarOffload.h"
 #import "LocationOffload.h"
@@ -77,6 +98,7 @@ static NSString *const AOJITEnabledDefaultsKey = @"aojitEnabled";
 #import "NFCOffload.h"
 #import "SessionsOffload.h"
 #import "ConfigOffload.h"
+#import "BonjourOffload.h"
 #import "ScheduledOffload.h"
 #import "BrowserUseOffload.h"
 #import "DebugOffload.h"
@@ -384,7 +406,12 @@ static int minis_fork_memory_guard(void) {
 
 // Thread-local JIT recovery state (defined in asbestos.c)
 extern __thread volatile sig_atomic_t in_jit;
+// Set when an iSH thread starts; never set on any other thread.
+extern __thread int ish_thread_marker;
 extern __thread volatile uint64_t jit_saved_pc;
+// The fiber_frame (cpu_state at offset 0) of the run in progress; set beside
+// in_jit by libish (asbestos.c). [T-ish-jit-recovery-frame-check]
+extern __thread void *volatile jit_frame;
 
 // Assembly trampoline: returns INT_JIT_CRASH via fiber_exit (defined in entry.S)
 extern void jit_crash_trampoline(void);
@@ -400,6 +427,35 @@ extern __thread volatile int jit_crash_count;
 // a no-op while no native code is loaded. Weak, so a libish built without
 // -Djit still links.
 extern bool jit_crash_sync(void *ucontext) __attribute__((weak_import));
+
+#if TARGET_OS_OSX
+// [FEAT-261027-17] iSH for Mac (deps/ish-macos): the JIT's fastmem window is
+// protected per page on purpose, and the libish handler for those faults
+// must see SIGSEGV / SIGBUS first. Weak, so a libish without it (the tree the
+// Mac used before) still links: MinisMac passes -Wl,-U,_jit_fastmem_fault,
+// and then the pointer is NULL. The VM engine keeps fastmem off, so there it
+// returns false at once.
+extern bool jit_fastmem_fault(void *ucontext) __attribute__((weak_import));
+// Which engine runs guest code (kernel/hvf.h), declared here rather than
+// included, weak for the same reason (-Wl,-U for both). The first call to
+// either decides the engine, reading ISH_HVF once.
+extern bool hvf_on(void) __attribute__((weak_import));
+extern size_t hvf_describe(char *buf, size_t size) __attribute__((weak_import));
+
+bool ISHEngineIsVM(void) { return hvf_on != NULL && hvf_on(); }
+
+// libish's account of the VM (/proc/ish/hvf): the ASID width in it is only
+// known once a guest thread has had a vCPU, so in the VM the full text goes to
+// the log once, after the first command has run (handle_process_exit).
+static void log_vm_engine_details_once(void) {
+    static atomic_bool logged = false;
+    if (!hvf_describe || !ISHEngineIsVM() || atomic_exchange(&logged, true))
+        return;
+    char engine[1024];
+    hvf_describe(engine, sizeof engine);
+    NSLog(@"ISHKernel: after the first command: %s", engine);
+}
+#endif
 
 // [T-jit-recovery-offsets] Field offsets come from the cpu-offsets.h that meson
 // generated for the SAME libish build this app links (build_ish.sh copies it
@@ -444,6 +500,56 @@ static void jit_crash_handler(int sig, siginfo_t *info, void *ctx);
 static volatile uint64_t g_bss_canary_before[2];
 static volatile uint64_t g_bss_canary_after[2];
 
+// [FIX-261104-35] Crash 2026-11-04 16:45 (1.16(1) Debug, iOS 27.2, 3 h after
+// launch, streaming): a Swift cooperative thread faulted in
+// _swift_updateClassMetadataImpl while re-initialising the type metadata of
+// StreamStallWatchdog.Waiter. Waiter is allocated for every streamed event, so
+// its metadata was complete hours earlier; the cache had been ZEROED. The
+// handler then read `in_jit` and jumped to PC 0 (x0 = the in_jit TLV
+// descriptor, x8 = 0): the __thread_vars thunks were zeroed too. Meanwhile
+// another thread was in BoringSSL SSL_free -> OPENSSL_free -> __bzero, as in the
+// earlier occurrences. The report then shows only "PC 0 / CODESIGNING Invalid
+// Page", which hides the real fault.
+//
+// Before the handler reads any `__thread` variable, it checks that each
+// descriptor's thunk is still set. The descriptor address is loaded the way
+// clang loads it for an access (TLVP page + offset), but the thunk is NOT
+// called. A zeroed thunk means this file's own thread-locals can no longer be
+// read. The signal then goes to the handler installed before ours, which
+// touches no TLS, and the system records the real fault.
+// BEGIN TlvThunkGuard
+/// A Mach-O thread-local descriptor (dyld's TLVDescriptor).
+struct tlv_descriptor_view { void *volatile thunk; unsigned long key; unsigned long offset; };
+#if defined(__aarch64__)
+#define TLV_DESCRIPTOR_OF(sym) ({ \
+    const struct tlv_descriptor_view *d_; \
+    __asm__ volatile("adrp %0, _" #sym "@TLVPPAGE\n\tldr %0, [%0, _" #sym "@TLVPPAGEOFF]" : "=r"(d_)); \
+    d_; })
+#endif
+/// Whether every descriptor still has its thunk. Async-signal-safe: loads only.
+static inline bool tlv_descriptors_intact(const struct tlv_descriptor_view *const *descs, int n) {
+    for (int i = 0; i < n; i++) {
+        if (descs[i] == NULL || descs[i]->thunk == NULL) return false;
+    }
+    return true;
+}
+// END TlvThunkGuard
+
+/// The thread-locals jit_crash_handler reads (it reads none on the main thread).
+static bool jit_handler_tlv_intact(void) {
+#if defined(__aarch64__)
+    const struct tlv_descriptor_view *const descs[] = {
+        TLV_DESCRIPTOR_OF(in_jit), TLV_DESCRIPTOR_OF(jit_frame), TLV_DESCRIPTOR_OF(jit_saved_pc),
+        TLV_DESCRIPTOR_OF(jit_last_host_fault), TLV_DESCRIPTOR_OF(jit_last_x7),
+        TLV_DESCRIPTOR_OF(jit_last_x10), TLV_DESCRIPTOR_OF(jit_crash_count),
+        TLV_DESCRIPTOR_OF(ish_thread_marker),
+    };
+    return tlv_descriptors_intact(descs, (int)(sizeof descs / sizeof descs[0]));
+#else
+    return true;
+#endif
+}
+
 /// Hand a crash signal from a thread iSH does not own to the handler that was
 /// installed before ours (the app's crash record), then end it so the system
 /// records the REAL exception (a synchronous fault re-faults under SIG_DFL).
@@ -458,9 +564,11 @@ static void jit_forward_non_ish_signal(int sig, siginfo_t *info, void *ctx) {
     // The old SIG_DFL + raise() reported every fault as EXC_CRASH with
     // codes 0 and far 0, and skipped the app's record entirely.
     if (sig > 0 && sig < NSIG) {
+        // [FIX-261107-06] An empty entry is recorded too: g_prev_crash_actions
+        // sits in __bss, and the wipe behind the PC 0 crashes zeroes it.
+        // minis_crash_signal_record runs at most once per process.
         struct sigaction *prev = &g_prev_crash_actions[sig];
-        if ((prev->sa_flags & SA_SIGINFO) && prev->sa_sigaction != NULL
-            && prev->sa_sigaction != jit_crash_handler) {
+        if (prev->sa_sigaction != jit_crash_handler) {
             minis_crash_signal_record(sig, info, ctx, "ish-chained");
         }
     }
@@ -478,6 +586,42 @@ static void jit_crash_handler(int sig, siginfo_t *info, void *ctx) {
         jit_forward_non_ish_signal(sig, info, ctx);
         return;
     }
+    // [FEAT-261107-04] A write into a read-only guard page is the stray write
+    // the pages exist to catch, even from JIT / gadget code: never treat it as
+    // a guest fault to recover. Record it (the writer's registers and frames)
+    // and end with the real exception. Registry reads only, no thread-locals.
+    if ((sig == SIGSEGV || sig == SIGBUS) && info && minis_guard_hit(info->si_addr)) {
+        minis_crash_signal_record(sig, info, ctx, "ish-guard-page");
+        minis_signal_finish(sig, info, ctx);
+        return;
+    }
+    // [FIX-261104-35] Same for any thread once the __thread_vars thunks read 0:
+    // reading in_jit would jump to 0x0 and bury the real fault (see
+    // TlvThunkGuard). An iSH thread can then no longer be told apart or
+    // recovered either, so the app ends with the real exception on record.
+    //
+    // [FIX-261107-06] Every TLV descriptor of the image, not only the eight
+    // this handler reads: the libish code it calls next (fastmem, recovery,
+    // printk) reads others such as `current`. And record directly: the
+    // forwarding path checks g_prev_crash_actions, which sits in __bss and is
+    // wiped by the same write, so it would skip the record.
+    if (!jit_handler_tlv_intact() || minis_tlv_state() == 0) {
+        static const char zeroed[] =
+            "\n=== [BssCanary] crash signal with zeroed __thread_vars thunks: forwarded without reading TLS ===\n";
+        write(STDERR_FILENO, zeroed, sizeof(zeroed) - 1);
+        minis_crash_signal_record(sig, info, ctx, "ish-tlv-damaged");
+        minis_signal_finish(sig, info, ctx);
+        return;
+    }
+#if TARGET_OS_OSX
+    // [FEAT-261027-17] A fastmem fault is not a crash: libish opens the page
+    // or moves pc to the access's slow path, and the native code goes on.
+    // Without this, the first one after a fall back to the JIT (no hypervisor
+    // entitlement, ISH_HVF=0, more guest threads than vCPUs) was handled as a
+    // crash.
+    if ((sig == SIGSEGV || sig == SIGBUS) && jit_fastmem_fault && jit_fastmem_fault(ctx))
+        return;
+#endif
 #ifdef __aarch64__
     if ((sig == SIGSEGV || sig == SIGBUS) && in_jit) {
         ucontext_t *uc = (ucontext_t *)ctx;
@@ -485,17 +629,43 @@ static void jit_crash_handler(int sig, siginfo_t *info, void *ctx) {
         // _cpu is in x1 — pointer to cpu_state within fiber_frame
         uint64_t cpu_ptr = uc->uc_mcontext->__ss.__x[1];
 
+        // [T-ish-jit-recovery-frame-check] in_jit covers the C helpers the
+        // gadgets call too (tlb_handle_miss -> mem_ptr -> malloc), and they
+        // reuse x1 for arguments - there it holds a guest address, not the
+        // cpu. A host fault in that code used to be "recovered" by reading
+        // exit_sp through x1 and writing the fault into x1+272/840/848, i.e.
+        // into whatever host memory that number happened to name. Only a
+        // fault with x1 == this run's frame is a gadget/native fault we can
+        // unwind; anything else falls through to the parked-thread path.
+        if (cpu_ptr == 0 || cpu_ptr != (uint64_t)jit_frame) {
+            char fmsg[160];
+            int flen = snprintf(fmsg, sizeof(fmsg),
+                "\n=== iSH JIT recovery refused: x1 0x%llx is not the run's frame 0x%llx (host fault in a helper) ===\n",
+                (unsigned long long)cpu_ptr, (unsigned long long)(uint64_t)jit_frame);
+            write(STDERR_FILENO, fmsg, flen);
+            goto not_recoverable;
+        }
+
         // [T-jit-recovery-offsets] Never resume on a stack pointer that is not
         // this thread's: a bad one faults again with nowhere to put the signal
         // frame, and XNU then kills the WHOLE app (SIGILL). fiber_enter saved
-        // exit_sp above the frames we are unwinding, so it must be 16-byte
-        // aligned and lie in (current sp, top of this thread's stack]. If not,
-        // fall through and park only this guest thread (below).
+        // exit_sp at or above the frames we are unwinding, so it must be
+        // 16-byte aligned and lie in [current sp, top of this thread's stack].
+        // If not, fall through and park only this guest thread (below).
+        //
+        // [T-ish-jit-recovery-equal-sp] The lower bound is inclusive: exit_sp
+        // is sp right after fiber_enter's prologue, and gadgets run on that
+        // same sp (only a few, e.g. the crypto ones, push below it). So a
+        // fault inside an ordinary gadget has cur_sp == exit_sp. The old
+        // strict `>` refused exactly that case - a JVM writing hs_err probes a
+        // PROT_NONE page, the host SIGBUS lands in a gadget - and every refusal
+        // parked the thread forever while it held the mm read lock, so other
+        // threads' mmap waited on the write lock and kill -9 could not reap it.
         uint64_t exit_sp = *(uint64_t *)(cpu_ptr + CRASH_LOCAL_jit_exit_sp);
         uint64_t cur_sp = uc->uc_mcontext->__ss.__sp;
         uint64_t stack_top = (uint64_t)pthread_get_stackaddr_np(pthread_self());
         bool sp_ok = exit_sp != 0 && (exit_sp & 0xf) == 0
-            && exit_sp > cur_sp && exit_sp <= stack_top;
+            && exit_sp >= cur_sp && exit_sp <= stack_top;
         if (sp_ok) {
             if (jit_crash_sync) jit_crash_sync(uc);
 
@@ -535,10 +705,11 @@ static void jit_crash_handler(int sig, siginfo_t *info, void *ctx) {
         }
         char msg[160];
         int mlen = snprintf(msg, sizeof(msg),
-            "\n=== iSH JIT recovery refused: exit_sp 0x%llx outside (sp 0x%llx, top 0x%llx] ===\n",
+            "\n=== iSH JIT recovery refused: exit_sp 0x%llx outside [sp 0x%llx, top 0x%llx] ===\n",
             (unsigned long long)exit_sp, (unsigned long long)cur_sp, (unsigned long long)stack_top);
         write(STDERR_FILENO, msg, mlen);
     }
+not_recoverable: ;
 #endif
     // Check if this is an iSH guest thread by testing the thread-local `in_jit` variable.
     // `in_jit` is only ever set on iSH execution threads. For non-iSH threads (e.g. Swift
@@ -550,7 +721,6 @@ static void jit_crash_handler(int sig, siginfo_t *info, void *ctx) {
     // Note: `in_jit` is 0 here (the in_jit==1 case was handled above). We use a separate
     // thread-local marker set when iSH threads start, to distinguish iSH threads with
     // in_jit==0 (between JIT runs) from non-iSH threads (never set).
-    extern __thread int ish_thread_marker;
     if (!ish_thread_marker) {
         jit_forward_non_ish_signal(sig, info, ctx);
         return;
@@ -581,6 +751,23 @@ static void jit_crash_handler(int sig, siginfo_t *info, void *ctx) {
     int n = backtrace(bt, 20);
     backtrace_symbols_fd(bt, n, STDERR_FILENO);
 
+    // [T-ish-crash-park-pids-lock] This thread is about to sleep forever. If it
+    // faulted inside a pids_lock critical section, parking it with the lock
+    // held stops every later fork() in task_create_ - the whole guest freezes
+    // while the app looks alive (2026-10-14: a leaked gh thread faulted in
+    // poll_wait's idle check). Whatever it was doing under the lock is lost
+    // either way; releasing it at least lets the rest of the guest run. Only
+    // pids_lock is checked: it is the one lock every fork needs, and lock_t
+    // records its owner. A last line of defence - the kernel fixes
+    // (T-ish-leaked-thread-poll, T-ish-exit-valve-progress) remove the known
+    // path into this.
+    if (pthread_equal(pids_lock.owner, pthread_self())) {
+        static const char released[] =
+            "[iSH][CRASH-PARK] crashed thread held pids_lock; releasing it before parking\n";
+        write(STDERR_FILENO, released, sizeof(released) - 1);
+        unlock(&pids_lock);
+    }
+
     // Block all signals and suspend this thread forever.
     // pthread_exit() triggers SIGTRAP on iOS in certain thread states.
     sigset_t all;
@@ -610,7 +797,7 @@ static void ish_memory_governor_tick(bool pressureCritical) {
     uint64_t footprint = 0;
     if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) == KERN_SUCCESS)
         footprint = info.phys_footprint;
-    uint64_t avail = (uint64_t)os_proc_available_memory();
+    uint64_t avail = (uint64_t)ish_available_memory();
     if (footprint == 0 || avail == 0)
         return; // couldn't measure — the staleness rule handles a dead feed
     ish_set_memory_status(footprint + avail, avail, pressureCritical);
@@ -960,6 +1147,14 @@ static void data_once_watch_start(const void *anchor, data_once_watch_log_fn log
 }
 // END DataOnceWatch
 
+// [FEAT-261107-03] Canaries in this file's __data and __bss, next to iSH's statics.
+MINIS_DIAG_CANARIES(ishkernel, 3, 4)
+// [FEAT-261107-04] Read-only guard pages beside them: this file's statics open
+// __data and __bss, so one page sits at the start of __data and one at the
+// start of __bss, just above the TLV descriptors (__thread_vars).
+MINIS_DIAG_GUARD_PAGE(data, "__DATA,__data")
+MINIS_DIAG_GUARD_PAGE_BSS(bss)
+
 static void data_once_watch_nslog(const char *line) {
     NSLog(@"ISHKernel: %s", line);
 }
@@ -971,9 +1166,25 @@ static void data_once_watch_install(void) {
     data_once_watch_start((const void *)&data_once_watch_install, data_once_watch_nslog);
 }
 
+static double g_bss_canary_started_uptime;
+
 /// [T-crash-quickaction-tlv] Logs once if a canary set at install has
 /// changed - the app's own static data was overwritten. Cheap: four loads.
 static void bss_canary_check(void) {
+    // [FEAT-261107-03] The app-wide canaries and every TLV descriptor
+    // (CrashSignalHandler.m DiagCore): logs only when what is damaged changed.
+    NSString *canaries = minis_canary_check_report(0);
+    if (canaries) NSLog(@"ISHKernel: [BssCanary] ⚠️ %@", canaries);
+    // [FIX-261104-35] The TLV descriptors' thunks, which the earlier canaries
+    // and DataOnceWatch do not cover, so the wipe gets a time in the log
+    // instead of surfacing hours later as a PC 0 crash.
+    static bool tlv_reported;
+    if (!tlv_reported && !jit_handler_tlv_intact()) {
+        tlv_reported = true;
+        NSLog(@"ISHKernel: [BssCanary] ⚠️ __thread_vars TLV descriptor thunk(s) read 0 %.0fs after the canaries were set - "
+              "the app's static data was overwritten; a later crash anywhere is likely (zero metadata caches, PC 0)",
+              [[NSProcessInfo processInfo] systemUptime] - g_bss_canary_started_uptime);
+    }
     static bool reported;
     if (reported) return;
     uint64_t b0 = g_bss_canary_before[0], b1 = g_bss_canary_before[1];
@@ -989,6 +1200,7 @@ static void bss_canary_check(void) {
 static void bss_canary_start(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
+        g_bss_canary_started_uptime = [[NSProcessInfo processInfo] systemUptime];
         g_bss_canary_before[0] = g_bss_canary_before[1] = BSS_CANARY_PATTERN;
         g_bss_canary_after[0] = g_bss_canary_after[1] = BSS_CANARY_PATTERN;
         static dispatch_source_t timer;
@@ -1107,6 +1319,9 @@ static void handle_process_exit(struct task *task, int code) {
 
     pid_t pid = task->pid;
     dispatch_async(dispatch_get_main_queue(), ^{
+#if TARGET_OS_OSX
+        log_vm_engine_details_once();
+#endif
         [[NSNotificationCenter defaultCenter]
             postNotificationName:ISHProcessExitedNotification
             object:nil
@@ -1115,6 +1330,18 @@ static void handle_process_exit(struct task *task, int code) {
 }
 
 #pragma mark - ISHKernel Implementation
+
+/// [FEAT-261027-15] An app thread lent to the iSH kernel for one scope:
+/// `int x __attribute__((cleanup(diag_borrow_scope_end))) = diag_borrow_scope_begin();`
+/// ends the span on every return.
+static int diag_borrow_scope_begin(void) {
+    minis_ish_diag_borrow_begin();
+    return 0;
+}
+static void diag_borrow_scope_end(int *unused) {
+    (void) unused;
+    minis_ish_diag_borrow_end();
+}
 
 @implementation ISHKernel {
     BOOL _isBooted;
@@ -1129,6 +1356,27 @@ static void handle_process_exit(struct task *task, int code) {
     NSTimer *_commandTimeoutTimer;
     dispatch_queue_t _commandQueue;
 }
+
+#pragma mark - Diagnostics switch [FEAT-261107-03]
+
+// BEGIN ShellRuntimeSwitch
+/// [FEAT-261107-03] INV-261107-03 H2: is iSH the writer that wipes the app's
+/// static data? An affected tester turns this on and runs as usual; if the
+/// PC=0 / BoringSSL crashes stop, iSH is implicated. Off by default: an absent
+/// key reads NO, and nothing else on the boot path changes.
+static NSString *const ShellRuntimeDisabledDefaultsKey = @"diagDisableShellRuntime";
+const int ISHKernelBootDisabledByDiagnostics = -95;   // -EOPNOTSUPP
+
++ (BOOL)isShellRuntimeDisabledForDiagnostics {
+    static BOOL disabled;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        disabled = [NSUserDefaults.standardUserDefaults boolForKey:ShellRuntimeDisabledDefaultsKey];
+        if (disabled) NSLog(@"ISHKernel: [Diag] the shell runtime is off for this run (diagnostics switch)");
+    });
+    return disabled;
+}
+// END ShellRuntimeSwitch
 
 #pragma mark - AOJIT [T-ios-aojit]
 
@@ -1193,8 +1441,26 @@ static void handle_process_exit(struct task *task, int code) {
         NSLog(@"ISHKernel: Already booted");
         return 0;
     }
+    // [FEAT-261107-03] The diagnostics switch: nothing of iSH starts. The
+    // callers check it first; this is the backstop.
+    if ([ISHKernel isShellRuntimeDisabledForDiagnostics]) {
+        NSLog(@"ISHKernel: [Diag] boot skipped - the shell runtime is off (diagnostics switch)");
+        return ISHKernelBootDisabledByDiagnostics;
+    }
 
     int err;
+
+#if TARGET_OS_OSX
+    // [FEAT-261027-17] Run guest code in the JIT instead of the
+    // Hypervisor.framework VM, without a rebuild: launch with
+    // `-ISHForceJIT YES` (or set the defaults key). libish reads ISH_HVF once,
+    // at its first hvf_on(), which the boot below makes, so it must be set
+    // here. An ISH_HVF already in the environment (an Xcode scheme) wins.
+    if ([NSUserDefaults.standardUserDefaults boolForKey:@"ISHForceJIT"] && getenv("ISH_HVF") == NULL) {
+        setenv("ISH_HVF", "0", 1);
+        NSLog(@"ISHKernel: ISHForceJIT set: guest code runs in the JIT");
+    }
+#endif
 
     // 0. Install JIT crash recovery handler (must be before any JIT code runs)
     install_jit_crash_handler();
@@ -1244,7 +1510,7 @@ static void handle_process_exit(struct task *task, int code) {
     // installed a nominal 1953MB cap that really allowed ~7.6GB, and the
     // runaway compile reached jetsam at 3361MB without one refusal firing.
     {
-        size_t avail = os_proc_available_memory();
+        size_t avail = ish_available_memory();
         size_t hostPage = (size_t)getpagesize();
         if (avail > 0 && hostPage > 0) {
             // See the GUEST_MEMORY_SHARE box above before changing this.
@@ -1397,32 +1663,48 @@ static void handle_process_exit(struct task *task, int code) {
 
     // 9. Register native binary bindings (ffmpeg, etc.)
     ffmpeg_offload_register();
+#if TARGET_OS_IOS
+    clipboard_offload_register();
+    healthkit_offload_register();
+    alarm_offload_register();
+    media_offload_register();
+    device_offload_register();
+    homekit_offload_register();
+    player_offload_register();
+    nfc_offload_register();
+#else
+    // macOS (PLATFORM_DIFFS M-1, M-28): HealthKit, HomeKit, NFC and AlarmKit
+    // do not exist there; the clipboard, device, media and player offloads
+    // need an AppKit port.
+    noff_register_unavailable("apple-clipboard", "/usr/local/bin/apple-clipboard");
+    noff_register_unavailable("apple-healthkit", "/usr/local/bin/apple-healthkit");
+    noff_register_unavailable("apple-alarm", "/usr/local/bin/apple-alarm");
+    noff_register_unavailable("apple-media", "/usr/local/bin/apple-media");
+    noff_register_unavailable("apple-device", "/usr/local/bin/apple-device");
+    noff_register_unavailable("apple-homekit", "/usr/local/bin/apple-homekit");
+    noff_register_unavailable("apple-player", "/usr/local/bin/apple-player");
+    noff_register_unavailable("apple-nfc", "/usr/local/bin/apple-nfc");
+#endif
     calendar_offload_register();
     location_offload_register();
     weather_offload_register();
     vision_offload_register();
     open_offload_register();
-    clipboard_offload_register();
-    healthkit_offload_register();
     photos_offload_register();
     maps_offload_register();
     nlp_offload_register();
-    alarm_offload_register();
-    media_offload_register();
     speak_offload_register();
     speech_offload_register();
-    device_offload_register();
-    homekit_offload_register();
     notification_offload_register();
-    player_offload_register();
     model_use_offload_register();
     reminders_offload_register();
     bluetooth_offload_register();
-    nfc_offload_register();
     sessions_offload_register();
     scheduled_offload_register();
     browser_use_offload_register();
     config_offload_register();
+    // [FEAT-261018-12] Bonjour / AWDL bridge (Network.framework) for guest programs.
+    bonjour_offload_register();
     // Registered in every build: the `minis-debug logs` subcommand reads the
     // app's own runtime log in-process (OSLogStore + LoggingManager) and must
     // work on Release devices (T-ios-minis-debug-logs-oslogstore). The
@@ -1432,6 +1714,23 @@ static void handle_process_exit(struct task *task, int code) {
 
     _isBooted = YES;
     NSLog(@"ISHKernel: Kernel initialized successfully");
+#if TARGET_OS_OSX
+    // [FEAT-261027-17] Which engine runs guest code, and why. Before this
+    // the host log had no engine line at all. In the JIT, libish's text
+    // ("engine: jit (no VM: ...)") is complete now; in the VM its first line
+    // would claim 8-bit ASIDs, because the width is read from the first
+    // vCPU, which no guest thread has yet - so only the engine here, and the
+    // full text after the first command (log_vm_engine_details_once).
+    if (ISHEngineIsVM()) {
+        NSLog(@"ISHKernel: engine: vm (Hypervisor.framework); details after the first command");
+    } else if (hvf_describe) {
+        char engine[1024];
+        hvf_describe(engine, sizeof engine);
+        NSLog(@"ISHKernel: %s", engine);
+    } else {
+        NSLog(@"ISHKernel: engine: jit (this libish has no VM engine)");
+    }
+#endif
 
     return 0;
 }
@@ -1440,6 +1739,16 @@ static void handle_process_exit(struct task *task, int code) {
     // Create /dev directory structure
     generic_mkdirat(AT_PWD, "/dev", 0755);
     generic_mkdirat(AT_PWD, "/dev/pts", 0755);
+#if TARGET_OS_OSX
+    // [FEAT-261027-17] POSIX shared memory (shm_open, sem_open) lives in
+    // /dev/shm, which the rootfs does not have: Python's multiprocessing
+    // failed with FileNotFoundError under both engines. A plain directory, not
+    // a tmpfs, so what a crashed program leaves there stays. The mode is set
+    // again every boot (mkdirat leaves an existing one as it is).
+    generic_mkdirat(AT_PWD, "/dev/shm", 01777);
+    struct attr shm_mode = {.type = attr_mode, .mode = S_IFDIR | 01777};
+    generic_setattrat(AT_PWD, "/dev/shm", shm_mode, true);
+#endif
 
     // TTY devices
     generic_mknodat(AT_PWD, "/dev/tty1", S_IFCHR|0666, dev_make(TTY_CONSOLE_MAJOR, 1));
@@ -1472,8 +1781,29 @@ static void handle_process_exit(struct task *task, int code) {
     [self configureDns];
 }
 
-/// Build resolv.conf content from iOS system resolver state.
+/// [T-ios-dns-config-serialized] One pass at a time. This is reached from
+/// the network path monitor's queue, from the main thread (launch, rootfs
+/// screen) and from the config registry, with nothing between them; the
+/// resolver state below and the resolv.conf write then ran concurrently.
+/// Crash reports 1.13(4) macOS, 1.15(11) and 1.16(1) iOS 27: SIGTRAP in
+/// libsystem_notify under res_ninit, called from here on the monitor's
+/// queue. The lock is not what fixed that: the cause was the res_nclose
+/// below (now res_ndestroy) - see the comment there. Serializing stays
+/// because the passes and the resolv.conf write did run concurrently.
 - (void)configureDns {
+    static NSLock *lock;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ lock = [NSLock new]; });
+    [lock lock];
+    @try {
+        [self configureDnsSerialized];
+    } @finally {
+        [lock unlock];
+    }
+}
+
+/// Build resolv.conf content from iOS system resolver state.
+- (void)configureDnsSerialized {
     // [T-ios-log-noise-reduction] This routine ran on every network change and
     // emitted ~10 NSLog lines each pass (~1.5k lines/day). Collapsed into a
     // single summary line at the end; the failure paths (res_ninit fail,
@@ -1541,7 +1871,15 @@ static void handle_process_exit(struct task *task, int code) {
             }
         }
 
-        res_nclose(&res);
+        // res_ndestroy, not res_nclose. Each res_ninit registers a
+        // libnotify watch for the system DNS configuration
+        // (notify_register_check from _dns_open_sys_config_notify), and only
+        // res_ndestroy cancels it. With res_nclose the registrations pile
+        // up once per network change until libnotify's per-process limit
+        // traps (check_ipc_registration_limit, SIGTRAP) - about 9,500 calls
+        // in a loop on macOS 27; res_ndestroy ran 200,000 without a trap.
+        // res_ndestroy closes the sockets as well.
+        res_ndestroy(&res);
     } else {
         NSLog(@"ISHKernel: [DNS] res_ninit failed — skipping system DNS");
     }
@@ -1669,7 +2007,7 @@ static void handle_process_exit(struct task *task, int code) {
     NSFileManager *fm = [NSFileManager defaultManager];
 
     // Determine host path: Library/MinisChat/dns/resolv.conf
-    NSString *library = [NSSearchPathForDirectoriesInDomains(NSLibraryDirectory, NSUserDomainMask, YES) firstObject];
+    NSString *library = MinisLibraryDirectory();
     NSString *dnsDir = [library stringByAppendingPathComponent:@"MinisChat/dns"];
     _dnsHostPath = [dnsDir stringByAppendingPathComponent:@"resolv.conf"];
 
@@ -1697,6 +2035,8 @@ static void handle_process_exit(struct task *task, int code) {
         }
         // Fallback: write directly through VFS like original iSH
         struct task *prev = current;
+        int diagBorrow __attribute__((cleanup(diag_borrow_scope_end))) = diag_borrow_scope_begin();   // [FEAT-261027-15]
+        (void) diagBorrow;
         current = pid_get_task(1);
         if (current) {
             NSString *seed = [NSString stringWithContentsOfFile:_dnsHostPath encoding:NSUTF8StringEncoding error:nil];
@@ -1737,6 +2077,10 @@ static void handle_process_exit(struct task *task, int code) {
     // This must be done in a background thread
     NSArray<NSString *> *commandCopy = [command copy];
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        // [FEAT-261027-15] This GCD worker runs kernel code (do_execve renames
+        // it) until the block returns, on every path out of it.
+        int diagBorrow __attribute__((cleanup(diag_borrow_scope_end))) = diag_borrow_scope_begin();
+        (void) diagBorrow;
         // Create a new child process of init
         int err = become_new_init_child();
         if (err < 0) {
@@ -1826,7 +2170,7 @@ static void handle_process_exit(struct task *task, int code) {
 
         KERNEL_ENVP_APPEND("TERM=xterm-256color");
         KERNEL_ENVP_APPEND("HOME=/root");
-        KERNEL_ENVP_APPEND("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/opt/bin");
+        KERNEL_ENVP_APPEND("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/opt/bin:/usr/local/minis-custom/bin");
         KERNEL_ENVP_APPEND("LANG=C.UTF-8");
         KERNEL_ENVP_APPEND("CHARSET=UTF-8");
         KERNEL_ENVP_APPEND("ENV=/etc/profile");
@@ -1834,6 +2178,19 @@ static void handle_process_exit(struct task *task, int code) {
         // preview shim. Needed for interactive terminal sessions too, where
         // Python's webbrowser module picks $BROWSER before $DISPLAY probing.
         KERNEL_ENVP_APPEND("BROWSER=/usr/local/bin/minis-open");
+        // [T-ios-java-defaults] HotSpot default that suits the emulated guest: C1
+        // only. Measured on vphone with OpenJDK 17 (2026-10-15): javac of 4 files
+        // 17.3-19.3 s with the default tiered C2, 6.2-6.7 s with C1 only; an
+        // integer loop 2.2-2.4 s vs 0.43 s - C2 itself is costly to run under
+        // emulation (long FP-heavy loops can still do better on C2; pass
+        // -XX:TieredStopAtLevel=4). No collector is preset: with C1 only, SerialGC
+        // was no faster than G1 (javac 6.2-6.5 vs 6.4-6.7 s, startup ~0.2 s slower)
+        // and a preset collector makes every command line that picks its own
+        // (-XX:+UseG1GC, -XX:+UseParallelGC) fail with "Multiple garbage collectors
+        // selected". JAVA_TOOL_OPTIONS (not JDK_JAVA_OPTIONS) so javac/jar/build
+        // tools and JDK 8 get it too; the command line still wins, and the JVM
+        // prints "Picked up JAVA_TOOL_OPTIONS: ..." on stderr when it applies.
+        KERNEL_ENVP_APPEND("JAVA_TOOL_OPTIONS=-XX:TieredStopAtLevel=1");
 
         // Inject device timezone so iSH userspace sees local time.
         // Use POSIX TZ format with a fixed name to avoid abbreviations like "GMT+8"
@@ -1856,14 +2213,23 @@ static void handle_process_exit(struct task *task, int code) {
         }
 
         // Inject runtime compatibility env vars (matches xX_main_Xx.h / kernel/exec.c)
+#if TARGET_OS_OSX
+        // [FEAT-261027-17] In the Hypervisor.framework VM guest code runs
+        // natively and libish leaves GOMAXPROCS, PYTHONMALLOC and node's
+        // zero_free.so out (kernel/exec.c); it only adds what is unset, so
+        // setting them here would override that. Same test as libish's.
+        const bool vm = ISHEngineIsVM();
+#else
+        const bool vm = false;
+#endif
         KERNEL_ENVP_APPEND("GODEBUG=asyncpreemptoff=1");
-        KERNEL_ENVP_APPEND("GOMAXPROCS=2");
+        if (!vm) KERNEL_ENVP_APPEND("GOMAXPROCS=2");
         KERNEL_ENVP_APPEND("NO_COLOR=1");
-        KERNEL_ENVP_APPEND("PYTHONMALLOC=malloc");
+        if (!vm) KERNEL_ENVP_APPEND("PYTHONMALLOC=malloc");
         KERNEL_ENVP_APPEND("PYTHONDONTWRITEBYTECODE=1");
 
         // Node-specific: LD_PRELOAD for zero_free.so
-        if (is_node) {
+        if (is_node && !vm) {
             KERNEL_ENVP_APPEND("LD_PRELOAD=/lib/zero_free.so");
         }
 
@@ -1908,6 +2274,29 @@ static void handle_process_exit(struct task *task, int code) {
 - (void)sendInputString:(NSString *)input {
     NSData *data = [input dataUsingEncoding:NSUTF8StringEncoding];
     [self sendInput:data];
+}
+
+- (int)killConsoleSession {
+    struct tty *tty = _consoleTTY;
+    if (tty == NULL) return 0;
+    lock(&tty->lock);
+    pid_t_ sid = tty->session;
+    unlock(&tty->lock);
+    if (sid <= 0) return 0;
+    int count = 0;
+    // pids_lock guards the session list, as in send_group_signal.
+    lock(&pids_lock);
+    struct pid *pid = pid_get(sid);
+    if (pid != NULL) {
+        struct tgroup *group;
+        list_for_each_entry(&pid->session, group, session) {
+            send_signal(group->leader, SIGKILL_, SIGINFO_NIL);
+            count++;
+        }
+    }
+    unlock(&pids_lock);
+    NSLog(@"ISHKernel: killConsoleSession sid=%d signalled=%d", sid, count);
+    return count;
 }
 
 - (void)setTerminalSize:(int)columns rows:(int)rows {
@@ -2394,8 +2783,7 @@ static int ish_throttle_trampoline(void) {
 
 #pragma mark - Background CPU Governor (closed-loop sliding window)
 
-// [T-ish-bg-cpu-governor] Closed-loop governor per
-// docs/internal/ish-bg-cpu-governor-design.md. iOS 26 background budget (empirical,
+// [T-ish-bg-cpu-governor] Closed-loop governor. iOS 26 background budget (empirical,
 // IPS 2026-08-02): 48 CPU-s per 60s sliding window, enforced by kill.
 // Sense what iOS bills (process-wide CPU via proc_pid_rusage), drive the
 // Q16 throttle ratio as feedback so actuator inaccuracy cannot break safety.
@@ -2749,8 +3137,8 @@ static uint64_t cputop_prev_lookup(mach_port_t port) {
 }
 
 // Fill guest details for the hot threads. TRYLOCK only: skipping is free.
-static void cputop_describe_guests(cputop_hot_t *hot, int nhot, char out[][96]) {
-    for (int i = 0; i < nhot; i++) out[i][0] = '\0';
+static void cputop_describe_guests(cputop_hot_t *hot, int nhot, char out[][96], unsigned sysc_out[]) {
+    for (int i = 0; i < nhot; i++) { out[i][0] = '\0'; sysc_out[i] = 0; }
     if (trylock(&pids_lock) != 0) return;
     for (int i = 1; i < MAX_PID; i++) {
         struct pid *p = pid_get(i);
@@ -2764,6 +3152,7 @@ static void cputop_describe_guests(cputop_hot_t *hot, int nhot, char out[][96]) 
             if (hot[h].port != tp) continue;
             char comm[17]; memcpy(comm, t->comm, 16); comm[16] = '\0';
             unsigned sysc = t->group ? atomic_load(&t->group->syscall_count) : 0;
+            sysc_out[h] = t->syscall_restart_num;
             snprintf(out[h], 96, " guest pid=%d comm=%s last=%s(%u) sys=%u blk=%d",
                      t->pid, comm, cputop_syscall_name(t->syscall_restart_num),
                      t->syscall_restart_num, sysc, t->blocking ? 1 : 0);
@@ -2772,7 +3161,281 @@ static void cputop_describe_guests(cputop_hot_t *hot, int nhot, char out[][96]) 
     unlock(&pids_lock);
 }
 
+// [T-ish-freeze-watch] Freeze detector state, driven from cputop_tick (its
+// queue is the only writer). Field case 2026-10-13: the guest made no fork and
+// no syscall for 30 minutes while shell spawns waited; every host log kept
+// running and none said so. Inputs are lock-free counters only - a frozen
+// guest may be frozen because a kernel lock is held.
+static struct ish_freeze_watch g_freeze_watch;
+static _Atomic int64_t g_freeze_frozen_for_s;   // published for the heartbeat
+
+// Host samplers on their own queues report a tick here (ISHKernel
+// +noteSamplerTick:). If one goes silent for 2x its period, this sampler -
+// which may still be running - says so.
+#define SAMPLER_SLOTS 1
+static const char *const k_sampler_names[SAMPLER_SLOTS] = { "PortMonitor/ResourceTrack" };
+static const uint64_t k_sampler_period_ns[SAMPLER_SLOTS] = { 60ULL * 1000000000ULL };
+static _Atomic uint64_t g_sampler_last_ns[SAMPLER_SLOTS];
+static uint64_t g_sampler_reported_ns[SAMPLER_SLOTS];   // 0 = not currently reported silent
+// Last freeze_watch_tick and the end of the last long gap between ticks. A
+// gap means the app was suspended: no sampler ran, so silence is measured
+// from the resume, not from before it.
+static uint64_t g_freeze_prev_tick_ns, g_freeze_resumed_ns;
+
+static void freeze_watch_tick(uint64_t now, uint64_t forks, unsigned nthreads) {
+    uint64_t syscalls = atomic_load_explicit(&ish_guest_syscalls, memory_order_relaxed);
+    int64_t live = atomic_load_explicit(&ish_live_guest_procs, memory_order_relaxed);
+    uint64_t pending_since = ISHShellSpawnPendingSinceNs();
+    uint64_t was_frozen_s = ish_freeze_watch_frozen_for_s(&g_freeze_watch, now);
+    struct ish_freeze_sample s = { .now_ns = now, .forks = forks, .syscalls = syscalls,
+                                   .live_procs = live, .spawn_pending_since_ns = pending_since };
+    enum ish_freeze_event e = ish_freeze_watch_step(&g_freeze_watch, s);
+    uint64_t frozen_s = ish_freeze_watch_frozen_for_s(&g_freeze_watch, now);
+    atomic_store_explicit(&g_freeze_frozen_for_s, (int64_t)frozen_s, memory_order_relaxed);
+    uint64_t pending_s = pending_since && now > pending_since ? (now - pending_since) / 1000000000ULL : 0;
+    switch (e) {
+        case ISH_FREEZE_ENTERED:
+            NSLog(@"ISHKernel: [iSH][FREEZE] no guest progress for %llus while a spawn has waited %llus - liveProcs=%lld forks=%llu syscalls=%llu hostThreads=%u. Shell commands will not start or exit until the guest recovers or the app restarts.",
+                  frozen_s, pending_s, live, forks, syscalls, nthreads);
+            break;
+        case ISH_FREEZE_STILL:
+            NSLog(@"ISHKernel: [iSH][FREEZE] still frozen for %llus - spawn waiting %llus, liveProcs=%lld",
+                  frozen_s, pending_s, live);
+            break;
+        case ISH_FREEZE_RECOVERED:
+            NSLog(@"ISHKernel: [iSH][FREEZE] recovered after %llus without progress", was_frozen_s);
+            break;
+        case ISH_FREEZE_NONE:
+            break;
+    }
+
+    if (g_freeze_prev_tick_ns != 0 && now - g_freeze_prev_tick_ns > 3 * CPUTOP_INTERVAL_NS)
+        g_freeze_resumed_ns = now;
+    g_freeze_prev_tick_ns = now;
+    for (int i = 0; i < SAMPLER_SLOTS; i++) {
+        uint64_t last = atomic_load_explicit(&g_sampler_last_ns[i], memory_order_relaxed);
+        if (last == 0 || now < last) continue;   // not started yet
+        uint64_t since = last > g_freeze_resumed_ns ? last : g_freeze_resumed_ns;
+        uint64_t silent = now - since;
+        if (silent >= 2 * k_sampler_period_ns[i]) {
+            if (g_sampler_reported_ns[i] == 0
+                || now - g_sampler_reported_ns[i] >= (uint64_t)ISH_FREEZE_REMIND_S * 1000000000ULL) {
+                NSLog(@"ISHKernel: [iSH][SAMPLER-STALL] %s silent for %llus (period %llus)",
+                      k_sampler_names[i], silent / 1000000000ULL, k_sampler_period_ns[i] / 1000000000ULL);
+                g_sampler_reported_ns[i] = now;
+            }
+        } else if (g_sampler_reported_ns[i] != 0) {
+            NSLog(@"ISHKernel: [iSH][SAMPLER-STALL] %s ticking again", k_sampler_names[i]);
+            g_sampler_reported_ns[i] = 0;
+        }
+    }
+}
+
+// [FIX-261020-03] Guest listening sockets after the app was suspended.
+//
+// Field case 2026-10-19 22:50: Minis was suspended for 185 s; iOS reclaimed
+// ("defunct") the listening sockets of two guest `python3` HTTP servers. On
+// resume the host kqueue kept reporting them readable and accept() kept
+// failing, so each server looped ppoll -> accept4 with no wait: two cores at
+// 92-100% for 50 minutes, 290 M syscalls, thermal "serious".
+//
+// iSH has sockrestart_on_suspend/on_resume for this, but its resume binds the
+// new socket without listen(), so the guest would be left with a socket that
+// can never accept - and the submodule is not ours to change here. Instead,
+// the guest's TCP listeners are rebuilt from the app side, in place:
+//   - found through the pid table (TRYLOCK only, like every sampler here):
+//     socket fds whose iSH listen record (fd->sockrestart.listen) is set;
+//   - their address is remembered on every CPUTop tick, because a defunct
+//     socket may no longer answer getsockname();
+//   - rebuilt by dup2()ing a fresh socket onto the same host fd (which closes
+//     the reclaimed one, frees the port, and wakes any thread blocked on it),
+//     then bind + listen on the same address with the old O_NONBLOCK /
+//     FD_CLOEXEC / IPV6_V6ONLY. The guest keeps its fd; its next ppoll
+//     registers the new socket.
+// Triggers: a resume (this 10 s timer fired > LISTEN_RESUME_GAP_NS after the
+// previous tick, i.e. the process was not running - a scene going to the
+// background while audio keeps the app running does not count), and, as a
+// backstop, a guest thread spinning in ppoll/accept for two samples in a row.
+// Limit: an epoll-based server (node) registered the old socket once, at
+// epoll_ctl; after a rebuild it stops seeing connections instead of spinning.
+extern const struct fd_ops socket_fdops;
+
+#define LISTEN_MAX              32
+#define LISTEN_RESUME_GAP_NS    (30ULL * 1000000000ULL)   // 3 missed CPUTop ticks
+#define LISTEN_SPIN_PCT         80.0
+#define LISTEN_SPIN_TICKS       2                          // consecutive samples
+#define LISTEN_SPIN_COOLDOWN_NS (300ULL * 1000000000ULL)
+
+typedef struct {
+    const struct fd *fd;     // identity only, never dereferenced from here
+    int real_fd;
+    struct sockaddr_storage addr;
+    socklen_t addr_len;
+} listen_snap_t;
+static listen_snap_t g_listen_snap[LISTEN_MAX];
+static int g_listen_snap_n;
+static uint64_t g_listen_last_cont_ns;
+static uint64_t g_listen_last_rebuild_ns;
+static int g_listen_spin_ticks;
+
+// Retained socket fds the guest has called listen() on. Caller fd_close()s
+// each one. -1 when pids_lock is contended (try again next tick).
+static int listen_collect(struct fd **out, int max) {
+    if (trylock(&pids_lock) != 0) return -1;
+    int n = 0;
+    for (int i = 1; i < MAX_PID && n < max; i++) {
+        struct pid *p = pid_get(i);
+        if (p == NULL || p->task == NULL) continue;
+        struct task *t = p->task;
+        if (t->zombie || t->exiting || t->files == NULL) continue;
+        struct fdtable *table = t->files;
+        if (trylock(&table->lock) != 0) continue;
+        for (unsigned f = 0; f < table->size && n < max; f++) {
+            struct fd *fd = table->files[f];
+            if (fd == NULL || fd->ops != &socket_fdops) continue;
+            if (list_null(&fd->sockrestart.listen)) continue;   // never listened
+            bool seen = false;
+            for (int k = 0; k < n; k++) if (out[k] == fd) { seen = true; break; }
+            if (!seen) out[n++] = fd_retain(fd);
+        }
+        unlock(&table->lock);
+    }
+    unlock(&pids_lock);
+    return n;
+}
+
+// Remember each listener's address while it can still be read.
+static void listen_snapshot(void) {
+    struct fd *fds[LISTEN_MAX];
+    int n = listen_collect(fds, LISTEN_MAX);
+    if (n < 0) return;
+    listen_snap_t fresh[LISTEN_MAX];
+    int m = 0;
+    for (int i = 0; i < n; i++) {
+        listen_snap_t s = {.fd = fds[i], .real_fd = fds[i]->real_fd, .addr_len = sizeof(struct sockaddr_storage)};
+        if (getsockname(s.real_fd, (struct sockaddr *)&s.addr, &s.addr_len) == 0
+            && (s.addr.ss_family == AF_INET || s.addr.ss_family == AF_INET6)) {
+            fresh[m++] = s;
+        } else {
+            // Unreadable now (reclaimed?): keep what was known before.
+            for (int k = 0; k < g_listen_snap_n; k++)
+                if (g_listen_snap[k].fd == s.fd && g_listen_snap[k].real_fd == s.real_fd) { fresh[m++] = g_listen_snap[k]; break; }
+        }
+        fd_close(fds[i]);
+    }
+    memcpy(g_listen_snap, fresh, sizeof(listen_snap_t) * m);
+    g_listen_snap_n = m;
+}
+
+static void listen_rebuild_all(const char *why) {
+    struct fd *fds[LISTEN_MAX];
+    int n = listen_collect(fds, LISTEN_MAX);
+    if (n < 0) {
+        NSLog(@"ISHKernel: [ListenRestart] %s: pid table busy, retry next tick", why);
+        return;
+    }
+    g_listen_last_rebuild_ns = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+    if (n == 0) {
+        NSLog(@"ISHKernel: [ListenRestart] %s: no guest listener", why);
+        return;
+    }
+    for (int i = 0; i < n; i++) {
+        struct fd *fd = fds[i];
+        int rfd = fd->real_fd;
+        int acc = -1; socklen_t alen = sizeof acc;
+        int acc_err = getsockopt(rfd, SOL_SOCKET, SO_ACCEPTCONN, &acc, &alen) == 0 ? 0 : errno;
+        struct sockaddr_storage addr; socklen_t len = sizeof addr;
+        const char *from = "live";
+        if (getsockname(rfd, (struct sockaddr *)&addr, &len) != 0
+            || (addr.ss_family != AF_INET && addr.ss_family != AF_INET6)) {
+            from = NULL;
+            for (int k = 0; k < g_listen_snap_n; k++) {
+                if (g_listen_snap[k].fd == fd && g_listen_snap[k].real_fd == rfd) {
+                    addr = g_listen_snap[k].addr; len = g_listen_snap[k].addr_len; from = "snapshot";
+                    break;
+                }
+            }
+        }
+        if (from == NULL) {
+            // No address to rebuild on (it died before a snapshot was taken).
+            // A healthy listener always answers getsockname(), so this one is
+            // broken; swap in a fresh unbound socket so that at least the
+            // guest stops spinning on it - it is never readable, and accept()
+            // fails - instead of leaving a busy loop behind.
+            int quiet = socket(AF_INET, SOCK_STREAM, 0);
+            int rc = (quiet >= 0 && dup2(quiet, rfd) >= 0) ? 0 : errno;
+            if (quiet >= 0) close(quiet);
+            NSLog(@"ISHKernel: [ListenRestart] %s: fd %d address unknown (acceptconn=%d err=%d) -> %@",
+                  why, rfd, acc, acc_err,
+                  rc ? [NSString stringWithFormat:@"neutralize FAILED errno=%d", rc] : @"neutralized (no busy poll; the server cannot accept until restarted)");
+            fd_close(fd);
+            continue;
+        }
+        int port = ntohs(addr.ss_family == AF_INET ? ((struct sockaddr_in *)&addr)->sin_port
+                                                   : ((struct sockaddr_in6 *)&addr)->sin6_port);
+        int fl = fcntl(rfd, F_GETFL);
+        if (fl < 0) fl = (fd->flags & O_NONBLOCK_) ? O_NONBLOCK : 0;
+        int fdfl = fcntl(rfd, F_GETFD);
+        int v6only = -1; socklen_t vlen = sizeof v6only;
+        if (addr.ss_family == AF_INET6) getsockopt(rfd, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, &vlen);
+
+        int fresh = socket(addr.ss_family, SOCK_STREAM, 0);
+        if (fresh < 0 || dup2(fresh, rfd) < 0) {
+            NSLog(@"ISHKernel: [ListenRestart] %s: port %d socket/dup2 failed errno=%d", why, port, errno);
+            if (fresh >= 0) close(fresh);
+            fd_close(fd);
+            continue;
+        }
+        close(fresh);
+        int one = 1;
+        setsockopt(rfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+        if (v6only >= 0) setsockopt(rfd, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, sizeof v6only);
+        int bind_err = bind(rfd, (struct sockaddr *)&addr, len) == 0 ? 0 : errno;
+        int listen_err = bind_err ? -1 : (listen(rfd, SOMAXCONN) == 0 ? 0 : errno);
+        if (fl >= 0) fcntl(rfd, F_SETFL, fl);
+        if (fdfl >= 0) fcntl(rfd, F_SETFD, fdfl);
+        NSLog(@"ISHKernel: [ListenRestart] %s: fd %d port %d (%s addr, was acceptconn=%d err=%d) -> %@",
+              why, rfd, port, from, acc, acc_err,
+              bind_err ? [NSString stringWithFormat:@"bind FAILED errno=%d (socket left unbound: accept fails, no busy poll)", bind_err]
+                       : listen_err ? [NSString stringWithFormat:@"listen FAILED errno=%d", listen_err] : @"listening again");
+        fd_close(fd);
+    }
+}
+
+// Once per CPUTop tick, before anything that may return early.
+static void listen_watch_tick(void) {
+    uint64_t cont = clock_gettime_nsec_np(CLOCK_MONOTONIC);   // counts time the process was not running
+    uint64_t gap = g_listen_last_cont_ns ? cont - g_listen_last_cont_ns : 0;
+    g_listen_last_cont_ns = cont;
+    if (gap > LISTEN_RESUME_GAP_NS) {
+        char why[64];
+        snprintf(why, sizeof why, "resumed after %llus", gap / 1000000000ULL);
+        listen_rebuild_all(why);
+        g_listen_spin_ticks = 0;
+    }
+    listen_snapshot();
+}
+
+// Backstop: a guest thread burning CPU in the accept loop's syscalls.
+static void listen_spin_check(const cputop_hot_t *hot, int nhot, const unsigned *sysc, double ival) {
+    bool spinning = false;
+    for (int h = 0; h < nhot; h++) {
+        double pct = 100.0 * (double)hot[h].delta_us / 1e6 / ival;
+        unsigned s = sysc[h];
+        // aarch64: 73 ppoll, 72 pselect6, 22 epoll_pwait, 202 accept, 242 accept4
+        if (pct >= LISTEN_SPIN_PCT && (s == 73 || s == 72 || s == 22 || s == 202 || s == 242)) { spinning = true; break; }
+    }
+    g_listen_spin_ticks = spinning ? g_listen_spin_ticks + 1 : 0;
+    if (g_listen_spin_ticks < LISTEN_SPIN_TICKS) return;
+    uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+    if (g_listen_last_rebuild_ns && now - g_listen_last_rebuild_ns < LISTEN_SPIN_COOLDOWN_NS) return;
+    NSLog(@"ISHKernel: [ListenSpin] a guest thread has spun in poll/accept at >=%.0f%% for %d samples; rebuilding guest listeners", LISTEN_SPIN_PCT, g_listen_spin_ticks);
+    listen_rebuild_all("spin backstop");
+    g_listen_spin_ticks = 0;
+}
+
 static void cputop_tick(void) {
+    listen_watch_tick();   // [FIX-261020-03]
     uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
     uint64_t proc_ns = gov_process_cpu_ns();
     uint64_t forks = atomic_load(&ish_guest_forks);
@@ -2781,7 +3444,10 @@ static void cputop_tick(void) {
     g_cputop_ticks++;
 
     thread_act_array_t threads = NULL; mach_msg_type_number_t nthreads = 0;
-    if (task_threads(mach_task_self(), &threads, &nthreads) != KERN_SUCCESS) return;
+    kern_return_t threads_kr = task_threads(mach_task_self(), &threads, &nthreads);
+    // [T-ish-freeze-watch] Before any early return: lock-free counters only.
+    freeze_watch_tick(now, forks, threads_kr == KERN_SUCCESS ? nthreads : 0);
+    if (threads_kr != KERN_SUCCESS) return;
 
     cputop_hot_t hot[CPUTOP_TOP_N]; int nhot = 0;
     uint64_t live_us = 0;
@@ -2825,9 +3491,11 @@ static void cputop_tick(void) {
     for (int k = 0; k < 3; k++) dfr[k] = fr[k] - g_cputop_last_fr[k];
     g_cputop_last_ts = now; g_cputop_last_proc_ns = proc_ns; g_cputop_last_forks = forks; memcpy(g_cputop_last_pc, pc, sizeof pc); memcpy(g_cputop_last_fr, fr, sizeof fr);
 
-    if (proc_pct < CPUTOP_MIN_PROC_PCT && (g_cputop_ticks % CPUTOP_HEARTBEAT) != 0) return;
+    if (proc_pct < CPUTOP_MIN_PROC_PCT && (g_cputop_ticks % CPUTOP_HEARTBEAT) != 0) { g_listen_spin_ticks = 0; return; }
 
-    char guest[CPUTOP_TOP_N][96]; cputop_describe_guests(hot, nhot, guest);
+    char guest[CPUTOP_TOP_N][96]; unsigned guest_sysc[CPUTOP_TOP_N];
+    cputop_describe_guests(hot, nhot, guest, guest_sysc);
+    listen_spin_check(hot, nhot, guest_sysc, ival);   // [FIX-261020-03]
     NSMutableString *line = [NSMutableString stringWithFormat:
         @"ISHKernel: [CPUTop] proc=%.0f%% live=%.0f%% churn=%.0f%% threads=%u ival=%.1fs forks=+%llu (%.0f/s) forkrate thr=+%llu byp=+%llu slept=%.0fms pathcache hit=+%llu miss=+%llu[slot=%llu gen=%llu ttl=%llu flags=%llu] inval=+%llu",
         proc_pct, live_pct, churn_pct, nthreads, ival, dforks, dforks / ival, dfr[0], dfr[1], (double)dfr[2] / 1e6,
@@ -2892,6 +3560,52 @@ void ish_cpu_top_start(void) {
     NSLog(@"ISHKernel: [CPUTop] started interval=%llus topN=%d minProc=%.0f%%", CPUTOP_INTERVAL_NS / 1000000000ULL, CPUTOP_TOP_N, CPUTOP_MIN_PROC_PCT);
 }
 
+@implementation ISHKernel (GuestListeners)
+
+- (NSInteger)debugBreakGuestListeners {
+    struct fd *fds[LISTEN_MAX];
+    int n = listen_collect(fds, LISTEN_MAX);
+    if (n < 0) return -1;
+    for (int i = 0; i < n; i++) {
+        // shutdown() on a listening socket is ENOTCONN on Darwin, so instead
+        // the listener is swapped for a dead endpoint: the port is freed (as
+        // when iOS reclaims it), the fd stays readable (EOF) and accept()
+        // fails - the state the field case spun in - and getsockname() no
+        // longer gives the TCP address, so the rebuild has to use its
+        // snapshot.
+        int sp[2];
+        int rc = socketpair(AF_UNIX, SOCK_STREAM, 0, sp);
+        if (rc == 0) {
+            shutdown(sp[0], SHUT_RDWR);
+            rc = dup2(sp[0], fds[i]->real_fd) < 0 ? -1 : 0;
+            close(sp[0]);
+            close(sp[1]);
+        }
+        NSLog(@"ISHKernel: [ListenRestart] fault injection: fd %d replaced by a dead endpoint rc=%d errno=%d", fds[i]->real_fd, rc, rc ? errno : 0);
+        fd_close(fds[i]);
+    }
+    return n;
+}
+
+@end
+
+@implementation ISHKernel (FreezeWatch)
+
+- (NSInteger)guestFrozenForSeconds {
+    return (NSInteger)atomic_load_explicit(&g_freeze_frozen_for_s, memory_order_relaxed);
+}
+
+- (NSInteger)liveGuestProcessCount {
+    return (NSInteger)atomic_load_explicit(&ish_live_guest_procs, memory_order_relaxed);
+}
+
++ (void)noteSamplerTick:(NSInteger)slot {
+    if (slot < 0 || slot >= SAMPLER_SLOTS) return;
+    atomic_store_explicit(&g_sampler_last_ns[slot], clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW), memory_order_relaxed);
+}
+
+@end
+
 @implementation ISHKernel (PathReverse)
 
 - (void)installPathReverseHandler:(ISHPathReverseHandler)handler {
@@ -2936,6 +3650,277 @@ void ish_cpu_top_start(void) {
     void *raw = (void *)CFBridgingRetain(copied);  /* retained forever */
     atomic_store_explicit(&g_path_translate_block, raw, memory_order_release);
     fakefs_set_path_translate_hook(ish_path_translate_trampoline);
+}
+
+@end
+
+// MARK: - [T-netfs-host-call] Network mounts
+
+#include "ish/fs/netfs.h"
+#import "librclone.h"
+
+// Thin adapters from iSH's netfs host-callback table to the Go netfs
+// exports. Both sides speak positive Linux errnos; nothing to translate.
+
+static int netfs_host_attach(const char *source, const char *options, uint64_t *out_handle) {
+    return MinisNetfsAttach((char *)source, (char *)options, out_handle);
+}
+
+static void netfs_host_detach(uint64_t handle) {
+    MinisNetfsDetach(handle);
+}
+
+static int netfs_host_stat(uint64_t handle, const char *path, uint64_t call, uint64_t budget_key,
+                           struct netfs_host_attr *out) {
+    uint64_t size = 0;
+    int64_t sec = 0;
+    int32_t nsec = 0, is_dir = 0;
+    int err = MinisNetfsStat(handle, (char *)path, call, budget_key, &size, &sec, &nsec, &is_dir);
+    if (err != 0)
+        return err;
+    out->size = size;
+    out->mtime_sec = sec;
+    out->mtime_nsec = nsec;
+    out->is_dir = is_dir != 0;
+    return 0;
+}
+
+static int netfs_host_readdir(uint64_t handle, const char *path, uint64_t call, uint64_t budget_key,
+                              struct netfs_host_dirent **out, size_t *out_count) {
+    minis_netfs_dirent *items = NULL;
+    size_t count = 0;
+    int err = MinisNetfsReadDir(handle, (char *)path, call, budget_key, &items, &count);
+    if (err != 0)
+        return err;
+    struct netfs_host_dirent *entries = calloc(count ? count : 1, sizeof(*entries));
+    if (entries == NULL) {
+        MinisNetfsFreeDirents(items);
+        return ENOMEM;
+    }
+    for (size_t i = 0; i < count; i++) {
+        strlcpy(entries[i].name, items[i].name, sizeof(entries[i].name));
+        entries[i].attr.size = items[i].size;
+        entries[i].attr.mtime_sec = items[i].mtime_sec;
+        entries[i].attr.mtime_nsec = items[i].mtime_nsec;
+        entries[i].attr.is_dir = items[i].is_dir != 0;
+    }
+    MinisNetfsFreeDirents(items);
+    *out = entries;
+    *out_count = count;
+    return 0;
+}
+
+static void netfs_host_free_dirents(struct netfs_host_dirent *entries) {
+    free(entries);
+}
+
+static int netfs_host_read(uint64_t handle, const char *path, uint64_t offset, void *buf, size_t len,
+                           uint64_t call, uint64_t budget_key, size_t *out_n) {
+    return MinisNetfsRead(handle, (char *)path, offset, buf, len, call, budget_key, out_n);
+}
+
+static void netfs_host_cancel(uint64_t call) {
+    MinisNetfsCancel(call);
+}
+
+static int netfs_host_status(uint64_t handle, char *buf, size_t size) {
+    return MinisNetfsStatus(handle, buf, size);
+}
+
+// Go → dmesg: state-change lines only.
+static void netfs_host_log(const char *line) {
+    netfs_log_transition(line);
+    NSLog(@"[Netfs] %s", line);
+}
+
+static void netfs_install_host_callbacks_once(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        // No MinisRcloneInitialize here: netfs builds its backends with
+        // RegInfo.NewFs and needs no rclone config, and RcloneBridge owns
+        // that one-time initialisation for the backup feature.
+        MinisNetfsSetLogger(netfs_host_log);
+        static const struct netfs_host_ops ops = {
+            .abi = NETFS_HOST_ABI,
+            .size = sizeof(struct netfs_host_ops),
+            .attach = netfs_host_attach,
+            .detach = netfs_host_detach,
+            .stat = netfs_host_stat,
+            .readdir = netfs_host_readdir,
+            .free_dirents = netfs_host_free_dirents,
+            .read = netfs_host_read,
+            .cancel = netfs_host_cancel,
+            .status = netfs_host_status,
+        };
+        int err = netfs_set_host_ops(&ops);
+        NSLog(@"ISHKernel: netfs host callbacks installed (err=%d)", err);
+    });
+}
+
+@implementation ISHKernel (Netfs)
+
+- (int)netfsMountAt:(NSString *)point source:(NSString *)source mountID:(NSString *)mountID {
+    if (!self.isBooted) {
+        NSLog(@"ISHKernel: netfs mount %@ failed — kernel not booted", point);
+        return -1;
+    }
+    netfs_install_host_callbacks_once();
+    // Display-only options: the timeouts the Go side applies (design §6),
+    // in NFS units (timeo is tenths of a second). No credentials here.
+    NSString *options = [NSString stringWithFormat:@"id=%@,soft,timeo=80,retrans=0,actimeo=30", mountID];
+    int err = netfs_mount(point.fileSystemRepresentation, source.UTF8String, options.UTF8String);
+    NSLog(@"ISHKernel: netfs mount %@ (%@) -> %d", point, source, err);
+    return err;
+}
+
+- (int)netfsUnmountAt:(NSString *)point {
+    if (!self.isBooted) {
+        return -1;
+    }
+    int err = netfs_umount(point.fileSystemRepresentation);
+    NSLog(@"ISHKernel: netfs umount %@ -> %d", point, err);
+    return err;
+}
+
+@end
+
+// MARK: - [FEAT-261020-07] Transparent TCP forwarding (deps/ish fs/xnet.h)
+
+#include "ish/fs/xnet.h"
+
+
+// Copies an NSArray of strings into a C array that lives as long as `keep`;
+// ish_xnet_set_routes copies the strings before it returns.
+static const char **xnet_c_strings(NSArray<NSString *> *list, NSMutableArray *keep) {
+    if (list.count == 0)
+        return NULL;
+    const char **out = calloc(list.count, sizeof(char *));
+    for (NSUInteger i = 0; i < list.count; i++) {
+        NSData *d = [list[i] dataUsingEncoding:NSUTF8StringEncoding];
+        NSMutableData *z = [d mutableCopy];
+        [z appendBytes:"" length:1];
+        [keep addObject:z];
+        out[i] = z.bytes;
+    }
+    return out;
+}
+
+@implementation ISHKernel (TransparentNet)
+
++ (int)xnetConfigureEntryPort:(uint16_t)port
+                     username:(NSString *)username
+                     password:(NSString *)password
+                 appendConnID:(BOOL)appendConnID {
+    return ish_xnet_configure(port, username.UTF8String, password.UTF8String, appendConnID);
+}
+
++ (int)xnetSetRoutesGeneration:(uint64_t)generation
+                          hook:(NSArray<NSString *> *)hook
+                        exempt:(NSArray<NSString *> *)exempt
+                     selfAddrs:(NSArray<NSString *> *)selfAddrs
+                    failClosed:(BOOL)failClosed {
+    NSMutableArray *keep = [NSMutableArray array];
+    const char **h = xnet_c_strings(hook, keep);
+    const char **e = xnet_c_strings(exempt, keep);
+    const char **s = xnet_c_strings(selfAddrs, keep);
+    // dns_intercept is reserved for UDP (stage 2) and ignored by the kernel.
+    int err = ish_xnet_set_routes(generation, h, hook.count, e, exempt.count, false,
+                                  s, selfAddrs.count, failClosed);
+    free(h);
+    free(e);
+    free(s);
+    return err;
+}
+
++ (int)xnetSetRoutesGeneration:(uint64_t)generation
+                          hook:(NSArray<NSString *> *)hook
+                        exempt:(NSArray<NSString *> *)exempt
+                       udpHook:(NSArray<NSString *> *)udpHook
+                     resolvers:(NSArray<NSString *> *)resolvers
+                  dnsIntercept:(BOOL)dnsIntercept
+                     selfAddrs:(NSArray<NSString *> *)selfAddrs
+                    failClosed:(BOOL)failClosed {
+    NSMutableArray *keep = [NSMutableArray array];
+    struct ish_xnet_routes r = {
+        .generation = generation,
+        .hook = xnet_c_strings(hook, keep), .hook_count = hook.count,
+        .exempt = xnet_c_strings(exempt, keep), .exempt_count = exempt.count,
+        .udp_hook = xnet_c_strings(udpHook, keep), .udp_hook_count = udpHook.count,
+        .resolvers = xnet_c_strings(resolvers, keep), .resolver_count = resolvers.count,
+        .self_addrs = xnet_c_strings(selfAddrs, keep), .self_count = selfAddrs.count,
+        .dns_intercept = dnsIntercept,
+        .fail_closed = failClosed,
+    };
+    int err = ish_xnet_set_routes2(&r);
+    free((void *) r.hook);
+    free((void *) r.exempt);
+    free((void *) r.udp_hook);
+    free((void *) r.resolvers);
+    free((void *) r.self_addrs);
+    return err;
+}
+
++ (NSArray<NSString *> *)xnetGuestResolvers {
+    NSString *library = MinisLibraryDirectory();
+    NSString *path = [library stringByAppendingPathComponent:@"MinisChat/dns/resolv.conf"];
+    NSString *text = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
+    for (NSString *raw in [text componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]) {
+        NSArray<NSString *> *f = [[raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet]
+                                  componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+        if (f.count < 2 || ![f[0] isEqualToString:@"nameserver"])
+            continue;
+        NSString *addr = [f[1] componentsSeparatedByString:@"%"].firstObject;
+        if (addr.length > 0 && ![out containsObject:addr])
+            [out addObject:addr];
+    }
+    return out;
+}
+
++ (void)xnetSetEnabled:(BOOL)enabled {
+    ish_xnet_set_enabled(enabled);
+}
+
++ (BOOL)xnetEnabled {
+    return ish_xnet_enabled();
+}
+
++ (NSDictionary<NSString *, NSNumber *> *)xnetStats {
+    struct ish_xnet_stats st;
+    memset(&st, 0, sizeof(st));
+    ish_xnet_stats(&st);
+    return @{
+        @"enabled": @(st.enabled), @"configured": @(st.configured), @"supported": @(st.supported),
+        @"generation": @(st.generation), @"hook_prefixes": @(st.hook_prefixes),
+        @"exempt_prefixes": @(st.exempt_prefixes),
+        @"hooked": @(st.hooked), @"pass_no_match": @(st.pass_no_match), @"pass_exempt": @(st.pass_exempt),
+        @"pass_local": @(st.pass_local), @"pass_bound": @(st.pass_bound),
+        @"pass_entry_down": @(st.pass_entry_down), @"pass_unconfigured": @(st.pass_unconfigured),
+        @"refused_closed": @(st.refused_closed),
+        @"connected": @(st.connected), @"fail_refused": @(st.fail_refused),
+        @"fail_host_unreach": @(st.fail_host_unreach), @"fail_net_unreach": @(st.fail_net_unreach),
+        @"fail_timeout": @(st.fail_timeout), @"fail_denied": @(st.fail_denied),
+        @"fail_other": @(st.fail_other), @"fail_entry": @(st.fail_entry),
+        @"cancelled": @(st.cancelled), @"entry_down_events": @(st.entry_down_events),
+        @"pending": @(st.pending),
+        @"dns_intercept": @(st.dns_intercept), @"udp_hook_prefixes": @(st.udp_hook_prefixes),
+        @"resolvers": @(st.resolvers), @"pass_resolver": @(st.pass_resolver),
+        @"dns_tcp_hooked": @(st.dns_tcp_hooked), @"udp_sent": @(st.udp_sent),
+        @"udp_dns_sent": @(st.udp_dns_sent), @"udp_received": @(st.udp_received),
+        @"udp_dropped": @(st.udp_dropped), @"udp_pass_no_match": @(st.udp_pass_no_match),
+        @"udp_pass_exempt": @(st.udp_pass_exempt), @"udp_pass_local": @(st.udp_pass_local),
+        @"udp_pass_bound": @(st.udp_pass_bound), @"udp_pass_proxy_route": @(st.udp_pass_proxy_route),
+        @"udp_pass_v6only": @(st.udp_pass_v6only), @"udp_pass_entry_down": @(st.udp_pass_entry_down),
+        @"udp_refused_closed": @(st.udp_refused_closed), @"udp_too_big": @(st.udp_too_big),
+        @"udp_assoc_opened": @(st.udp_assoc_opened), @"udp_assoc_failed": @(st.udp_assoc_failed),
+        @"udp_assoc_renewed": @(st.udp_assoc_renewed), @"udp_assoc_active": @(st.udp_assoc_active),
+    };
+}
+
++ (NSString *)xnetDescribe {
+    char buf[4096];
+    ish_xnet_describe(buf, sizeof(buf));
+    return [NSString stringWithUTF8String:buf] ?: @"";
 }
 
 @end
