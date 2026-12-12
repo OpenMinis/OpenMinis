@@ -274,17 +274,22 @@ class KimiCodeQuotaTest {
         )
         val mmIntl = desc(QuotaInstanceDescriptor.ProviderKind.anthropic, base = "https://api.minimax.io/anthropic/v1")
         val mmCn = desc(QuotaInstanceDescriptor.ProviderKind.anthropic, base = "https://api.minimaxi.com/anthropic")
+        // [FEAT-261116-06] MiniMax has its Coding Plan query now.
         assertTrue(
-            "36 MiniMax (international / China) -> no query (not supported yet), not a relay probe",
+            "36 MiniMax (international / China) -> its plan query, not a relay probe",
             QuotaVendorDetector.vendor(mmIntl) == QuotaVendor.miniMax && QuotaVendorDetector.vendor(mmCn) == QuotaVendor.miniMax &&
-                cap(mmIntl) == QuotaCapability.unsupported(QuotaSubject.UnsupportedReason.providerTypeUnsupported) &&
-                QuotaAdapterRegistry.adapter(mmIntl) !is RelayQuotaAdapter,
+                cap(mmIntl) == QuotaCapability.activeQuery(QuotaSource.providerDashboardAPI, QuotaConfidence.observedClient) &&
+                QuotaAdapterRegistry.adapter(mmIntl) === MiniMaxPlanQuotaAdapter,
         )
         val oc = desc(QuotaInstanceDescriptor.ProviderKind.openAI, base = "https://opencode.ai/zen/go/v1", openCode = true)
+        // [FEAT-261116-06] The Go channel has a usage query; Zen still has none.
+        val zen = desc(QuotaInstanceDescriptor.ProviderKind.openAI, base = "https://opencode.ai/zen/v1", openCode = true)
         assertTrue(
-            "37 OpenCode channel -> no lookup API (no relay probe against opencode.ai)",
+            "37 OpenCode Go -> its usage query; OpenCode Zen -> no lookup API; neither is a relay probe",
             QuotaVendorDetector.vendor(oc) == QuotaVendor.openCode &&
-                cap(oc) == QuotaCapability.unsupported(QuotaSubject.UnsupportedReason.vendorHasNoQuotaAPI) &&
+                cap(oc) == QuotaCapability.activeQuery(QuotaSource.providerDashboardAPI, QuotaConfidence.observedClient) &&
+                QuotaVendorDetector.vendor(zen) == QuotaVendor.openCode &&
+                cap(zen) == QuotaCapability.unsupported(QuotaSubject.UnsupportedReason.vendorHasNoQuotaAPI) &&
                 QuotaAdapterRegistry.adapter(oc) !is RelayQuotaAdapter,
         )
         assertEquals(

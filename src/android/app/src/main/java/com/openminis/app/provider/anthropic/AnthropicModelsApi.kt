@@ -2,6 +2,8 @@ package com.openminis.app.provider.anthropic
 
 import android.content.Context
 import com.openminis.app.data.model.LLMModel
+import com.openminis.app.data.repository.ModelListReconcile
+import com.openminis.app.data.repository.ModelListReport
 import com.openminis.app.provider.openai.OpenAIModelsApi
 import com.openminis.app.provider.ModelsDevApi
 import com.openminis.app.provider.applyUserAgentOverride
@@ -39,6 +41,9 @@ object AnthropicModelsApi {
         // [FEAT-261021-16] The instance's Settings > Network tag (prov:<id>);
         // null follows the default route.
         netTag: String? = null,
+        // [FIX-261103-01] Told when the answer is partial or the built-in list
+        // is standing in for it.
+        report: ModelListReport? = null,
     ): List<LLMModel> = withContext(Dispatchers.IO) {
         // Cache key: base URL included so the same API key across proxies doesn't
         // share cached model lists (vLLM vs api.anthropic.com can differ).
@@ -96,7 +101,8 @@ object AnthropicModelsApi {
             }
 
             val request = requestBuilder.build()
-            android.util.Log.d("AnthropicModels", "Fetching models (level=$idx): ${request.url} isOAuth=$isOAuth headers=${request.headers}")
+            // [FIX-261103-02] Header names only: the values hold the API key.
+            android.util.Log.d("AnthropicModels", "Fetching models (level=$idx): ${request.url} isOAuth=$isOAuth headers=${request.headers.names()}")
 
             val response: Response = try {
                 com.openminis.app.network.NetworkHttp.client(netTag, client).newCall(request).execute()
@@ -125,11 +131,21 @@ object AnthropicModelsApi {
                 android.util.Log.i("AnthropicModels", "Parent-path fallback succeeded at level=$idx base=$candidate")
             }
             android.util.Log.d("AnthropicModels", "Response ${response.code}, body length: ${body.length}")
-            return@withContext parseAndCache(body, isCustomEndpoint, context, cacheKey)
+            // [FIX-261103-01] A climbed parent path is a guess at where the list
+            // lives, so what it leaves out proves nothing.
+            if (idx > 0) report?.incomplete("the list came from a parent path")
+            return@withContext parseAndCache(body, isCustomEndpoint, context, cacheKey, report)
         }
 
         // All candidate bases failed.
         android.util.Log.e("AnthropicModels", "All ${candidateBases.size} fallback levels failed; lastCode=$lastFailureCode")
+        report?.failed(
+            if (lastFailureCode > 0) {
+                "HTTP $lastFailureCode: ${OpenAIModelsApi.errorSnippet(lastFailureBody)}"
+            } else {
+                "could not reach the provider"
+            },
+        )
         return@withContext if (isCustomEndpoint) emptyList() else LLMModel.allAnthropic
     }
 
@@ -138,11 +154,16 @@ object AnthropicModelsApi {
         isCustomEndpoint: Boolean,
         context: Context?,
         cacheKey: String,
+        report: ModelListReport? = null,
     ): List<LLMModel> {
         val fallback: List<LLMModel> = if (isCustomEndpoint) emptyList() else LLMModel.allAnthropic
         val models = try {
             val json = JSONObject(body)
-            val data = json.optJSONArray("data") ?: return fallback
+            val data = json.optJSONArray("data") ?: run {
+                report?.failed("the response is not a model list: ${OpenAIModelsApi.errorSnippet(body)}")
+                return fallback
+            }
+            if (ModelListReconcile.hasMorePages(json)) report?.incomplete("the provider says more pages exist")
             val parsed = mutableListOf<LLMModel>()
             for (i in 0 until data.length()) {
                 val obj = data.getJSONObject(i)
@@ -179,9 +200,13 @@ object AnthropicModelsApi {
                 )
             }
             android.util.Log.i("AnthropicModels", "Parsed ${parsed.size} models: ${parsed.map { it.id }.joinToString()}")
-            if (parsed.isEmpty()) return fallback
+            if (parsed.isEmpty()) {
+                report?.failed("the provider listed no models")
+                return fallback
+            }
             ModelsDevApi.enrichModels(parsed)
         } catch (_: Exception) {
+            report?.failed("the response is not a model list: ${OpenAIModelsApi.errorSnippet(body)}")
             return fallback
         }
 

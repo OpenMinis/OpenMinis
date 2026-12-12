@@ -73,11 +73,12 @@ class ZhipuVoiceProviderTest {
 
     @Test
     fun `a real voice passes through, a blank one falls back`() {
-        val real = body(speech("https://open.bigmodel.cn", VoiceOutputRequest(input = "hi", model = "cogtts", voice = "chuichui")))
+        val real = body(speech("https://open.bigmodel.cn", VoiceOutputRequest(input = "hi", model = "glm-tts", voice = "chuichui")))
         assertEquals("chuichui", real.getString("voice"))
         val blank = body(speech("https://open.bigmodel.cn", VoiceOutputRequest(input = "hi", voice = " ")))
         assertEquals("tongtong", blank.getString("voice"))
-        assertEquals("cogtts", blank.getString("model"))
+        // [FEAT-261104-05] glm-tts is the only documented model (was cogtts).
+        assertEquals("glm-tts", blank.getString("model"))
     }
 
     @Test

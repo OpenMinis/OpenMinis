@@ -88,6 +88,34 @@ object ImageBudget {
      */
     const val MAX_REQUEST_BYTES = 25L * 1024 * 1024
 
+    /**
+     * [FIX-261029-04] Images one request carries at most, newest first - the
+     * keep-20 iOS (`kImageContextKeepCount`) and Windows (`trim_history_images`)
+     * already apply. Android applies it here, per request, so the stored
+     * history keeps every image.
+     */
+    const val MAX_REQUEST_IMAGES = 20
+
+    /**
+     * [FIX-261029-04] What one request may carry in images. The default is
+     * [MAX_REQUEST_BYTES] and [MAX_REQUEST_IMAGES]; a session whose provider
+     * refused a request as too large steps down ([ImageBudgetLadder]).
+     *
+     * @property perImageBytes Base64 size above which an image is left out;
+     *   null = no cap beyond [MAX_PER_IMAGE_BYTES].
+     */
+    data class RequestLimits(
+        val totalBytes: Long = MAX_REQUEST_BYTES,
+        val perImageBytes: Long? = null,
+        val maxCount: Int = MAX_REQUEST_IMAGES,
+    ) {
+        val isDefault: Boolean get() = this == DEFAULT
+
+        companion object {
+            val DEFAULT = RequestLimits()
+        }
+    }
+
     /** Default re-encode target longest edge in pixels. */
     const val MAX_EDGE_PX = 2000
 
@@ -272,6 +300,127 @@ object ImageBudget {
         synchronized(restoredDownscaleCache) { restoredDownscaleCache[key] }?.let { return it }
         val out = downscaleForModel(bytes) ?: return null
         synchronized(restoredDownscaleCache) { restoredDownscaleCache[key] = out }
+        return out
+    }
+
+    // -- [PERF-261121-08] The model's copy, made from the stored file ---------
+
+    /**
+     * An image no larger than [MAX_EDGE_PX] on its longest side is sent as its
+     * own bytes. Read whole, that is safe up to this size: a still image of
+     * that many pixels is at most MAX_EDGE_PX x MAX_EDGE_PX x 4 bytes even
+     * uncompressed. A file with small dimensions that is larger than this is
+     * an animation or carries bulk that is not picture (a multi-frame GIF,
+     * embedded data); it is re-encoded from its first frame instead of read.
+     */
+    const val PASSTHROUGH_MAX_BYTES = MAX_EDGE_PX.toLong() * MAX_EDGE_PX * 4
+
+    /**
+     * A file the decoder cannot read is still sent as its own bytes when it
+     * is small - the model may know a format this device does not (that is
+     * what happened before, at any size). Over [MAX_PER_IMAGE_RAW_BYTES] it
+     * could not be sent anyway: the byte budget cannot shrink what it cannot
+     * decode, and the providers refuse a single image above that size. Such
+     * a file is kept as a file and not sent as a picture.
+     */
+    const val UNDECODABLE_PASSTHROUGH_MAX_BYTES = MAX_PER_IMAGE_RAW_BYTES
+
+    /** What the model gets for an image stored at a path. */
+    sealed class ModelImage {
+        /** [downscaled] is set when the bytes are a reduced copy (for the note). */
+        class Ready(val bytes: ByteArray, val downscaled: Downscaled?) : ModelImage()
+
+        /** Not sent as a picture: it cannot be decoded and is too large to pass on as it is. */
+        object Unreadable : ModelImage()
+    }
+
+    /**
+     * [PERF-261121-08] (OpenMinis/OpenMinis#593) The model's copy of the
+     * image stored at [file], made WITHOUT reading the file whole.
+     *
+     * The send path and the history rebuild used to read the original into a
+     * byte array (up to the 100 MB image limit) and decode from that, so the
+     * heap held the file once and its bitmap on top. Here the size is read
+     * from the file, the decoder reads the file itself at a sample rate that
+     * lands just above the target, and only an image that is sent unchanged
+     * is read - and that one is bounded ([PASSTHROUGH_MAX_BYTES]).
+     *
+     * The result is the same as [downscaleForModel] gave for the same bytes:
+     * same target size, same sample rate, same PNG-stays-PNG / JPEG q85 rule.
+     * Both callers use this one function, so every turn still resends the
+     * image the first send used ([T-android-image-downscale-parity]).
+     */
+    fun modelImageFromFile(file: java.io.File, maxEdge: Int = MAX_EDGE_PX): ModelImage {
+        val size = file.length()
+        val codec = codec
+        val (w0, h0) = try { codec.boundsOfFile(file.absolutePath) } catch (t: Throwable) { Pair(-1, -1) }
+        if (w0 <= 0 || h0 <= 0) {
+            // The decoder cannot read it.
+            if (size > UNDECODABLE_PASSTHROUGH_MAX_BYTES) {
+                AppLogger.warning(TAG, "modelImageFromFile: undecodable and ${size}B, not sent as a picture")
+                return ModelImage.Unreadable
+            }
+            return ModelImage.Ready(file.readBytes(), null)
+        }
+        val head = readHead(file)
+        val png = sniffFormat(head) == ImageFormat.PNG
+        val target = fitWithin(w0, h0, maxEdge)
+        if (target == null && size <= PASSTHROUGH_MAX_BYTES) return ModelImage.Ready(file.readBytes(), null)
+        val (tw, th) = target ?: Pair(w0, h0)
+        return try {
+            var sample = 1
+            while (w0 / (sample * 2) >= tw && h0 / (sample * 2) >= th) sample *= 2
+            val decoded = codec.decodeFile(file.absolutePath, sample)
+                ?: return unreadableOrSmall(file, size, "decode returned nothing")
+            val scaled = if (target != null) codec.scale(decoded, tw, th) else decoded
+            val baos = ByteArrayOutputStream()
+            codec.compress(scaled, png = png, quality = 85, out = baos)
+            if (scaled !== decoded) codec.recycle(scaled)
+            codec.recycle(decoded)
+            val mime = if (png) ImageFormat.PNG.mimeType!! else ImageFormat.JPEG.mimeType!!
+            val bytes = baos.toByteArray()
+            // Only a real reduction carries the "downscaled from" note.
+            ModelImage.Ready(bytes, if (target != null) Downscaled(bytes, mime, w0, h0, tw, th) else null)
+        } catch (t: Throwable) {
+            // Includes OutOfMemoryError: the sampled bitmap is bounded, but a
+            // device already short of memory can still refuse it.
+            unreadableOrSmall(file, size, "${t.javaClass.simpleName}: ${t.message}")
+        }
+    }
+
+    /** A decode that failed after its size was read: the bytes as they are when small, else not a picture. */
+    private fun unreadableOrSmall(file: java.io.File, size: Long, why: String): ModelImage {
+        AppLogger.warning(TAG, "modelImageFromFile failed (${size}B): $why")
+        if (size > UNDECODABLE_PASSTHROUGH_MAX_BYTES) return ModelImage.Unreadable
+        return try { ModelImage.Ready(file.readBytes(), null) } catch (t: Throwable) { ModelImage.Unreadable }
+    }
+
+    /** The first bytes of [file], enough for [sniffFormat]. */
+    private fun readHead(file: java.io.File): ByteArray = try {
+        file.inputStream().use { input ->
+            val buf = ByteArray(32)
+            var n = 0
+            while (n < buf.size) {
+                val r = input.read(buf, n, buf.size - n)
+                if (r < 0) break
+                n += r
+            }
+            buf.copyOf(n)
+        }
+    } catch (t: Throwable) { ByteArray(0) }
+
+    /**
+     * [modelImageFromFile] for a stored original that history rebuilds ask
+     * for again and again: the reduced copy is kept by file identity (path +
+     * size + mtime), as [downscaleForModel] (File, ByteArray) keeps it.
+     */
+    fun modelImageFromStoredFile(file: java.io.File): ModelImage {
+        val key = "${file.absolutePath}|${file.length()}|${file.lastModified()}"
+        synchronized(restoredDownscaleCache) { restoredDownscaleCache[key] }?.let { return ModelImage.Ready(it.bytes, it) }
+        val out = modelImageFromFile(file)
+        if (out is ModelImage.Ready && out.downscaled != null) {
+            synchronized(restoredDownscaleCache) { restoredDownscaleCache[key] = out.downscaled }
+        }
         return out
     }
 
@@ -612,6 +761,14 @@ object ImageBudget {
          * each occurrence exactly.
          */
         val droppedIndices: Set<Int> = emptySet(),
+        /** [FIX-261029-04] The largest kept image, base64-measured. */
+        val largestKeptBytes: Long = 0L,
+        /** [FIX-261029-04] Kept images that go out as bytes (a 0-byte placeholder is not one). */
+        val keptCount: Int = 0,
+        /** [FIX-261029-04] Dropped only because [RequestLimits.maxCount] newer images were kept. */
+        val droppedForCount: Set<Int> = emptySet(),
+        /** [FIX-261029-04] The limits it planned against, for the placeholder wording. */
+        val limits: RequestLimits = RequestLimits(totalBytes = MAX_REQUEST_BYTES, maxCount = Int.MAX_VALUE),
     ) {
         val mutated: Boolean get() = droppedCount > 0
     }
@@ -629,15 +786,23 @@ object ImageBudget {
     fun planRequestBudget(
         images: List<BudgetImage>,
         maxBytes: Long = MAX_REQUEST_BYTES,
+        // [FIX-261029-04] An image above this is left out; null = no cap.
+        perImageBytes: Long? = null,
+        // [FIX-261029-04] At most this many images go out as bytes, newest first.
+        maxCount: Int = Int.MAX_VALUE,
     ): RequestBudgetPlan {
+        val limits = RequestLimits(maxBytes, perImageBytes, maxCount)
         if (images.isEmpty()) {
-            return RequestBudgetPlan(emptySet(), emptyMap(), 0L, 0L, 0, 0)
+            return RequestBudgetPlan(emptySet(), emptyMap(), 0L, 0L, 0, 0, limits = limits)
         }
         val dropped = HashSet<ImagePartId>()
         val droppedPaths = HashMap<ImagePartId, String?>()
         val droppedIndices = HashSet<Int>()
         var kept = 0L
         var elided = 0L
+        var keptCount = 0
+        var largest = 0L
+        val forCount = HashSet<Int>()
         // Walk latest → eldest so most-recent images win the budget.
         for (index in images.indices.reversed()) {
             val img = images[index]
@@ -649,8 +814,16 @@ object ImageBudget {
             // [T-request-budget-post-gate] A measured wire size wins: it is what
             // the request really carries.
             val effectiveSize = img.wireBytes ?: minOf(estimatedBase64Length(img.data.size), MAX_PER_IMAGE_BYTES)
-            if (kept + effectiveSize <= maxBytes) {
+            // A 0-byte image already goes out as a text placeholder: it costs
+            // nothing and is not one of the [maxCount] images.
+            if (effectiveSize == 0L) continue
+            val fitsBytes = kept + effectiveSize <= maxBytes &&
+                (perImageBytes == null || effectiveSize <= perImageBytes)
+            if (fitsBytes && keptCount >= maxCount) forCount.add(index)
+            if (fitsBytes && keptCount < maxCount) {
                 kept += effectiveSize
+                keptCount += 1
+                largest = maxOf(largest, effectiveSize)
             } else {
                 dropped.add(id)
                 droppedPaths[id] = img.linuxPath
@@ -661,7 +834,7 @@ object ImageBudget {
         if (dropped.isNotEmpty()) {
             AppLogger.info(
                 TAG,
-                "planRequestBudget: in=${images.size} kept=${images.size - dropped.size} dropped=${dropped.size} keptBytes=${kept}B elidedBytes=${elided}B cap=${maxBytes}B",
+                "planRequestBudget: in=${images.size} kept=${images.size - dropped.size} dropped=${dropped.size} keptBytes=${kept}B elidedBytes=${elided}B cap=${maxBytes}B perImage=${perImageBytes ?: "-"} maxCount=$maxCount",
             )
         }
         return RequestBudgetPlan(
@@ -672,11 +845,29 @@ object ImageBudget {
             droppedCount = droppedIndices.size,
             totalCount = images.size,
             droppedIndices = droppedIndices,
+            largestKeptBytes = largest,
+            keptCount = keptCount,
+            droppedForCount = forCount,
+            limits = limits,
         )
     }
 
-    /** [T-image-real-tests] Result of [applyRequestBudget]: [plan] is null when nothing was elided. */
-    class RequestBudgetApplied(val messages: List<LLMMessage>, val plan: RequestBudgetPlan?)
+    /**
+     * [T-image-real-tests] Result of [applyRequestBudget]: [plan] is null when nothing was elided.
+     * [FIX-261029-04] [sent] describes what goes out either way (the ladder's input).
+     */
+    class RequestBudgetApplied(
+        val messages: List<LLMMessage>,
+        val plan: RequestBudgetPlan?,
+        val sent: SentImages = SentImages.NONE,
+    )
+
+    /** [FIX-261029-04] The images a request carries as bytes after the budget. */
+    data class SentImages(val count: Int, val bytes: Long, val largestBytes: Long) {
+        companion object {
+            val NONE = SentImages(0, 0L, 0L)
+        }
+    }
 
     /**
      * [T-image-real-tests] Request-level image budget over a whole outgoing
@@ -687,6 +878,8 @@ object ImageBudget {
      */
     fun applyRequestBudget(
         messages: List<LLMMessage>,
+        // [FIX-261029-04] Before the root so callers keep a trailing lambda.
+        limits: RequestLimits = RequestLimits.DEFAULT,
         resolveAttachmentsRoot: () -> java.io.File?,
     ): RequestBudgetApplied {
         // Collect every image in chronological order so the planner can
@@ -731,8 +924,14 @@ object ImageBudget {
         }
         if (images.isEmpty()) return RequestBudgetApplied(messages, null)
 
-        val plan = ImageBudget.planRequestBudget(images.map { it.image })
-        if (!plan.mutated) return RequestBudgetApplied(messages, null)
+        val plan = ImageBudget.planRequestBudget(
+            images.map { it.image },
+            maxBytes = limits.totalBytes,
+            perImageBytes = limits.perImageBytes,
+            maxCount = limits.maxCount,
+        )
+        val sent = SentImages(plan.keptCount, plan.keptBytes, plan.largestKeptBytes)
+        if (!plan.mutated) return RequestBudgetApplied(messages, null, sent)
 
         // For dropped images without a linuxPath, lazily spill to disk so
         // the placeholder still gives the model an addressable reference.
@@ -765,7 +964,12 @@ object ImageBudget {
             for ((id, ref) in refs) {
                 if (id !in plan.droppedIndices) continue
                 val path = resolvedPaths[id]
-                val placeholder = AgentContentPart.Text(ImageBudget.elidedImagePlaceholder(path))
+                val text = if (id in plan.droppedForCount) {
+                    ImageBudget.olderImagePlaceholder(path, limits.maxCount)
+                } else {
+                    ImageBudget.elidedImagePlaceholder(path, limits)
+                }
+                val placeholder = AgentContentPart.Text(text)
                 val originalPart = newParts[ref.partIdx]
                 newParts[ref.partIdx] = when (originalPart) {
                     is AgentContentPart.ImageData -> placeholder
@@ -779,7 +983,7 @@ object ImageBudget {
                         imageMimeType = null,
                         content = originalPart.content +
                             (if (originalPart.content.isEmpty()) "" else "\n") +
-                            ImageBudget.elidedImagePlaceholder(path),
+                            text,
                     )
                     else -> originalPart
                 }
@@ -787,7 +991,7 @@ object ImageBudget {
             mutated[mi] = msg.copy(contentParts = newParts)
         }
 
-        return RequestBudgetApplied(mutated, plan)
+        return RequestBudgetApplied(mutated, plan, sent)
     }
 
     /**
@@ -797,12 +1001,35 @@ object ImageBudget {
      * bytes are still readable via [read_image]. Without a path the model
      * just sees that an image was elided and can ask the user to re-attach.
      */
-    fun elidedImagePlaceholder(linuxPath: String?): String {
-        return if (linuxPath != null) {
-            "[image elided to fit 25MB request budget. Original at $linuxPath — re-fetch with `read_image $linuxPath` if you need to see it.]"
+    fun elidedImagePlaceholder(linuxPath: String?, limits: RequestLimits = RequestLimits.DEFAULT): String {
+        // [FIX-261029-04] The default wording is unchanged; a stepped-down
+        // budget names its real size, so the model does not re-read an image
+        // that will be left out again.
+        val budget = if (limits.totalBytes == MAX_REQUEST_BYTES && limits.perImageBytes == null) {
+            "25MB request budget"
         } else {
-            "[image elided to fit 25MB request budget. Original bytes no longer addressable; ask the user to re-attach if needed.]"
+            "the ${budgetLabel(limits)} request budget, lowered after the provider refused a larger request"
         }
+        return if (linuxPath != null) {
+            "[image elided to fit $budget. Original at $linuxPath — re-fetch with `read_image $linuxPath` if you need to see it.]"
+        } else {
+            "[image elided to fit $budget. Original bytes no longer addressable; ask the user to re-attach if needed.]"
+        }
+    }
+
+    /** [FIX-261029-04] An image left out because [keep] newer ones were sent. */
+    fun olderImagePlaceholder(linuxPath: String?, keep: Int): String =
+        if (linuxPath != null) {
+            "[older image elided: only the newest $keep images are sent. Original at $linuxPath — re-fetch with `read_image $linuxPath` if you need to see it.]"
+        } else {
+            "[older image elided: only the newest $keep images are sent. Original bytes no longer addressable; ask the user to re-attach if needed.]"
+        }
+
+    /** "8MB", "2MB, 512KB per image", "0MB". */
+    internal fun budgetLabel(limits: RequestLimits): String {
+        fun size(b: Long) = if (b >= 1024 * 1024) "${b / (1024 * 1024)}MB" else if (b > 0) "${b / 1024}KB" else "0MB"
+        val per = limits.perImageBytes?.let { ", ${size(it)} per image" }.orEmpty()
+        return size(limits.totalBytes) + per
     }
 
     /**
@@ -882,6 +1109,12 @@ internal interface ImageCodec {
     /** Full decode of a file with default options; null when it cannot be decoded. */
     fun decodeFile(path: String): Any?
 
+    /** [FIX-261121-02] Bounds-only decode of a file: (outWidth, outHeight), nothing allocated. */
+    fun boundsOfFile(path: String): Pair<Int, Int>
+
+    /** [FIX-261121-02] Decode of a file at [inSampleSize]; null when it cannot be decoded. */
+    fun decodeFile(path: String, inSampleSize: Int): Any?
+
     fun width(bitmap: Any): Int
 
     fun height(bitmap: Any): Int
@@ -909,6 +1142,15 @@ internal object AndroidImageCodec : ImageCodec {
     override fun decode(input: ByteArray): Any? = BitmapFactory.decodeByteArray(input, 0, input.size)
 
     override fun decodeFile(path: String): Any? = BitmapFactory.decodeFile(path)
+
+    override fun boundsOfFile(path: String): Pair<Int, Int> {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, opts)
+        return Pair(opts.outWidth, opts.outHeight)
+    }
+
+    override fun decodeFile(path: String, inSampleSize: Int): Any? =
+        BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { this.inSampleSize = inSampleSize })
 
     override fun width(bitmap: Any): Int = (bitmap as Bitmap).width
 

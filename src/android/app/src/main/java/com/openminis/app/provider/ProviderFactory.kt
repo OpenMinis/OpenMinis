@@ -120,6 +120,14 @@ object ProviderFactory {
                         // [T-quota-codex-subscription] Replies' x-codex-*
                         // headers feed this instance's quota.
                         it.quotaInstanceId = instance.id
+                        // [FIX-261105-16] The instance's models, from which a
+                        // Codex image request picks its outer model.
+                        it.codexImageInstanceModels =
+                            (context.applicationContext as? com.openminis.app.MinisApp)
+                                ?.providerRepositoryOrNull
+                                ?.entriesFor(instance.id)
+                                ?.map { e -> e.model }
+                                .orEmpty()
                     }
                 } else {
                     // API key, or manual OAuth bearer (with or without custom
@@ -240,9 +248,10 @@ object ProviderFactory {
                 }
             }
             ProviderType.githubCopilot -> {
-                // [T-copilot-provider] Chat is plain OpenAI Chat Completions at
-                // api.githubcopilot.com, so the existing provider carries it —
-                // what Copilot adds is auth and headers.
+                // [T-copilot-provider] Chat is the OpenAI wire format at
+                // api.githubcopilot.com (Chat Completions, or the Responses
+                // API for the models that list only that), so the existing
+                // provider carries it — what Copilot adds is auth and headers.
                 //
                 // The token provider hands back the SHORT-LIVED session token
                 // (CopilotOAuthManager refreshes it lazily); the long-lived
@@ -270,6 +279,10 @@ object ProviderFactory {
                     model = model,
                     basePath = basePath ?: com.openminis.app.auth.CopilotDeviceFlow.API_BASE,
                     extraHeaders = com.openminis.app.auth.CopilotDeviceFlow.staticChatHeaders(),
+                    // [FIX-261114-46] OpenMinis#574: Copilot's OpenAI and xAI
+                    // models are served through /responses only. The model's
+                    // own `supported_endpoints` picks the API.
+                    endpointByModel = true,
                 ).also { p ->
                     p.perRequestHeaders = { body ->
                         com.openminis.app.auth.CopilotDeviceFlow.perRequestHeaders(body)

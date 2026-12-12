@@ -68,7 +68,8 @@ class ReadAloudMenuEnableTest {
         val src = ProductionSources.read("speech/ReadAloudPlayer.kt")
         val body = src.substring(src.indexOf("fun speak(text: String)")).substringBefore("\n    }")
         assertTrue(body.contains("sentenceBuffer.append(text)"))
-        assertTrue(body.contains("flush()"))
+        // [FIX-261104-09] One unit per sentence (iOS enqueueSegmented).
+        assertTrue(body.contains("flushSentences()"))
         assertFalse("no single whole-text utterance", body.contains("enqueue(text)"))
     }
 

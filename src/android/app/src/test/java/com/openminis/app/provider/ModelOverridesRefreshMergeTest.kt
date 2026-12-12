@@ -97,9 +97,9 @@ class ModelOverridesRefreshMergeTest {
     @Test
     fun `the restated rule matches the source`() {
         val src = java.io.File(
-            "src/main/java/com/openminis/app/data/repository/ProviderRepository.kt",
+            "src/main/java/com/openminis/app/data/repository/ModelListReconcile.kt",
         )
-        assertTrue("ProviderRepository.kt not found (cwd=${java.io.File(".").absolutePath})", src.isFile)
+        assertTrue("ModelListReconcile.kt not found (cwd=${java.io.File(".").absolutePath})", src.isFile)
         assertTrue(
             "replaceEntries must inherit prior overrides",
             src.readText().contains("overrides = prior?.overrides ?: ModelOverrides()"),

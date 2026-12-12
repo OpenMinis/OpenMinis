@@ -47,6 +47,8 @@ class GeminiProvider(
         // [T-android-stale-conn-retry-hang] Shared pool — see NetworkMonitor.
         // Network-transition eviction must reach provider connections.
         .connectionPool(com.openminis.app.network.NetworkMonitor.sharedLLMConnectionPool)
+        // [PAR-261028-07] One summary line per request (reuse, retries, timings).
+        .eventListenerFactory { com.openminis.app.network.LlmCallSummaryListener() }
         .build()
 
     /** [T-net-android-phase3] Policy tag (prov:<instanceId>), set by ProviderFactory. */
@@ -75,7 +77,7 @@ class GeminiProvider(
         val responseBody = response.body?.string() ?: ""
 
         if (!response.isSuccessful) {
-            throw mapHttpError(response.code, responseBody)
+            throw mapHttpError(response.code, responseBody, response.header("Retry-After"))
         }
 
         val json = JSONObject(responseBody)
@@ -129,16 +131,34 @@ class GeminiProvider(
     ): okhttp3.Response {
         val separator = if ('?' in method) "&" else "?"
         val url = "$basePath/models/${model.id}:$method${separator}key=$apiKey"
-        fun post(body: JSONObject) = client.newCall(
-            Request.Builder()
+        fun post(body: JSONObject): okhttp3.Response {
+            val text = body.toString()
+            val request = Request.Builder()
                 .url(url)
-                .post(body.toString().toRequestBody("application/json".toMediaType()))
+                .post(text.toRequestBody("application/json".toMediaType()))
                 // [T-android-default-ua] Brand the outbound UA so server logs
                 // can trace the request back to the Minis build. Gemini has no
                 // SDK-specific UA requirement, so the helper's default kicks in.
                 .applyUserAgentOverride(null)
-                .build(),
-        ).execute()
+                .build()
+            val startedAt = System.currentTimeMillis()
+            val response = client.newCall(request).execute()
+            // [PAR-261101-10] The only provider that was missing from
+            // debug.llmRequests. The log masks the `key=` query parameter.
+            if (com.openminis.app.BuildConfig.DEV_TOOLS) {
+                com.openminis.app.debug.LLMRequestLog.add(
+                    com.openminis.app.debug.LLMRequestLog.Entry(
+                        provider = "gemini",
+                        requestURL = url,
+                        requestHeaders = request.headers.toMap(),
+                        requestBody = text,
+                        durationMs = System.currentTimeMillis() - startedAt,
+                        responseStatusCode = response.code,
+                    ),
+                )
+            }
+            return response
+        }
 
         val instance = netTag ?: basePath
         val modelId = model.id
@@ -180,7 +200,7 @@ class GeminiProvider(
         if (!response.isSuccessful) {
             val errorBody = response.body?.string() ?: ""
             response.close()
-            throw mapHttpError(response.code, errorBody)
+            throw mapHttpError(response.code, errorBody, response.header("Retry-After"))
         }
 
         val reader = BufferedReader(InputStreamReader(response.body!!.byteStream()))
@@ -687,9 +707,10 @@ class GeminiProvider(
             com.openminis.app.usage.ProviderUsageParser.gemini(usage).toLLMUsage()
     }
 
-    private fun mapHttpError(statusCode: Int, body: String): LLMError {
+    /** [retryAfter]: the response's Retry-After header, for a 429 (FIX-261029-08). */
+    private fun mapHttpError(statusCode: Int, body: String, retryAfter: String? = null): LLMError {
         if (statusCode == 401 || statusCode == 403) return LLMError.InvalidApiKey()
-        if (statusCode == 429) return LLMError.RateLimited()
+        if (statusCode == 429) return LLMError.RateLimited.fromResponse(retryAfter, body)
         val message = "Gemini API error $statusCode: ${body.take(200)}"
         val transientCodes = setOf(500, 502, 503, 504, 529)
         // [T-android-503-fallback] Status carried through for group fallback.

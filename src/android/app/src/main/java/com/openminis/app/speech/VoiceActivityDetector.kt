@@ -168,9 +168,7 @@ class VoiceActivityDetector(
         /** VAD frame size. 512 @ 48 kHz ≈ 10 ms, matching the library's frame. */
         private const val FRAME_SAMPLES = 512
 
-        /** Level mapping for the waveform (iOS computeWaveformLevels :1158-1180). */
-        private const val LEVEL_GAIN = 14f
-        private const val LEVEL_SCALE = 0.95f
+        /** Lowest waveform level, so silence still shows a stub (iOS computeWaveformLevels). */
         private const val LEVEL_FLOOR = 0.04f
 
         /** The library always emits 16 kHz mono PCM16 WAV. */
@@ -549,10 +547,13 @@ class VoiceActivityDetector(
             val rms = if (n > 0) sqrt(sumSq / n) else 0f
             applyAgc(floats, n, rms)
 
-            // Waveform is driven from the boosted TAP, not the library's
+            // Waveform is driven from this tap, not the library's
             // onVoiceDidContinue: that only fires DURING a detected segment, so
             // relying on it leaves the bars flat until VAD trips (iOS :657-664).
-            listener.onLevel(levelFor(floats, n))
+            // [UI-261106-04] It uses the PRE-AGC rms: the AGC pulls every frame
+            // above its gate toward the same loudness, so the boosted samples
+            // filled the bars for a whisper as much as for a shout.
+            listener.onLevel(max(LEVEL_FLOOR, WaveformLevel.fromRms(rms)))
 
             val frame = if (n == FRAME_SAMPLES) floats else floats.copyOf(n)
 
@@ -648,15 +649,6 @@ class VoiceActivityDetector(
         if (smoothedGain > 1.01f) {
             for (i in 0 until n) buf[i] = tanh(buf[i] * smoothedGain) // soft-clip
         }
-    }
-
-    /** Perceptual level for the waveform (iOS `computeWaveformLevels`). */
-    private fun levelFor(buf: FloatArray, n: Int): Float {
-        var sumSq = 0.0f
-        for (i in 0 until n) sumSq += buf[i] * buf[i]
-        val rms = if (n > 0) sqrt(sumSq / n) else 0f
-        val level = sqrt(min(1.0f, rms * LEVEL_GAIN)) * LEVEL_SCALE
-        return min(1.0f, max(LEVEL_FLOOR, level))
     }
 
     /** Set when the length cap trips so the next onVoiceEnd is attributed correctly. */

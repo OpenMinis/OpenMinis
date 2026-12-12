@@ -34,14 +34,19 @@ object ToolSpeech {
      * @param argsJson raw JSON arguments; malformed or partial JSON is tolerated
      *   and simply yields no argument fallback.
      * @param title the model's own `tool_title` summary, when it supplied one.
+     *   Not a placeholder like "Execute Shell": that is no title.
+     * @param fallbackChinese [FIX-261104-16] the language when there is no
+     *   title: the app's UI language. iOS falls back to English here; without
+     *   a title there is nothing in the model's language to follow, and
+     *   English cues in a Chinese UI were reported as wrong.
      */
-    fun announcement(name: String, argsJson: String?, title: String?): String {
+    fun announcement(name: String, argsJson: String?, title: String?, fallbackChinese: Boolean = false): String {
         val args = parseArgs(argsJson)
         // Language follows the model's own summary, matching iOS: the title is
         // written in the user's language (the tool schema asks for it), so it
         // is a better signal than the device locale — a Chinese user talking to
         // an English-answering model should hear one language, not a mix.
-        val zh = title?.let { HAN.containsMatchIn(it) } ?: false
+        val zh = title?.takeIf { it.isNotBlank() }?.let { HAN.containsMatchIn(it) } ?: fallbackChinese
         val detail = clip(title)
 
         return when (name) {

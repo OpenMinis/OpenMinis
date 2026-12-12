@@ -62,6 +62,11 @@ sealed class VoiceProviderException(message: String) : Exception(message) {
     class Parse(detail: String) : VoiceProviderException("Parse failed: $detail")
     /** The vendor answered with its own error code (not an HTTP status), as reported. */
     class Service(detail: String) : VoiceProviderException(detail)
+    /**
+     * [FEAT-261114-09] The vendor refused the content itself (content review).
+     * The same text is refused again, so nothing retries it.
+     */
+    class ContentRejected(detail: String) : VoiceProviderException(detail)
     class Auth : VoiceProviderException("Authentication failed, please check the API key")
     class NoAudioData : VoiceProviderException("No audio data")
 

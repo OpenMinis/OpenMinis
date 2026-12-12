@@ -215,4 +215,99 @@ class GeminiThinkingRetryTest {
         assertEquals("medium", thinkingOf()!!.getString("thinkingLevel"))
         assertEquals(2, server.requestCount)
     }
+
+    // ═════════ [FIX-261123-GEMINI] "xhigh" for neon / hydrogen, and its 400
+
+    private val googleXhighEnum =
+        "Invalid value at 'generation_config.thinking_config.thinking_level' " +
+            "(type.googleapis.com/google.ai.generativelanguage.v1beta.ThinkingConfig.ThinkingLevel), \\\"xhigh\\\""
+
+    @Test
+    fun `the xhigh error texts pick LEVEL_NO_XHIGH, before the budget switch`() {
+        assertEquals(GeminiThinkingFormat.LEVEL_NO_XHIGH, GeminiThinkingRetry.formatFor(googleXhighEnum))
+        assertEquals(
+            GeminiThinkingFormat.LEVEL_NO_XHIGH,
+            GeminiThinkingRetry.formatFor("Thinking level xhigh is not supported for this model."),
+        )
+        assertEquals(GeminiThinkingFormat.LEVEL_NO_XHIGH, GeminiThinkingRetry.formatFor("unsupported value: xhigh"))
+        // A plain level refusal (no "xhigh") still switches to a budget.
+        assertEquals(
+            GeminiThinkingFormat.BUDGET,
+            GeminiThinkingRetry.formatFor("Thinking level is not supported for this model."),
+        )
+        assertNull(GeminiThinkingRetry.formatFor("Invalid value at 'contents[0].parts[0]'"))
+    }
+
+    @Test
+    fun `neon sends xhigh when the server accepts it`() {
+        val p = provider("gemini-4-neon")
+        server.enqueue(MockResponse().setBody(ok))
+        assertEquals("ok", send(p, ThinkingLevel.XHIGH).text)
+        val sent = thinkingOf()!!
+        assertEquals("xhigh", sent.getString("thinkingLevel"))
+        assertTrue(sent.getBoolean("includeThoughts"))
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun `a rejected xhigh is retried once as high, then high goes first`() {
+        val p = provider("models/gemini-4-neon")
+        server.enqueue(error400(googleXhighEnum))
+        server.enqueue(MockResponse().setBody(ok))
+        server.enqueue(MockResponse().setBody(ok))
+        assertEquals("ok", send(p, ThinkingLevel.XHIGH).text)
+        assertEquals("xhigh", thinkingOf()!!.getString("thinkingLevel"))
+        val retried = thinkingOf()!!
+        assertEquals("high", retried.getString("thinkingLevel"))
+        assertFalse(retried.has("thinkingBudget"))
+        assertEquals(GeminiThinkingFormat.LEVEL_NO_XHIGH, GeminiThinkingRetry.preferred("prov:a", "models/gemini-4-neon"))
+        // The next Extra High request goes straight out as high: no second 400.
+        send(p, ThinkingLevel.XHIGH)
+        assertEquals("high", thinkingOf()!!.getString("thinkingLevel"))
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test
+    fun `a rejected xhigh retry that fails again is not retried a third time`() {
+        val p = provider("gemini-4-hydrogen")
+        server.enqueue(error400(googleXhighEnum))
+        server.enqueue(error400("Thinking level is not supported for this model."))
+        server.enqueue(MockResponse().setBody(ok))
+        try {
+            send(p, ThinkingLevel.XHIGH)
+            fail("expected the second 400")
+        } catch (e: LLMError.ProviderError) {
+            assertEquals(400, e.httpStatus)
+        }
+        assertEquals(2, server.requestCount)
+        assertNull(GeminiThinkingRetry.preferred("prov:a", "gemini-4-hydrogen"))
+    }
+
+    @Test
+    fun `carbon still sends high and is never retried for xhigh`() {
+        val p = provider("gemini-4-carbon")
+        server.enqueue(MockResponse().setBody(ok))
+        send(p, ThinkingLevel.XHIGH)
+        assertEquals("high", thinkingOf()!!.getString("thinkingLevel"))
+        assertEquals(1, server.requestCount)
+    }
+
+    /** The cost of a refused "xhigh" against a local server: one extra round trip. */
+    @Test
+    fun `the cost of a refused xhigh is one extra request`() {
+        fun timed(block: () -> Unit): Long {
+            val t0 = System.nanoTime(); block(); return (System.nanoTime() - t0) / 1_000_000
+        }
+        // Warm up the client.
+        server.enqueue(MockResponse().setBody(ok)); send(provider("gemini-4-carbon", "prov:w"), ThinkingLevel.HIGH)
+        val delay = 200L
+        server.enqueue(MockResponse().setBody(ok).setBodyDelay(delay, java.util.concurrent.TimeUnit.MILLISECONDS))
+        val direct = timed { send(provider("gemini-4-neon", "prov:x"), ThinkingLevel.XHIGH) }
+        server.enqueue(error400(googleXhighEnum).setBodyDelay(delay, java.util.concurrent.TimeUnit.MILLISECONDS))
+        server.enqueue(MockResponse().setBody(ok).setBodyDelay(delay, java.util.concurrent.TimeUnit.MILLISECONDS))
+        val refused = timed { send(provider("gemini-4-neon", "prov:y"), ThinkingLevel.XHIGH) }
+        println("[FIX-261123-GEMINI] server delay ${delay} ms per response: accepted xhigh ${direct} ms, refused xhigh + retry ${refused} ms")
+        assertEquals(4, server.requestCount)
+        assertTrue("one extra round trip, not more: $direct vs $refused", refused >= direct + delay / 2 && refused < direct * 3)
+    }
 }

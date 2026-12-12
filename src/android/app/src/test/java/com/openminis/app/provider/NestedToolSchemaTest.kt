@@ -208,4 +208,78 @@ class NestedToolSchemaTest {
         )
         assertTrue("nested text costs tokens: $withSchema vs $withoutSchema", withSchema > withoutSchema + 10)
     }
+
+    // ── [FIX-261030-17] user_ask regression 3 (GH #493) ────────────────────
+    // The SHIPPED user_ask definition, as each provider puts it on the wire:
+    // only `type` and `question` are required in a question, `options` keeps
+    // its 2..4 bounds without becoming required, and no tool is sent with
+    // "strict": true - strict mode makes every property required, which is
+    // what forced filler options onto confirms (OpenAI Responses applies it
+    // server-side to a schema without "strict"; the parser tolerates that).
+
+    private val forbiddenRequired = listOf("options", "default", "multi_select", "impact", "risk", "header")
+
+    private fun assertUserAskQuestionSchema(where: String, questions: JSONObject, gemini: Boolean) {
+        val item = questions.getJSONObject("items")
+        assertEquals("$where: question.required", listOf("type", "question"), item.getJSONArray("required").strings())
+        val required = item.getJSONArray("required").strings()
+        for (f in forbiddenRequired) assertFalse("$where: `$f` must not be required", f in required)
+        val props = item.getJSONObject("properties")
+        for (f in listOf("type", "question") + forbiddenRequired) assertTrue("$where: property `$f` declared", props.has(f))
+        val options = props.getJSONObject("options")
+        if (gemini) {
+            assertFalse("$where: no bounds in the Gemini dialect", options.has("minItems") || options.has("maxItems"))
+        } else {
+            assertEquals("$where: options.minItems", 2, options.getInt("minItems"))
+            assertEquals("$where: options.maxItems", 4, options.getInt("maxItems"))
+            assertEquals("$where: questions bounds", listOf(1, 4), listOf(questions.getInt("minItems"), questions.getInt("maxItems")))
+        }
+        assertEquals("$where: option.required", listOf("label"), options.getJSONObject("items").getJSONArray("required").strings())
+    }
+
+    private fun userAskTool() = com.openminis.app.agent.userask.UserAskPromptText.definition()
+
+    @Test fun `regression 3 - the shipped user_ask schema requires only type and question on every provider`() = runBlocking {
+        val sse = MockResponse().setHeader("Content-Type", "text/event-stream")
+        // Anthropic
+        server.enqueue(sse.clone().setBody("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"))
+        runCatching {
+            AnthropicProvider(apiKey = "k", model = LLMModel.claudeSonnet55, basePath = base)
+                .streamMessage(listOf(LLMMessage(LLMMessage.Role.USER, "hi")), null, 1024, tools = listOf(userAskTool())).toList()
+        }
+        val a = body().getJSONArray("tools").getJSONObject(0)
+        assertFalse("anthropic: no strict", a.optBoolean("strict", false))
+        assertEquals(listOf("questions"), a.getJSONObject("input_schema").getJSONArray("required").strings())
+        assertUserAskQuestionSchema("anthropic", a.getJSONObject("input_schema").getJSONObject("properties").getJSONObject("questions"), gemini = false)
+        // OpenAI Chat Completions and Responses
+        for (responses in listOf(false, true)) {
+            server.enqueue(sse.clone().setBody("data: [DONE]\n\n"))
+            runCatching {
+                OpenAIProvider(apiKey = "k", model = openAiModel(), basePath = base, useResponsesAPI = responses)
+                    .streamMessage(listOf(LLMMessage(LLMMessage.Role.USER, "hi")), null, 1024, tools = listOf(userAskTool())).toList()
+            }
+            val where = if (responses) "openai responses" else "openai chat"
+            val t = body().getJSONArray("tools").getJSONObject(0)
+            val fn = if (responses) t else t.getJSONObject("function")
+            assertFalse("$where: tool not sent strict", t.optBoolean("strict", false) || fn.optBoolean("strict", false))
+            assertEquals("$where: tool.required", listOf("questions"), fn.getJSONObject("parameters").getJSONArray("required").strings())
+            assertUserAskQuestionSchema(where, fn.getJSONObject("parameters").getJSONObject("properties").getJSONObject("questions"), gemini = false)
+        }
+        // Gemini
+        server.enqueue(sse.clone().setBody(
+            "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}]}\n\n",
+        ))
+        runCatching {
+            GeminiProvider(apiKey = "k", model = LLMModel.gemini25Flash, basePath = base)
+                .streamMessage(listOf(LLMMessage(LLMMessage.Role.USER, "hi")), null, 1024, tools = listOf(userAskTool())).toList()
+        }
+        val decl = body().getJSONArray("tools").getJSONObject(0).getJSONArray("functionDeclarations").getJSONObject(0)
+        assertUserAskQuestionSchema("gemini", decl.getJSONObject("parameters").getJSONObject("properties").getJSONObject("questions"), gemini = true)
+    }
+
+    @Test fun `regression 3 - the definition itself requires only type and question`() {
+        val questions = userAskTool().parameters.getValue("questions").toJson()
+        assertUserAskQuestionSchema("definition", questions, gemini = false)
+        assertEquals(listOf("questions"), userAskTool().required)
+    }
 }

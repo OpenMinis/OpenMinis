@@ -61,12 +61,12 @@ class SpeedTierTest {
     // ── Allow-list and fallback ──────────────────────────────────────────
 
     @Test
-    fun `ultrafast whitelist is gpt-6-astra only, by prefix, case-insensitive`() {
-        // [T-android-ultrafast-align] OpenAI's Codex docs: Ultrafast is "GPT-6 Astra only".
-        for (id in listOf("gpt-6-astra", "GPT-6-Astra", "gpt-6-astra-2026-10-01")) {
+    fun `ultrafast whitelist is gpt-6_2-sol only, by prefix, case-insensitive`() {
+        // [FIX-261118-02] The Codex catalogue declares "ultrafast" for gpt-6.2-sol alone.
+        for (id in listOf("gpt-6.2-sol", "GPT-6.2-Sol", "gpt-6-2-sol", "gpt-6.2-sol-2026-11-01")) {
             assertTrue(id, SpeedTiers.supportsUltrafast(id))
         }
-        for (id in listOf("gpt-6.1-sol", "GPT-6.1-Sol", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.5", "grok-4", "openai/gpt-6-astra", "")) {
+        for (id in listOf("gpt-6-astra", "GPT-6-Astra", "gpt-6-astra-2026-10-01", "gpt-6.2-astra", "gpt-6-2-astra", "gpt-6.1-sol", "GPT-6.1-Sol", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.5", "grok-4", "openai/gpt-6-astra", "")) {
             assertFalse(id, SpeedTiers.supportsUltrafast(id))
         }
     }
@@ -74,10 +74,11 @@ class SpeedTierTest {
     @Test
     fun `ultrafast falls back to fast off the allow-list or off the responses path`() {
         // No catalog data on these models: the whitelist decides.
-        assertEquals(SpeedTier.ULTRAFAST, SpeedTiers.effective(SpeedTier.ULTRAFAST, model("gpt-6-astra"), catalogIds = emptyList()))
+        assertEquals(SpeedTier.ULTRAFAST, SpeedTiers.effective(SpeedTier.ULTRAFAST, model("gpt-6.2-sol"), catalogIds = emptyList()))
+        assertEquals(SpeedTier.FAST, SpeedTiers.effective(SpeedTier.ULTRAFAST, model("gpt-6-astra"), catalogIds = emptyList()))
         assertEquals(SpeedTier.FAST, SpeedTiers.effective(SpeedTier.ULTRAFAST, model("gpt-6.1-sol"), catalogIds = emptyList()))
         assertEquals(SpeedTier.FAST, SpeedTiers.effective(SpeedTier.ULTRAFAST, model("gpt-6-sol"), catalogIds = emptyList()))
-        assertEquals(SpeedTier.FAST, SpeedTiers.effective(SpeedTier.ULTRAFAST, model("gpt-6-astra"), ultrafastPathAllowed = false))
+        assertEquals(SpeedTier.FAST, SpeedTiers.effective(SpeedTier.ULTRAFAST, model("gpt-6.2-sol"), ultrafastPathAllowed = false))
         assertEquals(SpeedTier.FAST, SpeedTiers.effective(SpeedTier.FAST, model("gpt-6.1-sol")))
         assertEquals(SpeedTier.STANDARD, SpeedTiers.effective(SpeedTier.STANDARD, model("gpt-6.1-sol")))
     }
@@ -110,15 +111,16 @@ class SpeedTierTest {
 
     @Test
     fun `three tiers on an allow-listed model - none, priority, ultrafast`() {
-        assertNull(responsesTier("gpt-6-astra", SpeedTier.STANDARD))
-        assertEquals("priority", responsesTier("gpt-6-astra", SpeedTier.FAST))
-        assertEquals("ultrafast", responsesTier("gpt-6-astra", SpeedTier.ULTRAFAST))
+        assertNull(responsesTier("gpt-6.2-sol", SpeedTier.STANDARD))
+        assertEquals("priority", responsesTier("gpt-6.2-sol", SpeedTier.FAST))
+        assertEquals("ultrafast", responsesTier("gpt-6.2-sol", SpeedTier.ULTRAFAST))
     }
 
     @Test
     fun `a stored ultrafast choice sends priority on a model outside the allow-list`() {
         // [T-android-ultrafast-align] gpt-6.1-sol left the whitelist: sent (and shown) as Fast.
-        for (id in listOf("gpt-6.1-sol", "gpt-6-sol", "gpt-5.6-sol", "gpt-5.5")) {
+        // [FIX-261118-02] gpt-6-astra left it too.
+        for (id in listOf("gpt-6-astra", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6-sol", "gpt-5.6-sol", "gpt-5.5")) {
             assertEquals(id, "priority", responsesTier(id, SpeedTier.ULTRAFAST))
         }
         // Non-gpt ids still never carry a tier.
@@ -182,13 +184,13 @@ class SpeedTierTest {
         val declared = listOf("gpt-5.6-sol")
         val unsup = SpeedTiers.ultrafastUnsupportedNote(SpeedTier.ULTRAFAST, model("gpt-6.1-sol"), declared)
         assertEquals(
-            "Ultrafast not supported for model=gpt-6.1-sol (whitelist=[gpt-6-astra], catalogue declares=[gpt-5.6-sol]); " +
+            "Ultrafast not supported for model=gpt-6.1-sol (whitelist=[gpt-6.2-sol, gpt-6-2-sol], catalogue declares=[gpt-5.6-sol]); " +
                 "sending service_tier=priority",
             unsup,
         )
-        val wl = SpeedTiers.ultrafastUnsupportedNote(SpeedTier.ULTRAFAST, model("gpt-6-astra"), emptyList())
+        val wl = SpeedTiers.ultrafastUnsupportedNote(SpeedTier.ULTRAFAST, model("gpt-6.2-sol"), emptyList())
         assertEquals(
-            "Ultrafast for model=gpt-6-astra comes from the fallback whitelist only; the account catalogue declares it " +
+            "Ultrafast for model=gpt-6.2-sol comes from the fallback whitelist only; the account catalogue declares it " +
                 "for [] - an account without the entitlement is likely served at Standard (service_tier=ultrafast)",
             wl,
         )

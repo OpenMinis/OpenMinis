@@ -542,8 +542,13 @@ object ThinkingRuleResolver {
                             // silently changes the wire format for the whole o-series.
                             // The Responses builder clamps instead, where the reported
                             // 400 actually occurs and the model is in hand. See M17.
-                            body.put("reasoning_effort", offEffort)
-                            return offEffort to offEffort
+                            //
+                            // [FEAT-261118-02] gpt-6.2-* is the one family named
+                            // here: its API rejects "none" outright, so it gets
+                            // its lowest real tier. Every other id is untouched.
+                            val safe = offEffortForModel(offEffort, lid, ctx.declaredEffortValues)
+                            body.put("reasoning_effort", safe)
+                            return safe to safe
                         }
                         isSelfReasoningFamily -> {
                             if (ctx.usesUnifiedReasoningEffort ||
@@ -585,7 +590,7 @@ object ThinkingRuleResolver {
                 // answer for any input.
                 if (ctx.supportsReasoning == false) return null to null
                 val requested = clampEffortForModel(wireEffort(ctx.level), lid)
-                val clamped = clampEffort(requested, ctx.declaredEffortValues)
+                val clamped = familyEffortFloor(clampEffort(requested, ctx.declaredEffortValues), lid, ctx.declaredEffortValues)
                 body.put("reasoning_effort", clamped)
                 requested to clamped
             }
@@ -593,7 +598,7 @@ object ThinkingRuleResolver {
             is ThinkingWireFormat.DeepSeekSibling -> {
                 if (ctx.level.isEnabled) {
                     val requested = wireEffort(ctx.level)
-                    val clamped = clampEffort(requested, ctx.declaredEffortValues)
+                    val clamped = familyEffortFloor(clampEffort(requested, ctx.declaredEffortValues), lid, ctx.declaredEffortValues)
                     body.put("thinking", JSONObject().put("type", "enabled"))
                     body.put("reasoning_effort", clamped)
                     requested to clamped
@@ -768,8 +773,47 @@ object ThinkingRuleResolver {
      * Google rejected the one this resolver picked (see `GeminiThinkingRetry`):
      * level instead of budget, budget instead of level, or level with the
      * "minimal" floor raised to "low".
+     * [FIX-261123-GEMINI] LEVEL_NO_XHIGH: a level, never "xhigh" (nor "minimal") -
+     * what a 400 rejecting "xhigh" retries with.
      */
-    enum class GeminiThinkingFormat { LEVEL, BUDGET, LEVEL_NO_MINIMAL }
+    enum class GeminiThinkingFormat { LEVEL, BUDGET, LEVEL_NO_MINIMAL, LEVEL_NO_XHIGH }
+
+    /**
+     * [FIX-261123-GEMINI] Models whose thinkingLevel goes up to "xhigh":
+     * models.dev (fetched 2026-11-23) declares low / medium / high / xhigh for
+     * gemini-4-neon and gemini-4-hydrogen under google and most relays; carbon
+     * and argon stop at high. Same matching as the carbon / argon ceiling rule
+     * (ThinkingLevelCatalog): lowercased `contains`, so `models/` / `google/`
+     * prefixes, dated ids and upper case match. Same rule as iOS
+     * `GeminiThinkingFamily.acceptsXhighLevel`.
+     */
+    fun geminiAcceptsXhighLevel(modelId: String): Boolean {
+        val id = modelId.lowercase()
+        return id.contains("gemini-4-neon") || id.contains("gemini-4-hydrogen")
+    }
+
+    /**
+     * [FIX-261123-GEMINI] The thinkingLevel string for an enabled level. XHIGH and
+     * above (MAX / ULTRA are clamped to the model's ceiling before they get here)
+     * send "xhigh" only to a model that has it and only while [allowXhigh];
+     * everything else tops out at "high". Never "max".
+     */
+    fun geminiWireLevel(modelId: String, level: ThinkingLevel, allowXhigh: Boolean = true): String {
+        val v = geminiVersion(modelId)
+        // [OpenMinis#470] gemini-3-pro-preview has only low and high; its
+        // Medium is sent as high. 3.1 Pro and later have medium.
+        val lowHighOnly = v?.major == 3 && v.minor == null && modelId.lowercase().contains("-pro")
+        return when (level) {
+            ThinkingLevel.OFF, ThinkingLevel.LOW -> "low"
+            ThinkingLevel.MEDIUM -> if (lowHighOnly) "high" else "medium"
+            ThinkingLevel.HIGH -> "high"
+            // MAX/ULTRA were appended to ThinkingLevel after this branch was
+            // written (for GPT-5.6) and once fell through to "low"; they map with
+            // XHIGH.
+            ThinkingLevel.XHIGH, ThinkingLevel.MAX, ThinkingLevel.ULTRA ->
+                if (allowXhigh && geminiAcceptsXhighLevel(modelId)) "xhigh" else "high"
+        }
+    }
 
     /**
      * The `generationConfig.thinkingConfig` object for a Gemini request, or null when the
@@ -813,6 +857,8 @@ object ThinkingRuleResolver {
         return when (format) {
             GeminiThinkingFormat.LEVEL -> geminiLevelConfig(modelId, level, geminiAcceptsMinimalLevel(modelId))
             GeminiThinkingFormat.LEVEL_NO_MINIMAL -> geminiLevelConfig(modelId, level, allowMinimal = false)
+            GeminiThinkingFormat.LEVEL_NO_XHIGH ->
+                geminiLevelConfig(modelId, level, allowMinimal = false, allowXhigh = false)
             GeminiThinkingFormat.BUDGET -> when {
                 is25Pro -> gemini25ProBudget(level)
                 is25Flash -> gemini25FlashBudget(level)
@@ -838,33 +884,18 @@ object ThinkingRuleResolver {
      * sends the weakest level the model accepts ("minimal" where [allowMinimal],
      * otherwise "low") without includeThoughts.
      */
-    private fun geminiLevelConfig(modelId: String, level: ThinkingLevel, allowMinimal: Boolean): JSONObject =
+    private fun geminiLevelConfig(
+        modelId: String,
+        level: ThinkingLevel,
+        allowMinimal: Boolean,
+        allowXhigh: Boolean = true,
+    ): JSONObject =
         JSONObject().apply {
             if (level == ThinkingLevel.OFF) {
                 put("thinkingLevel", if (allowMinimal) "minimal" else "low")
                 return@apply
             }
-            // [OpenMinis#470] gemini-3-pro-preview has only low and high; its
-            // Medium is sent as high. 3.1 Pro and later have medium.
-            val v = geminiVersion(modelId)
-            val lowHighOnly = v?.major == 3 && v.minor == null && modelId.lowercase().contains("-pro")
-            put(
-                "thinkingLevel",
-                when (level) {
-                    ThinkingLevel.LOW -> "low"
-                    ThinkingLevel.MEDIUM -> if (lowHighOnly) "high" else "medium"
-                    // MAX/ULTRA were appended to ThinkingLevel after this
-                    // branch was written (for GPT-5.6) and fell through the
-                    // old `else -> "low"`, silently sending the WEAKEST level
-                    // when the user asked for the strongest. Gemini's ladder
-                    // tops out at "high", so every tier at or above HIGH maps
-                    // there.
-                    ThinkingLevel.HIGH, ThinkingLevel.XHIGH,
-                    ThinkingLevel.MAX, ThinkingLevel.ULTRA,
-                    -> "high"
-                    ThinkingLevel.OFF -> "low" // unreachable; OFF handled above
-                },
-            )
+            put("thinkingLevel", geminiWireLevel(modelId, level, allowXhigh))
             put("includeThoughts", true)
         }
 
@@ -939,10 +970,14 @@ object ThinkingRuleResolver {
         val adaptive = com.openminis.app.provider.anthropic.AnthropicProvider
             .modelUsesAdaptiveThinking(modelId)
         if (level.isEnabled && supportsReasoning != false) {
+            // [FIX-261031-07, GH #311] MiniMax M3+: one on/off switch, no tiers.
+            if (com.openminis.app.provider.anthropic.AnthropicProvider.miniMaxUsesAdaptiveSwitch(modelId)) {
+                return mapOf("adaptive" to true)
+            }
             if (adaptive) {
                 return mapOf(
                     "effort" to com.openminis.app.provider.anthropic.AnthropicProvider
-                        .thinkingEffort(level),
+                        .thinkingEffort(level, modelId),
                 )
             }
             val budget = com.openminis.app.provider.anthropic.AnthropicProvider
@@ -984,6 +1019,20 @@ object ThinkingRuleResolver {
         if (effort == "xhigh" && (lid.contains("mimo") || lid.contains("agnes"))) "high" else effort
 
     /**
+     * [PAR-261112-01] The last guard for a model the catalog says nothing
+     * about (iOS 3d1095b95): an effort its family is known to refuse is
+     * lowered instead of sent. Kimi has no "xhigh" tier (its own ladder is
+     * low / high / max) and answers it with an error that fails the request,
+     * so an unrecognised Kimi id behind a relay - where the picker can only
+     * offer the generic ladder - gets "high". With declared tiers
+     * [clampEffort] has already decided and this changes nothing.
+     */
+    fun familyEffortFloor(effort: String, lid: String, declared: List<String>?): String {
+        if (!declared.isNullOrEmpty()) return effort
+        return if (effort == "xhigh" && lid.contains("kimi")) "high" else effort
+    }
+
+    /**
      * [OpenMinis#377] Snap an OFF-tier value onto what the model will actually accept.
      *
      * Distinct from [clampEffort], and the difference is the whole point. clampEffort
@@ -1013,6 +1062,42 @@ object ThinkingRuleResolver {
             ?: effort
     }
 
+    /**
+     * [FEAT-261118-02] GPT-6.2 (dotted, or dashed by a relay, any vendor prefix).
+     * [PAR-261212-01] gpt-6.3-astra too, as iOS a9f665b01: its catalogue
+     * ladder starts at "low" exactly as 6.2's does. Not measured against the
+     * API, but "low" is a tier it declares, so sending it for OFF cannot be
+     * refused, where "none" may be.
+     */
+    fun rejectsNoneEffort(lid: String): Boolean =
+        lid.contains("gpt-6.2-") || lid.contains("gpt-6-2-") ||
+            lid.contains("gpt-6.3-") || lid.contains("gpt-6-3-astra")
+
+    /**
+     * [FEAT-261118-02] The off tier to send for [lid]. GPT-6.2 answers
+     * `reasoning.effort: "none"` with HTTP 400, so for it "none" becomes the
+     * lowest tier the model declares other than "none", or "low" when it
+     * declares nothing usable. Every other model, and every other off value
+     * (Ark's "minimal"), is as before: snapped by [clampOffEffort] when
+     * [clampDeclared] is set (the Responses path), sent as is otherwise (the
+     * Chat path, which stays unconditional for the o-series and gpt-5).
+     */
+    fun offEffortForModel(
+        effort: String,
+        lid: String,
+        declared: List<String>?,
+        clampDeclared: Boolean = false,
+    ): String {
+        if (effort == "none" && rejectsNoneEffort(lid)) {
+            val ladder = listOf("minimal", "low", "medium", "high", "xhigh", "max")
+            return declared.orEmpty()
+                .mapNotNull { v -> ladder.indexOf(v).takeIf { it >= 0 }?.to(v) }
+                .minByOrNull { it.first }
+                ?.second
+                ?: "low"
+        }
+        return if (clampDeclared) clampOffEffort(effort, declared) else effort
+    }
 
     /** Snap a requested tier onto the model's declared set, walking DOWN then up. */
     fun clampEffort(effort: String, values: List<String>?): String {

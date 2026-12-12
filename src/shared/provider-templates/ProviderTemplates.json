@@ -26,6 +26,38 @@
         "label" : "Chat, Pay as you go, Anthropic-compatible",
         "plan" : "payg",
         "providerType" : "anthropic"
+      },
+      {
+        "appendV1" : true,
+        "baseURL" : "https://api.deepseek.com",
+        "baseURLMarkers" : [
+          "api.deepseek.com"
+        ],
+        "capability" : "Recognition + synthesis",
+        "isDashScope" : false,
+        "keyApplyURL" : "https://platform.deepseek.com/api_keys",
+        "kind" : "voice",
+        "label" : "Voice, Pay as you go, OpenAI-compatible",
+        "mockModels" : [
+          {
+            "displayName" : "stella（女声）",
+            "id" : "stella",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "tide（男声）",
+            "id" : "tide",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "DeepSeek ASR",
+            "id" : "deepseek-asr",
+            "modality" : "audioInput"
+          }
+        ],
+        "note" : "DeepSeek: speech synthesis is billed by character (a Chinese character counts as 2) and speech recognition by audio length. See DeepSeek's website for current prices.",
+        "plan" : "payg",
+        "providerType" : "openAI"
       }
     ],
     "group" : "cloud",

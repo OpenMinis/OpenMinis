@@ -59,15 +59,21 @@ class ImageBudgetCallSiteTest {
         assertTrue("bound in the same block, just before the call", bind >= 0 && callIdx - bind < 3_000)
         val between = before.substring(bind)
         assertTrue(between.contains("var requestMessages = requestContext.messages"))
+        // [PAR-261111-04] ...and from a sub agent's stall notice, which appends
+        // its text through the same QueuedCallbackReminder.inject.
         assertEquals(
-            "requestMessages is assigned from the builder, then only from the reminder",
-            listOf("requestContext.messages", "withReminder"),
+            "requestMessages is assigned from the builder, then only from the reminder and the stall notice",
+            listOf("requestContext.messages", "withReminder", "withStallRetryNotice(requestMessages)"),
             Regex("""requestMessages = (\S+)""").findAll(between).map { it.groupValues[1] }.toList(),
         )
-        assertTrue(between.contains("QueuedCallbackReminder.inject(requestMessages, it.text)"))
+        assertTrue(between.contains("QueuedCallbackReminder.inject(requestMessages, reminder.text)"))
+        val notice = vm.substringAfter("private fun withStallRetryNotice(requestMessages: List<LLMMessage>): List<LLMMessage> {")
+            .substringBefore("\n    }\n")
+        assertTrue("the stall notice only appends text through inject",
+            notice.contains("return QueuedCallbackReminder.inject(requestMessages, com.openminis.app.agent.jobs.SubAgentTerminationRules.STALL_RETRY_NOTICE)"))
         val build = vm.substringAfter("    fun build(input: Input, onOutbound").substringBefore("\n    }\n")
         assertTrue(build.contains("val outbound = outbound(input, compactionTrace, orphanTrace)"))
-        assertTrue(build.contains("val budgeted = applyRequestBudget(outbound, input.resolveAttachmentsRoot)"))
+        assertTrue(build.contains("val budgeted = applyRequestBudget(outbound, input.resolveAttachmentsRoot, input.imageLimits(), { sent = it })"))
         assertTrue("byte audit sits outermost", build.contains("val messages = auditOutgoingPayload(budgeted, input.contextWindowTokens, findings)"))
         // Retry + fallback paths re-enter the same loop.
         assertTrue(loop.contains("while (!collectDone)"))
@@ -77,9 +83,9 @@ class ImageBudgetCallSiteTest {
         assertTrue(vm.contains("private fun applyRequestImageBudget(messages: List<LLMMessage>): List<LLMMessage>"))
         // [T-image-real-tests] The elision moved to ImageBudget.applyRequestBudget, which the
         // ChatViewModel function delegates to — [T-ctx-builder] through the builder's stage 3.
-        assertTrue(vm.contains("RequestContextBuilder.applyRequestBudget(messages, ::requestBudgetSpillRoot, ::onRequestBudgetPlan)"))
-        assertTrue(vm.contains("val applied = ImageBudget.applyRequestBudget(messages, resolveAttachmentsRoot)"))
-        assertTrue(ProductionSources.read("provider/ImageBudget.kt").contains("ImageBudget.elidedImagePlaceholder(path)"))
+        assertTrue(vm.contains("RequestContextBuilder.applyRequestBudget(messages, ::requestBudgetSpillRoot, onPlan = ::onRequestBudgetPlan)"))
+        assertTrue(vm.contains("val applied = ImageBudget.applyRequestBudget(messages, limits, resolveAttachmentsRoot)"))
+        assertTrue(ProductionSources.read("provider/ImageBudget.kt").contains("ImageBudget.elidedImagePlaceholder(path, limits)"))
     }
 
     // ── priority: this turn's attachments beat history ─────────────────────

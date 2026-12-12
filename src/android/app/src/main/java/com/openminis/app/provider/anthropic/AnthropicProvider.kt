@@ -21,6 +21,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -34,19 +35,30 @@ import java.util.concurrent.TimeUnit
 import com.openminis.app.provider.failOnSilentEmptyCompletion
 import com.openminis.app.provider.thinking.ThinkingRuleResolver
 
-class AnthropicProvider(
+class AnthropicProvider internal constructor(
     private val apiKey: String,
-    override var model: LLMModel = LLMModel.claudeHaiku45,
-    private val basePath: String = "https://api.anthropic.com",
+    override var model: LLMModel,
+    private val basePath: String,
     /** Whether this provider uses OAuth credentials (Bearer + beta header). */
-    val isOAuth: Boolean = false,
+    val isOAuth: Boolean,
     /**
      * [T-provider-custom-user-agent] Per-provider User-Agent override.
      * null/blank → default UA; non-blank → replaces User-Agent on the chat
      * request. Only set for custom-base Anthropic-compat instances.
      */
     private val customUserAgent: String? = null,
+    private val oauthIdentifierPrompt: () -> String,
 ) : LLMProvider, com.openminis.app.network.NetworkTagged {
+    constructor(
+        apiKey: String,
+        model: LLMModel = LLMModel.claudeHaiku45,
+        basePath: String = "https://api.anthropic.com",
+        isOAuth: Boolean = false,
+        customUserAgent: String? = null,
+    ) : this(apiKey, model, basePath, isOAuth, customUserAgent, {
+        com.openminis.app.auth.ClaudeOAuthManager.ANTHROPIC_OAUTH_IDENTIFIER_PROMPT
+    })
+
     override val name = "Anthropic"
 
     /**
@@ -88,6 +100,8 @@ class AnthropicProvider(
         // [T-android-stale-conn-retry-hang] Shared pool — see NetworkMonitor.
         // Network-transition eviction must reach provider connections.
         .connectionPool(com.openminis.app.network.NetworkMonitor.sharedLLMConnectionPool)
+        // [PAR-261028-07] One summary line per request (reuse, retries, timings).
+        .eventListenerFactory { com.openminis.app.network.LlmCallSummaryListener() }
         .build()
 
     /** [T-net-android-phase3] Policy tag (prov:<instanceId>), set by ProviderFactory. */
@@ -117,7 +131,7 @@ class AnthropicProvider(
         val responseBody = response.body?.string() ?: ""
 
         if (!response.isSuccessful) {
-            throw mapHttpError(response.code, responseBody)
+            throw mapHttpError(response.code, responseBody, response.header("Retry-After"))
         }
 
         val json = JSONObject(responseBody)
@@ -173,7 +187,7 @@ class AnthropicProvider(
             // see OpenAIProvider for the full rationale (release users never
             // reach debug.llmRequests, so retaining multi-MB request bodies
             // there is pure OOM risk for zero benefit).
-            if (com.openminis.app.BuildConfig.DEBUG) {
+            if (com.openminis.app.BuildConfig.DEV_TOOLS) {
                 com.openminis.app.debug.LLMRequestLog.add(
                     com.openminis.app.debug.LLMRequestLog.Entry(
                         provider = "anthropic",
@@ -187,11 +201,11 @@ class AnthropicProvider(
                 )
             }
             android.util.Log.e("AnthropicProvider", "Stream failed: ${response.code} isOAuth=$isOAuth body=${errorBody.take(300)}")
-            throw mapHttpError(response.code, errorBody)
+            throw mapHttpError(response.code, errorBody, response.header("Retry-After"))
         }
 
         // Log successful request (debug builds only — see above)
-        if (com.openminis.app.BuildConfig.DEBUG) {
+        if (com.openminis.app.BuildConfig.DEV_TOOLS) {
             com.openminis.app.debug.LLMRequestLog.add(
                 com.openminis.app.debug.LLMRequestLog.Entry(
                     provider = "anthropic",
@@ -209,6 +223,54 @@ class AnthropicProvider(
         var currentToolId: String? = null
         var currentToolName: String? = null
         val toolInputBuffer = StringBuilder()
+        // [FIX-261031-17] Some Anthropic-compatible relays put the whole
+        // `input` in content_block_start and send no input_json_delta; kept
+        // aside and used only when no delta arrived (a standard start carries
+        // an empty `input`, so this stays null and nothing changes).
+        var currentToolStartInput: JSONObject? = null
+        // [FIX-261031-17] One summary line per stream: which events arrived,
+        // the last one, and whether a pending tool call had to be closed by us.
+        val eventCounts = linkedMapOf<String, Int>()
+        var lastEventType = ""
+        var sawDone = false
+        var salvaged = ""
+
+        /**
+         * [FIX-261031-17] Close a tool_use block the relay never closed: no
+         * content_block_stop before the next block, the message_delta, or the
+         * end of the stream (seen on an Anthropic-compatible relay that ends
+         * the stream right after the tool arguments). Only arguments that are
+         * one complete JSON object are used - a truncated command is never
+         * run; the stream then fails as truncated instead of being read as an
+         * empty reply. A no-op when no tool block is open, which is always the
+         * case on a standard stream.
+         */
+        suspend fun closeUnterminatedTool(at: String) {
+            val id = currentToolId ?: return
+            val name = currentToolName ?: return
+            val raw = toolInputBuffer.toString()
+            val args = if (raw.isBlank()) currentToolStartInput else completeJsonObject(raw)
+            currentToolId = null
+            currentToolName = null
+            currentToolStartInput = null
+            toolInputBuffer.clear()
+            if (args == null) {
+                salvaged = "truncated@$at"
+                com.openminis.app.logging.AppLogger.warning(
+                    "AnthropicProvider",
+                    "[StreamSalvage] tool_use $name not closed by the server at $at and its arguments are incomplete (${raw.length} chars) - not run",
+                )
+                throw LLMError.TransientError(
+                    "The response ended in the middle of a tool call ($name): the server did not finish sending it.",
+                )
+            }
+            salvaged = "closed@$at"
+            com.openminis.app.logging.AppLogger.warning(
+                "AnthropicProvider",
+                "[StreamSalvage] tool_use $name not closed by the server at $at - arguments complete (${raw.length} chars), closing it",
+            )
+            send(LLMStreamChunk.ToolCallComplete(id, name, args))
+        }
 
         try {
             var line: String?
@@ -216,7 +278,7 @@ class AnthropicProvider(
                 val l = line ?: continue
                 if (!l.startsWith("data: ")) continue
                 val payload = l.removePrefix("data: ")
-                if (payload == "[DONE]") break
+                if (payload == "[DONE]") { sawDone = true; break }
 
                 val event = try { JSONObject(payload) } catch (_: Exception) { continue }
                 // [T-android-vm-store-leak] Gated on DEBUG. This dumps the ENTIRE
@@ -237,6 +299,8 @@ class AnthropicProvider(
                     android.util.Log.d("ToolChain[Provider]", "RAW SSE: $payload")
                 }
                 val eventType = event.safeOptString("type", "")
+                eventCounts[eventType] = (eventCounts[eventType] ?: 0) + 1
+                lastEventType = eventType
 
                 when (eventType) {
                     "message_start" -> {
@@ -246,11 +310,15 @@ class AnthropicProvider(
                         }
                     }
                     "content_block_start" -> {
+                        // A new block while a tool block is still open: the
+                        // server skipped its content_block_stop.
+                        closeUnterminatedTool("content_block_start")
                         val contentBlock = event.optJSONObject("content_block")
                         if (contentBlock?.safeOptString("type", "") == "tool_use") {
                             currentToolId = contentBlock.safeOptString("id", "")
                             currentToolName = contentBlock.safeOptString("name", "")
                             toolInputBuffer.clear()
+                            currentToolStartInput = contentBlock.optJSONObject("input")?.takeIf { it.length() > 0 }
                             android.util.Log.d("ToolChain[Provider]", "→ ToolUseStart id=$currentToolId name=$currentToolName")
                             send(LLMStreamChunk.ToolUseStart(currentToolId!!, currentToolName!!))
                         }
@@ -281,7 +349,9 @@ class AnthropicProvider(
                     }
                     "content_block_stop" -> {
                         if (currentToolId != null && currentToolName != null) {
-                            val args = try {
+                            val args = if (toolInputBuffer.isEmpty() && currentToolStartInput != null) {
+                                currentToolStartInput!!
+                            } else try {
                                 JSONObject(toolInputBuffer.toString())
                             } catch (_: Exception) {
                                 JSONObject()
@@ -290,10 +360,14 @@ class AnthropicProvider(
                             send(LLMStreamChunk.ToolCallComplete(currentToolId!!, currentToolName!!, args))
                             currentToolId = null
                             currentToolName = null
+                            currentToolStartInput = null
                             toolInputBuffer.clear()
                         }
                     }
                     "message_delta" -> {
+                        // The stop reason ends the content; a still-open tool
+                        // block was never closed by the server.
+                        closeUnterminatedTool("message_delta")
                         event.optJSONObject("usage")?.let { usage ->
                             send(LLMStreamChunk.Usage(parseUsage(usage)))
                         }
@@ -336,7 +410,7 @@ class AnthropicProvider(
                                 LLMError.TransientError("[$errType] $errMessage", httpStatus = 529)
                             "api_error" ->
                                 LLMError.TransientError("[$errType] $errMessage", httpStatus = 500)
-                            "rate_limit_error" -> LLMError.RateLimited()
+                            "rate_limit_error" -> LLMError.RateLimited(detail = com.openminis.app.data.model.RateLimitText.summarize(errMessage))
                             "authentication_error", "permission_error" ->
                                 LLMError.InvalidApiKey("[$errType] $errMessage")
                             else -> LLMError.ProviderError("[$errType] $errMessage")
@@ -344,11 +418,21 @@ class AnthropicProvider(
                     }
                 }
             }
+            // [FIX-261031-17] End of stream (EOF or `[DONE]`) with a tool block
+            // still open. Only on a clean end: an error or a cancel goes to the
+            // catch below and never runs a half-received call.
+            if (isActive) closeUnterminatedTool(if (sawDone) "[DONE]" else "eof")
         } catch (e: Exception) {
             cancel("Stream error", mapError(e))
         } finally {
             reader.close()
             response.close()
+            com.openminis.app.logging.AppLogger.info(
+                "AnthropicProvider",
+                "[StreamSummary] events=${eventCounts.entries.joinToString(",") { "${it.key}:${it.value}" }} " +
+                    "last=$lastEventType done=$sawDone stop=${eventCounts.containsKey("message_stop")}" +
+                    (if (salvaged.isNotEmpty()) " salvage=$salvaged" else ""),
+            )
         }
         channel.close()
         awaitClose()
@@ -368,8 +452,8 @@ class AnthropicProvider(
      *   Returns null when the prompt is null/empty (iOS parity — no empty `system` field).
      */
     internal fun resolveSystemPrompt(userPrompt: String?): JSONArray? {
-        val claudeCodePrefix = com.openminis.app.auth.ClaudeOAuthManager.ANTHROPIC_OAUTH_IDENTIFIER_PROMPT
         if (isOAuth) {
+            val claudeCodePrefix = oauthIdentifierPrompt()
             // Strip the prefix if the caller already prepended it; the tail is the real user prompt.
             val tail = when {
                 userPrompt == null -> ""
@@ -447,7 +531,15 @@ class AnthropicProvider(
                 (if (thinkingLevel.isEnabled) "" else " off=${offThinking(model.id).name}"),
         )
         if (thinkingLevel.isEnabled) {
-            if (modelUsesAdaptiveThinking(model.id)) {
+            if (miniMaxUsesAdaptiveSwitch(model.id)) {
+                // [FIX-261031-07, GH #311] MiniMax M3+ on its Anthropic-
+                // compatible endpoint: thinking is OFF unless the request says
+                // `{"type":"adaptive"}`, which is MiniMax's "on". The legacy
+                // `enabled` + budget_tokens shape below is not that switch, so
+                // a chat with thinking on mostly got no thinking at all. No
+                // effort / budget companion: MiniMax documents none.
+                body.put("thinking", JSONObject().put("type", "adaptive"))
+            } else if (modelUsesAdaptiveThinking(model.id)) {
                 // [T-anthropic-thinking-display] Explicitly request summarized
                 // thinking. This is the SECOND half of the "thinking on but no
                 // thoughts shown" fix (first half: dropping the redact-thinking
@@ -463,7 +555,7 @@ class AnthropicProvider(
                     put("display", "summarized")
                 })
                 body.put("output_config", JSONObject().apply {
-                    put("effort", thinkingEffort(thinkingLevel))
+                    put("effort", thinkingEffort(thinkingLevel, model.id))
                 })
             } else {
                 val budgetTokens = thinkingBudget(maxTokens, thinkingLevel)
@@ -969,6 +1061,19 @@ class AnthropicProvider(
          * older `thinking.type="enabled" + budget_tokens` form. Older Claude models still
          * need the legacy budget-based form.
          */
+        /**
+         * [FIX-261031-07, GH #311] MiniMax M3 and later: `{"type":"adaptive"}`
+         * turns thinking on, an absent field leaves it off (MiniMax Anthropic
+         * API docs). M2.x always thinks and keeps the old request shape, as
+         * does any id whose version cannot be read.
+         */
+        fun miniMaxUsesAdaptiveSwitch(modelId: String): Boolean {
+            val m = MINIMAX_VERSION.find(modelId.lowercase()) ?: return false
+            return (m.groupValues[1].toIntOrNull() ?: return false) >= 3
+        }
+
+        private val MINIMAX_VERSION = Regex("minimax[-_/ .]?m(\\d+)")
+
         fun modelUsesAdaptiveThinking(modelId: String): Boolean {
             val (major, minor) = parseClaudeVersion(modelId) ?: return false
             return major > 4 || (major == 4 && minor >= 6)
@@ -1057,19 +1162,86 @@ class AnthropicProvider(
 
         /**
          * Map ThinkingLevel onto Anthropic adaptive thinking effort strings (Claude 4.6+).
-         * `xhigh` maps to "max" — both 4.6 and 4.7 advertise "max" universally; 4.7 also
-         * lists "xhigh" but we standardize on "max" for cross-version compatibility.
+         *
+         * [FIX-261029-21] Anthropic's ladder is low / medium / high / xhigh / max, and
+         * Extra high is its own tier: it goes out as "xhigh" on Claude 4.7 and later.
+         * It used to collapse onto "max" together with MAX and ULTRA (written when
+         * "max" was the top and only tier above high), so picking Extra high silently
+         * paid for the most expensive tier. Claude 4.6 has no xhigh tier, so there
+         * Extra high keeps falling back to "max", the nearest tier it accepts, rather
+         * than a 400. Same rule as Windows 6984c39b1 (`anthropic_effort`).
          */
-        fun thinkingEffort(level: ThinkingLevel): String = when (level) {
+        fun thinkingEffort(level: ThinkingLevel, modelId: String): String = when (level) {
             ThinkingLevel.OFF -> "low"  // unreached: caller checks isEnabled
             ThinkingLevel.LOW -> "low"
             ThinkingLevel.MEDIUM -> "medium"
             ThinkingLevel.HIGH -> "high"
-            // [T-android-thinking-level-arch] Anthropic tops out at "max"; XHIGH
-            // and the new MAX/ULTRA tiers all collapse onto it.
-            ThinkingLevel.XHIGH,
+            ThinkingLevel.XHIGH -> if (supportsXhighEffort(modelId)) "xhigh" else "max"
+            // ULTRA is a client-side "Max + orchestration" concept, never a wire tier.
             ThinkingLevel.MAX,
             ThinkingLevel.ULTRA -> "max"
+        }
+
+        /**
+         * [PAR-261110-01] The `anthropic-beta` list on an OAuth (Claude Code)
+         * request, in the order Claude Code 2.1.321 sends it - as re-measured
+         * upstream (router-for-me/CLIProxyAPI b4e7dbd2, `claudeCodeCLIBetas`).
+         * Only the betas this app has always sent are here; the order is
+         * upstream's:
+         *
+         *   claude-code, oauth, interleaved-thinking, context-management,
+         *   prompt-caching-scope, effort, extended-cache-ttl
+         *
+         * Two per-model rules from the same capture:
+         *  - Haiku 5.5 carries claude-code AFTER prompt-caching-scope instead
+         *    of first.
+         *  - effort is left out for Haiku models other than Haiku 5.5 (the
+         *    first Haiku 2.1.321 sends it for) and when the body turns
+         *    thinking off with `thinking.type = "disabled"`.
+         *
+         * redact-thinking stays out on purpose: see the comment at the call
+         * site ([T-anthropic-redact-thinking]).
+         */
+        fun oauthBetas(body: JSONObject): List<String> {
+            val modelId = body.optString("model")
+            val claudeCodeLast = isClaudeHaiku55(modelId)
+            val betas = mutableListOf<String>()
+            if (!claudeCodeLast) betas += "claude-code-20250219"
+            betas += "oauth-2025-04-20"
+            betas += "interleaved-thinking-2025-05-14"
+            betas += "context-management-2025-06-27"
+            betas += "prompt-caching-scope-2026-01-05"
+            if (claudeCodeLast) betas += "claude-code-20250219"
+            if (oauthSendsEffort(body)) betas += "effort-2025-11-24"
+            betas += "extended-cache-ttl-2025-04-11"
+            return betas
+        }
+
+        private fun oauthSendsEffort(body: JSONObject): Boolean {
+            val modelId = body.optString("model").lowercase()
+            if (modelId.contains("haiku") && !isClaudeHaiku55(modelId)) return false
+            return body.optJSONObject("thinking")?.optString("type") != "disabled"
+        }
+
+        /** The last path segment of a model id, lowercased: drops a relay's `vendor/` prefix. */
+        private fun canonicalClaudeId(modelId: String): String =
+            modelId.trim().lowercase().substringAfterLast('/')
+
+        /**
+         * `claude-haiku-5-5` / `claude-haiku-5.5`, bare or with a `-…` / `[…]`
+         * suffix - upstream's `isClaudeHaiku55Model`.
+         */
+        fun isClaudeHaiku55(modelId: String): Boolean {
+            val id = canonicalClaudeId(modelId)
+            return listOf("claude-haiku-5-5", "claude-haiku-5.5").any { p ->
+                id == p || id.startsWith("$p-") || id.startsWith("$p[")
+            }
+        }
+
+        /** Claude 4.7 and later take `output_config.effort = "xhigh"`. */
+        fun supportsXhighEffort(modelId: String): Boolean {
+            val (major, minor) = parseClaudeVersion(modelId) ?: return false
+            return major > 4 || (major == 4 && minor >= 7)
         }
     }
 
@@ -1124,15 +1296,7 @@ class AnthropicProvider(
             // code.claude.com model-config docs); omitting it is equivalent to
             // `showThinkingSummaries: true` — pure UI visibility, no effect on
             // reasoning quality or token budget. All other OAuth betas stay.
-            betaFlags.addAll(listOf(
-                "claude-code-20250219",
-                "oauth-2025-04-20",
-                "interleaved-thinking-2025-05-14",
-                "prompt-caching-scope-2026-01-05",
-                "effort-2025-11-24",
-                "context-management-2025-06-27",
-                "extended-cache-ttl-2025-04-11",
-            ))
+            betaFlags.addAll(oauthBetas(body))
         } else if (body.has("thinking")) {
             val isAdaptive = body.optJSONObject("thinking")?.optString("type") == "adaptive"
             if (isAdaptive) {
@@ -1169,18 +1333,26 @@ class AnthropicProvider(
         // every model that worked at 2.1.251 (Fable 5.1, Sonnet/Opus 4.x, …)
         // is unaffected — the gate is "at least", not "exactly".
         //
-        // The X-Stainless-* values below are deliberately NOT touched: they
-        // describe the SDK/runtime, not the CLI, and the backend pairs UA with
-        // them as one registered client identity. Changing them speculatively
-        // is how a working fingerprint gets broken.
+        // [PAR-261110-01] 2.1.280 -> 2.1.321, for Claude Fable 5.2: Anthropic
+        // now refuses Claude Code below 2.1.290 on it ("Claude Code 2.1.280
+        // does not support this model"). This time the SDK and runtime move
+        // with it, because upstream re-measured the whole client at 2.1.321
+        // (router-for-me/CLIProxyAPI b4e7dbd2): @anthropic-ai/sdk 0.128.0 on
+        // Node v26.12.1. A new CLI paired with the old SDK/runtime would be a
+        // client identity no real install has. X-Stainless-OS stays Linux
+        // (upstream's default is MacOS; a Linux CLI is just as real, and this
+        // app has always presented as one).
+        //
+        // Keep these values identical to ClaudeCliMimicryHeaders.ALL (the
+        // OAuth token path); ClaudeCliMimicryHeadersTest fails if they drift.
         if (isOAuth) {
-            builder.header("User-Agent", "claude-cli/2.1.280 (external, cli)")
+            builder.header("User-Agent", "claude-cli/2.1.321 (external, cli)")
             builder.header("X-Stainless-Lang", "js")
-            builder.header("X-Stainless-Package-Version", "0.106.0")
+            builder.header("X-Stainless-Package-Version", "0.128.0")
             builder.header("X-Stainless-OS", "Linux")
             builder.header("X-Stainless-Arch", "arm64")
             builder.header("X-Stainless-Runtime", "node")
-            builder.header("X-Stainless-Runtime-Version", "v24.18.0")
+            builder.header("X-Stainless-Runtime-Version", "v26.12.1")
             builder.header("X-Stainless-Retry-Count", "0")
             builder.header("X-Stainless-Timeout", "600")
             builder.header("X-App", "cli")
@@ -1204,7 +1376,7 @@ class AnthropicProvider(
         // [T-provider-custom-user-agent] Applied last so a non-blank override
         // wins over the OAuth claude-cli UA above. null/blank → fall back to
         // the branded Minis UA on the regular apiKey path, but on the OAuth
-        // path keep the claude-cli/2.1.280 fingerprint set above (the
+        // path keep the claude-cli/2.1.321 fingerprint set above (the
         // Anthropic OAuth backend pairs UA + X-Stainless-* and rejects calls
         // whose UA doesn't match the registered client identity). T-android-
         // default-ua: pass defaultUserAgent=null on OAuth, branded default
@@ -1240,9 +1412,10 @@ class AnthropicProvider(
     private fun parseUsage(json: JSONObject): LLMUsage =
         com.openminis.app.usage.ProviderUsageParser.anthropic(json).toLLMUsage()
 
-    private fun mapHttpError(statusCode: Int, body: String): LLMError {
+    /** [retryAfter]: the response's Retry-After header, for a 429 (FIX-261029-08). */
+    private fun mapHttpError(statusCode: Int, body: String, retryAfter: String? = null): LLMError {
         if (statusCode == 401 || statusCode == 403) return LLMError.InvalidApiKey()
-        if (statusCode == 429) return LLMError.RateLimited()
+        if (statusCode == 429) return LLMError.RateLimited.fromResponse(retryAfter, body)
 
         val message = try {
             val json = JSONObject(body)
@@ -1271,4 +1444,17 @@ class AnthropicProvider(
         if (error is java.io.IOException) return LLMError.NetworkError(error)
         return LLMError.Unknown(error)
     }
+}
+
+/**
+ * [FIX-261031-17] [raw] when it is exactly one complete JSON object (nothing
+ * but whitespace after it), else null. Stricter than `JSONObject(raw)`, which
+ * stops at the end of the first object and ignores whatever follows - so an
+ * unterminated tool call is only run when its arguments really arrived whole.
+ */
+internal fun completeJsonObject(raw: String): JSONObject? {
+    val tokener = org.json.JSONTokener(raw)
+    val value = try { tokener.nextValue() } catch (_: Exception) { return null }
+    if (value !is JSONObject) return null
+    return if (tokener.nextClean() == 0.toChar()) value else null
 }

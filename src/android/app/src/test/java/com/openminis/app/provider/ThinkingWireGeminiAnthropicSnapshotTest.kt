@@ -25,6 +25,9 @@ import org.junit.Test
  * Phase 2 §1 is a pure refactor, so each platform keeps its own behaviour and each
  * snapshot is an oracle for its own side. Unifying them is a deliberate behaviour change
  * and belongs in its own commit.
+ *
+ * Deliberate changes since: [FIX-261029-21] XHIGH on Claude 4.7+ (the opus-4-8 rows) is
+ * `effort=xhigh`, no longer `max`; 4.6 keeps `max` (see AnthropicXhighEffortTest).
  */
 class ThinkingWireGeminiAnthropicSnapshotTest {
 
@@ -221,8 +224,8 @@ anthropic/claude-opus-4-8/MEDIUM/mt8192 -> {effort=medium}
 anthropic/claude-opus-4-8/MEDIUM/mt65536 -> {effort=medium}
 anthropic/claude-opus-4-8/HIGH/mt8192 -> {effort=high}
 anthropic/claude-opus-4-8/HIGH/mt65536 -> {effort=high}
-anthropic/claude-opus-4-8/XHIGH/mt8192 -> {effort=max}
-anthropic/claude-opus-4-8/XHIGH/mt65536 -> {effort=max}
+anthropic/claude-opus-4-8/XHIGH/mt8192 -> {effort=xhigh}
+anthropic/claude-opus-4-8/XHIGH/mt65536 -> {effort=xhigh}
 anthropic/claude-opus-4-8/MAX/mt8192 -> {effort=max}
 anthropic/claude-opus-4-8/MAX/mt65536 -> {effort=max}
 anthropic/claude-opus-4-8/ULTRA/mt8192 -> {effort=max}
@@ -235,8 +238,8 @@ anthropic/claude-opus-4.8/MEDIUM/mt8192 -> {effort=medium}
 anthropic/claude-opus-4.8/MEDIUM/mt65536 -> {effort=medium}
 anthropic/claude-opus-4.8/HIGH/mt8192 -> {effort=high}
 anthropic/claude-opus-4.8/HIGH/mt65536 -> {effort=high}
-anthropic/claude-opus-4.8/XHIGH/mt8192 -> {effort=max}
-anthropic/claude-opus-4.8/XHIGH/mt65536 -> {effort=max}
+anthropic/claude-opus-4.8/XHIGH/mt8192 -> {effort=xhigh}
+anthropic/claude-opus-4.8/XHIGH/mt65536 -> {effort=xhigh}
 anthropic/claude-opus-4.8/MAX/mt8192 -> {effort=max}
 anthropic/claude-opus-4.8/MAX/mt65536 -> {effort=max}
 anthropic/claude-opus-4.8/ULTRA/mt8192 -> {effort=max}

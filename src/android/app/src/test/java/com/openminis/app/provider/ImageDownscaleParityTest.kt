@@ -105,13 +105,20 @@ class ImageDownscaleParityTest {
     private val vm by lazy { ProductionSources.read("ui/chat/ChatViewModel.kt") }
 
     @Test fun `first send and reload share downscaleForModel`() {
-        assertTrue("first send", vm.contains("val downscaled = ImageBudget.downscaleForModel(rawBytes)"))
-        assertTrue("reload", vm.contains("val downscaled = ImageBudget.downscaleForModel(file, original)"))
+        // [PERF-261121-08] Both now make the model's copy from the stored file, through one
+        // function (the reload one adds the cache); neither reads the original whole.
+        // [FIX-261121-11] The first send reduces from the one original (in uploads); a reload
+        // sends the stored copy, and reduces from the original only when that copy is gone.
+        assertTrue("first send", vm.contains("val model = ImageBudget.modelImageFromFile(original)"))
+        assertTrue("reload of a stored copy, without it", vm.contains("ImageBudget.modelImageFromStoredFile(original)"))
+        assertTrue("reload", vm.contains("ImageBudget.modelImageFromStoredFile(file)"))
+        assertFalse("the original is not read whole on reload", vm.contains("val original = try { file.readBytes() }"))
         assertFalse("the old full-decode resize is gone", vm.contains("fun resizeImageBytes("))
     }
 
     @Test fun `reload replays the reduced copy and rebuilds the note`() {
-        assertTrue(vm.contains("val bytes = downscaled?.bytes ?: original"))
+        assertTrue(vm.contains("val downscaled = model.downscaled"))
+        assertTrue(vm.contains("val bytes = model.bytes"))
         assertTrue(vm.contains("contentParts.add(AgentContentPart.ImageData(bytes, sendMime,"))
         assertTrue(vm.contains("downscaled?.let { contentParts.add(AgentContentPart.Text(ImageBudget.downscaleNote(it, restoredPath))) }"))
     }

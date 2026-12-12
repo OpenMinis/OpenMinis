@@ -106,15 +106,16 @@ class ResponsesToolPairingTest {
             results(res("call_b|fc_b")),
             user("next"),
         ))
-        assertEquals(listOf("user", "fc:call_a", "fc:call_b", "out:call_a", "out:call_b", "user"), seq)
+        // [FIX-261114-47] The real output first, then the placeholder.
+        assertEquals(listOf("user", "fc:call_a", "fc:call_b", "out:call_b", "out:call_a", "user"), seq)
     }
 
     @Test
-    fun `the trailing call run is left unanswered`() {
-        // The request that asks the model to continue after it called tools
-        // but before results exist ends on the calls; no fake failure.
+    fun `a request that ends on calls gets placeholders`() {
+        // [FIX-261114-47] The endpoint refuses a request that ends on calls
+        // ("No tool output found for tool call"), so the run is answered.
         val seq = wire(listOf(user("hi"), assistant(use("call_a|fc_a"), use("call_b|fc_b"))))
-        assertEquals(listOf("user", "fc:call_a", "fc:call_b"), seq)
+        assertEquals(listOf("user", "fc:call_a", "fc:call_b", "out:call_a", "out:call_b"), seq)
     }
 
     @Test
@@ -153,19 +154,20 @@ class ResponsesToolPairingTest {
     }
 
     @Test
-    fun `a placeholder lands before the run's real output, keeping outputs contiguous`() {
+    fun `a placeholder lands after the run's real output, keeping outputs contiguous`() {
         val r = ResponsesToolPairing.sanitize(arr(fc("a"), fc("b"), out("b"), msg("user")))
-        assertEquals(listOf("fc:a", "fc:b", "out:a", "out:b", "user"), tokens(r.items))
+        assertEquals(listOf("fc:a", "fc:b", "out:b", "out:a", "user"), tokens(r.items))
         assertEquals(listOf("a"), r.placeholderCalls)
         assertEquals(ResponsesToolPairing.PLACEHOLDER_OUTPUT,
-            r.items.getJSONObject(2).getString("output"))
+            r.items.getJSONObject(3).getString("output"))
     }
 
     @Test
-    fun `reasoning before the trailing calls keeps them exempt`() {
+    fun `trailing calls under a reasoning head are answered too`() {
         val reasoning = JSONObject().put("type", "reasoning")
         val r = ResponsesToolPairing.sanitize(arr(msg("user"), reasoning, fc("a")))
-        assertFalse(r.changed)
+        assertTrue(r.changed)
+        assertEquals(listOf("a"), r.placeholderCalls)
     }
 
     @Test
@@ -181,6 +183,82 @@ class ResponsesToolPairingTest {
         val r = ResponsesToolPairing.sanitize(arr(msg("user"), out("gone"), msg("user")))
         assertEquals(listOf("user", "user"), tokens(r.items))
         assertEquals(listOf("gone"), r.droppedOrphanOutputs)
+    }
+
+    // ── #512: one call id in two assistant turns ──────────────────────────
+
+    /**
+     * #512 field shape: a scheduled task's prefilled call (call_sched_*) is
+     * stored on two consecutive assistant turns; only the first has a result.
+     * DeepSeek answered the request built from it with
+     *   400 Duplicate 'call_id': call_sched_… .
+     * Measured on the wire (issue §2): renaming the copy gives
+     *   400 No tool output found for tool call …-2
+     * and only dropping the later function_call is accepted.
+     */
+    private val schedHistory = listOf(
+        user("go"),
+        assistant(use("call_sched_228932e958e4408897d8dce7")),
+        results(res("call_sched_228932e958e4408897d8dce7")),
+        assistant(use("call_sched_228932e958e4408897d8dce7"), use("call-e548059e")),
+        results(res("call-e548059e")),
+    )
+
+    @Test
+    fun `a function_call repeated in a later turn is dropped, the first one wins`() {
+        assertEquals(
+            listOf("user", "fc:call_sched_228932e958e4408897d8dce7", "out:call_sched_228932e958e4408897d8dce7",
+                "fc:call-e548059e", "out:call-e548059e"),
+            wire(schedHistory),
+        )
+    }
+
+    @Test
+    fun `a duplicate call is reported and the first copy's arguments are kept`() {
+        val first = fc("x").put("arguments", "{\"n\":1}")
+        val again = fc("x").put("arguments", "{\"n\":2}")
+        val r = ResponsesToolPairing.sanitize(arr(msg("user"), first, out("x"), again, fc("y"), out("y")))
+        assertTrue(r.changed)
+        assertEquals(listOf("x"), r.droppedDuplicateCalls)
+        assertEquals(listOf("user", "fc:x", "out:x", "fc:y", "out:y"), tokens(r.items))
+        assertEquals("{\"n\":1}", r.items.getJSONObject(1).getString("arguments"))
+    }
+
+    @Test
+    fun `a duplicate call whose only output follows the copy stays answered`() {
+        val r = ResponsesToolPairing.sanitize(arr(msg("user"), fc("x"), msg("user"), fc("x"), out("x")))
+        // [FIX-261114-47] ...and its output moves up behind the first call.
+        assertEquals(listOf("user", "fc:x", "out:x", "user"), tokens(r.items))
+        assertEquals(emptyList<String>(), r.placeholderCalls)
+    }
+
+    @Test
+    fun `a duplicate call in the trailing run is dropped too`() {
+        val r = ResponsesToolPairing.sanitize(arr(msg("user"), fc("x"), out("x"), fc("x")))
+        assertEquals(listOf("user", "fc:x", "out:x"), tokens(r.items))
+    }
+
+    @Test
+    fun `chat completions path already survives the same history`() {
+        // globallyDedupeToolCallIds renames the copy, ChatCompletionsToolPairing
+        // then answers it with a placeholder right after its call: every call
+        // id is unique and every call is answered at once.
+        val body = OpenAIProvider(apiKey = "k", model = model, basePath = "https://example.invalid/v1")
+            .buildRequestBody(messages = schedHistory, systemPrompt = null, maxTokens = 1024, stream = false,
+                temperature = null, imageParts = emptyList())
+        val msgs = body.getJSONArray("messages")
+        val callIds = mutableListOf<String>()
+        for (i in 0 until msgs.length()) {
+            val m = msgs.getJSONObject(i)
+            val calls = m.optJSONArray("tool_calls") ?: continue
+            val ids = (0 until calls.length()).map { calls.getJSONObject(it).getString("id") }
+            callIds += ids
+            val replies = (1..ids.size).map { msgs.getJSONObject(i + it) }
+            assertTrue(replies.all { it.getString("role") == "tool" })
+            assertEquals(ids, replies.map { it.getString("tool_call_id") })
+        }
+        assertEquals(callIds.size, callIds.toSet().size)
+        assertEquals(3, callIds.size)
     }
 
     // ── the history layer uses the same identity ─────────────────────────

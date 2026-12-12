@@ -298,7 +298,9 @@ object QuotaMerge {
      *
      * `authoritative` snapshots - a complete active query - also retire pools
      * the SAME adapter produced for this subject earlier but no longer returns
-     * (e.g. a currency the account no longer holds).
+     * (e.g. a currency the account no longer holds). The same goes for a window
+     * that pool no longer returns (a plan without a 5h limit), unless something
+     * newer reported it.
      */
     fun ingest(
         snapshot: UpstreamQuotaSnapshot,
@@ -342,8 +344,12 @@ object QuotaMerge {
                 if (old != null && old.observedAt > w.observedAt) continue
                 byId[w.id] = w
             }
-            val windows = existing.windows.mapNotNull { byId.remove(it.id) } +
-                incoming.windows.mapNotNull { byId.remove(it.id) }
+            val returnedWindows = incoming.windows.map { it.id }.toSet()
+            val sameAdapter = existing.provenance.adapterId == snapshot.provenance.adapterId
+            val windows = (existing.windows.mapNotNull { byId.remove(it.id) } +
+                incoming.windows.mapNotNull { byId.remove(it.id) }).filter {
+                !authoritative || !sameAdapter || it.id in returnedWindows || it.observedAt > incoming.observedAt
+            }
             pools[incoming.id] = merged.copy(
                 windows = windows,
                 observedAt = maxOf(existing.observedAt, incoming.observedAt),

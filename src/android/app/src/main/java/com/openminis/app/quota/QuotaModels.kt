@@ -43,14 +43,28 @@ enum class QuotaVendor {
     xiaomiMiMo,
 
     /**
-     * [ISS-031] MiniMax (api.minimax.io / api.minimaxi.com). Its Token Plan FAQ
-     * documents `GET /v1/token_plan/remains`, but not the response fields, so
-     * no adapter: console link only.
+     * [ISS-031] MiniMax (api.minimax.io / api.minimaxi.com / api.minimax.cn).
+     * [FEAT-261116-06] A Coding Plan key's windows come from
+     * `GET /v1/token_plan/remains` (MiniMaxPlanQuotaAdapter).
      */
     miniMax,
 
-    /** [ISS-031] OpenCode Zen / Go. No usage or balance API is documented: console link only. */
+    /**
+     * [ISS-031] OpenCode Zen / Go. [FEAT-261116-06] The Go channel reports
+     * its usage windows (OpenCodeGoQuotaAdapter); Zen has no query.
+     */
     openCode,
+
+    /** [FEAT-261116-06] Zhipu: BigModel (open.bigmodel.cn) and Z.ai (api.z.ai). */
+    zhipu,
+    /** [FEAT-261116-06] StepFun (api.stepfun.com / api.stepfun.ai). */
+    stepFun,
+    /** [FEAT-261116-06] ModelScope API-Inference. */
+    modelScope,
+    /** [FEAT-261116-06] Ollama Cloud (ollama.com). */
+    ollamaCloud,
+    /** [FEAT-261116-06] AiHubMix. */
+    aiHubMix,
     customRelay, unknown,
 }
 

@@ -17,7 +17,6 @@ import okhttp3.WebSocketListener
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
-import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -57,6 +56,23 @@ class AlibabaVoiceProvider(providerId: String, baseURL: String, apiKey: String?)
      */
     override suspend fun transcribe(request: VoiceInputRequest): VoiceInputResponse {
         val model = CloudAsrProtocols.bailianModel(request.model)
+        // [PAR-261111-03, OpenMinis#545] A Qwen-Omni model the user picked is
+        // used, not swapped for qwen3-asr-flash: its own request (data URL +
+        // format, the transcription instruction, streamed), read back whole.
+        if (CloudAsrProtocols.isBailianOmni(model)) {
+            val omni = Request.Builder()
+                .url(composedUrlString("/v1/chat/completions"))
+                .post(
+                    CloudAsrProtocols.bailianOmniBody(model, request.audioData, request.language).toString()
+                        .toRequestBody("application/json".toMediaType()),
+                )
+            applyVoiceAuth(omni)
+            val text = String(executeRequest(omni.build()), Charsets.UTF_8)
+            val transcript = CloudAsrProtocols.bailianStreamParse(text)
+                ?: CloudAsrProtocols.bailianParse(text)?.first
+                ?: throw VoiceProviderException.Parse("Unexpected Bailian Omni response format")
+            return VoiceInputResponse(text = transcript, language = request.language, durationSeconds = null)
+        }
         val body = CloudAsrProtocols.bailianBody(model, request.audioData, request.language)
         val builder = Request.Builder()
             .url(composedUrlString("/v1/chat/completions"))
@@ -69,6 +85,60 @@ class AlibabaVoiceProvider(providerId: String, baseURL: String, apiKey: String?)
     }
     override fun defaultVoiceOutputModel() = "cosyvoice-v2"
     override fun defaultVoiceOutputVoice() = "longxiaochun"
+
+    // -- [FEAT-261104-05] Cloned voices ---------------------------------------
+    //
+    // The compatible mode's /audio/speech is not documented for cloned voices,
+    // so a cloned voice id (`{target_model}-{prefix}-{unique}`) goes to the
+    // native SpeechSynthesizer with the model it was created for. Every other
+    // id keeps the compatible-mode request, unchanged.
+
+    override suspend fun synthesize(request: VoiceOutputRequest): ByteArray {
+        val voiceId = listOfNotNull(request.voice, request.model)
+            .firstOrNull { CustomVoiceProtocols.alibabaCloneTargetModel(it) != null }
+            ?: return super.synthesize(request)
+        val target = CustomVoiceProtocols.alibabaCloneTargetModel(voiceId)!!
+        return synthesizeClonedVoice(
+            text = request.input, voiceId = voiceId, model = target,
+            format = CustomVoiceProtocols.alibabaFormat(request.responseFormat.wireValue),
+        )
+    }
+
+    private suspend fun synthesizeClonedVoice(text: String, voiceId: String, model: String, format: String): ByteArray {
+        val url = CustomVoiceProtocols.alibabaSynthesizerURL(effectiveBaseURL())
+            ?: throw VoiceProviderException.Parse("Invalid Bailian base URL")
+        val builder = Request.Builder()
+            .url(url)
+            .post(
+                CustomVoiceProtocols.alibabaSynthesizerBody(model, voiceId, text, format).toString()
+                    .toRequestBody("application/json".toMediaType()),
+            )
+        applyVoiceAuth(builder)
+        Log.i("BailianTTS", "cloned voice: SpeechSynthesizer model=$model host=${url.substringAfter("://").substringBefore('/')}")
+        return withContext(Dispatchers.IO) {
+            val audioUrl = httpClient.newCall(builder.build()).execute().use { response ->
+                val body = response.body?.bytes()
+                if (!response.isSuccessful) {
+                    Log.e("BailianTTS", "SpeechSynthesizer failed: HTTP ${response.code}")
+                    CustomVoiceProtocols.alibabaFailure(response.code, body)?.let { throw VoiceProviderException.Service(it) }
+                    if (isAuthFailure(response.code, body)) throw VoiceProviderException.Auth()
+                    throw VoiceProviderException.Http(response.code, body)
+                }
+                CustomVoiceProtocols.alibabaAudioURL(body ?: ByteArray(0))
+                    ?: CustomVoiceProtocols.alibabaFailure(response.code, body)?.let { throw VoiceProviderException.Service(it) }
+                    ?: throw VoiceProviderException.Parse("Bailian SpeechSynthesizer: no output.audio.url")
+            }
+            // The audio itself is at a temporary (24 h) URL; no key is sent there.
+            httpClient.newCall(Request.Builder().url(audioUrl).get().build()).execute().use { response ->
+                val audio = response.body?.bytes()
+                if (!response.isSuccessful || audio == null || audio.isEmpty()) {
+                    Log.e("BailianTTS", "audio download failed: HTTP ${response.code}")
+                    throw VoiceProviderException.Http(response.code, null)
+                }
+                audio
+            }
+        }
+    }
 }
 
 // -- Zhipu / BigModel (OpenAI-shaped voice under /api/paas/v4) ----------------
@@ -88,12 +158,14 @@ class AlibabaVoiceProvider(providerId: String, baseURL: String, apiKey: String?)
  * before relying on it:
  *   - endpoint `POST {origin}/api/paas/v4/audio/speech`, OpenAI-shaped body
  *     (model / input / voice / response_format), Bearer auth;
- *   - model id: `cogtts` as the default here; the reported entry was
- *     `glm-tts`, which is passed through unchanged when it is the entry;
- *   - voice ids (`tongtong` as the default);
- *   - response formats: believed to be `wav` / `pcm` only (no mp3), so WAV is
- *     always requested. WAV rather than PCM because the players hand the bytes
- *     to MediaPlayer, which needs a container; raw PCM would not play;
+ *   - model id: [FEAT-261104-05] always `glm-tts`, the only value the docs
+ *     allow (voice_pack/zhipu/02_文本转语音API.txt); it was `cogtts` here;
+ *   - voice ids (`tongtong` as the default); an entry id that is not a
+ *     `glm-tts…` model is a cloned voice and is sent as the voice verbatim
+ *     (cloned ids have no documented shape);
+ *   - response formats: `wav` / `pcm` only (documented), so WAV is always
+ *     requested. WAV rather than PCM because the players hand the bytes to
+ *     MediaPlayer, which needs a container; raw PCM would not play;
  *   - ASR at `/api/paas/v4/audio/transcriptions` with model `glm-asr`
  *     (OpenAI multipart). Kept enabled on that guess rather than switched off:
  *     the previous generic route 404'd anyway, so a wrong guess costs nothing
@@ -116,20 +188,32 @@ class ZhipuVoiceProvider(providerId: String, baseURL: String, apiKey: String?) :
 
     override fun voiceOutputEndpointPath() = "/api/paas/v4/audio/speech"
     override fun voiceInputEndpointPath() = "/api/paas/v4/audio/transcriptions"
-    override fun defaultVoiceOutputModel() = "cogtts"
-    override fun defaultVoiceOutputVoice() = "tongtong"
+    override fun defaultVoiceOutputModel() = CustomVoiceProtocols.ZHIPU_MODEL
+    override fun defaultVoiceOutputVoice() = CustomVoiceProtocols.ZHIPU_DEFAULT_VOICE
     override fun defaultVoiceInputModel() = "glm-asr"
 
     override fun buildVoiceOutputRequest(request: VoiceOutputRequest): Request {
         // Read-aloud and Quick Test pass the MODEL id as `voice` (model entries
-        // double as voices, [T-voice-minimax-quicktest-2054]); a Zhipu model id
-        // is never a voice id, so fall back to the default voice for it.
-        val voice = request.voice
-            ?.takeIf { it.isNotBlank() && it != request.model }
-            ?: defaultVoiceOutputVoice()
+        // double as voices, [T-voice-minimax-quicktest-2054]): the glm-tts model
+        // entry falls back to the default voice, and any other entry id is a
+        // cloned voice ([FEAT-261104-05], same rule as iOS).
+        val (model, voice) = CustomVoiceProtocols.zhipuModelAndVoice(request.model, request.voice)
         return super.buildVoiceOutputRequest(
-            request.copy(voice = voice, responseFormat = VoiceOutputFormat.WAV),
+            request.copy(model = model, voice = voice, responseFormat = VoiceOutputFormat.WAV),
         )
+    }
+
+    /** [FEAT-261104-05] A 401/403 carrying Zhipu's own error code keeps its message. */
+    override fun isAuthFailure(code: Int, body: ByteArray?): Boolean {
+        if (CustomVoiceProtocols.zhipuFailure(body) != null) return false
+        return super.isAuthFailure(code, body)
+    }
+
+    override suspend fun synthesize(request: VoiceOutputRequest): ByteArray = try {
+        executeRequest(buildVoiceOutputRequest(request))   // WAV bytes
+    } catch (e: VoiceProviderException.Http) {
+        // [FEAT-261104-05] `{"error":{"code","message"}}`, e.g. 1214 unknown voice.
+        throw CustomVoiceProtocols.zhipuFailure(e.body)?.let { VoiceProviderException.Service(it) } ?: e
     }
 
     companion object {
@@ -188,9 +272,14 @@ class MiniMaxVoiceProvider(providerId: String, baseURL: String, apiKey: String?)
         // on speech-2.8-hd / -turbo while iOS passed. Treat voice == model as
         // "no voice selected" and fall back to the default. Port of the iOS
         // guard in VoiceProvider+Vendors.swift.
-        val requestedVoice = if (request.voice == request.model) null else request.voice
+        // [FEAT-261104-05] A custom voice entry: its id is the voice_id and
+        // read-aloud sends it as the model too. Any entry id that is not a
+        // `speech-…` model is such a voice, so it goes in voice_setting and the
+        // default model synthesizes it. Model ids keep the path above as is.
+        val customVoice = CustomVoiceProtocols.miniMaxCustomVoiceId(request.model)
+        val requestedVoice = customVoice ?: if (request.voice == request.model) null else request.voice
         val body = JSONObject().apply {
-            put("model", request.model ?: defaultVoiceOutputModel())
+            put("model", if (customVoice != null) defaultVoiceOutputModel() else request.model ?: defaultVoiceOutputModel())
             put("text", request.input)
             put("stream", false)
             put(
@@ -225,8 +314,11 @@ class MiniMaxVoiceProvider(providerId: String, baseURL: String, apiKey: String?)
         json?.optJSONObject("base_resp")?.let { base ->
             val code = base.optInt("status_code", 0)
             if (code != 0) {
-                val msg = base.optString("status_msg").ifBlank { "unknown error" }
-                throw VoiceProviderException.Parse("MiniMax TTS error [$code]: $msg")
+                // [FEAT-261104-05] Named reasons for the codes a custom voice_id
+                // meets (2054 / 2042 / 2043 / 2038, key, balance).
+                throw VoiceProviderException.Service(
+                    CustomVoiceProtocols.miniMaxFailure(code, base.optString("status_msg").ifBlank { "" }),
+                )
             }
         }
         // [T-voice-minimax-quicktest-2054] Current t2a_v2 (api.minimaxi.com,
@@ -281,7 +373,12 @@ class DoubaoVoiceProvider(providerId: String, apiKey: String?) :
         val url = composedUrlString(voiceOutputEndpointPath())
         val raw = request.model ?: request.voice ?: defaultVoiceOutputVoice()
         val speaker = if (raw.startsWith("seed-tts-")) defaultVoiceOutputVoice() else raw
-        val resourceId = if (speaker.contains("_uranus_") || speaker.startsWith("saturn_")) {
+        // [FEAT-261104-05] A cloned voice (S_… / icl_…) is served by the
+        // voice-cloning resource; the service checks speaker against resource.
+        val cloned = CustomVoiceProtocols.doubaoIsClonedSpeaker(speaker)
+        val resourceId = if (cloned) {
+            CustomVoiceProtocols.DOUBAO_CLONE_RESOURCE_ID
+        } else if (speaker.contains("_uranus_") || speaker.startsWith("saturn_")) {
             "seed-tts-2.0"
         } else {
             "seed-tts-1.0"
@@ -303,16 +400,36 @@ class DoubaoVoiceProvider(providerId: String, apiKey: String?) :
             .post(body.toString().toRequestBody("application/json".toMediaType()))
             .header("X-Api-Resource-Id", resourceId)
             .header("Connection", "keep-alive")
+        if (cloned) {
+            // Required by the docs (voice_pack/doubao/09_…http.txt); sent only
+            // on the new path so built-in voices keep their exact request.
+            builder.header("X-Api-Request-Id", UUID.randomUUID().toString())
+        }
         applyVoiceAuth(builder)
         return builder.build()
     }
 
     // v3 TTS returns HTTP chunked: each line a JSON frame with base64 audio.
     override suspend fun synthesize(request: VoiceOutputRequest): ByteArray {
-        val raw = executeRequest(buildVoiceOutputRequest(request))
+        val req = buildVoiceOutputRequest(request)
+        return audioFromFrames(executeRequest(req), req.header("X-Api-Resource-Id").orEmpty())
+    }
+
+    internal fun audioFromFrames(raw: ByteArray, resource: String): ByteArray {
         val out = ByteArrayOutputStream()
         for (line in String(raw, Charsets.UTF_8).split('\n')) {
             val frame = runCatching { JSONObject(line) }.getOrNull() ?: continue
+            // [FEAT-261104-05] Failures arrive as a frame inside an HTTP 200
+            // (55000000 voice/resource mismatch, 45000000 permission or
+            // concurrency): report the vendor's code and reason. Applies to
+            // built-in voices too, as on iOS.
+            if (frame.opt("code") is Number) {
+                val code = frame.optInt("code")
+                CustomVoiceProtocols.doubaoFrameFailure(code, frame.optString("message", ""))?.let {
+                    Log.e("DoubaoTTS", "TTS frame error code=$code resource=$resource")
+                    throw VoiceProviderException.Service(it)
+                }
+            }
             if (frame.optInt("code", -1) != 0) continue
             val b64 = frame.optString("data").takeIf { it.isNotEmpty() } ?: continue
             val chunk = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull() ?: continue
@@ -337,7 +454,9 @@ class DoubaoVoiceProvider(providerId: String, apiKey: String?) :
             .header("X-Api-Resource-Id", CloudAsrProtocols.doubaoResource(request.model))
             .header("X-Api-Request-Id", UUID.randomUUID().toString())
             .header("X-Api-Sequence", "-1")
-        applyVoiceAuth(builder)
+        // [FIX-261104-25] New console: X-Api-Key, as before. Old console:
+        // "APP ID;Access Token" -> X-Api-App-Key + X-Api-Access-Key.
+        for ((name, value) in CloudAsrProtocols.doubaoAuthHeaders(apiKey)) builder.header(name, value)
         return builder.build()
     }
 
@@ -441,13 +560,9 @@ class XunfeiVoiceProvider(
                             done.complete(result.text)
                         }
                     } catch (e: CloudAsrProtocols.XunfeiResult.Failure) {
-                        webSocket.cancel()
+                        webSocket.close(1000, null)
                         done.completeExceptionally(
-                            if (e.code == 10005 || e.code == 11200 || e.code == 10313) {
-                                VoiceProviderException.Service("${e.message} (check the App ID, API Key and API Secret, and that dictation is enabled)")
-                            } else {
-                                VoiceProviderException.Service(e.message ?: "iFlytek error ${e.code}")
-                            },
+                            VoiceProviderException.Service(CloudAsrProtocols.xunfeiFailure(e.code, e.detail)),
                         )
                     }
                 }
@@ -459,12 +574,22 @@ class XunfeiVoiceProvider(
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                     val code = response?.code
+                    // [FIX-261104-25] 403 is the device clock or the IP
+                    // whitelist, not the key; the handshake body says which.
+                    val handshake = code?.let { c ->
+                        CloudAsrProtocols.xunfeiHandshakeFailure(c, runCatching { response.peekBody(4096).string() }.getOrNull())
+                    }
                     done.completeExceptionally(
-                        if (code == 401 || code == 403) VoiceProviderException.Auth() else t,
+                        when {
+                            handshake != null -> VoiceProviderException.Service(handshake)
+                            code == 401 -> VoiceProviderException.Auth()
+                            else -> t
+                        },
                     )
                 }
             },
         )
+        var finished = false
         try {
             // OkHttp queues sends until the handshake completes.
             for (frame in frames) {
@@ -472,9 +597,16 @@ class XunfeiVoiceProvider(
                 socket.send(frame)
                 kotlinx.coroutines.delay(CloudAsrProtocols.XUNFEI_CHUNK_INTERVAL_MS)
             }
-            return kotlinx.coroutines.withTimeout(30_000) { done.await() }
+            val text = kotlinx.coroutines.withTimeout(30_000) { done.await() }
+            // [FIX-261104-25] A finished session ends with a normal close
+            // (1000), not an abrupt cancel; close() is a no-op when the
+            // listener already closed it.
+            socket.close(1000, null)
+            finished = true
+            return text
         } finally {
-            socket.cancel()
+            // A failure, timeout or cancellation still drops the socket at once.
+            if (!finished) socket.cancel()
         }
     }
 
@@ -484,6 +616,12 @@ class XunfeiVoiceProvider(
      * frames and wrap the 16k PCM in a WAV header.
      */
     override suspend fun synthesize(request: VoiceOutputRequest): ByteArray {
+        // [FEAT-261104-05] "x5_clone:<res_id>" / "x6_clone:<res_id>" entries are
+        // cloned voices, served by another WebSocket; everything else stays on
+        // /v2/tts below.
+        (CustomVoiceProtocols.xunfeiClone(request.voice) ?: CustomVoiceProtocols.xunfeiClone(request.model))?.let {
+            return synthesizeClonedVoice(request.input, it.vcn, it.resId)
+        }
         val signedUrl = buildSignedURL(host = "tts-api.xfyun.cn", path = "/v2/tts", date = Date())
             .replaceFirst("https://", "wss://")
         val voice = request.voice?.takeIf { it.isNotEmpty() } ?: DEFAULT_TTS_VOICE
@@ -552,6 +690,70 @@ class XunfeiVoiceProvider(
         }
     }
 
+    /**
+     * [FEAT-261104-05] One-sentence voice cloning synthesis
+     * (wss://cn-huabei-1.xf-yun.com/v1/private/voice_clone): one request frame,
+     * then MP3 frames until the one marked last. No retry here: a failure
+     * reports iFlytek's code. 30 s for the whole exchange, as dictation.
+     */
+    private suspend fun synthesizeClonedVoice(text: String, vcn: String, resId: String): ByteArray {
+        val url = CustomVoiceProtocols.xunfeiCloneURL(apiKey ?: "", apiSecret, Date())
+        val frame = CustomVoiceProtocols.xunfeiCloneFrame(appId, resId, vcn, text).toString()
+        val done = kotlinx.coroutines.CompletableDeferred<ByteArray>()
+        val mp3 = ByteArrayOutputStream()
+        val socket = httpClient.newWebSocket(
+            Request.Builder().url(url).build(),
+            object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    webSocket.send(frame)
+                    Log.i("XunfeiClone", "voice clone: sent vcn=$vcn textChars=${text.length}")
+                }
+
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    when (val answer = CustomVoiceProtocols.xunfeiCloneAccept(text)) {
+                        is CustomVoiceProtocols.XunfeiCloneAnswer.Failure -> {
+                            Log.e("XunfeiClone", "voice clone failed: ${answer.message}")
+                            webSocket.close(1000, null)
+                            done.completeExceptionally(VoiceProviderException.Service(answer.message))
+                        }
+                        is CustomVoiceProtocols.XunfeiCloneAnswer.Audio -> {
+                            mp3.write(answer.bytes)
+                            if (answer.last) {
+                                webSocket.close(1000, null)
+                                val bytes = mp3.toByteArray()
+                                if (bytes.isEmpty()) {
+                                    done.completeExceptionally(VoiceProviderException.Parse("iFlytek voice clone: empty audio"))
+                                } else {
+                                    done.complete(bytes)
+                                }
+                            }
+                        }
+                        CustomVoiceProtocols.XunfeiCloneAnswer.Other -> Unit
+                    }
+                }
+
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    webSocket.close(1000, null)
+                    done.completeExceptionally(VoiceProviderException.Parse("iFlytek voice clone: closed before the last frame"))
+                }
+
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    val handshake = response?.code?.let(CustomVoiceProtocols::xunfeiHandshakeFailure)
+                    done.completeExceptionally(handshake?.let { VoiceProviderException.Service(it) } ?: t)
+                }
+            },
+        )
+        try {
+            return kotlinx.coroutines.withTimeout(30_000) { done.await() }
+        } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+            throw VoiceProviderException.Service(
+                CustomVoiceProtocols.failure("iFlytek", "timeout", CustomVoiceProtocols.reasonTimeout),
+            )
+        } finally {
+            socket.cancel()
+        }
+    }
+
     // HMAC-SHA256 URL signature -----------------------------------------------
 
     private fun buildSignedURL(host: String, path: String, date: Date): String {
@@ -566,8 +768,8 @@ class XunfeiVoiceProvider(
             "headers=\"host date request-line\", " +
             "signature=\"$signatureB64\""
         val authB64 = Base64.encodeToString(authOrigin.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
-        val encodedDate = URLEncoder.encode(dateStr, "UTF-8")
-        return "https://$host$path?authorization=$authB64&date=$encodedDate&host=$host"
+        // [FIX-261104-25] authorization is URL-encoded now (it was raw).
+        return CloudAsrProtocols.xunfeiSignedURL("https", host, path, authB64, dateStr)
     }
 
     private fun hmacSha256Base64(data: String, key: String): String {
@@ -695,7 +897,23 @@ class ElevenLabsVoiceProvider(providerId: String, baseURL: String, apiKey: Strin
             .header("xi-api-key", apiKey ?: "")
             .header("Accept", "audio/mpeg")
             .build()
-        return executeRequest(req)   // MP3 bytes
+        return try {
+            executeRequest(req)   // MP3 bytes
+        } catch (e: VoiceProviderException.Http) {
+            // [FEAT-261104-05] A pasted voice_id that is wrong, not in the
+            // account, or needs a paid plan: say which, with ElevenLabs' code.
+            throw CustomVoiceProtocols.elevenLabsFailure(e.code, e.body)?.let { VoiceProviderException.Service(it) } ?: e
+        }
+    }
+
+    /**
+     * [FEAT-261104-05] A 403 such as `voice_access_denied` or
+     * `subscription_required` is not a bad key: keep it out of "check the API
+     * key" so its own message shows.
+     */
+    override fun isAuthFailure(code: Int, body: ByteArray?): Boolean {
+        if (CustomVoiceProtocols.elevenLabsFailure(code, body) != null) return false
+        return super.isAuthFailure(code, body)
     }
 }
 

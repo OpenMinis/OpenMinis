@@ -116,7 +116,7 @@ class ReadAloudVolumeTest {
                 system.contains("system.speechVolume = ReadAloudBoost.linearGain(volume)") &&
                 system.contains("system.audioSessionId = systemSessionId") &&
                 system.contains("systemBoost.apply(volume)"))
-        val provider = src.substring(src.indexOf("private suspend fun playBytes"))
+        val provider = src.substring(src.indexOf("private suspend fun playFile"))
             .substringBefore("mp.start()")
         assertTrue("provider player gets the volume before start()",
             provider.contains("VoiceOutputState.volume.value") && provider.contains("mp.setVolume(gain, gain)") &&
