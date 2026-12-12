@@ -4,4 +4,11 @@
     <string name="chat_search_no_results">Keine Ergebnisse</string>
     <string name="chat_search_clear">Löschen</string>
     <string name="chat_search_done">Fertig</string>
+    <string name="chat_search_in_chat">Im Chat suchen</string>
+    <string name="chat_search_placeholder">Diesen Chat durchsuchen</string>
+    <string name="chat_search_wrapped_first">Zum ersten Ergebnis umgebrochen</string>
+    <string name="chat_search_wrapped_last">Zum letzten Ergebnis umgebrochen</string>
+    <string name="chat_search_previous">Vorheriges Ergebnis</string>
+    <string name="chat_search_next">Nächstes Ergebnis</string>
+    <string name="chat_search_result_of">Ergebnis %1$d von %2$d</string>
 </resources>

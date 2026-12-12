@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="add_to_chat_input">افزودن به کادر ورودی</string>
+    <string name="add_to_chat_input_short">به گفتگو</string>
+    <string name="add_to_chat_input_already">از قبل در کادر ورودی است</string>
+    <string name="add_to_chat_input_missing">این فایل دیگر وجود ندارد</string>
+    <string name="add_to_chat_input_failed">افزودن فایل به کادر ورودی ممکن نشد</string>
+    <string name="add_to_chat_input_added">به کادر ورودی افزوده شد</string>
+</resources>

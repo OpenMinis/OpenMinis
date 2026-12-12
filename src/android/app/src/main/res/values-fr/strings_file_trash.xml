@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261121-07] The Trash for files the assistant deletes in a protected
+     folder: the dialog's extra wording, Settings > Storage > Trash, the page
+     that lists what is in it, and the confirmation for the `trash` command. -->
+<resources>
+    <string name="file_trash_title_cannot">Impossible de déplacer vers la Corbeille</string>
+    <string name="file_trash_consequence_cannot">Ces fichiers ne peuvent pas être mis dans la Corbeille (pas assez de place, limites dépassées, liens physiques, ou échec de la copie). Si vous autorisez, ils seront supprimés définitivement.</string>
+    <string name="file_trash_consequence_trash">Les fichiers autorisés vont dans la Corbeille et y sont conservés %1$s.</string>
+    <string name="file_trash_consequence_cross">Ce dossier est en dehors du stockage propre à l\'app : les fichiers sont copiés dans la Corbeille, ce qui peut prendre un moment.</string>
+    <string name="file_trash_move">Déplacer vers la Corbeille</string>
+    <string name="file_trash_delete_permanently">Supprimer définitivement</string>
+    <plurals name="file_trash_days">
+        <item quantity="one">%d jour</item>
+        <item quantity="many">%d de jours</item>
+        <item quantity="other">%d jours</item>
+    </plurals>
+    <plurals name="file_trash_items">
+        <item quantity="one">%d élément</item>
+        <item quantity="many">%d d\'éléments</item>
+        <item quantity="other">%d éléments</item>
+    </plurals>
+    <string name="file_trash_header">Corbeille</string>
+    <string name="file_trash_keep_for">Conserver pendant</string>
+    <string name="file_trash_size_limit">Limite de taille</string>
+    <string name="file_trash_no_limit">Aucune limite</string>
+    <string name="file_trash_in_trash">Dans la Corbeille</string>
+    <string name="file_trash_empty_state">Vide</string>
+    <string name="file_trash_items_size">%1$s · %2$s</string>
+    <string name="file_trash_empty_button">Vider la Corbeille</string>
+    <string name="file_trash_any_size">toute taille</string>
+    <string name="file_trash_footer">Lorsque cette option est activée, les fichiers que l\'assistant supprime dans un dossier protégé sont déplacés ici après votre autorisation, puis supprimés définitivement après la durée ci-dessus ou quand la Corbeille dépasse sa limite de taille. Les fichiers d\'un dossier externe sont copiés dans le stockage de l\'app, ce qui prend du temps et de l\'espace ; la limite de taille s\'applique aussi à eux, et un fichier de plus de %1$s n\'est pas copié - on vous demande alors s\'il faut le supprimer définitivement. La Corbeille n\'existe que sur cet appareil et ne fait pas partie des sauvegardes.</string>
+    <string name="file_trash_turn_off_title">Désactiver la Corbeille ?</string>
+    <string name="file_trash_turn_off_message">La Corbeille contient %1$s. Les nouvelles suppressions ne seront plus conservées.</string>
+    <string name="file_trash_turn_off_keep">Garder les fichiers jusqu\'à expiration</string>
+    <string name="file_trash_turn_off_empty">Vider la Corbeille maintenant</string>
+    <string name="file_trash_empty_title">Vider la Corbeille ?</string>
+    <string name="file_trash_empty_message">%1$s seront supprimés définitivement. Cette action est irréversible.</string>
+    <string name="file_trash_group_time">Date</string>
+    <string name="file_trash_group_asker">Demandé par</string>
+    <string name="file_trash_group_folder">Dossier</string>
+    <string name="file_trash_deleted_files">Fichiers supprimés</string>
+    <string name="file_trash_is_empty">La Corbeille est vide.</string>
+    <string name="file_trash_ended_chat">Une discussion terminée</string>
+    <string name="file_trash_unknown">Inconnu</string>
+    <string name="file_trash_batch_title">Suppression</string>
+    <string name="file_trash_files">Fichiers</string>
+    <plurals name="file_trash_orphans">
+        <item quantity="one">%d fichier sans enregistrement (conservé jusqu\'à expiration)</item>
+        <item quantity="many">%d de fichiers sans enregistrement (conservés jusqu\'à expiration)</item>
+        <item quantity="other">%d fichiers sans enregistrement (conservés jusqu\'à expiration)</item>
+    </plurals>
+    <string name="file_trash_incomplete">Tout ce que cette commande a supprimé n\'est pas ici : certains fichiers n\'ont pas pu être conservés.</string>
+    <string name="file_trash_restore">Restaurer</string>
+    <string name="file_trash_restore_all">Tout restaurer</string>
+    <string name="file_trash_restore_to_shared">Restaurer dans le dossier partagé</string>
+    <string name="file_trash_batch_footer">Restaurer remet les fichiers à leur emplacement d\'origine. Un fichier dont le nom est de nouveau pris revient sous un nouveau nom ; rien n\'est remplacé. Restaurer dans le dossier partagé les place dans /var/minis/shared/Restored from Trash.</string>
+    <string name="file_trash_delete_title">Supprimer définitivement ?</string>
+    <string name="file_trash_cannot_undo">Cette action est irréversible.</string>
+    <plurals name="file_trash_restored">
+        <item quantity="one">%d élément restauré.</item>
+        <item quantity="many">%d d\'éléments restaurés.</item>
+        <item quantity="other">%d éléments restaurés.</item>
+    </plurals>
+    <plurals name="file_trash_restored_renamed">
+        <item quantity="one">%d a reçu un nouveau nom car le nom d\'origine est pris.</item>
+        <item quantity="many">%d d\'éléments ont reçu un nouveau nom car les noms d\'origine sont pris.</item>
+        <item quantity="other">%d ont reçu un nouveau nom car les noms d\'origine sont pris.</item>
+    </plurals>
+    <plurals name="file_trash_restore_failed">
+        <item quantity="one">%d n\'a pas pu être restauré : le dossier d\'origine n\'existe plus ou n\'a plus de place. Utilisez Restaurer dans le dossier partagé.</item>
+        <item quantity="many">%d d\'éléments n\'ont pas pu être restaurés : les dossiers d\'origine n\'existent plus ou n\'ont plus de place. Utilisez Restaurer dans le dossier partagé.</item>
+        <item quantity="other">%d n\'ont pas pu être restaurés : les dossiers d\'origine n\'existent plus ou n\'ont plus de place. Utilisez Restaurer dans le dossier partagé.</item>
+    </plurals>
+    <!-- [FEAT-261121-08] The offer to turn the Trash on, and a long copy's progress. -->
+    <string name="file_trash_turn_on_allow">Activer la Corbeille et autoriser</string>
+    <string name="file_trash_suggest_caption">Les fichiers supprimés sont conservés %1$s et peuvent être restaurés dans Réglages › Stockage › Corbeille.</string>
+    <string name="file_trash_allow_without">Autoriser une fois sans Corbeille</string>
+    <string name="file_trash_dont_suggest">Ne plus proposer la Corbeille</string>
+    <string name="file_trash_now_on">La Corbeille est activée. Gérez-la dans Réglages › Stockage › Corbeille.</string>
+    <string name="file_trash_moving">Déplacement vers la Corbeille</string>
+    <string name="file_trash_progress_now">%1$d terminé(s) · %2$s · en cours %3$s (%4$s sur %5$s)</string>
+    <string name="file_trash_progress">%1$d terminé(s) · %2$s</string>
+    <string name="file_trash_cli_title">Supprimer de la Corbeille ?</string>
+    <string name="file_trash_cli_message">L\'assistant demande à supprimer définitivement %1$s (%2$s) de la Corbeille. Cette action est irréversible.</string>
+</resources>

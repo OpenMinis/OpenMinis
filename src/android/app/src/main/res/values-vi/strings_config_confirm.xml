@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [T-config-confirm-i18n] minis-config approval dialog (ConfigConfirmDialog).
+     Wording and translations copied from iOS Localizable.xcstrings
+     (ConfigConfirmSheet keys); a locale iOS lacks falls back to English. -->
+<resources>
+    <string name="config_confirm_title_one">Xác nhận thay đổi</string>
+    <string name="config_confirm_title_many">Xác nhận %1$d thay đổi</string>
+    <string name="config_confirm_cancel">Hủy</string>
+    <string name="config_confirm_apply">Áp dụng</string>
+    <string name="config_confirm_reject_all">Từ chối tất cả</string>
+    <string name="config_confirm_risk_destructive">Việc này có thể ảnh hưởng đến các lệnh gọi công cụ sau đó.</string>
+    <string name="config_confirm_risk_sensitive">Có thể hoàn tác, nhưng nên xem qua.</string>
+</resources>

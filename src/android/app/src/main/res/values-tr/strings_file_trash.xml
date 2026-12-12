@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261121-07] The Trash for files the assistant deletes in a protected
+     folder: the dialog's extra wording, Settings > Storage > Trash, the page
+     that lists what is in it, and the confirmation for the `trash` command. -->
+<resources>
+    <string name="file_trash_title_cannot">Çöp Kutusuna taşınamıyor</string>
+    <string name="file_trash_consequence_cannot">Bu dosyalar Çöp Kutusuna konamıyor (yer yok, sınırları aşıyor, sabit bağlantı ya da kopyalama başarısız oldu). İzin verirsen kalıcı olarak silinirler.</string>
+    <string name="file_trash_consequence_trash">İzin verilen dosyalar Çöp Kutusuna gider ve %1$s boyunca saklanır.</string>
+    <string name="file_trash_consequence_cross">Bu klasör uygulamanın kendi depolama alanının dışında: dosyalar Çöp Kutusuna kopyalanır, bu biraz zaman alabilir.</string>
+    <string name="file_trash_move">Çöp Kutusuna Taşı</string>
+    <string name="file_trash_delete_permanently">Kalıcı Olarak Sil</string>
+    <plurals name="file_trash_days">
+        <item quantity="one">%d gün</item>
+        <item quantity="other">%d gün</item>
+    </plurals>
+    <plurals name="file_trash_items">
+        <item quantity="one">%d öğe</item>
+        <item quantity="other">%d öğe</item>
+    </plurals>
+    <string name="file_trash_header">Çöp Kutusu</string>
+    <string name="file_trash_keep_for">Saklama Süresi</string>
+    <string name="file_trash_size_limit">Boyut Sınırı</string>
+    <string name="file_trash_no_limit">Sınırsız</string>
+    <string name="file_trash_in_trash">Çöp Kutusunda</string>
+    <string name="file_trash_empty_state">Boş</string>
+    <string name="file_trash_items_size">%1$s · %2$s</string>
+    <string name="file_trash_empty_button">Çöp Kutusunu Boşalt</string>
+    <string name="file_trash_any_size">herhangi bir boyut</string>
+    <string name="file_trash_footer">Açıkken, asistanın korumalı bir klasörde sildiği dosyalar silmeye izin vermenin ardından buraya taşınır ve yukarıdaki süre dolunca ya da Çöp Kutusu boyut sınırını aşınca kalıcı olarak kaldırılır. Harici bir klasördeki dosyalar uygulamanın kendi depolama alanına kopyalanır; bu zaman ve yer gerektirir. Boyut sınırı onlar için de geçerlidir ve %1$s boyutundan büyük tek bir dosya kopyalanmaz - bu durumda kalıcı olarak silinip silinmeyeceği sorulur. Çöp Kutusu yalnızca bu cihazdadır ve yedeklere dahil değildir.</string>
+    <string name="file_trash_turn_off_title">Çöp Kutusu kapatılsın mı?</string>
+    <string name="file_trash_turn_off_message">Çöp Kutusunda %1$s var. Yeni silinenler artık saklanmayacak.</string>
+    <string name="file_trash_turn_off_keep">Dosyaları Süresi Dolana Kadar Sakla</string>
+    <string name="file_trash_turn_off_empty">Çöp Kutusunu Şimdi Boşalt</string>
+    <string name="file_trash_empty_title">Çöp Kutusu boşaltılsın mı?</string>
+    <string name="file_trash_empty_message">%1$s kalıcı olarak silinecek. Bu işlem geri alınamaz.</string>
+    <string name="file_trash_group_time">Zaman</string>
+    <string name="file_trash_group_asker">İsteyen</string>
+    <string name="file_trash_group_folder">Klasör</string>
+    <string name="file_trash_deleted_files">Silinen Dosyalar</string>
+    <string name="file_trash_is_empty">Çöp Kutusu boş.</string>
+    <string name="file_trash_ended_chat">Sona ermiş bir sohbet</string>
+    <string name="file_trash_unknown">Bilinmiyor</string>
+    <string name="file_trash_batch_title">Silme</string>
+    <string name="file_trash_files">Dosyalar</string>
+    <plurals name="file_trash_orphans">
+        <item quantity="one">Kaydı olmayan %d dosya (süresi dolana kadar saklanır)</item>
+        <item quantity="other">Kaydı olmayan %d dosya (süresi dolana kadar saklanır)</item>
+    </plurals>
+    <string name="file_trash_incomplete">Bu komutun sildiklerinin tümü burada değil: bazı dosyalar saklanamadı.</string>
+    <string name="file_trash_restore">Geri Yükle</string>
+    <string name="file_trash_restore_all">Tümünü Geri Yükle</string>
+    <string name="file_trash_restore_to_shared">Paylaşılan Klasöre Geri Yükle</string>
+    <string name="file_trash_batch_footer">Geri Yükle, dosyaları eski yerlerine koyar. Adı yeniden kullanılan bir dosya yeni bir adla geri döner; hiçbir şey değiştirilmez. Paylaşılan Klasöre Geri Yükle, onları /var/minis/shared/Restored from Trash içine koyar.</string>
+    <string name="file_trash_delete_title">Kalıcı olarak silinsin mi?</string>
+    <string name="file_trash_cannot_undo">Bu işlem geri alınamaz.</string>
+    <plurals name="file_trash_restored">
+        <item quantity="one">%d öğe geri yüklendi.</item>
+        <item quantity="other">%d öğe geri yüklendi.</item>
+    </plurals>
+    <plurals name="file_trash_restored_renamed">
+        <item quantity="one">%d öğeye yeni ad verildi çünkü özgün ad kullanılıyor.</item>
+        <item quantity="other">%d öğeye yeni ad verildi çünkü özgün adlar kullanılıyor.</item>
+    </plurals>
+    <plurals name="file_trash_restore_failed">
+        <item quantity="one">%d öğe geri yüklenemedi: geldiği klasör artık yok ya da yeri yok. Paylaşılan Klasöre Geri Yükle seçeneğini kullan.</item>
+        <item quantity="other">%d öğe geri yüklenemedi: geldikleri klasör artık yok ya da yeri yok. Paylaşılan Klasöre Geri Yükle seçeneğini kullan.</item>
+    </plurals>
+    <!-- [FEAT-261121-08] The offer to turn the Trash on, and a long copy's progress. -->
+    <string name="file_trash_turn_on_allow">Çöp Kutusunu Aç ve İzin Ver</string>
+    <string name="file_trash_suggest_caption">Silinen dosyalar %1$s boyunca saklanır ve Ayarlar › Depolama › Çöp Kutusu bölümünden geri yüklenebilir.</string>
+    <string name="file_trash_allow_without">Çöp Kutusu Olmadan Bir Kez İzin Ver</string>
+    <string name="file_trash_dont_suggest">Çöp Kutusunu Bir Daha Önerme</string>
+    <string name="file_trash_now_on">Çöp Kutusu açık. Ayarlar › Depolama › Çöp Kutusu bölümünden yönetin.</string>
+    <string name="file_trash_moving">Çöp Kutusuna taşınıyor</string>
+    <string name="file_trash_progress_now">%1$d tamamlandı · %2$s · şu an %3$s (%4$s / %5$s)</string>
+    <string name="file_trash_progress">%1$d tamamlandı · %2$s</string>
+    <string name="file_trash_cli_title">Çöp Kutusundan silinsin mi?</string>
+    <string name="file_trash_cli_message">Asistan, %1$s (%2$s) öğesinin Çöp Kutusundan kalıcı olarak silinmesini istedi. Bu işlem geri alınamaz.</string>
+</resources>

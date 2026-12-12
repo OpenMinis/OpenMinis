@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261121-07] The Trash for files the assistant deletes in a protected
+     folder: the dialog's extra wording, Settings > Storage > Trash, the page
+     that lists what is in it, and the confirmation for the `trash` command. -->
+<resources>
+    <string name="file_trash_title_cannot">ย้ายไปที่ถังขยะไม่ได้</string>
+    <string name="file_trash_consequence_cannot">ไม่สามารถใส่ไฟล์เหล่านี้ลงในถังขยะได้ (พื้นที่ไม่พอ เกินขีดจำกัด เป็นฮาร์ดลิงก์ หรือการคัดลอกล้มเหลว) หากอนุญาต ไฟล์จะถูกลบถาวร</string>
+    <string name="file_trash_consequence_trash">ไฟล์ที่อนุญาตจะย้ายไปที่ถังขยะและเก็บไว้ %1$s</string>
+    <string name="file_trash_consequence_cross">โฟลเดอร์นี้อยู่นอกพื้นที่เก็บข้อมูลของแอป ไฟล์จะถูกคัดลอกไปยังถังขยะ ซึ่งอาจใช้เวลาสักครู่</string>
+    <string name="file_trash_move">ย้ายไปที่ถังขยะ</string>
+    <string name="file_trash_delete_permanently">ลบถาวร</string>
+    <plurals name="file_trash_days">
+        <item quantity="other">%d วัน</item>
+    </plurals>
+    <plurals name="file_trash_items">
+        <item quantity="other">%d รายการ</item>
+    </plurals>
+    <string name="file_trash_header">ถังขยะ</string>
+    <string name="file_trash_keep_for">เก็บไว้นาน</string>
+    <string name="file_trash_size_limit">ขีดจำกัดขนาด</string>
+    <string name="file_trash_no_limit">ไม่จำกัด</string>
+    <string name="file_trash_in_trash">ในถังขยะ</string>
+    <string name="file_trash_empty_state">ว่างเปล่า</string>
+    <string name="file_trash_items_size">%1$s · %2$s</string>
+    <string name="file_trash_empty_button">ล้างถังขยะ</string>
+    <string name="file_trash_any_size">ไม่จำกัดขนาด</string>
+    <string name="file_trash_footer">เมื่อเปิดใช้ ไฟล์ที่ผู้ช่วยลบในโฟลเดอร์ที่ได้รับการป้องกันจะถูกย้ายมาที่นี่หลังจากคุณอนุญาตให้ลบ และจะถูกลบถาวรเมื่อครบเวลาด้านบนหรือเมื่อถังขยะเกินขีดจำกัดขนาด ไฟล์ในโฟลเดอร์ภายนอกจะถูกคัดลอกไปยังพื้นที่เก็บข้อมูลของแอป ซึ่งใช้เวลาและพื้นที่ ขีดจำกัดขนาดมีผลกับไฟล์เหล่านั้นด้วย และไฟล์เดี่ยวที่ใหญ่กว่า %1$s จะไม่ถูกคัดลอก โดยระบบจะถามว่าคุณต้องการลบถาวรหรือไม่ ถังขยะอยู่บนอุปกรณ์นี้เท่านั้นและไม่รวมอยู่ในข้อมูลสำรอง</string>
+    <string name="file_trash_turn_off_title">ปิดถังขยะหรือไม่?</string>
+    <string name="file_trash_turn_off_message">ถังขยะมี %1$s การลบครั้งต่อไปจะไม่ถูกเก็บไว้อีก</string>
+    <string name="file_trash_turn_off_keep">เก็บไฟล์จนกว่าจะหมดอายุ</string>
+    <string name="file_trash_turn_off_empty">ล้างถังขยะทันที</string>
+    <string name="file_trash_empty_title">ล้างถังขยะหรือไม่?</string>
+    <string name="file_trash_empty_message">%1$s จะถูกลบถาวร ไม่สามารถเลิกทำได้</string>
+    <string name="file_trash_group_time">เวลา</string>
+    <string name="file_trash_group_asker">ผู้ร้องขอ</string>
+    <string name="file_trash_group_folder">โฟลเดอร์</string>
+    <string name="file_trash_deleted_files">ไฟล์ที่ลบ</string>
+    <string name="file_trash_is_empty">ถังขยะว่างเปล่า</string>
+    <string name="file_trash_ended_chat">แชทที่สิ้นสุดแล้ว</string>
+    <string name="file_trash_unknown">ไม่ทราบ</string>
+    <string name="file_trash_batch_title">การลบ</string>
+    <string name="file_trash_files">ไฟล์</string>
+    <plurals name="file_trash_orphans">
+        <item quantity="other">%d ไฟล์ที่ไม่มีบันทึก (เก็บไว้จนกว่าจะหมดอายุ)</item>
+    </plurals>
+    <string name="file_trash_incomplete">สิ่งที่คำสั่งนี้ลบไม่ได้อยู่ที่นี่ทั้งหมด เนื่องจากบางไฟล์เก็บไว้ไม่ได้</string>
+    <string name="file_trash_restore">กู้คืน</string>
+    <string name="file_trash_restore_all">กู้คืนทั้งหมด</string>
+    <string name="file_trash_restore_to_shared">กู้คืนไปยังโฟลเดอร์ที่แชร์</string>
+    <string name="file_trash_batch_footer">การกู้คืนจะวางไฟล์กลับที่เดิม หากชื่อไฟล์ถูกใช้แล้ว ไฟล์จะกลับมาด้วยชื่อใหม่ และจะไม่มีไฟล์ใดถูกแทนที่ การกู้คืนไปยังโฟลเดอร์ที่แชร์จะวางไฟล์ไว้ที่ /var/minis/shared/Restored from Trash</string>
+    <string name="file_trash_delete_title">ลบถาวรหรือไม่?</string>
+    <string name="file_trash_cannot_undo">ไม่สามารถเลิกทำได้</string>
+    <plurals name="file_trash_restored">
+        <item quantity="other">กู้คืนแล้ว %d รายการ</item>
+    </plurals>
+    <plurals name="file_trash_restored_renamed">
+        <item quantity="other">%d รายการได้รับชื่อใหม่เพราะชื่อเดิมถูกใช้แล้ว</item>
+    </plurals>
+    <plurals name="file_trash_restore_failed">
+        <item quantity="other">กู้คืน %d รายการไม่ได้ เนื่องจากโฟลเดอร์เดิมไม่อยู่แล้วหรือไม่มีพื้นที่ ให้ใช้ กู้คืนไปยังโฟลเดอร์ที่แชร์</item>
+    </plurals>
+    <!-- [FEAT-261121-08] The offer to turn the Trash on, and a long copy's progress. -->
+    <string name="file_trash_turn_on_allow">เปิดถังขยะและอนุญาต</string>
+    <string name="file_trash_suggest_caption">ไฟล์ที่ลบจะถูกเก็บไว้ %1$s และกู้คืนได้ที่ การตั้งค่า › พื้นที่จัดเก็บ › ถังขยะ</string>
+    <string name="file_trash_allow_without">อนุญาตครั้งเดียวโดยไม่ใช้ถังขยะ</string>
+    <string name="file_trash_dont_suggest">ไม่ต้องแนะนำถังขยะอีก</string>
+    <string name="file_trash_now_on">เปิดถังขยะแล้ว จัดการได้ที่ การตั้งค่า › พื้นที่จัดเก็บ › ถังขยะ</string>
+    <string name="file_trash_moving">กำลังย้ายไปยังถังขยะ</string>
+    <string name="file_trash_progress_now">%1$d เสร็จแล้ว · %2$s · ขณะนี้ %3$s (%4$s จาก %5$s)</string>
+    <string name="file_trash_progress">%1$d เสร็จแล้ว · %2$s</string>
+    <string name="file_trash_cli_title">ลบออกจากถังขยะหรือไม่?</string>
+    <string name="file_trash_cli_message">ผู้ช่วยขอลบ %1$s (%2$s) ออกจากถังขยะอย่างถาวร ไม่สามารถเลิกทำได้</string>
+</resources>

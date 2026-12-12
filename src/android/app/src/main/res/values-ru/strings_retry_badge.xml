@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="retry_badge_a11y">Повторная попытка %1$d из %2$d. Нажмите, чтобы посмотреть повторы.</string>
+    <string name="retry_sheet_title">Автоматические повторы</string>
+    <string name="retry_sheet_subtitle">Запросы, повторённые во время этой задачи. Список очищается по завершении ответа.</string>
+    <string name="retry_sheet_empty">В этой задаче не было повторов.</string>
+    <string name="retry_record_title">Повтор %1$d из %2$d</string>
+    <string name="retry_record_error">Ошибка: %1$s</string>
+    <string name="retry_record_model">Модель: %1$s</string>
+    <string name="retry_record_endpoint">Эндпоинт: %1$s</string>
+    <string name="retry_record_delay">Ожидание %1$d с перед повтором</string>
+    <string name="retry_record_switched">Другая модель по сравнению с предыдущим повтором</string>
+</resources>

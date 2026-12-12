@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="retry_badge_a11y">Ponawianie, próba %1$d z %2$d. Dotknij, aby zobaczyć ponowienia.</string>
+    <string name="retry_sheet_title">Automatyczne ponowienia</string>
+    <string name="retry_sheet_subtitle">Żądania ponowione podczas tego zadania. Lista jest czyszczona po zakończeniu odpowiedzi.</string>
+    <string name="retry_sheet_empty">Brak ponowień w tym zadaniu.</string>
+    <string name="retry_record_title">Ponowienie %1$d z %2$d</string>
+    <string name="retry_record_error">Błąd: %1$s</string>
+    <string name="retry_record_model">Model: %1$s</string>
+    <string name="retry_record_endpoint">Punkt końcowy: %1$s</string>
+    <string name="retry_record_delay">Odczekano %1$d s przed ponowieniem</string>
+    <string name="retry_record_switched">Inny model niż przy poprzednim ponowieniu</string>
+</resources>

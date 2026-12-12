@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="add_to_chat_input">Tambah ke input sembang</string>
+    <string name="add_to_chat_input_short">Ke sembang</string>
+    <string name="add_to_chat_input_already">Sudah ada dalam input</string>
+    <string name="add_to_chat_input_missing">Fail ini tidak lagi wujud</string>
+    <string name="add_to_chat_input_failed">Tidak dapat menambah fail ke input</string>
+    <string name="add_to_chat_input_added">Ditambah ke input sembang</string>
+</resources>

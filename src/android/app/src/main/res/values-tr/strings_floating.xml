@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261111-08] Chat floating windows. -->
+<resources>
+    <string name="floating_window">Kayan pencere</string>
+    <string name="floating_open">Aç</string>
+    <string name="floating_close">Kapat</string>
+    <string name="floating_icon_label">%1$s, kayan pencere</string>
+    <string name="floating_preview_action">Önizleme</string>
+    <string name="floating_settings_title">Kayan pencereler</string>
+    <string name="floating_settings_desc">Web sayfası, görsel, video, ses veya belge önizlemesini sohbetin üstünde yuvarlak bir simgeye küçültür. Kapalı: önizlemeler eskisi gibi açılır ve kapanır.</string>
+    <string name="floating_pending_badge">Bekleyen kayan pencere</string>
+</resources>

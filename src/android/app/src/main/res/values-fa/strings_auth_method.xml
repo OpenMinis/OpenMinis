@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [PAR-261112-02] Add Provider > Auth Method: what each method is. -->
+<resources>
+    <string name="auth_desc_api_key_account">از کلید API حساب %1$s خود استفاده کنید</string>
+    <string name="auth_desc_api_key_xai">از کلید API در xAI Console (api.x.ai) استفاده کنید</string>
+    <string name="auth_desc_api_key_openai">از API رسمی OpenAI و نقاط پایانی سازگار شخص ثالث پشتیبانی می‌کند</string>
+    <string name="auth_desc_api_key_responses">از OpenAI Responses API و نقاط پایانی سازگار پشتیبانی می‌کند</string>
+    <string name="auth_desc_copilot_requires_github">GitHub Copilot به ورود با GitHub نیاز دارد</string>
+    <string name="auth_desc_unsupported">این نوع ارائه‌دهنده در Android پشتیبانی نمی‌شود</string>
+    <string name="auth_desc_oauth_xai">ورود با xAI (به SuperGrok یا X Premium+ نیاز دارد)</string>
+    <string name="auth_desc_oauth_kimi">ورود با حساب Kimi (Coding Plan)</string>
+    <string name="auth_desc_oauth_github">ورود با GitHub (به اشتراک Copilot نیاز دارد)</string>
+    <string name="auth_desc_oauth_claude">با حساب Claude خود وارد شوید</string>
+    <string name="auth_desc_oauth_google">ورود با Google برای Cloud Code Assist</string>
+    <string name="auth_desc_oauth_codex">ورود با OpenAI Codex</string>
+    <string name="auth_desc_oauth_openrouter">ورود با OpenRouter</string>
+</resources>

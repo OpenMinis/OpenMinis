@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261121-07] The Trash for files the assistant deletes in a protected
+     folder: the dialog's extra wording, Settings > Storage > Trash, the page
+     that lists what is in it, and the confirmation for the `trash` command. -->
+<resources>
+    <string name="file_trash_title_cannot">Không thể chuyển vào Thùng rác</string>
+    <string name="file_trash_consequence_cannot">Không thể đưa các tệp này vào Thùng rác (không đủ chỗ, vượt quá giới hạn, là liên kết cứng, hoặc sao chép thất bại). Nếu bạn cho phép, chúng sẽ bị xóa vĩnh viễn.</string>
+    <string name="file_trash_consequence_trash">Các tệp được cho phép sẽ được chuyển vào Thùng rác và giữ trong %1$s.</string>
+    <string name="file_trash_consequence_cross">Thư mục này nằm ngoài bộ nhớ riêng của ứng dụng: các tệp sẽ được sao chép vào Thùng rác, việc này có thể mất một lúc.</string>
+    <string name="file_trash_move">Chuyển vào Thùng rác</string>
+    <string name="file_trash_delete_permanently">Xóa vĩnh viễn</string>
+    <plurals name="file_trash_days">
+        <item quantity="other">%d ngày</item>
+    </plurals>
+    <plurals name="file_trash_items">
+        <item quantity="other">%d mục</item>
+    </plurals>
+    <string name="file_trash_header">Thùng rác</string>
+    <string name="file_trash_keep_for">Giữ trong</string>
+    <string name="file_trash_size_limit">Giới hạn dung lượng</string>
+    <string name="file_trash_no_limit">Không giới hạn</string>
+    <string name="file_trash_in_trash">Trong Thùng rác</string>
+    <string name="file_trash_empty_state">Trống</string>
+    <string name="file_trash_items_size">%1$s · %2$s</string>
+    <string name="file_trash_empty_button">Dọn sạch Thùng rác</string>
+    <string name="file_trash_any_size">mọi dung lượng</string>
+    <string name="file_trash_footer">Khi bật, các tệp mà trợ lý xóa trong thư mục được bảo vệ sẽ được chuyển vào đây sau khi bạn cho phép xóa, và bị xóa hẳn sau khoảng thời gian ở trên hoặc khi Thùng rác vượt quá giới hạn dung lượng. Các tệp trong thư mục bên ngoài được sao chép vào bộ nhớ riêng của ứng dụng, việc này tốn thời gian và dung lượng; giới hạn dung lượng cũng áp dụng cho chúng, và một tệp lớn hơn %1$s sẽ không được sao chép - khi đó bạn sẽ được hỏi có xóa vĩnh viễn hay không. Thùng rác chỉ có trên thiết bị này và không nằm trong bản sao lưu.</string>
+    <string name="file_trash_turn_off_title">Tắt Thùng rác?</string>
+    <string name="file_trash_turn_off_message">Thùng rác có %1$s. Các tệp xóa sau này sẽ không được giữ lại.</string>
+    <string name="file_trash_turn_off_keep">Giữ tệp đến khi hết hạn</string>
+    <string name="file_trash_turn_off_empty">Dọn sạch Thùng rác ngay</string>
+    <string name="file_trash_empty_title">Dọn sạch Thùng rác?</string>
+    <string name="file_trash_empty_message">%1$s sẽ bị xóa vĩnh viễn. Không thể hoàn tác.</string>
+    <string name="file_trash_group_time">Thời gian</string>
+    <string name="file_trash_group_asker">Được yêu cầu bởi</string>
+    <string name="file_trash_group_folder">Thư mục</string>
+    <string name="file_trash_deleted_files">Tệp đã xóa</string>
+    <string name="file_trash_is_empty">Thùng rác trống.</string>
+    <string name="file_trash_ended_chat">Một cuộc trò chuyện đã kết thúc</string>
+    <string name="file_trash_unknown">Không rõ</string>
+    <string name="file_trash_batch_title">Xóa</string>
+    <string name="file_trash_files">Tệp</string>
+    <plurals name="file_trash_orphans">
+        <item quantity="other">%d tệp không có bản ghi (được giữ đến khi hết hạn)</item>
+    </plurals>
+    <string name="file_trash_incomplete">Không phải mọi thứ lệnh này đã xóa đều có ở đây: một số tệp không thể giữ lại.</string>
+    <string name="file_trash_restore">Khôi phục</string>
+    <string name="file_trash_restore_all">Khôi phục tất cả</string>
+    <string name="file_trash_restore_to_shared">Khôi phục vào Thư mục dùng chung</string>
+    <string name="file_trash_batch_footer">Khôi phục sẽ đặt các tệp về vị trí cũ. Tệp có tên đã bị dùng sẽ được đặt lại với tên mới; không có gì bị ghi đè. Khôi phục vào Thư mục dùng chung sẽ đặt chúng vào /var/minis/shared/Restored from Trash.</string>
+    <string name="file_trash_delete_title">Xóa vĩnh viễn?</string>
+    <string name="file_trash_cannot_undo">Không thể hoàn tác.</string>
+    <plurals name="file_trash_restored">
+        <item quantity="other">Đã khôi phục %d mục.</item>
+    </plurals>
+    <plurals name="file_trash_restored_renamed">
+        <item quantity="other">%d mục đã được đặt tên mới vì tên gốc đã bị dùng.</item>
+    </plurals>
+    <plurals name="file_trash_restore_failed">
+        <item quantity="other">Không thể khôi phục %d mục: thư mục gốc không còn hoặc không đủ chỗ. Hãy dùng Khôi phục vào Thư mục dùng chung.</item>
+    </plurals>
+    <!-- [FEAT-261121-08] The offer to turn the Trash on, and a long copy's progress. -->
+    <string name="file_trash_turn_on_allow">Bật Thùng rác và cho phép</string>
+    <string name="file_trash_suggest_caption">Tệp đã xóa được giữ trong %1$s và có thể khôi phục tại Cài đặt › Dung lượng lưu trữ › Thùng rác.</string>
+    <string name="file_trash_allow_without">Cho phép một lần không dùng Thùng rác</string>
+    <string name="file_trash_dont_suggest">Không đề xuất Thùng rác nữa</string>
+    <string name="file_trash_now_on">Thùng rác đã bật. Quản lý tại Cài đặt › Dung lượng lưu trữ › Thùng rác.</string>
+    <string name="file_trash_moving">Đang chuyển vào Thùng rác</string>
+    <string name="file_trash_progress_now">%1$d xong · %2$s · hiện tại %3$s (%4$s / %5$s)</string>
+    <string name="file_trash_progress">%1$d xong · %2$s</string>
+    <string name="file_trash_cli_title">Xóa khỏi Thùng rác?</string>
+    <string name="file_trash_cli_message">Trợ lý đã yêu cầu xóa vĩnh viễn %1$s (%2$s) khỏi Thùng rác. Không thể hoàn tác.</string>
+</resources>

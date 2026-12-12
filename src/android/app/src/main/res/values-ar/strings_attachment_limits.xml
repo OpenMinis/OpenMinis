@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="attachment_too_large">المرفقات التي لم تُرسل لأنها كبيرة جدًا: %1$d. الحد الأقصى للصور %2$d م.ب وللملفات الأخرى %3$d م.ب.</string>
+    <string name="attachment_image_as_file">صور تعذّرت قراءتها كصور وأُرفقت كملفات: %1$d.</string>
+</resources>

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="model_picker_recent_section">ใช้ล่าสุด</string>
+    <string name="model_picker_recent_show_more">แสดงเพิ่มอีก %d รายการ</string>
+    <string name="model_picker_recent_show_less">แสดงน้อยลง</string>
+</resources>

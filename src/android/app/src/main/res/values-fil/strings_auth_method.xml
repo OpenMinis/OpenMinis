@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [PAR-261112-02] Add Provider > Auth Method: what each method is. -->
+<resources>
+    <string name="auth_desc_api_key_account">Gumamit ng API key mula sa iyong %1$s account</string>
+    <string name="auth_desc_api_key_xai">Gumamit ng API key mula sa iyong xAI Console (api.x.ai)</string>
+    <string name="auth_desc_api_key_openai">Sinusuportahan ang opisyal na API ng OpenAI at mga compatible na third-party endpoint</string>
+    <string name="auth_desc_api_key_responses">Sinusuportahan ang OpenAI Responses API at mga compatible na endpoint</string>
+    <string name="auth_desc_copilot_requires_github">Kailangang mag-sign in gamit ang GitHub para sa GitHub Copilot</string>
+    <string name="auth_desc_unsupported">Hindi sinusuportahan sa Android ang uri ng provider na ito</string>
+    <string name="auth_desc_oauth_xai">Mag-sign in gamit ang xAI (kailangan ng SuperGrok o X Premium+)</string>
+    <string name="auth_desc_oauth_kimi">Mag-sign in gamit ang iyong Kimi account (Coding Plan)</string>
+    <string name="auth_desc_oauth_github">Mag-sign in gamit ang GitHub (kailangan ng Copilot subscription)</string>
+    <string name="auth_desc_oauth_claude">Mag-sign in gamit ang iyong Claude account</string>
+    <string name="auth_desc_oauth_google">Mag-sign in gamit ang Google para sa Cloud Code Assist</string>
+    <string name="auth_desc_oauth_codex">Mag-sign in gamit ang OpenAI Codex</string>
+    <string name="auth_desc_oauth_openrouter">Mag-sign in gamit ang OpenRouter</string>
+</resources>

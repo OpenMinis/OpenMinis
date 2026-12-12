@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [PAR-261112-02] Add Provider > Auth Method: what each method is. -->
+<resources>
+    <string name="auth_desc_api_key_account">%1$s hesabınızdaki bir API anahtarını kullanın</string>
+    <string name="auth_desc_api_key_xai">xAI Console (api.x.ai) üzerindeki bir API anahtarını kullanın</string>
+    <string name="auth_desc_api_key_openai">Resmi OpenAI API\'sini ve uyumlu üçüncü taraf uç noktalarını destekler</string>
+    <string name="auth_desc_api_key_responses">OpenAI Responses API\'sini ve uyumlu uç noktaları destekler</string>
+    <string name="auth_desc_copilot_requires_github">GitHub Copilot, GitHub ile oturum açmayı gerektirir</string>
+    <string name="auth_desc_unsupported">Bu sağlayıcı türü Android\'de desteklenmiyor</string>
+    <string name="auth_desc_oauth_xai">xAI ile oturum aç (SuperGrok veya X Premium+ gerekir)</string>
+    <string name="auth_desc_oauth_kimi">Kimi hesabınızla oturum açın (Coding Plan)</string>
+    <string name="auth_desc_oauth_github">GitHub ile oturum aç (Copilot aboneliği gerekir)</string>
+    <string name="auth_desc_oauth_claude">Claude hesabınızla oturum açın</string>
+    <string name="auth_desc_oauth_google">Cloud Code Assist için Google ile oturum açın</string>
+    <string name="auth_desc_oauth_codex">OpenAI Codex ile oturum aç</string>
+    <string name="auth_desc_oauth_openrouter">OpenRouter ile oturum aç</string>
+</resources>

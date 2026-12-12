@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- العربية (ar). Generated from the English base; keep keys in base order. -->
+<resources>
+    <string name="chat_search_in_chat">البحث في المحادثة</string>
+    <string name="chat_search_placeholder">البحث في هذه المحادثة</string>
+    <string name="chat_search_wrapped_first">تمت العودة إلى النتيجة الأولى</string>
+    <string name="chat_search_wrapped_last">تم الانتقال إلى النتيجة الأخيرة</string>
+    <string name="chat_search_previous">النتيجة السابقة</string>
+    <string name="chat_search_next">النتيجة التالية</string>
+    <string name="chat_search_result_of">النتيجة %1$d من %2$d</string>
+    <string name="chat_search_no_results">لا توجد نتائج</string>
+    <string name="chat_search_clear">مسح</string>
+    <string name="chat_search_done">تم</string>
+</resources>

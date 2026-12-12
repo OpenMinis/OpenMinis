@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-WIDGET-V1-ANDROID] Home-screen widgets. -->
+<resources>
+    <string name="widget_chats_name">Csevegések</string>
+    <string name="widget_chats_desc">A legutóbbi csevegések egy koppintásra</string>
+    <string name="widget_quick_name">Gyorsműveletek</string>
+    <string name="widget_empty">Még nincs csevegés. Koppints a + jelre a kezdéshez.</string>
+    <string name="widget_updated_ago">Frissítve: %1$s</string>
+    <string name="widget_voice">Hang</string>
+    <string name="widget_camera">Kamera</string>
+    <string name="widget_hide_content_title">Csevegések tartalmának elrejtése a widgetekben</string>
+    <string name="widget_hide_content_footer">A kezdőképernyő widgetjei csak a csevegések címét mutatják, üzenet-előnézet nélkül.</string>
+    <!-- [FEAT-WIDGET-V1.5-ANDROID] Usage & Balance widget. -->
+    <string name="widget_usage_name">Használat és egyenleg</string>
+    <string name="widget_usage_desc">Tokenhasználat vagy egy szolgáltató egyenlege</string>
+    <string name="widget_usage_all_providers">Minden szolgáltató</string>
+    <string name="widget_usage_no_balance">Még nincs egyenlegadat</string>
+    <string name="widget_usage_no_balance_hint">Csak olyan szolgáltató választható, amelynek egyenlegét a Minis már betöltötte. Nyiss meg egy szolgáltatót a Minisben az egyenleg betöltéséhez. A widget magától soha nem csatlakozik az internethez.</string>
+    <string name="widget_usage_items">Megjelenítendő elemek</string>
+    <!-- [FEAT-WIDGET-V2-ANDROID] Chats widget: content types and scope. -->
+    <string name="widget_unfinished">Befejezetlen</string>
+    <string name="widget_all_chats">Minden csevegés</string>
+    <string name="widget_unfinished_empty">Semmi sem vár rád</string>
+    <string name="widget_pinned_empty">Nincs kitűzött csevegés</string>
+    <!-- [FEAT-WIDGET-USAGE-POLISH-ANDROID] After the change figure on the usage widget. -->
+    <string name="widget_usage_vs_previous">az előző időszakhoz képest</string>
+</resources>

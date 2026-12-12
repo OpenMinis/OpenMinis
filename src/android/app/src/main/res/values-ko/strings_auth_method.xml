@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [PAR-261112-02] Add Provider > Auth Method: what each method is. -->
+<resources>
+    <string name="auth_desc_api_key_account">%1$s 계정의 API 키 사용</string>
+    <string name="auth_desc_api_key_xai">xAI Console(api.x.ai)의 API 키 사용</string>
+    <string name="auth_desc_api_key_openai">OpenAI 공식 API 및 호환되는 타사 엔드포인트 지원</string>
+    <string name="auth_desc_api_key_responses">OpenAI Responses API 및 호환 엔드포인트 지원</string>
+    <string name="auth_desc_copilot_requires_github">GitHub Copilot은 GitHub 로그인이 필요합니다</string>
+    <string name="auth_desc_unsupported">이 공급자 유형은 Android에서 지원되지 않습니다</string>
+    <string name="auth_desc_oauth_xai">xAI로 로그인(SuperGrok 또는 X Premium+ 필요)</string>
+    <string name="auth_desc_oauth_kimi">Kimi 계정으로 로그인(Coding Plan)</string>
+    <string name="auth_desc_oauth_github">GitHub로 로그인(Copilot 구독 필요)</string>
+    <string name="auth_desc_oauth_claude">Claude 계정으로 로그인</string>
+    <string name="auth_desc_oauth_google">Cloud Code Assist용으로 Google로 로그인</string>
+    <string name="auth_desc_oauth_codex">OpenAI Codex로 로그인</string>
+    <string name="auth_desc_oauth_openrouter">OpenRouter로 로그인</string>
+</resources>

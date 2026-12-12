@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ئۇيغۇرچە (ug). Machine translation from the English base, awaiting native-speaker review (FEAT-261111-10, OpenMinis/OpenMinis#479). Keep keys in base order. -->
+<resources>
+    <string name="sched_pill_running">ئىجرا بولۇۋاتىدۇ</string>
+    <string name="sched_pill_waiting">كۈتۈۋاتىدۇ</string>
+    <string name="sched_pill_run_now">ھازىر ئىجرا قىلىش</string>
+    <string name="sched_pill_hide">بۇ تەتۈر ساناقنى يوشۇرۇش</string>
+    <string name="sched_pill_cancel_all">بارلىق ۋاقىت بەلگىلەنگەن ۋەزىپىلەرنى بىكار قىلىش</string>
+    <string name="sched_pill_cancel_all_title">بارلىق ۋاقىت بەلگىلەنگەن ۋەزىپىلەرنى بىكار قىلامسىز؟</string>
+    <string name="sched_pill_cancel_all_confirm">ھەممىنى بىكار قىلىش</string>
+    <string name="sched_pill_not_now">ھازىر ئەمەس</string>
+    <string name="sched_pill_cancel_all_message">بۇ سۆھبەتتە يەنىلا پىلانلانغان بارلىق ۋەزىپىلەر بىكار قىلىنىدۇ.</string>
+    <string name="sched_pill_a11y_title">كېلەر ۋاقىت بەلگىلەنگەن ۋەزىپە</string>
+    <string name="sched_pill_a11y_running">ئىجرا داۋاملىشىۋاتىدۇ</string>
+    <string name="sched_pill_a11y_waiting">باشقا ۋەزىپىنىڭ تاماملىنىشىنى كۈتۈۋاتىدۇ</string>
+    <string name="sched_pill_a11y_upcoming_left">كېلەر قېتىملىق ئىجرا · %1$d قالدى</string>
+    <string name="sched_pill_a11y_upcoming">كېلەر قېتىملىق ئىجرا</string>
+    <string name="sched_pill_a11y_run_of">ئىجرا %1$d / %2$d</string>
+    <string name="sched_pill_a11y_run">ئىجرا %1$d</string>
+    <string name="sched_pill_a11y_next_in">كېيىنكى ئىجرا %1$s دىن كېيىن</string>
+    <string name="sched_pill_a11y_more">يەنە +%1$d</string>
+    <string name="sched_pill_a11y_hint">ۋەزىپە تەپسىلاتىنى ئاچىدۇ</string>
+</resources>

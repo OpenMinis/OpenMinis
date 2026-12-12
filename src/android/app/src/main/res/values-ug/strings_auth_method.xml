@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [PAR-261112-02] Add Provider > Auth Method: what each method is. -->
+<resources>
+    <string name="auth_desc_api_key_account">%1$s ھېساباتىڭىزدىكى API ئاچقۇچىنى ئىشلىتىڭ</string>
+    <string name="auth_desc_api_key_xai">xAI Console (api.x.ai) دىكى API ئاچقۇچىنى ئىشلىتىڭ</string>
+    <string name="auth_desc_api_key_openai">OpenAI رەسمىي API ۋە ماس كېلىدىغان ئۈچىنچى تەرەپ ئۇلىنىش نۇقتىلىرىنى قوللايدۇ</string>
+    <string name="auth_desc_api_key_responses">OpenAI Responses API ۋە ماس كېلىدىغان ئۇلىنىش نۇقتىلىرىنى قوللايدۇ</string>
+    <string name="auth_desc_copilot_requires_github">GitHub Copilot ئۈچۈن GitHub بىلەن كىرىش كېرەك</string>
+    <string name="auth_desc_unsupported">بۇ تەمىنلىگۈچى تۈرى Android دا قوللىمايدۇ</string>
+    <string name="auth_desc_oauth_xai">xAI بىلەن كىرىش (SuperGrok ياكى X Premium+ كېرەك)</string>
+    <string name="auth_desc_oauth_kimi">Kimi ھېساباتىڭىز بىلەن كىرىش (Coding Plan)</string>
+    <string name="auth_desc_oauth_github">GitHub بىلەن كىرىش (Copilot مۇشتەرىلىكى كېرەك)</string>
+    <string name="auth_desc_oauth_claude">Claude ھېساباتىڭىز بىلەن كىرىڭ</string>
+    <string name="auth_desc_oauth_google">Cloud Code Assist ئۈچۈن Google بىلەن كىرىش</string>
+    <string name="auth_desc_oauth_codex">OpenAI Codex بىلەن كىرىش</string>
+    <string name="auth_desc_oauth_openrouter">OpenRouter بىلەن كىرىش</string>
+</resources>

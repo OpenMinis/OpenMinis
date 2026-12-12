@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261121-07] The Trash for files the assistant deletes in a protected
+     folder: the dialog's extra wording, Settings > Storage > Trash, the page
+     that lists what is in it, and the confirmation for the `trash` command. -->
+<resources>
+    <string name="file_trash_title_cannot">No se puede mover a la Papelera</string>
+    <string name="file_trash_consequence_cannot">Estos archivos no se pueden poner en la Papelera (no hay espacio, superan sus límites, son enlaces físicos o falló la copia). Si lo permites, se eliminarán de forma permanente.</string>
+    <string name="file_trash_consequence_trash">Los archivos permitidos van a la Papelera y se conservan %1$s.</string>
+    <string name="file_trash_consequence_cross">Esta carpeta está fuera del almacenamiento propio de la app: los archivos se copian a la Papelera, lo que puede tardar un poco.</string>
+    <string name="file_trash_move">Mover a la Papelera</string>
+    <string name="file_trash_delete_permanently">Eliminar permanentemente</string>
+    <plurals name="file_trash_days">
+        <item quantity="one">%d día</item>
+        <item quantity="many">%d de días</item>
+        <item quantity="other">%d días</item>
+    </plurals>
+    <plurals name="file_trash_items">
+        <item quantity="one">%d elemento</item>
+        <item quantity="many">%d de elementos</item>
+        <item quantity="other">%d elementos</item>
+    </plurals>
+    <string name="file_trash_header">Papelera</string>
+    <string name="file_trash_keep_for">Conservar durante</string>
+    <string name="file_trash_size_limit">Límite de tamaño</string>
+    <string name="file_trash_no_limit">Sin límite</string>
+    <string name="file_trash_in_trash">En la Papelera</string>
+    <string name="file_trash_empty_state">Vacía</string>
+    <string name="file_trash_items_size">%1$s · %2$s</string>
+    <string name="file_trash_empty_button">Vaciar la Papelera</string>
+    <string name="file_trash_any_size">cualquier tamaño</string>
+    <string name="file_trash_footer">Si está activado, los archivos que el asistente elimine en una carpeta protegida se mueven aquí después de que permitas la eliminación, y se borran definitivamente pasado el tiempo indicado o cuando la Papelera supera su límite de tamaño. Los archivos de una carpeta externa se copian al almacenamiento propio de la app, lo que requiere tiempo y espacio; el límite de tamaño también se aplica a ellos, y un archivo de más de %1$s no se copia: entonces se te pregunta si quieres eliminarlo de forma permanente. La Papelera solo existe en este dispositivo y no forma parte de las copias de seguridad.</string>
+    <string name="file_trash_turn_off_title">¿Desactivar la Papelera?</string>
+    <string name="file_trash_turn_off_message">La Papelera contiene %1$s. Las nuevas eliminaciones ya no se conservarán.</string>
+    <string name="file_trash_turn_off_keep">Conservar archivos hasta que caduquen</string>
+    <string name="file_trash_turn_off_empty">Vaciar la Papelera ahora</string>
+    <string name="file_trash_empty_title">¿Vaciar la Papelera?</string>
+    <string name="file_trash_empty_message">%1$s se eliminarán de forma permanente. Esta acción no se puede deshacer.</string>
+    <string name="file_trash_group_time">Fecha</string>
+    <string name="file_trash_group_asker">Solicitado por</string>
+    <string name="file_trash_group_folder">Carpeta</string>
+    <string name="file_trash_deleted_files">Archivos eliminados</string>
+    <string name="file_trash_is_empty">La Papelera está vacía.</string>
+    <string name="file_trash_ended_chat">Un chat que ha terminado</string>
+    <string name="file_trash_unknown">Desconocido</string>
+    <string name="file_trash_batch_title">Eliminación</string>
+    <string name="file_trash_files">Archivos</string>
+    <plurals name="file_trash_orphans">
+        <item quantity="one">%d archivo sin registro (se conserva hasta que caduque)</item>
+        <item quantity="many">%d de archivos sin registro (se conservan hasta que caduquen)</item>
+        <item quantity="other">%d archivos sin registro (se conservan hasta que caduquen)</item>
+    </plurals>
+    <string name="file_trash_incomplete">No todo lo que eliminó este comando está aquí: algunos archivos no se pudieron conservar.</string>
+    <string name="file_trash_restore">Restaurar</string>
+    <string name="file_trash_restore_all">Restaurar todo</string>
+    <string name="file_trash_restore_to_shared">Restaurar en la carpeta compartida</string>
+    <string name="file_trash_batch_footer">Restaurar devuelve los archivos a su ubicación original. Un archivo cuyo nombre vuelve a estar en uso regresa con un nombre nuevo; no se reemplaza nada. Restaurar en la carpeta compartida los coloca en /var/minis/shared/Restored from Trash.</string>
+    <string name="file_trash_delete_title">¿Eliminar permanentemente?</string>
+    <string name="file_trash_cannot_undo">Esta acción no se puede deshacer.</string>
+    <plurals name="file_trash_restored">
+        <item quantity="one">%d elemento restaurado.</item>
+        <item quantity="many">%d de elementos restaurados.</item>
+        <item quantity="other">%d elementos restaurados.</item>
+    </plurals>
+    <plurals name="file_trash_restored_renamed">
+        <item quantity="one">%d recibió un nombre nuevo porque el original está en uso.</item>
+        <item quantity="many">%d de elementos recibieron un nombre nuevo porque los originales están en uso.</item>
+        <item quantity="other">%d recibieron un nombre nuevo porque los originales están en uso.</item>
+    </plurals>
+    <plurals name="file_trash_restore_failed">
+        <item quantity="one">%d no se pudo restaurar: la carpeta de origen ya no existe o no tiene espacio. Usa Restaurar en la carpeta compartida.</item>
+        <item quantity="many">%d de elementos no se pudieron restaurar: las carpetas de origen ya no existen o no tienen espacio. Usa Restaurar en la carpeta compartida.</item>
+        <item quantity="other">%d no se pudieron restaurar: las carpetas de origen ya no existen o no tienen espacio. Usa Restaurar en la carpeta compartida.</item>
+    </plurals>
+    <!-- [FEAT-261121-08] The offer to turn the Trash on, and a long copy's progress. -->
+    <string name="file_trash_turn_on_allow">Activar Papelera y permitir</string>
+    <string name="file_trash_suggest_caption">Los archivos eliminados se conservan %1$s y se pueden restaurar en Ajustes › Almacenamiento › Papelera.</string>
+    <string name="file_trash_allow_without">Permitir una vez sin Papelera</string>
+    <string name="file_trash_dont_suggest">No volver a sugerir la Papelera</string>
+    <string name="file_trash_now_on">La Papelera está activada. Gestiónala en Ajustes › Almacenamiento › Papelera.</string>
+    <string name="file_trash_moving">Moviendo a la Papelera</string>
+    <string name="file_trash_progress_now">%1$d listos · %2$s · ahora %3$s (%4$s de %5$s)</string>
+    <string name="file_trash_progress">%1$d listos · %2$s</string>
+    <string name="file_trash_cli_title">¿Eliminar de la Papelera?</string>
+    <string name="file_trash_cli_message">El asistente pidió eliminar de forma permanente %1$s (%2$s) de la Papelera. Esta acción no se puede deshacer.</string>
+</resources>

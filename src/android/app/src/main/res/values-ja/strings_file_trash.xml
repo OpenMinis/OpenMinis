@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261121-07] The Trash for files the assistant deletes in a protected
+     folder: the dialog's extra wording, Settings > Storage > Trash, the page
+     that lists what is in it, and the confirmation for the `trash` command. -->
+<resources>
+    <string name="file_trash_title_cannot">ゴミ箱に移動できません</string>
+    <string name="file_trash_consequence_cannot">これらのファイルはゴミ箱に入れられません（空き容量がない、上限を超えている、ハードリンクである、またはコピーに失敗したため）。許可すると、完全に削除されます。</string>
+    <string name="file_trash_consequence_trash">許可したファイルはゴミ箱に移動され、%1$s 保管されます。</string>
+    <string name="file_trash_consequence_cross">このフォルダはアプリ自身のストレージの外にあります。ファイルはゴミ箱にコピーされるため、時間がかかることがあります。</string>
+    <string name="file_trash_move">ゴミ箱に移動</string>
+    <string name="file_trash_delete_permanently">完全に削除</string>
+    <plurals name="file_trash_days">
+        <item quantity="other">%d 日</item>
+    </plurals>
+    <plurals name="file_trash_items">
+        <item quantity="other">%d 件</item>
+    </plurals>
+    <string name="file_trash_header">ゴミ箱</string>
+    <string name="file_trash_keep_for">保管期間</string>
+    <string name="file_trash_size_limit">サイズ上限</string>
+    <string name="file_trash_no_limit">無制限</string>
+    <string name="file_trash_in_trash">ゴミ箱の中身</string>
+    <string name="file_trash_empty_state">空</string>
+    <string name="file_trash_items_size">%1$s · %2$s</string>
+    <string name="file_trash_empty_button">ゴミ箱を空にする</string>
+    <string name="file_trash_any_size">サイズ無制限</string>
+    <string name="file_trash_footer">オンにすると、保護されたフォルダでアシスタントが削除したファイルは、削除を許可した後にここへ移動され、上記の期間が過ぎるか、ゴミ箱がサイズ上限を超えると完全に削除されます。外部フォルダのファイルはアプリ自身のストレージにコピーされ、時間と容量を使います。サイズ上限はそれらにも適用され、%1$s を超えるファイルはコピーされず、完全に削除するかどうかを確認します。ゴミ箱はこのデバイス内だけにあり、バックアップには含まれません。</string>
+    <string name="file_trash_turn_off_title">ゴミ箱をオフにしますか？</string>
+    <string name="file_trash_turn_off_message">ゴミ箱に %1$s あります。今後の削除は保管されなくなります。</string>
+    <string name="file_trash_turn_off_keep">期限まで保管する</string>
+    <string name="file_trash_turn_off_empty">今すぐゴミ箱を空にする</string>
+    <string name="file_trash_empty_title">ゴミ箱を空にしますか？</string>
+    <string name="file_trash_empty_message">%1$s を完全に削除します。この操作は取り消せません。</string>
+    <string name="file_trash_group_time">時間</string>
+    <string name="file_trash_group_asker">要求元</string>
+    <string name="file_trash_group_folder">フォルダ</string>
+    <string name="file_trash_deleted_files">削除されたファイル</string>
+    <string name="file_trash_is_empty">ゴミ箱は空です。</string>
+    <string name="file_trash_ended_chat">終了したチャット</string>
+    <string name="file_trash_unknown">不明</string>
+    <string name="file_trash_batch_title">削除</string>
+    <string name="file_trash_files">ファイル</string>
+    <plurals name="file_trash_orphans">
+        <item quantity="other">記録のないファイルが %d 件あります（期限まで保管されます）</item>
+    </plurals>
+    <string name="file_trash_incomplete">このコマンドが削除したものがすべてここにあるわけではありません。一部のファイルは保管できませんでした。</string>
+    <string name="file_trash_restore">復元</string>
+    <string name="file_trash_restore_all">すべて復元</string>
+    <string name="file_trash_restore_to_shared">共有フォルダに復元</string>
+    <string name="file_trash_batch_footer">「復元」はファイルを元の場所に戻します。同じ名前がすでに使われている場合は新しい名前で戻り、何も置き換えられません。「共有フォルダに復元」は /var/minis/shared/Restored from Trash に置きます。</string>
+    <string name="file_trash_delete_title">完全に削除しますか？</string>
+    <string name="file_trash_cannot_undo">この操作は取り消せません。</string>
+    <plurals name="file_trash_restored">
+        <item quantity="other">%d 件を復元しました。</item>
+    </plurals>
+    <plurals name="file_trash_restored_renamed">
+        <item quantity="other">元の名前が使われていたため、%d 件に新しい名前を付けました。</item>
+    </plurals>
+    <plurals name="file_trash_restore_failed">
+        <item quantity="other">%d 件は復元できませんでした。元のフォルダがないか、空き容量がありません。「共有フォルダに復元」を使ってください。</item>
+    </plurals>
+    <!-- [FEAT-261121-08] The offer to turn the Trash on, and a long copy's progress. -->
+    <string name="file_trash_turn_on_allow">ゴミ箱をオンにして許可</string>
+    <string name="file_trash_suggest_caption">削除したファイルは%1$s間保管され、設定 › ストレージ › ゴミ箱で復元できます。</string>
+    <string name="file_trash_allow_without">今回のみゴミ箱なしで許可</string>
+    <string name="file_trash_dont_suggest">ゴミ箱を今後提案しない</string>
+    <string name="file_trash_now_on">ゴミ箱をオンにしました。設定 › ストレージ › ゴミ箱で管理できます。</string>
+    <string name="file_trash_moving">ゴミ箱に移動中</string>
+    <string name="file_trash_progress_now">%1$d 完了 · %2$s · 現在 %3$s (%4$s / %5$s)</string>
+    <string name="file_trash_progress">%1$d 完了 · %2$s</string>
+    <string name="file_trash_cli_title">ゴミ箱から削除しますか？</string>
+    <string name="file_trash_cli_message">アシスタントが %1$s（%2$s）をゴミ箱から完全に削除するよう求めています。この操作は取り消せません。</string>
+</resources>

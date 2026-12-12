@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="attachment_too_large">Túl nagy méret miatt el nem küldött mellékletek: %1$d. A képek legfeljebb %2$d MB, az egyéb fájlok legfeljebb %3$d MB méretűek lehetnek.</string>
+    <string name="attachment_image_as_file">A képként nem olvasható képek fájlként lettek csatolva: %1$d.</string>
+</resources>

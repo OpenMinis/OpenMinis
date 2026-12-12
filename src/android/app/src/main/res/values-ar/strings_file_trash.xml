@@ -1,0 +1,103 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261121-07] The Trash for files the assistant deletes in a protected
+     folder: the dialog's extra wording, Settings > Storage > Trash, the page
+     that lists what is in it, and the confirmation for the `trash` command. -->
+<resources>
+    <string name="file_trash_title_cannot">تعذر النقل إلى سلة المحذوفات</string>
+    <string name="file_trash_consequence_cannot">لا يمكن وضع هذه الملفات في سلة المحذوفات (لا توجد مساحة كافية، أو تتجاوز الحدود، أو هي روابط صلبة، أو فشل النسخ). إذا سمحت، فسيتم حذفها نهائيًا.</string>
+    <string name="file_trash_consequence_trash">تنتقل الملفات المسموح بها إلى سلة المحذوفات وتُحفظ لمدة %1$s.</string>
+    <string name="file_trash_consequence_cross">هذا المجلد خارج مساحة تخزين التطبيق نفسه: تُنسخ الملفات إلى سلة المحذوفات، وقد يستغرق ذلك بعض الوقت.</string>
+    <string name="file_trash_move">نقل إلى سلة المحذوفات</string>
+    <string name="file_trash_delete_permanently">حذف نهائي</string>
+    <plurals name="file_trash_days">
+        <item quantity="zero">%d يوم</item>
+        <item quantity="one">%d يوم</item>
+        <item quantity="two">%d يومان</item>
+        <item quantity="few">%d أيام</item>
+        <item quantity="many">%d يومًا</item>
+        <item quantity="other">%d يوم</item>
+    </plurals>
+    <plurals name="file_trash_items">
+        <item quantity="zero">%d عنصر</item>
+        <item quantity="one">%d عنصر</item>
+        <item quantity="two">%d عنصران</item>
+        <item quantity="few">%d عناصر</item>
+        <item quantity="many">%d عنصرًا</item>
+        <item quantity="other">%d عنصر</item>
+    </plurals>
+    <string name="file_trash_header">سلة المحذوفات</string>
+    <string name="file_trash_keep_for">مدة الاحتفاظ</string>
+    <string name="file_trash_size_limit">حد الحجم</string>
+    <string name="file_trash_no_limit">بلا حد</string>
+    <string name="file_trash_in_trash">في سلة المحذوفات</string>
+    <string name="file_trash_empty_state">فارغة</string>
+    <string name="file_trash_items_size">%1$s · %2$s</string>
+    <string name="file_trash_empty_button">إفراغ سلة المحذوفات</string>
+    <string name="file_trash_any_size">أي حجم</string>
+    <string name="file_trash_footer">عند التشغيل، تُنقل الملفات التي يحذفها المساعد في مجلد محمي إلى هنا بعد أن تسمح بالحذف، وتُزال نهائيًا بعد المدة المذكورة أعلاه أو عندما تتجاوز سلة المحذوفات حد حجمها. تُنسخ الملفات الموجودة في مجلد خارجي إلى مساحة تخزين التطبيق نفسه، وهذا يستغرق وقتًا ومساحة؛ ينطبق حد الحجم عليها أيضًا، ولا يُنسخ أي ملف واحد يتجاوز %1$s - وسيُطلب منك حينها تحديد ما إذا كنت تريد حذفه نهائيًا. سلة المحذوفات موجودة على هذا الجهاز فقط وليست جزءًا من النسخ الاحتياطية.</string>
+    <string name="file_trash_turn_off_title">إيقاف سلة المحذوفات؟</string>
+    <string name="file_trash_turn_off_message">تحتوي سلة المحذوفات على %1$s. لن يتم الاحتفاظ بعمليات الحذف الجديدة بعد الآن.</string>
+    <string name="file_trash_turn_off_keep">الاحتفاظ بالملفات حتى تنتهي صلاحيتها</string>
+    <string name="file_trash_turn_off_empty">إفراغ سلة المحذوفات الآن</string>
+    <string name="file_trash_empty_title">إفراغ سلة المحذوفات؟</string>
+    <string name="file_trash_empty_message">سيتم حذف %1$s نهائيًا. لا يمكن التراجع عن ذلك.</string>
+    <string name="file_trash_group_time">الوقت</string>
+    <string name="file_trash_group_asker">طلب من</string>
+    <string name="file_trash_group_folder">المجلد</string>
+    <string name="file_trash_deleted_files">الملفات المحذوفة</string>
+    <string name="file_trash_is_empty">سلة المحذوفات فارغة.</string>
+    <string name="file_trash_ended_chat">دردشة انتهت</string>
+    <string name="file_trash_unknown">غير معروف</string>
+    <string name="file_trash_batch_title">الحذف</string>
+    <string name="file_trash_files">الملفات</string>
+    <plurals name="file_trash_orphans">
+        <item quantity="zero">%d ملف بلا سجل (يُحتفظ به حتى تنتهي صلاحيته)</item>
+        <item quantity="one">%d ملف بلا سجل (يُحتفظ به حتى تنتهي صلاحيته)</item>
+        <item quantity="two">%d ملفان بلا سجل (يُحتفظ بهما حتى تنتهي صلاحيتهما)</item>
+        <item quantity="few">%d ملفات بلا سجل (يُحتفظ بها حتى تنتهي صلاحيتها)</item>
+        <item quantity="many">%d ملفًا بلا سجل (يُحتفظ بها حتى تنتهي صلاحيتها)</item>
+        <item quantity="other">%d ملف بلا سجل (يُحتفظ بها حتى تنتهي صلاحيتها)</item>
+    </plurals>
+    <string name="file_trash_incomplete">ليس كل ما حذفه هذا الأمر موجودًا هنا: تعذر الاحتفاظ ببعض الملفات.</string>
+    <string name="file_trash_restore">استعادة</string>
+    <string name="file_trash_restore_all">استعادة الكل</string>
+    <string name="file_trash_restore_to_shared">استعادة إلى المجلد المشترك</string>
+    <string name="file_trash_batch_footer">تعيد الاستعادة الملفات إلى مكانها الأصلي. الملف الذي أصبح اسمه مستخدمًا تتم إعادته باسم جديد؛ ولا يُستبدل أي شيء. تضعها الاستعادة إلى المجلد المشترك في /var/minis/shared/Restored from Trash.</string>
+    <string name="file_trash_delete_title">حذف نهائي؟</string>
+    <string name="file_trash_cannot_undo">لا يمكن التراجع عن ذلك.</string>
+    <plurals name="file_trash_restored">
+        <item quantity="zero">تمت استعادة %d عنصر.</item>
+        <item quantity="one">تمت استعادة %d عنصر.</item>
+        <item quantity="two">تمت استعادة %d عنصرين.</item>
+        <item quantity="few">تمت استعادة %d عناصر.</item>
+        <item quantity="many">تمت استعادة %d عنصرًا.</item>
+        <item quantity="other">تمت استعادة %d عنصر.</item>
+    </plurals>
+    <plurals name="file_trash_restored_renamed">
+        <item quantity="zero">حصل %d منها على اسم جديد لأن الاسم الأصلي مستخدم.</item>
+        <item quantity="one">حصل %d منها على اسم جديد لأن الاسم الأصلي مستخدم.</item>
+        <item quantity="two">حصل %d منها على اسم جديد لأن الاسم الأصلي مستخدم.</item>
+        <item quantity="few">حصل %d منها على اسم جديد لأن الاسم الأصلي مستخدم.</item>
+        <item quantity="many">حصل %d منها على اسم جديد لأن الاسم الأصلي مستخدم.</item>
+        <item quantity="other">حصل %d منها على اسم جديد لأن الاسم الأصلي مستخدم.</item>
+    </plurals>
+    <plurals name="file_trash_restore_failed">
+        <item quantity="zero">تعذرت استعادة %d منها: المجلد الأصلي لم يعد موجودًا أو لا توجد به مساحة. استخدم استعادة إلى المجلد المشترك.</item>
+        <item quantity="one">تعذرت استعادة %d منها: المجلد الأصلي لم يعد موجودًا أو لا توجد به مساحة. استخدم استعادة إلى المجلد المشترك.</item>
+        <item quantity="two">تعذرت استعادة %d منها: المجلد الأصلي لم يعد موجودًا أو لا توجد به مساحة. استخدم استعادة إلى المجلد المشترك.</item>
+        <item quantity="few">تعذرت استعادة %d منها: المجلد الأصلي لم يعد موجودًا أو لا توجد به مساحة. استخدم استعادة إلى المجلد المشترك.</item>
+        <item quantity="many">تعذرت استعادة %d منها: المجلد الأصلي لم يعد موجودًا أو لا توجد به مساحة. استخدم استعادة إلى المجلد المشترك.</item>
+        <item quantity="other">تعذرت استعادة %d منها: المجلد الأصلي لم يعد موجودًا أو لا توجد به مساحة. استخدم استعادة إلى المجلد المشترك.</item>
+    </plurals>
+    <!-- [FEAT-261121-08] The offer to turn the Trash on, and a long copy's progress. -->
+    <string name="file_trash_turn_on_allow">تشغيل سلة المحذوفات والسماح</string>
+    <string name="file_trash_suggest_caption">تُحفظ الملفات المحذوفة لمدة %1$s ويمكن استعادتها من الإعدادات › التخزين › سلة المحذوفات.</string>
+    <string name="file_trash_allow_without">السماح مرة واحدة بدون سلة المحذوفات</string>
+    <string name="file_trash_dont_suggest">عدم اقتراح سلة المحذوفات مرة أخرى</string>
+    <string name="file_trash_now_on">سلة المحذوفات قيد التشغيل. أدرها من الإعدادات › التخزين › سلة المحذوفات.</string>
+    <string name="file_trash_moving">النقل إلى سلة المحذوفات</string>
+    <string name="file_trash_progress_now">%1$d تم · %2$s · الآن %3$s (%4$s من %5$s)</string>
+    <string name="file_trash_progress">%1$d تم · %2$s</string>
+    <string name="file_trash_cli_title">الحذف من سلة المحذوفات؟</string>
+    <string name="file_trash_cli_message">طلب المساعد حذف %1$s (%2$s) نهائيًا من سلة المحذوفات. لا يمكن التراجع عن ذلك.</string>
+</resources>

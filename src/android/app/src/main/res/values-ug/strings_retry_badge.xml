@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ئۇيغۇرچە (ug). Machine translation from the English base, awaiting native-speaker review (FEAT-261111-10, OpenMinis/OpenMinis#479). Keep keys in base order. -->
+<resources>
+    <string name="retry_badge_a11y">قايتا سىناۋاتىدۇ، %2$d قېتىمنىڭ %1$d-قېتىمى. قايتا سىناشلارنى كۆرۈش ئۈچۈن چېكىڭ.</string>
+    <string name="retry_sheet_title">ئاپتوماتىك قايتا سىناش</string>
+    <string name="retry_sheet_subtitle">بۇ ۋەزىپە جەريانىدا قايتا سىنالغان تەلەپلەر. جاۋاب ئاخىرلاشقاندا تىزىملىك تازىلىنىدۇ.</string>
+    <string name="retry_sheet_empty">بۇ ۋەزىپىدە قايتا سىناش يوق.</string>
+    <string name="retry_record_title">%2$d نىڭ %1$d-قايتا سىنىشى</string>
+    <string name="retry_record_error">خاتالىق: %1$s</string>
+    <string name="retry_record_model">مودېل: %1$s</string>
+    <string name="retry_record_endpoint">ئۇچ نۇقتا: %1$s</string>
+    <string name="retry_record_delay">قايتا سىناشتىن ئىلگىرى %1$d سېكۇنت كۈتتى</string>
+    <string name="retry_record_switched">ئالدىنقى قايتا سىناشتىن باشقا مودېل</string>
+</resources>

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [PAR-261112-02] Add Provider > Auth Method: what each method is. -->
+<resources>
+    <string name="auth_desc_api_key_account">%1$s アカウントの API キーを使用</string>
+    <string name="auth_desc_api_key_xai">xAI Console（api.x.ai）の API キーを使用</string>
+    <string name="auth_desc_api_key_openai">OpenAI 公式 API と互換性のあるサードパーティのエンドポイントに対応</string>
+    <string name="auth_desc_api_key_responses">OpenAI Responses API と互換エンドポイントに対応</string>
+    <string name="auth_desc_copilot_requires_github">GitHub Copilot は GitHub でのサインインが必要です</string>
+    <string name="auth_desc_unsupported">このプロバイダーの種類は Android ではサポートされていません</string>
+    <string name="auth_desc_oauth_xai">xAI でサインイン（SuperGrok または X Premium+ が必要）</string>
+    <string name="auth_desc_oauth_kimi">Kimi アカウントでサインイン（Coding Plan）</string>
+    <string name="auth_desc_oauth_github">GitHub でサインイン（Copilot のサブスクリプションが必要）</string>
+    <string name="auth_desc_oauth_claude">Claude アカウントでサインイン</string>
+    <string name="auth_desc_oauth_google">Cloud Code Assist 用に Google でサインイン</string>
+    <string name="auth_desc_oauth_codex">OpenAI Codex でサインイン</string>
+    <string name="auth_desc_oauth_openrouter">OpenRouter でサインイン</string>
+</resources>

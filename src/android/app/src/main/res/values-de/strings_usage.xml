@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="usage_range_today">Heute</string>
+    <string name="usage_range_7d">7 Tage</string>
+    <string name="usage_range_30d">30 Tage</string>
+    <string name="usage_range_all">Alle</string>
+    <string name="usage_range_caption_fmt">%1$s · Ortszeit</string>
+    <string name="usage_total_tokens">Tokens gesamt (inkl. Cache)</string>
+    <string name="usage_non_cached_fmt">Ohne Cache-Lesezugriffe %1$s</string>
+    <string name="usage_daily_avg_fmt">Ø pro Tag %1$s</string>
+    <string name="usage_active_days_fmt">Aktiv %1$d/%2$d Tage</string>
+    <string name="usage_seg_input">Eingabe</string>
+    <string name="usage_seg_cache_write">Cache-Schreiben</string>
+    <string name="usage_seg_cache_read">Cache-Lesen</string>
+    <string name="usage_seg_output">Ausgabe</string>
+    <string name="usage_cache_hit">Cache-Trefferquote</string>
+    <string name="usage_cache_basis_fmt">Basierend auf %1$s der Eingabe</string>
+    <string name="usage_trend">Trend</string>
+    <string name="usage_trend_peak_fmt">Spitze %1$s</string>
+    <string name="usage_today_short">Heute</string>
+    <string name="usage_a11y_chart_fmt">Nutzungsdiagramm. Insgesamt %1$s Tokens, Höchstwert %2$s am %3$s</string>
+    <string name="usage_dim_provider">KI-Anbieter</string>
+    <string name="usage_dim_model">Modelle</string>
+    <string name="usage_merge_models">Gleiche Modelle zusammenführen</string>
+    <plurals name="usage_n_models">
+        <item quantity="one">%1$d Modell</item>
+        <item quantity="other">%1$d Modelle</item>
+    </plurals>
+    <plurals name="usage_n_providers">
+        <item quantity="one">%1$d Anbieter</item>
+        <item quantity="other">%1$d Anbieter</item>
+    </plurals>
+    <string name="usage_other_fmt">Weitere (%1$d)</string>
+    <string name="usage_removed_instances">Entfernte Instanzen</string>
+    <string name="usage_instance_unknown">Instanz nicht erfasst</string>
+    <string name="usage_unknown_provider">Unbekannt</string>
+    <string name="usage_unknown_model">Unbekanntes Modell</string>
+    <string name="usage_raw_ids_fmt">Rohe IDs: %1$s</string>
+    <string name="usage_detail_fresh_input">Neue Eingabe</string>
+    <string name="usage_empty_all">Noch keine Nutzungsdaten. Die Token-Nutzung erscheint hier, nachdem du gechattet hast.</string>
+    <string name="usage_empty_range">Keine Nutzung in diesem Zeitraum</string>
+    <string name="usage_show_all">Gesamten Zeitraum anzeigen</string>
+    <string name="usage_error">Nutzung konnte nicht gelesen werden</string>
+    <string name="usage_retry">Erneut versuchen</string>
+    <string name="usage_note_retained">Basiert auf den Chats, die du noch hast; gelöschte Chats werden nicht gezählt.</string>
+    <string name="usage_note_background">Ohne Hintergrundaufrufe wie Titelgenerierung und Kontextkomprimierung.</string>
+    <string name="usage_counting_header">Zählung</string>
+    <string name="usage_counting_footer">Die Nutzung wird bei jedem Öffnen dieser Seite aus deinen Chats berechnet. Diese Optionen ändern nur, was auf diesem Gerät gezählt wird; kein Chat und keine Zahl wird gelöscht.</string>
+    <string name="usage_new_period">Neuen Zeitraum beginnen</string>
+    <string name="usage_new_period_hint">Ab jetzt zählen, z. B. zu Beginn eines Abrechnungszeitraums.</string>
+    <string name="usage_counting_since_fmt">Zählung seit %1$s. Tippe, um ab jetzt neu zu beginnen.</string>
+    <string name="usage_count_all_again">Gesamte Nutzung wieder zählen</string>
+    <string name="usage_hide_removed">Gelöschte Anbieter ausblenden</string>
+    <string name="usage_hide_removed_hint">Nutzung von Anbietern auslassen, die du unter Einstellungen → Anbieter entfernt hast.</string>
+    <string name="usage_new_period_confirm_title">Neuen Zeitraum beginnen?</string>
+    <string name="usage_new_period_confirm_body">Die Nutzung vor jetzt wird auf dieser Seite nicht mehr gezählt. Nichts wird gelöscht: „Gesamte Nutzung wieder zählen“ bringt sie zurück.</string>
+    <string name="usage_new_period_confirm">Starten</string>
+</resources>

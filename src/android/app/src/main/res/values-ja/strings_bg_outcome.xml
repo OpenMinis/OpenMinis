@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="notif_task_paused_body">タスクが一時停止しました。セッションを開いて続行してください。</string>
+</resources>

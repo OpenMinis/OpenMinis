@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="attachment_too_large">Anexos não enviados por serem grandes demais: %1$d. Imagens podem ter até %2$d MB e outros arquivos até %3$d MB.</string>
+    <string name="attachment_image_as_file">Imagens que não puderam ser lidas como imagem foram anexadas como arquivos: %1$d.</string>
+</resources>

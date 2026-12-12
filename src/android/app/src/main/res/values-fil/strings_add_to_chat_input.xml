@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="add_to_chat_input">Idagdag sa input ng chat</string>
+    <string name="add_to_chat_input_short">Sa chat</string>
+    <string name="add_to_chat_input_already">Nasa input na</string>
+    <string name="add_to_chat_input_missing">Wala na ang file na ito</string>
+    <string name="add_to_chat_input_failed">Hindi maidagdag ang file sa input</string>
+    <string name="add_to_chat_input_added">Naidagdag sa input ng chat</string>
+</resources>

@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-WIDGET-V1-ANDROID] Home-screen widgets. -->
+<resources>
+    <string name="widget_chats_name">對話</string>
+    <string name="widget_chats_desc">最近的對話，一點即達</string>
+    <string name="widget_quick_name">快捷入口</string>
+    <string name="widget_empty">還沒有對話，點＋開始</string>
+    <string name="widget_updated_ago">更新於 %1$s</string>
+    <string name="widget_voice">語音</string>
+    <string name="widget_camera">拍照</string>
+    <string name="widget_hide_content_title">小工具隱藏對話內容</string>
+    <string name="widget_hide_content_footer">主畫面小工具只顯示對話標題，不顯示訊息摘要。</string>
+    <!-- [FEAT-WIDGET-V1.5-ANDROID] Usage & Balance widget. -->
+    <string name="widget_usage_name">用量與餘額</string>
+    <string name="widget_usage_desc">Token 用量，或某個服務商的餘額</string>
+    <string name="widget_usage_all_providers">全部服務商</string>
+    <string name="widget_usage_no_balance">還沒有餘額資料</string>
+    <string name="widget_usage_no_balance_hint">只能選擇 Minis 已經載入過餘額的服務商。在 Minis 裡打開某個服務商即可載入它的餘額。小工具自己不會連網。</string>
+    <string name="widget_usage_items">顯示項目</string>
+    <string name="widget_usage_items_hint">先打開的項目顯示為大數字，其餘列在旁邊。都不打開時由小工具自動選擇。</string>
+    <!-- [FEAT-WIDGET-V2-ANDROID] Chats widget: content types and scope. -->
+    <string name="widget_unfinished">未完成</string>
+    <string name="widget_all_chats">全部對話</string>
+    <string name="widget_unfinished_empty">沒有等你處理的對話</string>
+    <string name="widget_pinned_empty">沒有置頂的對話</string>
+    <!-- [FEAT-WIDGET-USAGE-POLISH-ANDROID] After the change figure on the usage widget. -->
+    <string name="widget_usage_vs_previous">較上一週期</string>
+</resources>

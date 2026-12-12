@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261121-06] Delete confirmation for protected folders: the dialog,
+     its notification, and the switches in Settings. -->
+<resources>
+    <string name="file_guard_title_delete">Minis 想要刪除檔案</string>
+    <string name="file_guard_title_replace">Minis 想要取代檔案</string>
+    <string name="file_guard_row_folder">資料夾</string>
+    <string name="file_guard_row_files">檔案</string>
+    <string name="file_guard_row_asked_by">請求來源</string>
+    <string name="file_guard_asker_terminal">終端機</string>
+    <string name="file_guard_asker_untitled_chat">未命名的聊天</string>
+    <string name="file_guard_more_waiting">另有 %1$d 個正在等待</string>
+    <string name="file_guard_consequence_delete">如果你允許，這些檔案將被永久刪除，且無法復原。指令會等到你回覆為止。</string>
+    <string name="file_guard_consequence_replace">如果你允許，現有檔案將被取代，且其目前的內容無法復原。指令會等到你回覆為止。</string>
+    <string name="file_guard_other_requests">另有 %1$d 個請求正在等待</string>
+    <string name="file_guard_allow_once">允許一次</string>
+    <string name="file_guard_allow_session">在這個聊天中允許此資料夾</string>
+    <string name="file_guard_allow_terminal">在重新啟動前允許此資料夾</string>
+    <string name="file_guard_deny">不允許</string>
+    <string name="file_guard_stop_command">停止這個指令</string>
+    <string name="file_guard_notif_channel">檔案刪除請求</string>
+    <string name="file_guard_notif_title">Minis 正在等待你的回覆</string>
+    <string name="file_guard_notif_body_delete">有指令想要刪除 %1$s 中的檔案。開啟 Minis 以允許或拒絕。</string>
+    <string name="file_guard_notif_body_replace">有指令想要取代 %1$s 中的檔案。開啟 Minis 以允許或拒絕。</string>
+    <string name="file_guard_settings_header">刪除保護</string>
+    <string name="file_guard_settings_footer">在助理的 shell 指令刪除或取代這些資料夾中的檔案之前，Minis 會先詢問你。不包含：就地覆寫的檔案、助理的檔案寫入工具，以及你在 App 中自行刪除的檔案。外部資料夾在各資料夾的頁面中有各自的開關。</string>
+    <string name="file_guard_settings_shared">共享資料夾</string>
+    <string name="file_guard_settings_memory">記憶</string>
+    <string name="file_guard_settings_skills">技能</string>
+    <string name="file_guard_settings_mcp_servers">MCP 伺服器</string>
+    <string name="file_guard_settings_workspace">聊天工作區</string>
+    <string name="file_guard_settings_workspace_desc">預設為關閉：指令會在那裡建立並刪除大量檔案。</string>
+    <string name="file_guard_mount_confirm">刪除前先詢問</string>
+    <string name="file_guard_mount_confirm_desc">在助理的 shell 指令刪除或取代此資料夾中的檔案之前先詢問。</string>
+</resources>

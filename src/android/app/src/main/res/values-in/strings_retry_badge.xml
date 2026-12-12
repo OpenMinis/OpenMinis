@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="retry_badge_a11y">Mencoba lagi, percobaan %1$d dari %2$d. Ketuk untuk melihat percobaan ulang.</string>
+    <string name="retry_sheet_title">Percobaan ulang otomatis</string>
+    <string name="retry_sheet_subtitle">Permintaan yang dicoba ulang selama tugas ini. Daftar dikosongkan saat balasan berakhir.</string>
+    <string name="retry_sheet_empty">Tidak ada percobaan ulang dalam tugas ini.</string>
+    <string name="retry_record_title">Percobaan ulang %1$d dari %2$d</string>
+    <string name="retry_record_error">Kesalahan: %1$s</string>
+    <string name="retry_record_model">Model: %1$s</string>
+    <string name="retry_record_endpoint">Endpoint: %1$s</string>
+    <string name="retry_record_delay">Menunggu %1$d dtk sebelum mencoba lagi</string>
+    <string name="retry_record_switched">Model berbeda dari percobaan ulang sebelumnya</string>
+</resources>

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="add_to_chat_input">Toevoegen aan chatinvoer</string>
+    <string name="add_to_chat_input_short">Naar chat</string>
+    <string name="add_to_chat_input_already">Staat al in de invoer</string>
+    <string name="add_to_chat_input_missing">Dit bestand bestaat niet meer</string>
+    <string name="add_to_chat_input_failed">Kan dit bestand niet aan de invoer toevoegen</string>
+    <string name="add_to_chat_input_added">Toegevoegd aan chatinvoer</string>
+</resources>

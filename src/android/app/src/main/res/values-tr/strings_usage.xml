@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="usage_range_today">Bugün</string>
+    <string name="usage_range_7d">7 Gün</string>
+    <string name="usage_range_30d">30 Gün</string>
+    <string name="usage_range_all">Tümü</string>
+    <string name="usage_range_caption_fmt">%1$s · yerel saat</string>
+    <string name="usage_total_tokens">Toplam token (önbellek dahil)</string>
+    <string name="usage_non_cached_fmt">Önbellek okumaları hariç %1$s</string>
+    <string name="usage_daily_avg_fmt">Günlük ort. %1$s</string>
+    <string name="usage_active_days_fmt">Etkin %1$d/%2$d gün</string>
+    <string name="usage_seg_input">Giriş</string>
+    <string name="usage_seg_cache_write">Önbellek yazma</string>
+    <string name="usage_seg_cache_read">Önbellek okuma</string>
+    <string name="usage_seg_output">Çıkış</string>
+    <string name="usage_cache_hit">Önbellek isabet oranı</string>
+    <string name="usage_cache_basis_fmt">Girişin %1$s kısmına göre</string>
+    <string name="usage_trend">Eğilim</string>
+    <string name="usage_trend_peak_fmt">Zirve %1$s</string>
+    <string name="usage_today_short">Bugün</string>
+    <string name="usage_a11y_chart_fmt">Kullanım grafiği. Toplam %1$s token, en yüksek %2$s, %3$s tarihinde</string>
+    <string name="usage_dim_provider">Sağlayıcılar</string>
+    <string name="usage_dim_model">Modeller</string>
+    <string name="usage_merge_models">Aynı modeli birleştir</string>
+    <plurals name="usage_n_models">
+        <item quantity="one">%1$d model</item>
+        <item quantity="other">%1$d model</item>
+    </plurals>
+    <plurals name="usage_n_providers">
+        <item quantity="one">%1$d sağlayıcı</item>
+        <item quantity="other">%1$d sağlayıcı</item>
+    </plurals>
+    <string name="usage_other_fmt">Diğer (%1$d)</string>
+    <string name="usage_removed_instances">Kaldırılan örnekler</string>
+    <string name="usage_instance_unknown">Örnek kaydedilmedi</string>
+    <string name="usage_unknown_provider">Bilinmiyor</string>
+    <string name="usage_unknown_model">Bilinmeyen model</string>
+    <string name="usage_raw_ids_fmt">Ham kimlikler: %1$s</string>
+    <string name="usage_detail_fresh_input">Yeni giriş</string>
+    <string name="usage_empty_all">Henüz kullanım verisi yok. Sohbet ettikten sonra token kullanımı burada görünür.</string>
+    <string name="usage_empty_range">Bu dönemde kullanım yok</string>
+    <string name="usage_show_all">Tüm zamanları göster</string>
+    <string name="usage_error">Kullanım okunamadı</string>
+    <string name="usage_retry">Yeniden Dene</string>
+    <string name="usage_note_retained">Hâlâ sahip olduğunuz sohbetlere dayanır; silinen sohbetler sayılmaz.</string>
+    <string name="usage_note_background">Başlık oluşturma ve bağlam sıkıştırma gibi arka plan çağrıları hariçtir.</string>
+    <string name="usage_counting_header">Sayım</string>
+    <string name="usage_counting_footer">Kullanım, bu sayfa her açıldığında sohbetlerinizden hesaplanır. Bu seçenekler yalnızca bu cihazda nelerin sayıldığını değiştirir; hiçbir sohbet veya rakam silinmez.</string>
+    <string name="usage_new_period">Yeni bir dönem başlat</string>
+    <string name="usage_new_period_hint">Şu andan itibaren say; örneğin bir faturalama döngüsünün başında.</string>
+    <string name="usage_counting_since_fmt">%1$s tarihinden beri sayılıyor. Şimdiden yeniden başlamak için dokunun.</string>
+    <string name="usage_count_all_again">Tüm kullanımı yeniden say</string>
+    <string name="usage_hide_removed">Silinen sağlayıcıları gizle</string>
+    <string name="usage_hide_removed_hint">Ayarlar → Sağlayıcılar\'da kaldırdığınız sağlayıcıların kullanımını dışarıda bırak.</string>
+    <string name="usage_new_period_confirm_title">Yeni bir dönem başlatılsın mı?</string>
+    <string name="usage_new_period_confirm_body">Şu andan önceki kullanım bu sayfada artık sayılmayacak. Hiçbir şey silinmez: “Tüm kullanımı yeniden say” onu geri getirir.</string>
+    <string name="usage_new_period_confirm">Başlat</string>
+</resources>

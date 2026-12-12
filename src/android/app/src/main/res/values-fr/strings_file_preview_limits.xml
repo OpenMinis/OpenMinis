@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="filepreview_truncated_notice">Affichage des %1$d premiers Ko sur %2$s</string>
+</resources>

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="retry_badge_a11y">Opnieuw proberen, poging %1$d van %2$d. Tik om de pogingen te bekijken.</string>
+    <string name="retry_sheet_title">Automatische nieuwe pogingen</string>
+    <string name="retry_sheet_subtitle">Verzoeken die tijdens deze taak opnieuw zijn geprobeerd. De lijst wordt gewist als het antwoord eindigt.</string>
+    <string name="retry_sheet_empty">Geen nieuwe pogingen in deze taak.</string>
+    <string name="retry_record_title">Poging %1$d van %2$d</string>
+    <string name="retry_record_error">Fout: %1$s</string>
+    <string name="retry_record_model">Model: %1$s</string>
+    <string name="retry_record_endpoint">Endpoint: %1$s</string>
+    <string name="retry_record_delay">%1$d s gewacht voor nieuwe poging</string>
+    <string name="retry_record_switched">Ander model dan bij de vorige poging</string>
+</resources>

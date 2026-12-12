@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [T-android-copy-toast-l10n] TalkBack label of a code block's copy button. -->
+<resources>
+    <string name="copy_code_block">Sao chép mã</string>
+</resources>

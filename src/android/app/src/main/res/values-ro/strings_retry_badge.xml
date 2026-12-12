@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="retry_badge_a11y">Se reîncearcă, încercarea %1$d din %2$d. Atinge pentru a vedea reîncercările.</string>
+    <string name="retry_sheet_title">Reîncercări automate</string>
+    <string name="retry_sheet_subtitle">Cereri reîncercate în timpul acestei sarcini. Lista se golește când se termină răspunsul.</string>
+    <string name="retry_sheet_empty">Nicio reîncercare în această sarcină.</string>
+    <string name="retry_record_title">Reîncercarea %1$d din %2$d</string>
+    <string name="retry_record_error">Eroare: %1$s</string>
+    <string name="retry_record_model">Model: %1$s</string>
+    <string name="retry_record_endpoint">Endpoint: %1$s</string>
+    <string name="retry_record_delay">S-a așteptat %1$d s înainte de reîncercare</string>
+    <string name="retry_record_switched">Alt model decât la reîncercarea anterioară</string>
+</resources>

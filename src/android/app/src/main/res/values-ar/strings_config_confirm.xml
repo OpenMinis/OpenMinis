@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- العربية (ar). Generated from the English base; keep keys in base order. -->
+<resources>
+    <string name="config_confirm_title_one">تأكيد التغيير</string>
+    <string name="config_confirm_title_many">تأكيد التغييرات (%1$d)</string>
+    <string name="config_confirm_cancel">إلغاء</string>
+    <string name="config_confirm_apply">تطبيق</string>
+    <string name="config_confirm_reject_all">رفض الكل</string>
+    <string name="config_confirm_risk_destructive">قد يؤثر هذا على استدعاءات الأدوات اللاحقة.</string>
+    <string name="config_confirm_risk_sensitive">قابل للتراجع، لكنه يستحق نظرة سريعة.</string>
+</resources>

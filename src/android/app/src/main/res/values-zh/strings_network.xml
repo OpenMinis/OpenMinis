@@ -109,4 +109,20 @@
     <string name="network_badge_unavailable">不可用</string>
     <string name="network_badge_awaiting_approval">等待批准</string>
     <string name="network_badge_available">可用</string>
+    <!-- [FEAT-261108-01] Tailscale control server (Headscale), GH#508 -->
+    <string name="network_control_server">控制服务器</string>
+    <string name="network_control_server_default">Tailscale（默认）</string>
+    <string name="network_control_server_footer">留空即使用 Tailscale 官方服务器。填入自建控制服务器（如 Headscale）的 https 地址即可加入它的 tailnet，之后用浏览器或该服务器生成的预授权密钥登录。</string>
+    <string name="network_control_server_use_tailscale">改用 Tailscale 官方服务器</string>
+    <string name="network_control_server_switch_title">要切换控制服务器吗？</string>
+    <string name="network_control_server_switch_message">本设备会退出登录并删除 Tailscale 身份，重新登录后会以新设备的身份加入新服务器的 tailnet。</string>
+    <string name="network_control_server_switch">退出登录并切换</string>
+    <string name="network_control_server_invalid">地址无效。示例：https://headscale.example.com</string>
+    <string name="network_control_server_not_https">控制服务器必须使用 https://</string>
+    <string name="network_control_server_extra_parts">地址中不能包含用户名、密码、查询参数或片段。</string>
+    <string name="network_auth_key_footer_custom">请在你的控制服务器上生成预授权密钥（Headscale：headscale preauthkeys create）。它只用于添加本设备一次，不会被保存。</string>
+    <string name="network_tailscale">Tailscale</string>
+    <string name="network_scope_mcp">MCP</string>
+    <string name="network_route_tailscale">Tailscale</string>
+    <string name="network_auth_key">Auth Key</string>
 </resources>

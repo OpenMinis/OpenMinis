@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="model_picker_recent_section">Son kullanılanlar</string>
+    <string name="model_picker_recent_show_more">%d tane daha göster</string>
+    <string name="model_picker_recent_show_less">Daha az göster</string>
+</resources>

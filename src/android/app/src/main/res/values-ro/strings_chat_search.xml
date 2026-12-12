@@ -4,4 +4,11 @@
     <string name="chat_search_no_results">Niciun rezultat</string>
     <string name="chat_search_clear">Golește</string>
     <string name="chat_search_done">Gata</string>
+    <string name="chat_search_in_chat">Caută în conversație</string>
+    <string name="chat_search_placeholder">Caută în această conversație</string>
+    <string name="chat_search_wrapped_first">S-a revenit la primul rezultat</string>
+    <string name="chat_search_wrapped_last">S-a revenit la ultimul rezultat</string>
+    <string name="chat_search_previous">Rezultatul anterior</string>
+    <string name="chat_search_next">Rezultatul următor</string>
+    <string name="chat_search_result_of">Rezultatul %1$d din %2$d</string>
 </resources>

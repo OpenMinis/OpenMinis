@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- [T-filebrowser-delete-symlink-target] Delete refused on a folder PRoot binds over (iOS add538cd0). -->
+    <string name="filebrowser_delete_mount_point_refused">\"%1$s\" là thư mục do Minis gắn tại đây nên không thể xóa từ trình duyệt tệp. Chưa xóa gì cả. Để gỡ một thư mục ngoài, hãy vào Cài đặt › Gắn thư mục ngoài.</string>
+</resources>

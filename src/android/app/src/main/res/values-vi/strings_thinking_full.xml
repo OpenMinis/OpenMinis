@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [#467] "Show full thinking" viewer. Copy All / Copied reuse terminal_copy_all / terminal_copied_all. -->
+<resources>
+    <string name="thinking_show_full">Hiện toàn bộ suy nghĩ</string>
+    <string name="thinking_full_title">Toàn bộ suy nghĩ</string>
+    <string name="thinking_full_char_count">%1$s ký tự</string>
+    <string name="thinking_full_load_more">Tải thêm</string>
+    <string name="thinking_full_copy_failed">Quá dài, không thể sao chép</string>
+</resources>

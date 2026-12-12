@@ -42,4 +42,15 @@
     <string name="usage_retry">重試</string>
     <string name="usage_note_retained">統計基於目前保留的聊天紀錄；刪除的對話不計。</string>
     <string name="usage_note_background">不含標題生成、上下文壓縮等背景呼叫。</string>
+    <string name="usage_counting_header">統計範圍</string>
+    <string name="usage_counting_footer">用量在每次開啟本頁時根據對話重新計算。這些選項只改變本裝置上統計哪些資料，不會刪除任何對話或數字。</string>
+    <string name="usage_new_period">開始新週期</string>
+    <string name="usage_new_period_hint">從現在起重新統計，例如在帳單週期開始時。</string>
+    <string name="usage_counting_since_fmt">自 %1$s 起統計。點按可從現在重新開始。</string>
+    <string name="usage_count_all_again">重新統計全部用量</string>
+    <string name="usage_hide_removed">隱藏已刪除的服務商</string>
+    <string name="usage_hide_removed_hint">不統計已在「設定 → 服務商」中刪除的服務商的用量。</string>
+    <string name="usage_new_period_confirm_title">開始新週期？</string>
+    <string name="usage_new_period_confirm_body">此前的用量將不再於本頁統計。不會刪除任何資料，點「重新統計全部用量」即可恢復。</string>
+    <string name="usage_new_period_confirm">開始</string>
 </resources>

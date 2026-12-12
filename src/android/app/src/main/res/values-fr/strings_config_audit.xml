@@ -5,4 +5,22 @@
 <resources>
     <string name="config_audit_detail_status">Statut</string>
     <string name="config_audit_detail_reverted">Rétabli</string>
+    <string name="config_audit_summary_header">Résumé des modifications approuvées</string>
+    <string name="config_audit_detail_title">Détails de la modification</string>
+    <string name="config_audit_detail_changed_by">Modifié par</string>
+    <string name="config_audit_detail_requested">Demandé</string>
+    <string name="config_audit_detail_resolved">Traité</string>
+    <string name="config_audit_detail_note">Note de l’assistant</string>
+    <string name="config_audit_detail_what_changed">Ce qui a changé</string>
+    <string name="config_audit_detail_predates">Cet enregistrement est antérieur aux descriptions lisibles ; seule la modification brute est affichée.</string>
+    <string name="config_audit_detail_raw">Modification brute</string>
+    <string name="config_audit_detail_setting">Réglage</string>
+    <string name="config_audit_detail_before">Avant</string>
+    <string name="config_audit_detail_after">Après</string>
+    <string name="config_audit_detail_revert">Annuler cette modification</string>
+    <string name="config_audit_revert_undoes">Cela annule :</string>
+    <string name="config_audit_actor_assistant">Assistant</string>
+    <string name="config_audit_actor_you">Vous</string>
+    <string name="config_audit_actor_assistant_revert">Assistant (annulation)</string>
+    <string name="config_audit_actor_you_revert">Vous (annulation)</string>
 </resources>

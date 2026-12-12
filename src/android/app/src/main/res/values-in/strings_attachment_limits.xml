@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="attachment_too_large">Lampiran yang tidak dikirim karena terlalu besar: %1$d. Gambar maksimal %2$d MB, file lain maksimal %3$d MB.</string>
+    <string name="attachment_image_as_file">Gambar yang tidak dapat dibaca sebagai gambar dilampirkan sebagai file: %1$d.</string>
+</resources>

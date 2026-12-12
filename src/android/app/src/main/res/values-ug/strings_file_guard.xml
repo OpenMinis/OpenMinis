@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261121-06] Delete confirmation for protected folders: the dialog,
+     its notification, and the switches in Settings. -->
+<resources>
+    <string name="file_guard_title_delete">Minis ھۆججەتلەرنى ئۆچۈرمەكچى</string>
+    <string name="file_guard_title_replace">Minis ھۆججەتلەرنى ئالماشتۇرماقچى</string>
+    <string name="file_guard_row_folder">قىسقۇچ</string>
+    <string name="file_guard_row_files">ھۆججەتلەر</string>
+    <string name="file_guard_row_asked_by">ئىلتىماس قىلغۇچى</string>
+    <string name="file_guard_asker_terminal">ترمىنال</string>
+    <string name="file_guard_asker_untitled_chat">ئىسىمسىز سۆھبەت</string>
+    <string name="file_guard_more_waiting">يەنە %1$d ساقلاۋاتىدۇ</string>
+    <string name="file_guard_consequence_delete">ئەگەر رۇخسەت قىلسىڭىز، ھۆججەتلەر مەڭگۈلۈك ئۆچۈرۈلىدۇ ۋە ئەسلىگە كەلتۈرگىلى بولمايدۇ. بۇيرۇق جاۋاب بەرگەنگە قەدەر كۈتىدۇ.</string>
+    <string name="file_guard_consequence_replace">ئەگەر رۇخسەت قىلسىڭىز، مەۋجۇت ھۆججەتلەر ئالماشتۇرۇلىدۇ ۋە ئۇلارنىڭ نۆۋەتتىكى مەزمۇنىنى ئەسلىگە كەلتۈرگىلى بولمايدۇ. بۇيرۇق جاۋاب بەرگەنگە قەدەر كۈتىدۇ.</string>
+    <string name="file_guard_other_requests">يەنە %1$d ئىلتىماس ساقلاۋاتىدۇ</string>
+    <string name="file_guard_allow_once">بىر قېتىم رۇخسەت</string>
+    <string name="file_guard_allow_session">بۇ سۆھبەتتە بۇ قىسقۇچقا رۇخسەت</string>
+    <string name="file_guard_allow_terminal">قايتا قوزغىتىشقا قەدەر بۇ قىسقۇچقا رۇخسەت</string>
+    <string name="file_guard_deny">رۇخسەت قىلما</string>
+    <string name="file_guard_stop_command">بۇ بۇيرۇقنى توختات</string>
+    <string name="file_guard_notif_channel">ھۆججەت ئۆچۈرۈش ئىلتىماسلىرى</string>
+    <string name="file_guard_notif_title">Minis جاۋابىڭىزنى كۈتۈۋاتىدۇ</string>
+    <string name="file_guard_notif_body_delete">بىر بۇيرۇق %1$s ئىچىدىكى ھۆججەتلەرنى ئۆچۈرمەكچى. Minis نى ئېچىپ رۇخسەت قىلىڭ ياكى رەت قىلىڭ.</string>
+    <string name="file_guard_notif_body_replace">بىر بۇيرۇق %1$s ئىچىدىكى ھۆججەتلەرنى ئالماشتۇرماقچى. Minis نى ئېچىپ رۇخسەت قىلىڭ ياكى رەت قىلىڭ.</string>
+    <string name="file_guard_settings_header">ئۆچۈرۈشتىن قوغداش</string>
+    <string name="file_guard_settings_footer">ياردەمچىنىڭ shell بۇيرۇقلىرى بۇ قىسقۇچلاردىكى ھۆججەتلەرنى ئۆچۈرۈشتىن ياكى ئالماشتۇرۇشتىن بۇرۇن Minis سورايدۇ. ئاتلاپ ئۆتۈلىدىغانلار: ئۇ يەردىلا ئۈستىگە يېزىلغان ھۆججەتلەر، ياردەمچىنىڭ ھۆججەت يېزىش قوراللىرى ۋە ئەپتە ئۆزىڭىز ئۆچۈرگەن ھۆججەتلەر. سىرتقى قىسقۇچلارنىڭ ھەر بىر قىسقۇچ بېتىدە ئايرىم ئالماشتۇرغۇچى بار.</string>
+    <string name="file_guard_settings_shared">ھەمبەھىرلەنگەن قىسقۇچ</string>
+    <string name="file_guard_settings_memory">ئەسلىمە</string>
+    <string name="file_guard_settings_skills">ماھارەتلەر</string>
+    <string name="file_guard_settings_mcp_servers">MCP مۇلازىمېتىرلىرى</string>
+    <string name="file_guard_settings_workspace">سۆھبەت خىزمەت بوشلۇقى</string>
+    <string name="file_guard_settings_workspace_desc">سۈكۈتتە تاقاق: بۇيرۇقلار ئۇ يەردە نۇرغۇن ھۆججەت قۇرىدۇ ۋە ئۆچۈرىدۇ.</string>
+    <string name="file_guard_mount_confirm">ئۆچۈرۈشتىن بۇرۇن سورا</string>
+    <string name="file_guard_mount_confirm_desc">ياردەمچىنىڭ shell بۇيرۇقلىرى بۇ قىسقۇچتىكى ھۆججەتلەرنى ئۆچۈرۈشتىن ياكى ئالماشتۇرۇشتىن بۇرۇن سورايدۇ.</string>
+</resources>

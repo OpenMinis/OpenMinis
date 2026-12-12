@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ئۇيغۇرچە (ug). Machine translation from the English base, awaiting native-speaker review (FEAT-261111-10, OpenMinis/OpenMinis#479). Keep keys in base order. -->
+<resources>
+    <string name="sessionlist_folder_matching_chats">%1$d ماس كېلىدىغان سۆھبەت</string>
+    <string name="sessionlist_folder_matches_hidden">%1$d ماس كېلىش يوشۇرۇلدى</string>
+</resources>

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="attachment_too_large">Privici koji nisu poslani jer su preveliki: %1$d. Slike mogu imati do %2$d MB, ostale datoteke do %3$d MB.</string>
+    <string name="attachment_image_as_file">Slike koje se nisu mogle pročitati kao slike priložene su kao datoteke: %1$d.</string>
+</resources>

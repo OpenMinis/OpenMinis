@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="retry_badge_a11y">Yeniden deneniyor, deneme %1$d / %2$d. Yeniden denemeleri görmek için dokunun.</string>
+    <string name="retry_sheet_title">Otomatik yeniden denemeler</string>
+    <string name="retry_sheet_subtitle">Bu görev sırasında yeniden denenen istekler. Yanıt bittiğinde liste temizlenir.</string>
+    <string name="retry_sheet_empty">Bu görevde yeniden deneme yok.</string>
+    <string name="retry_record_title">Yeniden deneme %1$d / %2$d</string>
+    <string name="retry_record_error">Hata: %1$s</string>
+    <string name="retry_record_model">Model: %1$s</string>
+    <string name="retry_record_endpoint">Uç nokta: %1$s</string>
+    <string name="retry_record_delay">Yeniden denemeden önce %1$d sn beklendi</string>
+    <string name="retry_record_switched">Önceki yeniden denemeden farklı model</string>
+</resources>

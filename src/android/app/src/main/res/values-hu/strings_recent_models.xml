@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="model_picker_recent_section">Legutóbb használt</string>
+    <string name="model_picker_recent_show_more">További %d megjelenítése</string>
+    <string name="model_picker_recent_show_less">Kevesebb megjelenítése</string>
+</resources>

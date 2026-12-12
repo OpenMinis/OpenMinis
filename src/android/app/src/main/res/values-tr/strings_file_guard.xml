@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261121-06] Delete confirmation for protected folders: the dialog,
+     its notification, and the switches in Settings. -->
+<resources>
+    <string name="file_guard_title_delete">Minis dosyaları silmek istiyor</string>
+    <string name="file_guard_title_replace">Minis dosyaları değiştirmek istiyor</string>
+    <string name="file_guard_row_folder">Klasör</string>
+    <string name="file_guard_row_files">Dosyalar</string>
+    <string name="file_guard_row_asked_by">İsteyen</string>
+    <string name="file_guard_asker_terminal">Terminal</string>
+    <string name="file_guard_asker_untitled_chat">Adsız sohbet</string>
+    <string name="file_guard_more_waiting">ve %1$d tane daha bekliyor</string>
+    <string name="file_guard_consequence_delete">İzin verirseniz dosyalar kalıcı olarak silinir ve geri getirilemez. Komut, siz yanıt verene kadar bekler.</string>
+    <string name="file_guard_consequence_replace">İzin verirseniz mevcut dosyalar değiştirilir ve şu anki içerikleri geri getirilemez. Komut, siz yanıt verene kadar bekler.</string>
+    <string name="file_guard_other_requests">%1$d istek daha bekliyor</string>
+    <string name="file_guard_allow_once">Bir Kez İzin Ver</string>
+    <string name="file_guard_allow_session">Bu Klasöre Bu Sohbet İçin İzin Ver</string>
+    <string name="file_guard_allow_terminal">Bu Klasöre Yeniden Başlatmaya Kadar İzin Ver</string>
+    <string name="file_guard_deny">İzin Verme</string>
+    <string name="file_guard_stop_command">Bu Komutu Durdur</string>
+    <string name="file_guard_notif_channel">Dosya silme istekleri</string>
+    <string name="file_guard_notif_title">Minis yanıtınızı bekliyor</string>
+    <string name="file_guard_notif_body_delete">Bir komut %1$s içindeki dosyaları silmek istiyor. İzin vermek veya reddetmek için Minis’i açın.</string>
+    <string name="file_guard_notif_body_replace">Bir komut %1$s içindeki dosyaları değiştirmek istiyor. İzin vermek veya reddetmek için Minis’i açın.</string>
+    <string name="file_guard_settings_header">Silme Koruması</string>
+    <string name="file_guard_settings_footer">Minis, asistanın kabuk komutları bu klasörlerdeki dosyaları silmeden veya değiştirmeden önce sorar. Kapsam dışı: yerinde üzerine yazılan dosyalar, asistanın dosya yazma araçları ve uygulamada kendinizin sildiği dosyalar. Harici klasörlerin, her klasörün sayfasında kendi anahtarı vardır.</string>
+    <string name="file_guard_settings_shared">Paylaşılan Klasör</string>
+    <string name="file_guard_settings_memory">Hafıza</string>
+    <string name="file_guard_settings_skills">Beceriler</string>
+    <string name="file_guard_settings_mcp_servers">MCP Sunucuları</string>
+    <string name="file_guard_settings_workspace">Sohbet Çalışma Alanları</string>
+    <string name="file_guard_settings_workspace_desc">Varsayılan olarak kapalı: komutlar orada çok sayıda dosya oluşturur ve siler.</string>
+    <string name="file_guard_mount_confirm">Silmeden Önce Sor</string>
+    <string name="file_guard_mount_confirm_desc">Asistanın kabuk komutları bu klasördeki dosyaları silmeden veya değiştirmeden önce sor.</string>
+</resources>

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="add_to_chat_input">Hozzáadás a csevegőmezőhöz</string>
+    <string name="add_to_chat_input_short">Csevegéshez</string>
+    <string name="add_to_chat_input_already">Már a beviteli mezőben van</string>
+    <string name="add_to_chat_input_missing">Ez a fájl már nem létezik</string>
+    <string name="add_to_chat_input_failed">A fájlt nem sikerült a beviteli mezőhöz adni</string>
+    <string name="add_to_chat_input_added">Hozzáadva a csevegőmezőhöz</string>
+</resources>

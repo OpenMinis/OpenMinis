@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261111-08] Chat floating windows. -->
+<resources>
+    <string name="floating_window">หน้าต่างลอย</string>
+    <string name="floating_open">เปิด</string>
+    <string name="floating_close">ปิด</string>
+    <string name="floating_icon_label">%1$s, หน้าต่างลอย</string>
+    <string name="floating_preview_action">ดูตัวอย่าง</string>
+    <string name="floating_settings_title">หน้าต่างลอย</string>
+    <string name="floating_settings_desc">ย่อการแสดงตัวอย่างหน้าเว็บ รูปภาพ วิดีโอ เสียง หรือเอกสารให้เป็นไอคอนกลมเหนือแชต ปิด: การแสดงตัวอย่างเปิดและปิดแบบเดิม</string>
+    <string name="floating_pending_badge">มีหน้าต่างลอยรออยู่</string>
+</resources>

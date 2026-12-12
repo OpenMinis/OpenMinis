@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261121-07] The Trash for files the assistant deletes in a protected
+     folder: the dialog's extra wording, Settings > Storage > Trash, the page
+     that lists what is in it, and the confirmation for the `trash` command. -->
+<resources>
+    <string name="file_trash_title_cannot">Nie można przenieść do Kosza</string>
+    <string name="file_trash_consequence_cannot">Tych plików nie można umieścić w Koszu (brak miejsca, przekraczają limity, są twardymi linkami albo kopiowanie się nie powiodło). Jeśli zezwolisz, zostaną usunięte na stałe.</string>
+    <string name="file_trash_consequence_trash">Dozwolone pliki trafiają do Kosza i są przechowywane przez %1$s.</string>
+    <string name="file_trash_consequence_cross">Ten folder jest poza własną pamięcią aplikacji: pliki są kopiowane do Kosza, co może chwilę potrwać.</string>
+    <string name="file_trash_move">Przenieś do Kosza</string>
+    <string name="file_trash_delete_permanently">Usuń na stałe</string>
+    <plurals name="file_trash_days">
+        <item quantity="one">%d dzień</item>
+        <item quantity="few">%d dni</item>
+        <item quantity="many">%d dni</item>
+        <item quantity="other">%d dnia</item>
+    </plurals>
+    <plurals name="file_trash_items">
+        <item quantity="one">%d element</item>
+        <item quantity="few">%d elementy</item>
+        <item quantity="many">%d elementów</item>
+        <item quantity="other">%d elementu</item>
+    </plurals>
+    <string name="file_trash_header">Kosz</string>
+    <string name="file_trash_keep_for">Przechowuj przez</string>
+    <string name="file_trash_size_limit">Limit rozmiaru</string>
+    <string name="file_trash_no_limit">Bez limitu</string>
+    <string name="file_trash_in_trash">W Koszu</string>
+    <string name="file_trash_empty_state">Pusty</string>
+    <string name="file_trash_items_size">%1$s · %2$s</string>
+    <string name="file_trash_empty_button">Opróżnij Kosz</string>
+    <string name="file_trash_any_size">dowolny rozmiar</string>
+    <string name="file_trash_footer">Gdy włączone, pliki usunięte przez asystenta w chronionym folderze trafiają tutaj po Twoim zezwoleniu i są trwale usuwane po upływie czasu podanego wyżej albo gdy Kosz przekroczy limit rozmiaru. Pliki z folderu zewnętrznego są kopiowane do własnej pamięci aplikacji, co zajmuje czas i miejsce; limit rozmiaru dotyczy także ich, a pojedynczy plik większy niż %1$s nie jest kopiowany - zostaniesz wtedy zapytany, czy usunąć go na stałe. Kosz istnieje tylko na tym urządzeniu i nie jest częścią kopii zapasowych.</string>
+    <string name="file_trash_turn_off_title">Wyłączyć Kosz?</string>
+    <string name="file_trash_turn_off_message">W Koszu jest %1$s. Nowe usunięcia nie będą już zachowywane.</string>
+    <string name="file_trash_turn_off_keep">Zachowaj pliki do wygaśnięcia</string>
+    <string name="file_trash_turn_off_empty">Opróżnij Kosz teraz</string>
+    <string name="file_trash_empty_title">Opróżnić Kosz?</string>
+    <string name="file_trash_empty_message">%1$s zostanie usunięte na stałe. Tej operacji nie można cofnąć.</string>
+    <string name="file_trash_group_time">Czas</string>
+    <string name="file_trash_group_asker">Zażądał</string>
+    <string name="file_trash_group_folder">Folder</string>
+    <string name="file_trash_deleted_files">Usunięte pliki</string>
+    <string name="file_trash_is_empty">Kosz jest pusty.</string>
+    <string name="file_trash_ended_chat">Zakończony czat</string>
+    <string name="file_trash_unknown">Nieznane</string>
+    <string name="file_trash_batch_title">Usunięcie</string>
+    <string name="file_trash_files">Pliki</string>
+    <plurals name="file_trash_orphans">
+        <item quantity="one">%d plik bez wpisu (przechowywany do wygaśnięcia)</item>
+        <item quantity="few">%d pliki bez wpisu (przechowywane do wygaśnięcia)</item>
+        <item quantity="many">%d plików bez wpisu (przechowywane do wygaśnięcia)</item>
+        <item quantity="other">%d pliku bez wpisu (przechowywane do wygaśnięcia)</item>
+    </plurals>
+    <string name="file_trash_incomplete">Nie wszystko, co usunęło to polecenie, jest tutaj: niektórych plików nie udało się zachować.</string>
+    <string name="file_trash_restore">Przywróć</string>
+    <string name="file_trash_restore_all">Przywróć wszystko</string>
+    <string name="file_trash_restore_to_shared">Przywróć do folderu udostępnionego</string>
+    <string name="file_trash_batch_footer">Przywracanie umieszcza pliki z powrotem tam, gdzie były. Plik, którego nazwa jest znowu zajęta, wraca pod nową nazwą; nic nie jest zastępowane. Przywrócenie do folderu udostępnionego umieszcza je w /var/minis/shared/Restored from Trash.</string>
+    <string name="file_trash_delete_title">Usunąć na stałe?</string>
+    <string name="file_trash_cannot_undo">Tej operacji nie można cofnąć.</string>
+    <plurals name="file_trash_restored">
+        <item quantity="one">Przywrócono %d element.</item>
+        <item quantity="few">Przywrócono %d elementy.</item>
+        <item quantity="many">Przywrócono %d elementów.</item>
+        <item quantity="other">Przywrócono %d elementu.</item>
+    </plurals>
+    <plurals name="file_trash_restored_renamed">
+        <item quantity="one">%d otrzymał nową nazwę, ponieważ oryginalna jest zajęta.</item>
+        <item quantity="few">%d otrzymały nową nazwę, ponieważ oryginalne są zajęte.</item>
+        <item quantity="many">%d otrzymało nową nazwę, ponieważ oryginalne są zajęte.</item>
+        <item quantity="other">%d otrzymało nową nazwę, ponieważ oryginalne są zajęte.</item>
+    </plurals>
+    <plurals name="file_trash_restore_failed">
+        <item quantity="one">Nie udało się przywrócić %d: folder źródłowy już nie istnieje lub nie ma miejsca. Użyj opcji Przywróć do folderu udostępnionego.</item>
+        <item quantity="few">Nie udało się przywrócić %d: foldery źródłowe już nie istnieją lub nie mają miejsca. Użyj opcji Przywróć do folderu udostępnionego.</item>
+        <item quantity="many">Nie udało się przywrócić %d: foldery źródłowe już nie istnieją lub nie mają miejsca. Użyj opcji Przywróć do folderu udostępnionego.</item>
+        <item quantity="other">Nie udało się przywrócić %d: foldery źródłowe już nie istnieją lub nie mają miejsca. Użyj opcji Przywróć do folderu udostępnionego.</item>
+    </plurals>
+    <!-- [FEAT-261121-08] The offer to turn the Trash on, and a long copy's progress. -->
+    <string name="file_trash_turn_on_allow">Włącz Kosz i zezwól</string>
+    <string name="file_trash_suggest_caption">Usunięte pliki są przechowywane przez %1$s i można je przywrócić w Ustawienia › Pamięć masowa › Kosz.</string>
+    <string name="file_trash_allow_without">Zezwól raz bez Kosza</string>
+    <string name="file_trash_dont_suggest">Nie proponuj ponownie Kosza</string>
+    <string name="file_trash_now_on">Kosz jest włączony. Zarządzaj nim w Ustawienia › Pamięć masowa › Kosz.</string>
+    <string name="file_trash_moving">Przenoszenie do Kosza</string>
+    <string name="file_trash_progress_now">%1$d gotowe · %2$s · teraz %3$s (%4$s z %5$s)</string>
+    <string name="file_trash_progress">%1$d gotowe · %2$s</string>
+    <string name="file_trash_cli_title">Usunąć z Kosza?</string>
+    <string name="file_trash_cli_message">Asystent poprosił o trwałe usunięcie %1$s (%2$s) z Kosza. Tej operacji nie można cofnąć.</string>
+</resources>

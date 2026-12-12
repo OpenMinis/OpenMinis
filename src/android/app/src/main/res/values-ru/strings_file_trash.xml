@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261121-07] The Trash for files the assistant deletes in a protected
+     folder: the dialog's extra wording, Settings > Storage > Trash, the page
+     that lists what is in it, and the confirmation for the `trash` command. -->
+<resources>
+    <string name="file_trash_title_cannot">Не удаётся переместить в Корзину</string>
+    <string name="file_trash_consequence_cannot">Эти файлы нельзя поместить в Корзину (для них нет места, они превышают лимиты, это жёсткие ссылки или копирование не удалось). Если вы разрешите, они будут удалены навсегда.</string>
+    <string name="file_trash_consequence_trash">Разрешённые файлы попадают в Корзину и хранятся %1$s.</string>
+    <string name="file_trash_consequence_cross">Эта папка находится вне собственного хранилища приложения: файлы копируются в Корзину, это может занять некоторое время.</string>
+    <string name="file_trash_move">Переместить в Корзину</string>
+    <string name="file_trash_delete_permanently">Удалить навсегда</string>
+    <plurals name="file_trash_days">
+        <item quantity="one">%d день</item>
+        <item quantity="few">%d дня</item>
+        <item quantity="many">%d дней</item>
+        <item quantity="other">%d дня</item>
+    </plurals>
+    <plurals name="file_trash_items">
+        <item quantity="one">%d элемент</item>
+        <item quantity="few">%d элемента</item>
+        <item quantity="many">%d элементов</item>
+        <item quantity="other">%d элемента</item>
+    </plurals>
+    <string name="file_trash_header">Корзина</string>
+    <string name="file_trash_keep_for">Хранить</string>
+    <string name="file_trash_size_limit">Ограничение размера</string>
+    <string name="file_trash_no_limit">Без ограничений</string>
+    <string name="file_trash_in_trash">В Корзине</string>
+    <string name="file_trash_empty_state">Пусто</string>
+    <string name="file_trash_items_size">%1$s · %2$s</string>
+    <string name="file_trash_empty_button">Очистить Корзину</string>
+    <string name="file_trash_any_size">любой размер</string>
+    <string name="file_trash_footer">Если включено, файлы, которые ассистент удаляет в защищённой папке, после вашего разрешения перемещаются сюда и окончательно удаляются по истечении указанного выше времени или когда Корзина превышает ограничение размера. Файлы из внешней папки копируются в собственное хранилище приложения, на это уходят время и место; ограничение размера действует и для них, а отдельный файл больше %1$s не копируется - тогда вас спросят, удалить ли его навсегда. Корзина есть только на этом устройстве и не входит в резервные копии.</string>
+    <string name="file_trash_turn_off_title">Отключить Корзину?</string>
+    <string name="file_trash_turn_off_message">В Корзине: %1$s. Новые удаления больше не будут сохраняться.</string>
+    <string name="file_trash_turn_off_keep">Хранить файлы до истечения срока</string>
+    <string name="file_trash_turn_off_empty">Очистить Корзину сейчас</string>
+    <string name="file_trash_empty_title">Очистить Корзину?</string>
+    <string name="file_trash_empty_message">%1$s будет удалено навсегда. Это действие нельзя отменить.</string>
+    <string name="file_trash_group_time">Время</string>
+    <string name="file_trash_group_asker">Запросил</string>
+    <string name="file_trash_group_folder">Папка</string>
+    <string name="file_trash_deleted_files">Удалённые файлы</string>
+    <string name="file_trash_is_empty">Корзина пуста.</string>
+    <string name="file_trash_ended_chat">Завершённый чат</string>
+    <string name="file_trash_unknown">Неизвестно</string>
+    <string name="file_trash_batch_title">Удаление</string>
+    <string name="file_trash_files">Файлы</string>
+    <plurals name="file_trash_orphans">
+        <item quantity="one">%d файл без записи (хранится до истечения срока)</item>
+        <item quantity="few">%d файла без записи (хранятся до истечения срока)</item>
+        <item quantity="many">%d файлов без записи (хранятся до истечения срока)</item>
+        <item quantity="other">%d файла без записи (хранятся до истечения срока)</item>
+    </plurals>
+    <string name="file_trash_incomplete">Здесь не всё, что удалила эта команда: некоторые файлы не удалось сохранить.</string>
+    <string name="file_trash_restore">Восстановить</string>
+    <string name="file_trash_restore_all">Восстановить всё</string>
+    <string name="file_trash_restore_to_shared">Восстановить в общую папку</string>
+    <string name="file_trash_batch_footer">Восстановление возвращает файлы на прежнее место. Файл, чьё имя снова занято, возвращается под новым именем; ничего не заменяется. Восстановление в общую папку помещает их в /var/minis/shared/Restored from Trash.</string>
+    <string name="file_trash_delete_title">Удалить навсегда?</string>
+    <string name="file_trash_cannot_undo">Это действие нельзя отменить.</string>
+    <plurals name="file_trash_restored">
+        <item quantity="one">Восстановлен %d элемент.</item>
+        <item quantity="few">Восстановлено %d элемента.</item>
+        <item quantity="many">Восстановлено %d элементов.</item>
+        <item quantity="other">Восстановлено %d элемента.</item>
+    </plurals>
+    <plurals name="file_trash_restored_renamed">
+        <item quantity="one">%d получил новое имя, так как исходное занято.</item>
+        <item quantity="few">%d получили новое имя, так как исходные заняты.</item>
+        <item quantity="many">%d получили новое имя, так как исходные заняты.</item>
+        <item quantity="other">%d получили новое имя, так как исходные заняты.</item>
+    </plurals>
+    <plurals name="file_trash_restore_failed">
+        <item quantity="one">Не удалось восстановить %d: исходной папки больше нет или в ней нет места. Используйте «Восстановить в общую папку».</item>
+        <item quantity="few">Не удалось восстановить %d: исходных папок больше нет или в них нет места. Используйте «Восстановить в общую папку».</item>
+        <item quantity="many">Не удалось восстановить %d: исходных папок больше нет или в них нет места. Используйте «Восстановить в общую папку».</item>
+        <item quantity="other">Не удалось восстановить %d: исходных папок больше нет или в них нет места. Используйте «Восстановить в общую папку».</item>
+    </plurals>
+    <!-- [FEAT-261121-08] The offer to turn the Trash on, and a long copy's progress. -->
+    <string name="file_trash_turn_on_allow">Включить Корзину и разрешить</string>
+    <string name="file_trash_suggest_caption">Удалённые файлы хранятся %1$s и могут быть восстановлены в разделе Настройки › Хранилище › Корзина.</string>
+    <string name="file_trash_allow_without">Разрешить один раз без Корзины</string>
+    <string name="file_trash_dont_suggest">Больше не предлагать Корзину</string>
+    <string name="file_trash_now_on">Корзина включена. Управлять ею можно в разделе Настройки › Хранилище › Корзина.</string>
+    <string name="file_trash_moving">Перемещение в Корзину</string>
+    <string name="file_trash_progress_now">%1$d готово · %2$s · сейчас %3$s (%4$s из %5$s)</string>
+    <string name="file_trash_progress">%1$d готово · %2$s</string>
+    <string name="file_trash_cli_title">Удалить из Корзины?</string>
+    <string name="file_trash_cli_message">Ассистент просит навсегда удалить %1$s (%2$s) из Корзины. Это действие нельзя отменить.</string>
+</resources>

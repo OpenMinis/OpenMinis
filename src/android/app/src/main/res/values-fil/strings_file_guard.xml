@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261121-06] Delete confirmation for protected folders: the dialog,
+     its notification, and the switches in Settings. -->
+<resources>
+    <string name="file_guard_title_delete">Gustong magbura ng mga file ng Minis</string>
+    <string name="file_guard_title_replace">Gustong magpalit ng mga file ng Minis</string>
+    <string name="file_guard_row_folder">Folder</string>
+    <string name="file_guard_row_files">Mga File</string>
+    <string name="file_guard_row_asked_by">Hiniling ng</string>
+    <string name="file_guard_asker_terminal">Terminal</string>
+    <string name="file_guard_asker_untitled_chat">Chat na walang pamagat</string>
+    <string name="file_guard_more_waiting">at %1$d pa ang naghihintay</string>
+    <string name="file_guard_consequence_delete">Kapag pinayagan mo ito, permanenteng made-delete ang mga file at hindi na maibabalik. Maghihintay ang command hanggang sumagot ka.</string>
+    <string name="file_guard_consequence_replace">Kapag pinayagan mo ito, papalitan ang mga kasalukuyang file at hindi na maibabalik ang kasalukuyang laman ng mga ito. Maghihintay ang command hanggang sumagot ka.</string>
+    <string name="file_guard_other_requests">%1$d pang kahilingan ang naghihintay</string>
+    <string name="file_guard_allow_once">Payagan Nang Isang Beses</string>
+    <string name="file_guard_allow_session">Payagan ang Folder na Ito para sa Chat na Ito</string>
+    <string name="file_guard_allow_terminal">Payagan para sa Folder na Ito Hanggang Mag-restart</string>
+    <string name="file_guard_deny">Huwag Payagan</string>
+    <string name="file_guard_stop_command">Ihinto ang Command na Ito</string>
+    <string name="file_guard_notif_channel">Mga kahilingan sa pagbura ng file</string>
+    <string name="file_guard_notif_title">Naghihintay ang Minis ng sagot mo</string>
+    <string name="file_guard_notif_body_delete">May command na gustong magbura ng mga file sa %1$s. Buksan ang Minis para pumayag o tumanggi.</string>
+    <string name="file_guard_notif_body_replace">May command na gustong magpalit ng mga file sa %1$s. Buksan ang Minis para pumayag o tumanggi.</string>
+    <string name="file_guard_settings_header">Proteksyon sa Pagbura</string>
+    <string name="file_guard_settings_footer">Magtatanong ang Minis bago magbura o magpalit ng mga file sa mga folder na ito ang mga shell command ng assistant. Hindi sakop: mga file na ino-overwrite sa mismong lugar, ang mga tool ng assistant sa pagsulat ng file, at mga file na ikaw mismo ang nagbura sa app. May sariling switch ang mga external na folder sa pahina ng bawat folder.</string>
+    <string name="file_guard_settings_shared">Shared na Folder</string>
+    <string name="file_guard_settings_memory">Memory</string>
+    <string name="file_guard_settings_skills">Mga Skill</string>
+    <string name="file_guard_settings_mcp_servers">Mga MCP Server</string>
+    <string name="file_guard_settings_workspace">Mga Workspace ng Chat</string>
+    <string name="file_guard_settings_workspace_desc">Naka-off bilang default: maraming file ang nililikha at binubura ng mga command doon.</string>
+    <string name="file_guard_mount_confirm">Magtanong Bago Magbura</string>
+    <string name="file_guard_mount_confirm_desc">Magtanong bago magbura o magpalit ng mga file sa folder na ito ang mga shell command ng assistant.</string>
+</resources>

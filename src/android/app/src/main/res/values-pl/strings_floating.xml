@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261111-08] Chat floating windows. -->
+<resources>
+    <string name="floating_window">Okno pływające</string>
+    <string name="floating_open">Otwórz</string>
+    <string name="floating_close">Zamknij</string>
+    <string name="floating_icon_label">%1$s, okno pływające</string>
+    <string name="floating_preview_action">Podgląd</string>
+    <string name="floating_settings_title">Okna pływające</string>
+    <string name="floating_settings_desc">Zmniejsz podgląd strony, obrazu, wideo, dźwięku lub dokumentu do okrągłej ikony nad czatem. Wyłączone: podglądy otwierają się i zamykają jak dotąd.</string>
+    <string name="floating_pending_badge">Czeka okno pływające</string>
+</resources>

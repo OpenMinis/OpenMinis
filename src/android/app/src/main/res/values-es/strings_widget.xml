@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-WIDGET-V1-ANDROID] Home-screen widgets. -->
+<resources>
+    <string name="widget_chats_name">Chats</string>
+    <string name="widget_chats_desc">Tus chats recientes, a un toque</string>
+    <string name="widget_quick_name">Acciones rápidas</string>
+    <string name="widget_empty">Aún no hay chats. Toca + para empezar.</string>
+    <string name="widget_updated_ago">Actualizado %1$s</string>
+    <string name="widget_voice">Voz</string>
+    <string name="widget_camera">Cámara</string>
+    <string name="widget_hide_content_title">Ocultar el contenido de los chats en los widgets</string>
+    <string name="widget_hide_content_footer">Los widgets de la pantalla de inicio muestran solo los títulos de los chats, sin vista previa de los mensajes.</string>
+    <!-- [FEAT-WIDGET-V1.5-ANDROID] Usage & Balance widget. -->
+    <string name="widget_usage_name">Uso y saldo</string>
+    <string name="widget_usage_desc">Uso de tokens o el saldo de un proveedor</string>
+    <string name="widget_usage_all_providers">Todos los proveedores</string>
+    <string name="widget_usage_no_balance">Aún no hay datos de saldo</string>
+    <string name="widget_usage_no_balance_hint">Solo se pueden elegir proveedores cuyo saldo Minis ya haya cargado. Abre un proveedor en Minis para cargar su saldo. El widget nunca se conecta por sí solo.</string>
+    <string name="widget_usage_items">Elementos a mostrar</string>
+    <!-- [FEAT-WIDGET-V2-ANDROID] Chats widget: content types and scope. -->
+    <string name="widget_unfinished">Pendientes</string>
+    <string name="widget_all_chats">Todos los chats</string>
+    <string name="widget_unfinished_empty">Nada te está esperando</string>
+    <string name="widget_pinned_empty">No hay chats fijados</string>
+    <!-- [FEAT-WIDGET-USAGE-POLISH-ANDROID] After the change figure on the usage widget. -->
+    <string name="widget_usage_vs_previous">vs. periodo anterior</string>
+</resources>

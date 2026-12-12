@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="attachment_too_large">Çok büyük olduğu için gönderilmeyen ekler: %1$d. Görseller en fazla %2$d MB, diğer dosyalar en fazla %3$d MB olabilir.</string>
+    <string name="attachment_image_as_file">Resim olarak okunamayan görseller dosya olarak eklendi: %1$d.</string>
+</resources>

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="attachment_too_large">Pièces jointes non envoyées car trop volumineuses : %1$d. Les images peuvent atteindre %2$d Mo, les autres fichiers %3$d Mo.</string>
+    <string name="attachment_image_as_file">Images illisibles en tant qu\'images, jointes comme fichiers : %1$d.</string>
+</resources>

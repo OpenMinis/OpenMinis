@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="retry_badge_a11y">Nuovo tentativo, tentativo %1$d di %2$d. Tocca per vedere i tentativi.</string>
+    <string name="retry_sheet_title">Tentativi automatici</string>
+    <string name="retry_sheet_subtitle">Richieste ritentate durante questa attività. L\'elenco viene cancellato al termine della risposta.</string>
+    <string name="retry_sheet_empty">Nessun tentativo in questa attività.</string>
+    <string name="retry_record_title">Tentativo %1$d di %2$d</string>
+    <string name="retry_record_error">Errore: %1$s</string>
+    <string name="retry_record_model">Modello: %1$s</string>
+    <string name="retry_record_endpoint">Endpoint: %1$s</string>
+    <string name="retry_record_delay">Atteso %1$d s prima di riprovare</string>
+    <string name="retry_record_switched">Modello diverso dal tentativo precedente</string>
+</resources>

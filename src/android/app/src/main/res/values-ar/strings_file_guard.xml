@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261121-06] Delete confirmation for protected folders: the dialog,
+     its notification, and the switches in Settings. -->
+<resources>
+    <string name="file_guard_title_delete">يريد Minis حذف ملفات</string>
+    <string name="file_guard_title_replace">يريد Minis استبدال ملفات</string>
+    <string name="file_guard_row_folder">المجلد</string>
+    <string name="file_guard_row_files">الملفات</string>
+    <string name="file_guard_row_asked_by">طلب من</string>
+    <string name="file_guard_asker_terminal">الطرفية</string>
+    <string name="file_guard_asker_untitled_chat">دردشة بلا عنوان</string>
+    <string name="file_guard_more_waiting">و%1$d أخرى في الانتظار</string>
+    <string name="file_guard_consequence_delete">إذا سمحت بذلك، فسيتم حذف الملفات نهائيًا ولا يمكن استعادتها. يظل الأمر في الانتظار حتى ترد.</string>
+    <string name="file_guard_consequence_replace">إذا سمحت بذلك، فسيتم استبدال الملفات الموجودة ولا يمكن استعادة محتوياتها الحالية. يظل الأمر في الانتظار حتى ترد.</string>
+    <string name="file_guard_other_requests">%1$d طلبات أخرى في الانتظار</string>
+    <string name="file_guard_allow_once">السماح مرة واحدة</string>
+    <string name="file_guard_allow_session">السماح لهذا المجلد في هذه الدردشة</string>
+    <string name="file_guard_allow_terminal">السماح لهذا المجلد حتى إعادة التشغيل</string>
+    <string name="file_guard_deny">عدم السماح</string>
+    <string name="file_guard_stop_command">إيقاف هذا الأمر</string>
+    <string name="file_guard_notif_channel">طلبات حذف الملفات</string>
+    <string name="file_guard_notif_title">Minis بانتظار ردك</string>
+    <string name="file_guard_notif_body_delete">يريد أمر ما حذف ملفات في %1$s. افتح Minis للسماح أو الرفض.</string>
+    <string name="file_guard_notif_body_replace">يريد أمر ما استبدال ملفات في %1$s. افتح Minis للسماح أو الرفض.</string>
+    <string name="file_guard_settings_header">الحماية من الحذف</string>
+    <string name="file_guard_settings_footer">يسأل Minis قبل أن تحذف أوامر الصدفة الخاصة بالمساعد ملفات في هذه المجلدات أو تستبدلها. غير مشمول: الملفات التي يُكتب فوقها في مكانها، وأدوات كتابة الملفات الخاصة بالمساعد، والملفات التي تحذفها بنفسك داخل التطبيق. للمجلدات الخارجية مفتاح مستقل في صفحة كل مجلد.</string>
+    <string name="file_guard_settings_shared">المجلد المشترك</string>
+    <string name="file_guard_settings_memory">الذاكرة</string>
+    <string name="file_guard_settings_skills">المهارات</string>
+    <string name="file_guard_settings_mcp_servers">خوادم MCP</string>
+    <string name="file_guard_settings_workspace">مساحات عمل الدردشة</string>
+    <string name="file_guard_settings_workspace_desc">متوقف افتراضيًا: تنشئ الأوامر هناك ملفات كثيرة وتحذفها.</string>
+    <string name="file_guard_mount_confirm">السؤال قبل الحذف</string>
+    <string name="file_guard_mount_confirm_desc">اسأل قبل أن تحذف أوامر الصدفة الخاصة بالمساعد ملفات في هذا المجلد أو تستبدلها.</string>
+</resources>

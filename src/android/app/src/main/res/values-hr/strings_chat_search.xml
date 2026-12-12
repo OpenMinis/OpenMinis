@@ -4,4 +4,11 @@
     <string name="chat_search_no_results">Nema rezultata</string>
     <string name="chat_search_clear">Očisti</string>
     <string name="chat_search_done">Gotovo</string>
+    <string name="chat_search_in_chat">Traži u razgovoru</string>
+    <string name="chat_search_placeholder">Pretraži ovaj razgovor</string>
+    <string name="chat_search_wrapped_first">Vraćeno na prvi rezultat</string>
+    <string name="chat_search_wrapped_last">Vraćeno na zadnji rezultat</string>
+    <string name="chat_search_previous">Prethodni rezultat</string>
+    <string name="chat_search_next">Sljedeći rezultat</string>
+    <string name="chat_search_result_of">Rezultat %1$d od %2$d</string>
 </resources>

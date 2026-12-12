@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="model_picker_recent_section">Nedavno korišteno</string>
+    <string name="model_picker_recent_show_more">Prikaži još %d</string>
+    <string name="model_picker_recent_show_less">Prikaži manje</string>
+</resources>

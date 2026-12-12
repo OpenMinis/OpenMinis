@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-WIDGET-V1-ANDROID] Home-screen widgets. -->
+<resources>
+    <string name="widget_chats_name">Obrolan</string>
+    <string name="widget_chats_desc">Obrolan terbaru Anda, cukup sekali ketuk</string>
+    <string name="widget_quick_name">Tindakan Cepat</string>
+    <string name="widget_empty">Belum ada obrolan. Ketuk + untuk memulai.</string>
+    <string name="widget_updated_ago">Diperbarui %1$s</string>
+    <string name="widget_voice">Suara</string>
+    <string name="widget_camera">Kamera</string>
+    <string name="widget_hide_content_title">Sembunyikan Isi Obrolan di Widget</string>
+    <string name="widget_hide_content_footer">Widget layar utama hanya menampilkan judul obrolan, tanpa pratinjau pesan.</string>
+    <!-- [FEAT-WIDGET-V1.5-ANDROID] Usage & Balance widget. -->
+    <string name="widget_usage_name">Penggunaan &amp; Saldo</string>
+    <string name="widget_usage_desc">Penggunaan token, atau saldo suatu penyedia</string>
+    <string name="widget_usage_all_providers">Semua Penyedia</string>
+    <string name="widget_usage_no_balance">Belum ada data saldo</string>
+    <string name="widget_usage_no_balance_hint">Hanya penyedia yang saldonya sudah dimuat Minis yang dapat dipilih. Buka penyedia di Minis untuk memuat saldonya. Widget tidak pernah terhubung ke internet sendiri.</string>
+    <string name="widget_usage_items">Item yang Ditampilkan</string>
+    <!-- [FEAT-WIDGET-V2-ANDROID] Chats widget: content types and scope. -->
+    <string name="widget_unfinished">Belum Selesai</string>
+    <string name="widget_all_chats">Semua Obrolan</string>
+    <string name="widget_unfinished_empty">Tidak ada yang menunggu Anda</string>
+    <string name="widget_pinned_empty">Tidak ada obrolan yang disematkan</string>
+    <!-- [FEAT-WIDGET-USAGE-POLISH-ANDROID] After the change figure on the usage widget. -->
+    <string name="widget_usage_vs_previous">vs periode sebelumnya</string>
+</resources>

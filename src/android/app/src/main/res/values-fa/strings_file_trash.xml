@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261121-07] The Trash for files the assistant deletes in a protected
+     folder: the dialog's extra wording, Settings > Storage > Trash, the page
+     that lists what is in it, and the confirmation for the `trash` command. -->
+<resources>
+    <string name="file_trash_title_cannot">انتقال به سطل زباله ممکن نیست</string>
+    <string name="file_trash_consequence_cannot">این فایل‌ها را نمی‌توان در سطل زباله گذاشت (جا کافی نیست، از محدودیت‌ها فراتر می‌روند، پیوند سخت هستند، یا کپی ناموفق بود). اگر اجازه بدهید، برای همیشه حذف می‌شوند.</string>
+    <string name="file_trash_consequence_trash">فایل‌های مجاز به سطل زباله می‌روند و به مدت %1$s نگه داشته می‌شوند.</string>
+    <string name="file_trash_consequence_cross">این پوشه بیرون از حافظه خود برنامه است: فایل‌ها در سطل زباله کپی می‌شوند که ممکن است کمی طول بکشد.</string>
+    <string name="file_trash_move">انتقال به سطل زباله</string>
+    <string name="file_trash_delete_permanently">حذف دائمی</string>
+    <plurals name="file_trash_days">
+        <item quantity="one">%d روز</item>
+        <item quantity="other">%d روز</item>
+    </plurals>
+    <plurals name="file_trash_items">
+        <item quantity="one">%d مورد</item>
+        <item quantity="other">%d مورد</item>
+    </plurals>
+    <string name="file_trash_header">سطل زباله</string>
+    <string name="file_trash_keep_for">نگهداری به مدت</string>
+    <string name="file_trash_size_limit">محدودیت اندازه</string>
+    <string name="file_trash_no_limit">بدون محدودیت</string>
+    <string name="file_trash_in_trash">در سطل زباله</string>
+    <string name="file_trash_empty_state">خالی</string>
+    <string name="file_trash_items_size">%1$s · %2$s</string>
+    <string name="file_trash_empty_button">خالی کردن سطل زباله</string>
+    <string name="file_trash_any_size">هر اندازه</string>
+    <string name="file_trash_footer">وقتی روشن باشد، فایل‌هایی که دستیار در یک پوشه محافظت‌شده حذف می‌کند پس از اجازه شما به اینجا منتقل می‌شوند و پس از مدت بالا یا وقتی سطل زباله از محدودیت اندازه‌اش فراتر رود برای همیشه پاک می‌شوند. فایل‌های پوشه خارجی در حافظه خود برنامه کپی می‌شوند که زمان و فضا می‌برد؛ محدودیت اندازه برای آن‌ها هم اعمال می‌شود و یک فایل بزرگ‌تر از %1$s کپی نمی‌شود - در این صورت از شما پرسیده می‌شود که آیا برای همیشه حذف شود. سطل زباله فقط روی همین دستگاه است و جزو پشتیبان‌ها نیست.</string>
+    <string name="file_trash_turn_off_title">سطل زباله خاموش شود؟</string>
+    <string name="file_trash_turn_off_message">سطل زباله %1$s دارد. حذف‌های جدید دیگر نگه داشته نمی‌شوند.</string>
+    <string name="file_trash_turn_off_keep">نگه داشتن فایل‌ها تا انقضا</string>
+    <string name="file_trash_turn_off_empty">خالی کردن سطل زباله همین حالا</string>
+    <string name="file_trash_empty_title">سطل زباله خالی شود؟</string>
+    <string name="file_trash_empty_message">%1$s برای همیشه حذف می‌شود. این کار قابل بازگشت نیست.</string>
+    <string name="file_trash_group_time">زمان</string>
+    <string name="file_trash_group_asker">درخواست از</string>
+    <string name="file_trash_group_folder">پوشه</string>
+    <string name="file_trash_deleted_files">فایل‌های حذف‌شده</string>
+    <string name="file_trash_is_empty">سطل زباله خالی است.</string>
+    <string name="file_trash_ended_chat">گفتگویی که پایان یافته</string>
+    <string name="file_trash_unknown">نامشخص</string>
+    <string name="file_trash_batch_title">حذف</string>
+    <string name="file_trash_files">فایل‌ها</string>
+    <plurals name="file_trash_orphans">
+        <item quantity="one">%d فایل بدون سابقه (تا انقضا نگه داشته می‌شود)</item>
+        <item quantity="other">%d فایل بدون سابقه (تا انقضا نگه داشته می‌شوند)</item>
+    </plurals>
+    <string name="file_trash_incomplete">همه چیزهایی که این فرمان حذف کرد اینجا نیست: برخی فایل‌ها را نمی‌شد نگه داشت.</string>
+    <string name="file_trash_restore">بازیابی</string>
+    <string name="file_trash_restore_all">بازیابی همه</string>
+    <string name="file_trash_restore_to_shared">بازیابی در پوشه اشتراکی</string>
+    <string name="file_trash_batch_footer">بازیابی فایل‌ها را به جای قبلی‌شان برمی‌گرداند. فایلی که نامش دوباره گرفته شده با نام جدید برمی‌گردد؛ چیزی جایگزین نمی‌شود. بازیابی در پوشه اشتراکی آن‌ها را در /var/minis/shared/Restored from Trash قرار می‌دهد.</string>
+    <string name="file_trash_delete_title">برای همیشه حذف شود؟</string>
+    <string name="file_trash_cannot_undo">این کار قابل بازگشت نیست.</string>
+    <plurals name="file_trash_restored">
+        <item quantity="one">%d مورد بازیابی شد.</item>
+        <item quantity="other">%d مورد بازیابی شد.</item>
+    </plurals>
+    <plurals name="file_trash_restored_renamed">
+        <item quantity="one">%d مورد نام جدید گرفت چون نام اصلی گرفته شده است.</item>
+        <item quantity="other">%d مورد نام جدید گرفتند چون نام‌های اصلی گرفته شده‌اند.</item>
+    </plurals>
+    <plurals name="file_trash_restore_failed">
+        <item quantity="one">%d مورد بازیابی نشد: پوشه مبدأ دیگر وجود ندارد یا جا ندارد. از بازیابی در پوشه اشتراکی استفاده کنید.</item>
+        <item quantity="other">%d مورد بازیابی نشدند: پوشه‌های مبدأ دیگر وجود ندارند یا جا ندارند. از بازیابی در پوشه اشتراکی استفاده کنید.</item>
+    </plurals>
+    <!-- [FEAT-261121-08] The offer to turn the Trash on, and a long copy's progress. -->
+    <string name="file_trash_turn_on_allow">روشن کردن سطل زباله و اجازه</string>
+    <string name="file_trash_suggest_caption">فایل‌های حذف‌شده به مدت %1$s نگه داشته می‌شوند و از تنظیمات › فضای ذخیره‌سازی › سطل زباله قابل بازیابی‌اند.</string>
+    <string name="file_trash_allow_without">یک بار بدون سطل زباله اجازه بده</string>
+    <string name="file_trash_dont_suggest">دیگر سطل زباله را پیشنهاد نکن</string>
+    <string name="file_trash_now_on">سطل زباله روشن است. آن را در تنظیمات › فضای ذخیره‌سازی › سطل زباله مدیریت کنید.</string>
+    <string name="file_trash_moving">انتقال به سطل زباله</string>
+    <string name="file_trash_progress_now">%1$d انجام شد · %2$s · اکنون %3$s (%4$s از %5$s)</string>
+    <string name="file_trash_progress">%1$d انجام شد · %2$s</string>
+    <string name="file_trash_cli_title">از سطل زباله حذف شود؟</string>
+    <string name="file_trash_cli_message">دستیار خواست %1$s (%2$s) برای همیشه از سطل زباله حذف شود. این کار قابل بازگشت نیست.</string>
+</resources>

@@ -5,4 +5,22 @@
 <resources>
     <string name="config_audit_detail_status">Status</string>
     <string name="config_audit_detail_reverted">Revertida</string>
+    <string name="config_audit_summary_header">Resumo das alterações aprovadas</string>
+    <string name="config_audit_detail_title">Detalhes da alteração</string>
+    <string name="config_audit_detail_changed_by">Alterado por</string>
+    <string name="config_audit_detail_requested">Solicitado</string>
+    <string name="config_audit_detail_resolved">Resolvido</string>
+    <string name="config_audit_detail_note">Nota do assistente</string>
+    <string name="config_audit_detail_what_changed">O que mudou</string>
+    <string name="config_audit_detail_predates">Este registro é anterior às descrições legíveis, então apenas a alteração bruta é exibida.</string>
+    <string name="config_audit_detail_raw">Alteração bruta</string>
+    <string name="config_audit_detail_setting">Configuração</string>
+    <string name="config_audit_detail_before">Antes</string>
+    <string name="config_audit_detail_after">Depois</string>
+    <string name="config_audit_detail_revert">Reverter esta alteração</string>
+    <string name="config_audit_revert_undoes">Isso desfaz:</string>
+    <string name="config_audit_actor_assistant">Assistente</string>
+    <string name="config_audit_actor_you">Você</string>
+    <string name="config_audit_actor_assistant_revert">Assistente (reversão)</string>
+    <string name="config_audit_actor_you_revert">Você (reversão)</string>
 </resources>

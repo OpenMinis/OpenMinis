@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [T-envvar-disable] Environment variable enable / disable. -->
+<resources>
+    <string name="env_var_status_disabled">Đã tắt</string>
+    <string name="env_var_status_duplicate">Tên trùng lặp</string>
+    <string name="env_var_enabled_toggle">Bật</string>
+    <string name="env_var_enabled_footer">Khi tắt, biến vẫn giữ giá trị và ghi chú nhưng không được truyền cho shell, terminal hay máy chủ MCP.</string>
+    <string name="env_var_disabled_highlight">Biến này đang tắt. Hãy bật để dùng lại.</string>
+    <string name="env_var_action_disable">Tắt</string>
+    <string name="env_var_action_enable">Bật</string>
+    <string name="mcp_form_env_disabled_warning">%1$s đang tắt và sẽ được truyền dưới dạng giá trị trống.</string>
+</resources>

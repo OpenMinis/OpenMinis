@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="usage_range_today">Danas</string>
+    <string name="usage_range_7d">7 dana</string>
+    <string name="usage_range_30d">30 dana</string>
+    <string name="usage_range_all">Sve</string>
+    <string name="usage_range_caption_fmt">%1$s · lokalno vrijeme</string>
+    <string name="usage_total_tokens">Ukupno tokena (uklj. predmemoriju)</string>
+    <string name="usage_non_cached_fmt">Bez čitanja predmemorije %1$s</string>
+    <string name="usage_daily_avg_fmt">Dnevni prosjek %1$s</string>
+    <string name="usage_active_days_fmt">Aktivno %1$d/%2$d dana</string>
+    <string name="usage_seg_input">Ulaz</string>
+    <string name="usage_seg_cache_write">Zapis u predmemoriju</string>
+    <string name="usage_seg_cache_read">Čitanje predmemorije</string>
+    <string name="usage_seg_output">Izlaz</string>
+    <string name="usage_cache_hit">Stopa pogodaka predmemorije</string>
+    <string name="usage_cache_basis_fmt">Na temelju %1$s ulaza</string>
+    <string name="usage_trend">Trend</string>
+    <string name="usage_trend_peak_fmt">Vrhunac %1$s</string>
+    <string name="usage_today_short">Danas</string>
+    <string name="usage_a11y_chart_fmt">Grafikon korištenja. Ukupno %1$s tokena, najviše %2$s dana %3$s</string>
+    <string name="usage_dim_provider">Pružatelji</string>
+    <string name="usage_dim_model">Modeli</string>
+    <string name="usage_merge_models">Spoji isti model</string>
+    <plurals name="usage_n_models">
+        <item quantity="one">%1$d model</item>
+        <item quantity="few">%1$d modela</item>
+        <item quantity="other">%1$d modela</item>
+    </plurals>
+    <plurals name="usage_n_providers">
+        <item quantity="one">%1$d pružatelj</item>
+        <item quantity="few">%1$d pružatelja</item>
+        <item quantity="other">%1$d pružatelja</item>
+    </plurals>
+    <string name="usage_other_fmt">Ostalo (%1$d)</string>
+    <string name="usage_removed_instances">Uklonjene instance</string>
+    <string name="usage_instance_unknown">Instanca nije zabilježena</string>
+    <string name="usage_unknown_provider">Nepoznato</string>
+    <string name="usage_unknown_model">Nepoznat model</string>
+    <string name="usage_raw_ids_fmt">Sirovi ID-ovi: %1$s</string>
+    <string name="usage_detail_fresh_input">Novi ulaz</string>
+    <string name="usage_empty_all">Još nema podataka o korištenju. Potrošnja tokena pojavljuje se ovdje nakon razgovora.</string>
+    <string name="usage_empty_range">Nema korištenja u ovom razdoblju</string>
+    <string name="usage_show_all">Prikaži cijelo vrijeme</string>
+    <string name="usage_error">Korištenje nije moguće pročitati</string>
+    <string name="usage_retry">Pokušaj ponovno</string>
+    <string name="usage_note_retained">Temelji se na razgovorima koje još imate; izbrisani razgovori se ne broje.</string>
+    <string name="usage_note_background">Isključuje pozive u pozadini poput generiranja naslova i sažimanja konteksta.</string>
+    <string name="usage_counting_header">Brojanje</string>
+    <string name="usage_counting_footer">Korištenje se izračunava iz vaših razgovora svaki put kad se ova stranica otvori. Ovi izbori mijenjaju samo ono što se broji na ovom uređaju; nijedan razgovor ni brojka ne briše se.</string>
+    <string name="usage_new_period">Započni novo razdoblje</string>
+    <string name="usage_new_period_hint">Broji od sada, npr. na početku obračunskog ciklusa.</string>
+    <string name="usage_counting_since_fmt">Brojanje od %1$s. Dodirnite za ponovni početak od sada.</string>
+    <string name="usage_count_all_again">Ponovno broji sve korištenje</string>
+    <string name="usage_hide_removed">Sakrij izbrisane pružatelje</string>
+    <string name="usage_hide_removed_hint">Izostavi korištenje pružatelja koje ste uklonili u Postavke → Pružatelji.</string>
+    <string name="usage_new_period_confirm_title">Započeti novo razdoblje?</string>
+    <string name="usage_new_period_confirm_body">Korištenje prije sada više se neće brojati na ovoj stranici. Ništa se ne briše: „Ponovno broji sve korištenje“ vraća ga.</string>
+    <string name="usage_new_period_confirm">Pokreni</string>
+</resources>

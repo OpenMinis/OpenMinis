@@ -42,4 +42,15 @@
     <string name="usage_retry">重试</string>
     <string name="usage_note_retained">统计基于当前保留的聊天记录；删除的会话不计。</string>
     <string name="usage_note_background">不含标题生成、上下文压缩等后台调用。</string>
+    <string name="usage_counting_header">统计范围</string>
+    <string name="usage_counting_footer">用量在每次打开本页时根据对话重新计算。这些选项只改变本设备上统计哪些数据，不会删除任何对话或数字。</string>
+    <string name="usage_new_period">开始新周期</string>
+    <string name="usage_new_period_hint">从现在起重新统计，例如在账单周期开始时。</string>
+    <string name="usage_counting_since_fmt">自 %1$s 起统计。点按可从现在重新开始。</string>
+    <string name="usage_count_all_again">重新统计全部用量</string>
+    <string name="usage_hide_removed">隐藏已删除的服务商</string>
+    <string name="usage_hide_removed_hint">不统计已在“设置 → 服务商”中删除的服务商的用量。</string>
+    <string name="usage_new_period_confirm_title">开始新周期？</string>
+    <string name="usage_new_period_confirm_body">此前的用量将不再在本页统计。不会删除任何数据，点“重新统计全部用量”即可恢复。</string>
+    <string name="usage_new_period_confirm">开始</string>
 </resources>

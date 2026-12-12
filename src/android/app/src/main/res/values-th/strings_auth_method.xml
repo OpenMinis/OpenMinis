@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [PAR-261112-02] Add Provider > Auth Method: what each method is. -->
+<resources>
+    <string name="auth_desc_api_key_account">ใช้คีย์ API จากบัญชี %1$s ของคุณ</string>
+    <string name="auth_desc_api_key_xai">ใช้คีย์ API จาก xAI Console (api.x.ai) ของคุณ</string>
+    <string name="auth_desc_api_key_openai">รองรับ API ทางการของ OpenAI และเอนด์พอยต์ของบุคคลที่สามที่เข้ากันได้</string>
+    <string name="auth_desc_api_key_responses">รองรับ OpenAI Responses API และเอนด์พอยต์ที่เข้ากันได้</string>
+    <string name="auth_desc_copilot_requires_github">GitHub Copilot ต้องลงชื่อเข้าใช้ด้วย GitHub</string>
+    <string name="auth_desc_unsupported">ไม่รองรับผู้ให้บริการประเภทนี้บน Android</string>
+    <string name="auth_desc_oauth_xai">ลงชื่อเข้าใช้ด้วย xAI (ต้องมี SuperGrok หรือ X Premium+)</string>
+    <string name="auth_desc_oauth_kimi">ลงชื่อเข้าใช้ด้วยบัญชี Kimi ของคุณ (Coding Plan)</string>
+    <string name="auth_desc_oauth_github">ลงชื่อเข้าใช้ด้วย GitHub (ต้องมีการสมัครใช้ Copilot)</string>
+    <string name="auth_desc_oauth_claude">ลงชื่อเข้าใช้ด้วยบัญชี Claude ของคุณ</string>
+    <string name="auth_desc_oauth_google">ลงชื่อเข้าใช้ด้วย Google สำหรับ Cloud Code Assist</string>
+    <string name="auth_desc_oauth_codex">ลงชื่อเข้าใช้ด้วย OpenAI Codex</string>
+    <string name="auth_desc_oauth_openrouter">ลงชื่อเข้าใช้ด้วย OpenRouter</string>
+</resources>

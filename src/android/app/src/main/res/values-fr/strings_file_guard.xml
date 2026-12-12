@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261121-06] Delete confirmation for protected folders: the dialog,
+     its notification, and the switches in Settings. -->
+<resources>
+    <string name="file_guard_title_delete">Minis veut supprimer des fichiers</string>
+    <string name="file_guard_title_replace">Minis veut remplacer des fichiers</string>
+    <string name="file_guard_row_folder">Dossier</string>
+    <string name="file_guard_row_files">Fichiers</string>
+    <string name="file_guard_row_asked_by">Demandé par</string>
+    <string name="file_guard_asker_terminal">Terminal</string>
+    <string name="file_guard_asker_untitled_chat">Discussion sans titre</string>
+    <string name="file_guard_more_waiting">et %1$d autre(s) en attente</string>
+    <string name="file_guard_consequence_delete">Si vous autorisez, les fichiers seront supprimés définitivement et ne pourront pas être restaurés. La commande attend votre réponse.</string>
+    <string name="file_guard_consequence_replace">Si vous autorisez, les fichiers existants seront remplacés et leur contenu actuel ne pourra pas être restauré. La commande attend votre réponse.</string>
+    <string name="file_guard_other_requests">%1$d autre(s) demande(s) en attente</string>
+    <string name="file_guard_allow_once">Autoriser une fois</string>
+    <string name="file_guard_allow_session">Autoriser ce dossier pour cette discussion</string>
+    <string name="file_guard_allow_terminal">Autoriser pour ce dossier jusqu’au redémarrage</string>
+    <string name="file_guard_deny">Ne pas autoriser</string>
+    <string name="file_guard_stop_command">Arrêter cette commande</string>
+    <string name="file_guard_notif_channel">Demandes de suppression de fichiers</string>
+    <string name="file_guard_notif_title">Minis attend votre réponse</string>
+    <string name="file_guard_notif_body_delete">Une commande veut supprimer des fichiers dans %1$s. Ouvrez Minis pour autoriser ou refuser.</string>
+    <string name="file_guard_notif_body_replace">Une commande veut remplacer des fichiers dans %1$s. Ouvrez Minis pour autoriser ou refuser.</string>
+    <string name="file_guard_settings_header">Protection contre la suppression</string>
+    <string name="file_guard_settings_footer">Minis demande confirmation avant que les commandes shell de l\'assistant ne suppriment ou ne remplacent des fichiers dans ces dossiers. Non couverts : les fichiers écrasés sur place, les outils d\'écriture de fichiers de l\'assistant et les fichiers que vous supprimez vous-même dans l\'app. Les dossiers externes ont leur propre réglage sur la page de chaque dossier.</string>
+    <string name="file_guard_settings_shared">Dossier partagé</string>
+    <string name="file_guard_settings_memory">Mémoire</string>
+    <string name="file_guard_settings_skills">Compétences</string>
+    <string name="file_guard_settings_mcp_servers">Serveurs MCP</string>
+    <string name="file_guard_settings_workspace">Espaces de travail des discussions</string>
+    <string name="file_guard_settings_workspace_desc">Désactivé par défaut : les commandes y créent et suppriment beaucoup de fichiers.</string>
+    <string name="file_guard_mount_confirm">Demander avant de supprimer</string>
+    <string name="file_guard_mount_confirm_desc">Demander avant que les commandes shell de l\'assistant ne suppriment ou ne remplacent des fichiers dans ce dossier.</string>
+</resources>

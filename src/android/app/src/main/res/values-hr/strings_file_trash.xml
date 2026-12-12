@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261121-07] The Trash for files the assistant deletes in a protected
+     folder: the dialog's extra wording, Settings > Storage > Trash, the page
+     that lists what is in it, and the confirmation for the `trash` command. -->
+<resources>
+    <string name="file_trash_title_cannot">Premještanje u Smeće nije moguće</string>
+    <string name="file_trash_consequence_cannot">Ove datoteke nije moguće staviti u Smeće (nema mjesta, premašuju ograničenja, tvrde su veze ili kopiranje nije uspjelo). Ako dopustiš, bit će trajno izbrisane.</string>
+    <string name="file_trash_consequence_trash">Dopuštene datoteke idu u Smeće i čuvaju se %1$s.</string>
+    <string name="file_trash_consequence_cross">Ova je mapa izvan vlastite pohrane aplikacije: datoteke se kopiraju u Smeće, što može potrajati.</string>
+    <string name="file_trash_move">Premjesti u Smeće</string>
+    <string name="file_trash_delete_permanently">Izbriši trajno</string>
+    <plurals name="file_trash_days">
+        <item quantity="one">%d dan</item>
+        <item quantity="few">%d dana</item>
+        <item quantity="other">%d dana</item>
+    </plurals>
+    <plurals name="file_trash_items">
+        <item quantity="one">%d stavka</item>
+        <item quantity="few">%d stavke</item>
+        <item quantity="other">%d stavki</item>
+    </plurals>
+    <string name="file_trash_header">Smeće</string>
+    <string name="file_trash_keep_for">Čuvaj</string>
+    <string name="file_trash_size_limit">Ograničenje veličine</string>
+    <string name="file_trash_no_limit">Bez ograničenja</string>
+    <string name="file_trash_in_trash">U Smeću</string>
+    <string name="file_trash_empty_state">Prazno</string>
+    <string name="file_trash_items_size">%1$s · %2$s</string>
+    <string name="file_trash_empty_button">Isprazni Smeće</string>
+    <string name="file_trash_any_size">bilo koja veličina</string>
+    <string name="file_trash_footer">Kada je uključeno, datoteke koje asistent izbriše u zaštićenoj mapi premještaju se ovamo nakon što dopustiš brisanje, a trajno se uklanjaju nakon gore navedenog vremena ili kada Smeće premaši ograničenje veličine. Datoteke iz vanjske mape kopiraju se u vlastitu pohranu aplikacije, što zahtijeva vrijeme i prostor; ograničenje veličine vrijedi i za njih, a pojedinačna datoteka veća od %1$s ne kopira se - tada će te se pitati želiš li je trajno izbrisati. Smeće postoji samo na ovom uređaju i nije dio sigurnosnih kopija.</string>
+    <string name="file_trash_turn_off_title">Isključiti Smeće?</string>
+    <string name="file_trash_turn_off_message">U Smeću je %1$s. Nova brisanja više se neće čuvati.</string>
+    <string name="file_trash_turn_off_keep">Zadrži datoteke do isteka</string>
+    <string name="file_trash_turn_off_empty">Isprazni Smeće sada</string>
+    <string name="file_trash_empty_title">Isprazniti Smeće?</string>
+    <string name="file_trash_empty_message">%1$s bit će trajno izbrisano. Ovo se ne može poništiti.</string>
+    <string name="file_trash_group_time">Vremenu</string>
+    <string name="file_trash_group_asker">Zatražio</string>
+    <string name="file_trash_group_folder">Mapa</string>
+    <string name="file_trash_deleted_files">Izbrisane datoteke</string>
+    <string name="file_trash_is_empty">Smeće je prazno.</string>
+    <string name="file_trash_ended_chat">Završeni razgovor</string>
+    <string name="file_trash_unknown">Nepoznato</string>
+    <string name="file_trash_batch_title">Brisanje</string>
+    <string name="file_trash_files">Datoteke</string>
+    <plurals name="file_trash_orphans">
+        <item quantity="one">%d datoteka bez zapisa (čuva se do isteka)</item>
+        <item quantity="few">%d datoteke bez zapisa (čuvaju se do isteka)</item>
+        <item quantity="other">%d datoteka bez zapisa (čuvaju se do isteka)</item>
+    </plurals>
+    <string name="file_trash_incomplete">Nije sve što je ova naredba izbrisala ovdje: neke datoteke nije bilo moguće sačuvati.</string>
+    <string name="file_trash_restore">Vrati</string>
+    <string name="file_trash_restore_all">Vrati sve</string>
+    <string name="file_trash_restore_to_shared">Vrati u dijeljenu mapu</string>
+    <string name="file_trash_batch_footer">Vraćanje stavlja datoteke natrag na izvorno mjesto. Datoteka čiji je naziv ponovno zauzet vraća se pod novim nazivom; ništa se ne zamjenjuje. Vraćanje u dijeljenu mapu stavlja ih u /var/minis/shared/Restored from Trash.</string>
+    <string name="file_trash_delete_title">Izbrisati trajno?</string>
+    <string name="file_trash_cannot_undo">Ovo se ne može poništiti.</string>
+    <plurals name="file_trash_restored">
+        <item quantity="one">Vraćena je %d stavka.</item>
+        <item quantity="few">Vraćene su %d stavke.</item>
+        <item quantity="other">Vraćeno je %d stavki.</item>
+    </plurals>
+    <plurals name="file_trash_restored_renamed">
+        <item quantity="one">%d je dobila novi naziv jer je izvorni zauzet.</item>
+        <item quantity="few">%d su dobile novi naziv jer su izvorni zauzeti.</item>
+        <item quantity="other">%d je dobilo novi naziv jer su izvorni zauzeti.</item>
+    </plurals>
+    <plurals name="file_trash_restore_failed">
+        <item quantity="one">%d nije bilo moguće vratiti: izvorna mapa više ne postoji ili nema mjesta. Upotrijebi Vrati u dijeljenu mapu.</item>
+        <item quantity="few">%d nije bilo moguće vratiti: izvorne mape više ne postoje ili nemaju mjesta. Upotrijebi Vrati u dijeljenu mapu.</item>
+        <item quantity="other">%d nije bilo moguće vratiti: izvorne mape više ne postoje ili nemaju mjesta. Upotrijebi Vrati u dijeljenu mapu.</item>
+    </plurals>
+    <!-- [FEAT-261121-08] The offer to turn the Trash on, and a long copy's progress. -->
+    <string name="file_trash_turn_on_allow">Uključi Smeće i dopusti</string>
+    <string name="file_trash_suggest_caption">Izbrisane datoteke čuvaju se %1$s i mogu se vratiti u Postavke › Pohrana › Smeće.</string>
+    <string name="file_trash_allow_without">Dopusti jednom bez Smeća</string>
+    <string name="file_trash_dont_suggest">Više ne predlaži Smeće</string>
+    <string name="file_trash_now_on">Smeće je uključeno. Upravljajte njime u Postavke › Pohrana › Smeće.</string>
+    <string name="file_trash_moving">Premještanje u Smeće</string>
+    <string name="file_trash_progress_now">%1$d gotovo · %2$s · trenutno %3$s (%4$s od %5$s)</string>
+    <string name="file_trash_progress">%1$d gotovo · %2$s</string>
+    <string name="file_trash_cli_title">Izbrisati iz Smeća?</string>
+    <string name="file_trash_cli_message">Asistent je zatražio trajno brisanje %1$s (%2$s) iz Smeća. Ovo se ne može poništiti.</string>
+</resources>

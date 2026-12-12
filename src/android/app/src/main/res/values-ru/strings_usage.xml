@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="usage_range_today">Сегодня</string>
+    <string name="usage_range_7d">7 дней</string>
+    <string name="usage_range_30d">30 дней</string>
+    <string name="usage_range_all">Всё</string>
+    <string name="usage_range_caption_fmt">%1$s · местное время</string>
+    <string name="usage_total_tokens">Всего токенов (с кэшем)</string>
+    <string name="usage_non_cached_fmt">Без чтения кэша %1$s</string>
+    <string name="usage_daily_avg_fmt">В среднем за день %1$s</string>
+    <string name="usage_active_days_fmt">Активность %1$d/%2$d дней</string>
+    <string name="usage_seg_input">Ввод</string>
+    <string name="usage_seg_cache_write">Запись в кэш</string>
+    <string name="usage_seg_cache_read">Чтение кэша</string>
+    <string name="usage_seg_output">Вывод</string>
+    <string name="usage_cache_hit">Доля попаданий в кэш</string>
+    <string name="usage_cache_basis_fmt">От %1$s ввода</string>
+    <string name="usage_trend">Тренд</string>
+    <string name="usage_trend_peak_fmt">Пик %1$s</string>
+    <string name="usage_today_short">Сегодня</string>
+    <string name="usage_a11y_chart_fmt">График использования. Всего %1$s токенов, максимум %2$s — %3$s</string>
+    <string name="usage_dim_provider">Провайдеры</string>
+    <string name="usage_dim_model">Модели</string>
+    <string name="usage_merge_models">Объединять одинаковые модели</string>
+    <string name="usage_other_fmt">Прочее (%1$d)</string>
+    <string name="usage_removed_instances">Удалённые экземпляры</string>
+    <string name="usage_instance_unknown">Экземпляр не записан</string>
+    <string name="usage_unknown_provider">Неизвестно</string>
+    <string name="usage_unknown_model">Неизвестная модель</string>
+    <string name="usage_raw_ids_fmt">Исходные ID: %1$s</string>
+    <string name="usage_detail_fresh_input">Новый ввод</string>
+    <string name="usage_empty_all">Данных об использовании пока нет. Расход токенов появится здесь после первого чата.</string>
+    <string name="usage_empty_range">За этот период использования нет</string>
+    <string name="usage_show_all">Показать за всё время</string>
+    <string name="usage_error">Не удалось прочитать данные об использовании</string>
+    <string name="usage_retry">Повторить</string>
+    <string name="usage_note_retained">По чатам, которые у вас остались; удалённые чаты не учитываются.</string>
+    <string name="usage_note_background">Не включает фоновые вызовы, например генерацию заголовков и сжатие контекста.</string>
+    <plurals name="usage_n_models">
+        <item quantity="one">%1$d модель</item>
+        <item quantity="few">%1$d модели</item>
+        <item quantity="many">%1$d моделей</item>
+        <item quantity="other">%1$d модели</item>
+    </plurals>
+    <plurals name="usage_n_providers">
+        <item quantity="one">%1$d провайдер</item>
+        <item quantity="few">%1$d провайдера</item>
+        <item quantity="many">%1$d провайдеров</item>
+        <item quantity="other">%1$d провайдера</item>
+    </plurals>
+    <string name="usage_counting_header">Подсчёт</string>
+    <string name="usage_counting_footer">Использование рассчитывается по вашим чатам при каждом открытии этой страницы. Эти параметры меняют только то, что учитывается на этом устройстве; ни чаты, ни цифры не удаляются.</string>
+    <string name="usage_new_period">Начать новый период</string>
+    <string name="usage_new_period_hint">Считать с этого момента, например с начала расчётного периода.</string>
+    <string name="usage_counting_since_fmt">Подсчёт с %1$s. Нажмите, чтобы начать заново с этого момента.</string>
+    <string name="usage_count_all_again">Считать всё использование снова</string>
+    <string name="usage_hide_removed">Скрыть удалённых провайдеров</string>
+    <string name="usage_hide_removed_hint">Не учитывать использование провайдеров, которых вы удалили в «Настройки → Провайдеры».</string>
+    <string name="usage_new_period_confirm_title">Начать новый период?</string>
+    <string name="usage_new_period_confirm_body">Использование до этого момента больше не будет учитываться на этой странице. Ничего не удаляется: «Считать всё использование снова» вернёт его.</string>
+    <string name="usage_new_period_confirm">Начать</string>
+</resources>

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="retry_badge_a11y">Sinusubukan ulit, pagtatangka %1$d sa %2$d. I-tap para makita ang mga pagsubok ulit.</string>
+    <string name="retry_sheet_title">Mga awtomatikong pagsubok ulit</string>
+    <string name="retry_sheet_subtitle">Mga request na sinubukan ulit sa gawaing ito. Iki-clear ang listahan kapag natapos ang sagot.</string>
+    <string name="retry_sheet_empty">Walang pagsubok ulit sa gawaing ito.</string>
+    <string name="retry_record_title">Pagsubok ulit %1$d sa %2$d</string>
+    <string name="retry_record_error">Error: %1$s</string>
+    <string name="retry_record_model">Model: %1$s</string>
+    <string name="retry_record_endpoint">Endpoint: %1$s</string>
+    <string name="retry_record_delay">Naghintay ng %1$d s bago sumubok ulit</string>
+    <string name="retry_record_switched">Ibang model sa nakaraang pagsubok ulit</string>
+</resources>

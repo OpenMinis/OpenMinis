@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261121-06] Delete confirmation for protected folders: the dialog,
+     its notification, and the switches in Settings. -->
+<resources>
+    <string name="file_guard_title_delete">Minis wil bestanden verwijderen</string>
+    <string name="file_guard_title_replace">Minis wil bestanden vervangen</string>
+    <string name="file_guard_row_folder">Map</string>
+    <string name="file_guard_row_files">Bestanden</string>
+    <string name="file_guard_row_asked_by">Gevraagd door</string>
+    <string name="file_guard_asker_terminal">Terminal</string>
+    <string name="file_guard_asker_untitled_chat">Chat zonder titel</string>
+    <string name="file_guard_more_waiting">en nog %1$d wachtend</string>
+    <string name="file_guard_consequence_delete">Als je dit toestaat, worden de bestanden definitief verwijderd en kunnen ze niet worden hersteld. Het commando wacht tot je antwoordt.</string>
+    <string name="file_guard_consequence_replace">Als je dit toestaat, worden de bestaande bestanden vervangen en kan hun huidige inhoud niet worden hersteld. Het commando wacht tot je antwoordt.</string>
+    <string name="file_guard_other_requests">Nog %1$d verzoeken wachtend</string>
+    <string name="file_guard_allow_once">Eenmalig toestaan</string>
+    <string name="file_guard_allow_session">Deze map toestaan voor deze chat</string>
+    <string name="file_guard_allow_terminal">Toestaan voor deze map tot herstart</string>
+    <string name="file_guard_deny">Niet toestaan</string>
+    <string name="file_guard_stop_command">Dit commando stoppen</string>
+    <string name="file_guard_notif_channel">Verzoeken om bestanden te verwijderen</string>
+    <string name="file_guard_notif_title">Minis wacht op je antwoord</string>
+    <string name="file_guard_notif_body_delete">Een commando wil bestanden verwijderen in %1$s. Open Minis om toe te staan of te weigeren.</string>
+    <string name="file_guard_notif_body_replace">Een commando wil bestanden vervangen in %1$s. Open Minis om toe te staan of te weigeren.</string>
+    <string name="file_guard_settings_header">Verwijderbeveiliging</string>
+    <string name="file_guard_settings_footer">Minis vraagt eerst om bevestiging voordat shellcommando\'s van de assistent bestanden in deze mappen verwijderen of vervangen. Niet gedekt: ter plekke overschreven bestanden, de bestandsschrijftools van de assistent en bestanden die je zelf in de app verwijdert. Externe mappen hebben een eigen schakelaar op de pagina van elke map.</string>
+    <string name="file_guard_settings_shared">Gedeelde map</string>
+    <string name="file_guard_settings_memory">Geheugen</string>
+    <string name="file_guard_settings_skills">Skills</string>
+    <string name="file_guard_settings_mcp_servers">MCP-servers</string>
+    <string name="file_guard_settings_workspace">Chatwerkruimtes</string>
+    <string name="file_guard_settings_workspace_desc">Standaard uit: commando\'s maken en verwijderen daar veel bestanden.</string>
+    <string name="file_guard_mount_confirm">Vragen voor verwijderen</string>
+    <string name="file_guard_mount_confirm_desc">Vragen voordat shellcommando\'s van de assistent bestanden in deze map verwijderen of vervangen.</string>
+</resources>

@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261121-07] The Trash for files the assistant deletes in a protected
+     folder: the dialog's extra wording, Settings > Storage > Trash, the page
+     that lists what is in it, and the confirmation for the `trash` command. -->
+<resources>
+    <string name="file_trash_title_cannot">Nelze přesunout do Koše</string>
+    <string name="file_trash_consequence_cannot">Tyto soubory nelze vložit do Koše (není pro ně místo, překračují limity, jsou pevnými odkazy nebo se kopírování nezdařilo). Pokud to povolíte, budou trvale smazány.</string>
+    <string name="file_trash_consequence_trash">Povolené soubory se přesunou do Koše a budou uchovány %1$s.</string>
+    <string name="file_trash_consequence_cross">Tato složka je mimo vlastní úložiště aplikace: soubory se zkopírují do Koše, což může chvíli trvat.</string>
+    <string name="file_trash_move">Přesunout do Koše</string>
+    <string name="file_trash_delete_permanently">Smazat trvale</string>
+    <plurals name="file_trash_days">
+        <item quantity="one">%d den</item>
+        <item quantity="few">%d dny</item>
+        <item quantity="many">%d dne</item>
+        <item quantity="other">%d dní</item>
+    </plurals>
+    <plurals name="file_trash_items">
+        <item quantity="one">%d položka</item>
+        <item quantity="few">%d položky</item>
+        <item quantity="many">%d položky</item>
+        <item quantity="other">%d položek</item>
+    </plurals>
+    <string name="file_trash_header">Koš</string>
+    <string name="file_trash_keep_for">Uchovat po dobu</string>
+    <string name="file_trash_size_limit">Limit velikosti</string>
+    <string name="file_trash_no_limit">Bez limitu</string>
+    <string name="file_trash_in_trash">V Koši</string>
+    <string name="file_trash_empty_state">Prázdný</string>
+    <string name="file_trash_items_size">%1$s · %2$s</string>
+    <string name="file_trash_empty_button">Vysypat Koš</string>
+    <string name="file_trash_any_size">jakákoli velikost</string>
+    <string name="file_trash_footer">Když je zapnuto, soubory, které asistent smaže v chráněné složce, se po vašem povolení přesunou sem a po uplynutí výše uvedené doby nebo při překročení limitu velikosti Koše budou nenávratně odstraněny. Soubory z externí složky se kopírují do vlastního úložiště aplikace, což zabere čas a místo; limit velikosti platí i pro ně a jednotlivý soubor větší než %1$s se nezkopíruje - poté se vás aplikace zeptá, zda ho smazat trvale. Koš existuje jen v tomto zařízení a není součástí záloh.</string>
+    <string name="file_trash_turn_off_title">Vypnout Koš?</string>
+    <string name="file_trash_turn_off_message">V Koši je %1$s. Nová smazání se už uchovávat nebudou.</string>
+    <string name="file_trash_turn_off_keep">Ponechat soubory do vypršení</string>
+    <string name="file_trash_turn_off_empty">Vysypat Koš teď</string>
+    <string name="file_trash_empty_title">Vysypat Koš?</string>
+    <string name="file_trash_empty_message">%1$s bude trvale smazáno. Tuto akci nelze vrátit zpět.</string>
+    <string name="file_trash_group_time">Času</string>
+    <string name="file_trash_group_asker">Požádal</string>
+    <string name="file_trash_group_folder">Složka</string>
+    <string name="file_trash_deleted_files">Smazané soubory</string>
+    <string name="file_trash_is_empty">Koš je prázdný.</string>
+    <string name="file_trash_ended_chat">Ukončený chat</string>
+    <string name="file_trash_unknown">Neznámé</string>
+    <string name="file_trash_batch_title">Smazání</string>
+    <string name="file_trash_files">Soubory</string>
+    <plurals name="file_trash_orphans">
+        <item quantity="one">%d soubor bez záznamu (uchován do vypršení)</item>
+        <item quantity="few">%d soubory bez záznamu (uchovány do vypršení)</item>
+        <item quantity="many">%d souboru bez záznamu (uchovány do vypršení)</item>
+        <item quantity="other">%d souborů bez záznamu (uchovány do vypršení)</item>
+    </plurals>
+    <string name="file_trash_incomplete">Není tu všechno, co tento příkaz smazal: některé soubory se nepodařilo uchovat.</string>
+    <string name="file_trash_restore">Obnovit</string>
+    <string name="file_trash_restore_all">Obnovit vše</string>
+    <string name="file_trash_restore_to_shared">Obnovit do sdílené složky</string>
+    <string name="file_trash_batch_footer">Obnovení vrátí soubory na původní místo. Soubor, jehož název je opět obsazen, se vrátí pod novým názvem; nic se nepřepíše. Obnovení do sdílené složky je uloží do /var/minis/shared/Restored from Trash.</string>
+    <string name="file_trash_delete_title">Smazat trvale?</string>
+    <string name="file_trash_cannot_undo">Tuto akci nelze vrátit zpět.</string>
+    <plurals name="file_trash_restored">
+        <item quantity="one">Obnovena %d položka.</item>
+        <item quantity="few">Obnoveny %d položky.</item>
+        <item quantity="many">Obnoveno %d položky.</item>
+        <item quantity="other">Obnoveno %d položek.</item>
+    </plurals>
+    <plurals name="file_trash_restored_renamed">
+        <item quantity="one">%d dostal nový název, protože původní je obsazen.</item>
+        <item quantity="few">%d dostaly nový název, protože původní jsou obsazeny.</item>
+        <item quantity="many">%d dostalo nový název, protože původní jsou obsazeny.</item>
+        <item quantity="other">%d dostalo nový název, protože původní jsou obsazeny.</item>
+    </plurals>
+    <plurals name="file_trash_restore_failed">
+        <item quantity="one">%d se nepodařilo obnovit: původní složka už neexistuje nebo v ní není místo. Použijte Obnovit do sdílené složky.</item>
+        <item quantity="few">%d se nepodařilo obnovit: původní složky už neexistují nebo v nich není místo. Použijte Obnovit do sdílené složky.</item>
+        <item quantity="many">%d se nepodařilo obnovit: původní složky už neexistují nebo v nich není místo. Použijte Obnovit do sdílené složky.</item>
+        <item quantity="other">%d se nepodařilo obnovit: původní složky už neexistují nebo v nich není místo. Použijte Obnovit do sdílené složky.</item>
+    </plurals>
+    <!-- [FEAT-261121-08] The offer to turn the Trash on, and a long copy's progress. -->
+    <string name="file_trash_turn_on_allow">Zapnout Koš a povolit</string>
+    <string name="file_trash_suggest_caption">Smazané soubory se uchovají %1$s a lze je obnovit v části Nastavení › Úložiště › Koš.</string>
+    <string name="file_trash_allow_without">Povolit jednou bez Koše</string>
+    <string name="file_trash_dont_suggest">Koš už nenavrhovat</string>
+    <string name="file_trash_now_on">Koš je zapnutý. Spravujte ho v části Nastavení › Úložiště › Koš.</string>
+    <string name="file_trash_moving">Přesouvání do Koše</string>
+    <string name="file_trash_progress_now">%1$d hotovo · %2$s · nyní %3$s (%4$s z %5$s)</string>
+    <string name="file_trash_progress">%1$d hotovo · %2$s</string>
+    <string name="file_trash_cli_title">Smazat z Koše?</string>
+    <string name="file_trash_cli_message">Asistent požádal o trvalé smazání %1$s (%2$s) z Koše. Tuto akci nelze vrátit zpět.</string>
+</resources>

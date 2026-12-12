@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- العربية (ar). Generated from the English base; keep keys in base order. -->
+<resources>
+    <string name="sched_pill_running">قيد التشغيل</string>
+    <string name="sched_pill_waiting">في الانتظار</string>
+    <string name="sched_pill_run_now">تشغيل الآن</string>
+    <string name="sched_pill_hide">إخفاء هذا العد التنازلي</string>
+    <string name="sched_pill_cancel_all">إلغاء كل المهام المجدولة</string>
+    <string name="sched_pill_cancel_all_title">هل تريد إلغاء كل المهام المجدولة؟</string>
+    <string name="sched_pill_cancel_all_confirm">إلغاء الكل</string>
+    <string name="sched_pill_not_now">ليس الآن</string>
+    <string name="sched_pill_cancel_all_message">سيتم إلغاء كل مهمة لا تزال مخططة في هذه المحادثة.</string>
+    <string name="sched_pill_a11y_title">مهمة مجدولة قادمة</string>
+    <string name="sched_pill_a11y_running">التشغيل جارٍ</string>
+    <string name="sched_pill_a11y_waiting">في انتظار انتهاء مهمة أخرى</string>
+    <string name="sched_pill_a11y_upcoming_left">التشغيل القادم · المتبقي: %1$d</string>
+    <string name="sched_pill_a11y_upcoming">التشغيل القادم</string>
+    <string name="sched_pill_a11y_run_of">التشغيل %1$d من %2$d</string>
+    <string name="sched_pill_a11y_run">التشغيل %1$d</string>
+    <string name="sched_pill_a11y_next_in">التشغيل التالي بعد %1$s</string>
+    <string name="sched_pill_a11y_more">\u200F+%1$d أخرى</string>
+    <string name="sched_pill_a11y_hint">يفتح تفاصيل المهمة</string>
+</resources>

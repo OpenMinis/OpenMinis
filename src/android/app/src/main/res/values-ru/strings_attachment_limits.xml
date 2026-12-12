@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="attachment_too_large">Вложения, не отправленные из-за слишком большого размера: %1$d. Изображения — до %2$d МБ, другие файлы — до %3$d МБ.</string>
+    <string name="attachment_image_as_file">Изображения, которые не удалось прочитать как картинки, прикреплены как файлы: %1$d.</string>
+</resources>

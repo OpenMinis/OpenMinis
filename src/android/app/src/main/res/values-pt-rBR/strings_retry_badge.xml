@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="retry_badge_a11y">Tentando de novo, tentativa %1$d de %2$d. Toque para ver as tentativas.</string>
+    <string name="retry_sheet_title">Novas tentativas automáticas</string>
+    <string name="retry_sheet_subtitle">Solicitações repetidas durante esta tarefa. A lista é limpa quando a resposta termina.</string>
+    <string name="retry_sheet_empty">Nenhuma nova tentativa nesta tarefa.</string>
+    <string name="retry_record_title">Tentativa %1$d de %2$d</string>
+    <string name="retry_record_error">Erro: %1$s</string>
+    <string name="retry_record_model">Modelo: %1$s</string>
+    <string name="retry_record_endpoint">Endpoint: %1$s</string>
+    <string name="retry_record_delay">Esperou %1$d s antes de tentar de novo</string>
+    <string name="retry_record_switched">Modelo diferente da tentativa anterior</string>
+</resources>

@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261121-07] The Trash for files the assistant deletes in a protected
+     folder: the dialog's extra wording, Settings > Storage > Trash, the page
+     that lists what is in it, and the confirmation for the `trash` command. -->
+<resources>
+    <string name="file_trash_title_cannot">Kan niet naar de Prullenbak verplaatsen</string>
+    <string name="file_trash_consequence_cannot">Deze bestanden kunnen niet in de Prullenbak worden geplaatst (er is geen ruimte, ze overschrijden de limieten, het zijn harde koppelingen of het kopiëren is mislukt). Als je toestaat, worden ze permanent verwijderd.</string>
+    <string name="file_trash_consequence_trash">Toegestane bestanden gaan naar de Prullenbak en worden %1$s bewaard.</string>
+    <string name="file_trash_consequence_cross">Deze map staat buiten de eigen opslag van de app: de bestanden worden naar de Prullenbak gekopieerd, wat even kan duren.</string>
+    <string name="file_trash_move">Naar Prullenbak verplaatsen</string>
+    <string name="file_trash_delete_permanently">Permanent verwijderen</string>
+    <plurals name="file_trash_days">
+        <item quantity="one">%d dag</item>
+        <item quantity="other">%d dagen</item>
+    </plurals>
+    <plurals name="file_trash_items">
+        <item quantity="one">%d item</item>
+        <item quantity="other">%d items</item>
+    </plurals>
+    <string name="file_trash_header">Prullenbak</string>
+    <string name="file_trash_keep_for">Bewaren gedurende</string>
+    <string name="file_trash_size_limit">Groottelimiet</string>
+    <string name="file_trash_no_limit">Geen limiet</string>
+    <string name="file_trash_in_trash">In de Prullenbak</string>
+    <string name="file_trash_empty_state">Leeg</string>
+    <string name="file_trash_items_size">%1$s · %2$s</string>
+    <string name="file_trash_empty_button">Prullenbak legen</string>
+    <string name="file_trash_any_size">elke grootte</string>
+    <string name="file_trash_footer">Indien ingeschakeld worden bestanden die de assistent in een beveiligde map verwijdert, nadat je het verwijderen toestaat, hierheen verplaatst en definitief verwijderd na de hierboven ingestelde tijd of wanneer de Prullenbak zijn groottelimiet overschrijdt. Bestanden in een externe map worden naar de eigen opslag van de app gekopieerd, wat tijd en ruimte kost; de groottelimiet geldt ook voor hen, en een los bestand groter dan %1$s wordt niet gekopieerd - je krijgt dan de vraag of je het permanent wilt verwijderen. De Prullenbak staat alleen op dit apparaat en maakt geen deel uit van back-ups.</string>
+    <string name="file_trash_turn_off_title">Prullenbak uitschakelen?</string>
+    <string name="file_trash_turn_off_message">De Prullenbak bevat %1$s. Nieuwe verwijderingen worden niet meer bewaard.</string>
+    <string name="file_trash_turn_off_keep">Bestanden bewaren tot ze verlopen</string>
+    <string name="file_trash_turn_off_empty">Prullenbak nu legen</string>
+    <string name="file_trash_empty_title">Prullenbak legen?</string>
+    <string name="file_trash_empty_message">%1$s wordt permanent verwijderd. Dit kan niet ongedaan worden gemaakt.</string>
+    <string name="file_trash_group_time">Tijd</string>
+    <string name="file_trash_group_asker">Gevraagd door</string>
+    <string name="file_trash_group_folder">Map</string>
+    <string name="file_trash_deleted_files">Verwijderde bestanden</string>
+    <string name="file_trash_is_empty">De Prullenbak is leeg.</string>
+    <string name="file_trash_ended_chat">Een beëindigde chat</string>
+    <string name="file_trash_unknown">Onbekend</string>
+    <string name="file_trash_batch_title">Verwijdering</string>
+    <string name="file_trash_files">Bestanden</string>
+    <plurals name="file_trash_orphans">
+        <item quantity="one">%d bestand zonder registratie (bewaard tot het verloopt)</item>
+        <item quantity="other">%d bestanden zonder registratie (bewaard tot ze verlopen)</item>
+    </plurals>
+    <string name="file_trash_incomplete">Niet alles wat deze opdracht heeft verwijderd staat hier: sommige bestanden konden niet worden bewaard.</string>
+    <string name="file_trash_restore">Herstellen</string>
+    <string name="file_trash_restore_all">Alles herstellen</string>
+    <string name="file_trash_restore_to_shared">Herstellen naar gedeelde map</string>
+    <string name="file_trash_batch_footer">Herstellen zet de bestanden terug op hun oorspronkelijke plek. Een bestand waarvan de naam weer bezet is, komt terug onder een nieuwe naam; er wordt niets vervangen. Herstellen naar gedeelde map zet ze in /var/minis/shared/Restored from Trash.</string>
+    <string name="file_trash_delete_title">Permanent verwijderen?</string>
+    <string name="file_trash_cannot_undo">Dit kan niet ongedaan worden gemaakt.</string>
+    <plurals name="file_trash_restored">
+        <item quantity="one">%d item hersteld.</item>
+        <item quantity="other">%d items hersteld.</item>
+    </plurals>
+    <plurals name="file_trash_restored_renamed">
+        <item quantity="one">%d heeft een nieuwe naam gekregen omdat de oorspronkelijke naam bezet is.</item>
+        <item quantity="other">%d hebben een nieuwe naam gekregen omdat de oorspronkelijke namen bezet zijn.</item>
+    </plurals>
+    <plurals name="file_trash_restore_failed">
+        <item quantity="one">%d kon niet worden hersteld: de oorspronkelijke map bestaat niet meer of heeft geen ruimte. Gebruik Herstellen naar gedeelde map.</item>
+        <item quantity="other">%d konden niet worden hersteld: de oorspronkelijke mappen bestaan niet meer of hebben geen ruimte. Gebruik Herstellen naar gedeelde map.</item>
+    </plurals>
+    <!-- [FEAT-261121-08] The offer to turn the Trash on, and a long copy's progress. -->
+    <string name="file_trash_turn_on_allow">Prullenbak aanzetten en toestaan</string>
+    <string name="file_trash_suggest_caption">Verwijderde bestanden worden %1$s bewaard en kunnen worden hersteld via Instellingen › Opslag › Prullenbak.</string>
+    <string name="file_trash_allow_without">Eenmalig toestaan zonder Prullenbak</string>
+    <string name="file_trash_dont_suggest">Prullenbak niet meer voorstellen</string>
+    <string name="file_trash_now_on">De Prullenbak staat aan. Beheer hem via Instellingen › Opslag › Prullenbak.</string>
+    <string name="file_trash_moving">Verplaatsen naar de Prullenbak</string>
+    <string name="file_trash_progress_now">%1$d klaar · %2$s · nu %3$s (%4$s van %5$s)</string>
+    <string name="file_trash_progress">%1$d klaar · %2$s</string>
+    <string name="file_trash_cli_title">Verwijderen uit de Prullenbak?</string>
+    <string name="file_trash_cli_message">De assistent vroeg om %1$s (%2$s) permanent uit de Prullenbak te verwijderen. Dit kan niet ongedaan worden gemaakt.</string>
+</resources>

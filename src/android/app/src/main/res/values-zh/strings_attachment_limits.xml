@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="attachment_too_large">因文件过大未发送的附件：%1$d 个。图片最大 %2$d MB，其他文件最大 %3$d MB。</string>
+    <string name="attachment_image_as_file">无法作为图片读取、已改为文件附件的图片：%1$d 个。</string>
+</resources>

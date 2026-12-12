@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261121-06] Delete confirmation for protected folders: the dialog,
+     its notification, and the switches in Settings. -->
+<resources>
+    <string name="file_guard_title_delete">Minis가 파일을 삭제하려고 합니다</string>
+    <string name="file_guard_title_replace">Minis가 파일을 교체하려고 합니다</string>
+    <string name="file_guard_row_folder">폴더</string>
+    <string name="file_guard_row_files">파일</string>
+    <string name="file_guard_row_asked_by">요청자</string>
+    <string name="file_guard_asker_terminal">터미널</string>
+    <string name="file_guard_asker_untitled_chat">제목 없는 채팅</string>
+    <string name="file_guard_more_waiting">외 %1$d개 대기 중</string>
+    <string name="file_guard_consequence_delete">허용하면 파일이 영구적으로 삭제되며 복원할 수 없습니다. 명령은 답변할 때까지 대기합니다.</string>
+    <string name="file_guard_consequence_replace">허용하면 기존 파일이 교체되며 현재 내용을 복원할 수 없습니다. 명령은 답변할 때까지 대기합니다.</string>
+    <string name="file_guard_other_requests">요청 %1$d개 더 대기 중</string>
+    <string name="file_guard_allow_once">한 번 허용</string>
+    <string name="file_guard_allow_session">이 채팅에서 이 폴더 허용</string>
+    <string name="file_guard_allow_terminal">다시 시작할 때까지 이 폴더 허용</string>
+    <string name="file_guard_deny">허용 안 함</string>
+    <string name="file_guard_stop_command">이 명령 중지</string>
+    <string name="file_guard_notif_channel">파일 삭제 요청</string>
+    <string name="file_guard_notif_title">Minis가 답변을 기다리고 있습니다</string>
+    <string name="file_guard_notif_body_delete">명령이 %1$s의 파일을 삭제하려고 합니다. Minis를 열어 허용하거나 거부하세요.</string>
+    <string name="file_guard_notif_body_replace">명령이 %1$s의 파일을 교체하려고 합니다. Minis를 열어 허용하거나 거부하세요.</string>
+    <string name="file_guard_settings_header">삭제 보호</string>
+    <string name="file_guard_settings_footer">어시스턴트의 셸 명령이 이 폴더의 파일을 삭제하거나 교체하기 전에 Minis가 먼저 묻습니다. 적용되지 않는 항목: 제자리에서 덮어쓰는 파일, 어시스턴트의 파일 쓰기 도구, 앱에서 직접 삭제하는 파일. 외부 폴더는 각 폴더 페이지에 별도의 스위치가 있습니다.</string>
+    <string name="file_guard_settings_shared">공유 폴더</string>
+    <string name="file_guard_settings_memory">메모리</string>
+    <string name="file_guard_settings_skills">스킬</string>
+    <string name="file_guard_settings_mcp_servers">MCP 서버</string>
+    <string name="file_guard_settings_workspace">채팅 작업 공간</string>
+    <string name="file_guard_settings_workspace_desc">기본적으로 꺼져 있습니다. 명령이 그곳에서 많은 파일을 만들고 삭제하기 때문입니다.</string>
+    <string name="file_guard_mount_confirm">삭제 전에 묻기</string>
+    <string name="file_guard_mount_confirm_desc">어시스턴트의 셸 명령이 이 폴더의 파일을 삭제하거나 교체하기 전에 묻습니다.</string>
+</resources>

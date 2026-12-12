@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [PAR-261111-03] Add Custom Voice (iOS d330dba8e, FEAT-261105-05). -->
+<resources>
+    <string name="custom_voice_add">Thêm giọng nói tùy chỉnh</string>
+    <string name="custom_voice_voice_id">ID giọng nói</string>
+    <string name="custom_voice_display_name_footer">Để trống tên hiển thị để dùng ID giọng nói.</string>
+    <string name="custom_voice_detail_footer">Thêm giọng nói tùy chỉnh ở đó bằng mục Thêm giọng nói tùy chỉnh.</string>
+</resources>

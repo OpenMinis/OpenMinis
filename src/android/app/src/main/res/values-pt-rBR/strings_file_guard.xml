@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261121-06] Delete confirmation for protected folders: the dialog,
+     its notification, and the switches in Settings. -->
+<resources>
+    <string name="file_guard_title_delete">O Minis quer excluir arquivos</string>
+    <string name="file_guard_title_replace">O Minis quer substituir arquivos</string>
+    <string name="file_guard_row_folder">Pasta</string>
+    <string name="file_guard_row_files">Arquivos</string>
+    <string name="file_guard_row_asked_by">Solicitado por</string>
+    <string name="file_guard_asker_terminal">Terminal</string>
+    <string name="file_guard_asker_untitled_chat">Conversa sem título</string>
+    <string name="file_guard_more_waiting">e mais %1$d aguardando</string>
+    <string name="file_guard_consequence_delete">Se você permitir, os arquivos serão excluídos permanentemente e não poderão ser restaurados. O comando aguarda até você responder.</string>
+    <string name="file_guard_consequence_replace">Se você permitir, os arquivos existentes serão substituídos e o conteúdo atual deles não poderá ser restaurado. O comando aguarda até você responder.</string>
+    <string name="file_guard_other_requests">Mais %1$d solicitações aguardando</string>
+    <string name="file_guard_allow_once">Permitir uma vez</string>
+    <string name="file_guard_allow_session">Permitir esta pasta nesta conversa</string>
+    <string name="file_guard_allow_terminal">Permitir para esta pasta até reiniciar</string>
+    <string name="file_guard_deny">Não permitir</string>
+    <string name="file_guard_stop_command">Parar este comando</string>
+    <string name="file_guard_notif_channel">Solicitações de exclusão de arquivos</string>
+    <string name="file_guard_notif_title">O Minis está aguardando sua resposta</string>
+    <string name="file_guard_notif_body_delete">Um comando quer excluir arquivos em %1$s. Abra o Minis para permitir ou recusar.</string>
+    <string name="file_guard_notif_body_replace">Um comando quer substituir arquivos em %1$s. Abra o Minis para permitir ou recusar.</string>
+    <string name="file_guard_settings_header">Proteção contra exclusão</string>
+    <string name="file_guard_settings_footer">O Minis pergunta antes que os comandos de shell do assistente excluam ou substituam arquivos nestas pastas. Não coberto: arquivos sobrescritos no mesmo local, as ferramentas de gravação de arquivos do assistente e arquivos que você mesmo exclui no app. Pastas externas têm um botão próprio na página de cada pasta.</string>
+    <string name="file_guard_settings_shared">Pasta compartilhada</string>
+    <string name="file_guard_settings_memory">Memória</string>
+    <string name="file_guard_settings_skills">Habilidades</string>
+    <string name="file_guard_settings_mcp_servers">Servidores MCP</string>
+    <string name="file_guard_settings_workspace">Espaços de trabalho das conversas</string>
+    <string name="file_guard_settings_workspace_desc">Desativado por padrão: os comandos criam e excluem muitos arquivos ali.</string>
+    <string name="file_guard_mount_confirm">Perguntar antes de excluir</string>
+    <string name="file_guard_mount_confirm_desc">Perguntar antes que os comandos de shell do assistente excluam ou substituam arquivos nesta pasta.</string>
+</resources>

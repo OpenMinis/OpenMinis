@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261111-08] Chat floating windows. -->
+<resources>
+    <string name="floating_window">플로팅 창</string>
+    <string name="floating_open">열기</string>
+    <string name="floating_close">닫기</string>
+    <string name="floating_icon_label">%1$s, 플로팅 창</string>
+    <string name="floating_preview_action">미리보기</string>
+    <string name="floating_settings_title">플로팅 창</string>
+    <string name="floating_settings_desc">웹 페이지, 이미지, 동영상, 오디오, 문서 미리보기를 채팅 위의 둥근 아이콘으로 접습니다. 끄면 미리보기가 예전처럼 열리고 닫힙니다.</string>
+    <string name="floating_pending_badge">대기 중인 플로팅 창</string>
+</resources>

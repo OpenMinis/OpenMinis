@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-WIDGET-V1-ANDROID] Home-screen widgets. -->
+<resources>
+    <string name="widget_chats_name">Chats</string>
+    <string name="widget_chats_desc">Je recente chats, één tik verwijderd</string>
+    <string name="widget_quick_name">Snelle acties</string>
+    <string name="widget_empty">Nog geen chats. Tik op + om te beginnen.</string>
+    <string name="widget_updated_ago">Bijgewerkt %1$s</string>
+    <string name="widget_voice">Spraak</string>
+    <string name="widget_camera">Camera</string>
+    <string name="widget_hide_content_title">Chatinhoud verbergen in widgets</string>
+    <string name="widget_hide_content_footer">Widgets op het startscherm tonen alleen chattitels, zonder berichtvoorbeeld.</string>
+    <!-- [FEAT-WIDGET-V1.5-ANDROID] Usage & Balance widget. -->
+    <string name="widget_usage_name">Gebruik en saldo</string>
+    <string name="widget_usage_desc">Tokengebruik of het saldo van een provider</string>
+    <string name="widget_usage_all_providers">Alle providers</string>
+    <string name="widget_usage_no_balance">Nog geen saldogegevens</string>
+    <string name="widget_usage_no_balance_hint">Alleen providers waarvan Minis het saldo al heeft geladen kunnen worden gekozen. Open een provider in Minis om het saldo te laden. De widget gaat nooit zelf online.</string>
+    <string name="widget_usage_items">Te tonen onderdelen</string>
+    <!-- [FEAT-WIDGET-V2-ANDROID] Chats widget: content types and scope. -->
+    <string name="widget_unfinished">Onafgerond</string>
+    <string name="widget_all_chats">Alle chats</string>
+    <string name="widget_unfinished_empty">Niets wacht op je</string>
+    <string name="widget_pinned_empty">Geen vastgezette chats</string>
+    <!-- [FEAT-WIDGET-USAGE-POLISH-ANDROID] After the change figure on the usage widget. -->
+    <string name="widget_usage_vs_previous">t.o.v. vorige periode</string>
+</resources>

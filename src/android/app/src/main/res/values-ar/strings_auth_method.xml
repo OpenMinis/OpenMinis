@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [PAR-261112-02] Add Provider > Auth Method: what each method is. -->
+<resources>
+    <string name="auth_desc_api_key_account">استخدم مفتاح API من حسابك في %1$s</string>
+    <string name="auth_desc_api_key_xai">استخدم مفتاح API من xAI Console (api.x.ai)</string>
+    <string name="auth_desc_api_key_openai">يدعم واجهة OpenAI الرسمية ونقاط النهاية المتوافقة من جهات خارجية</string>
+    <string name="auth_desc_api_key_responses">يدعم OpenAI Responses API ونقاط النهاية المتوافقة</string>
+    <string name="auth_desc_copilot_requires_github">يتطلب GitHub Copilot تسجيل الدخول باستخدام GitHub</string>
+    <string name="auth_desc_unsupported">نوع المزوّد هذا غير مدعوم على Android</string>
+    <string name="auth_desc_oauth_xai">سجّل الدخول باستخدام xAI (يتطلب SuperGrok أو X Premium+)</string>
+    <string name="auth_desc_oauth_kimi">سجّل الدخول بحسابك في Kimi (Coding Plan)</string>
+    <string name="auth_desc_oauth_github">سجّل الدخول باستخدام GitHub (يتطلب اشتراك Copilot)</string>
+    <string name="auth_desc_oauth_claude">تسجيل الدخول باستخدام حسابك على Claude</string>
+    <string name="auth_desc_oauth_google">تسجيل الدخول باستخدام Google لاستخدام Cloud Code Assist</string>
+    <string name="auth_desc_oauth_codex">تسجيل الدخول باستخدام OpenAI Codex</string>
+    <string name="auth_desc_oauth_openrouter">تسجيل الدخول باستخدام OpenRouter</string>
+</resources>

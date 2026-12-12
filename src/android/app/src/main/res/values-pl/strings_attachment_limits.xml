@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="attachment_too_large">Załączniki pominięte z powodu zbyt dużego rozmiaru: %1$d. Obrazy mogą mieć do %2$d MB, inne pliki do %3$d MB.</string>
+    <string name="attachment_image_as_file">Obrazy, których nie udało się odczytać jako obrazów, dołączono jako pliki: %1$d.</string>
+</resources>

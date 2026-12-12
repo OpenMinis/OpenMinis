@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- العربية (ar). Generated from the English base; keep keys in base order. -->
+<resources>
+    <string name="tool_fold_setting_title">طي استدعاءات الأدوات المتتالية</string>
+    <string name="tool_fold_section">استدعاءات الأدوات</string>
+    <string name="tool_fold_setting_footer">تُعرض استدعاءات الأدوات المتتالية في سطر واحد. اضغط عليه لعرض كل استدعاء.</string>
+    <string name="tool_fold_ran_n_tools">الأدوات المشغَّلة: %1$d</string>
+    <string name="tool_fold_n_failed">الفاشلة: %1$d</string>
+    <string name="tool_fold_n_cancelled">الملغاة: %1$d</string>
+    <string name="tool_fold_expand_hint">يعرض كل استدعاء أداة</string>
+    <string name="tool_fold_collapse_hint">يخفي استدعاءات الأدوات</string>
+</resources>

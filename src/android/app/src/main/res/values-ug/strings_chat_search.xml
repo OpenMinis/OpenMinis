@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ئۇيغۇرچە (ug). Machine translation from the English base, awaiting native-speaker review (FEAT-261111-10, OpenMinis/OpenMinis#479). Keep keys in base order. -->
+<resources>
+    <string name="chat_search_in_chat">سۆھبەتتىن ئىزدەش</string>
+    <string name="chat_search_placeholder">بۇ سۆھبەتتىن ئىزدەش</string>
+    <string name="chat_search_wrapped_first">بىرىنچى نەتىجىگە قايتتى</string>
+    <string name="chat_search_wrapped_last">ئاخىرقى نەتىجىگە قايتتى</string>
+    <string name="chat_search_previous">ئالدىنقى نەتىجە</string>
+    <string name="chat_search_next">كېيىنكى نەتىجە</string>
+    <string name="chat_search_result_of">نەتىجە %1$d / %2$d</string>
+    <string name="chat_search_no_results">نەتىجە يوق</string>
+    <string name="chat_search_clear">تازىلاش</string>
+    <string name="chat_search_done">تامام</string>
+</resources>

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-WIDGET-V1-ANDROID] Home-screen widget colours, dark (Android 11 and older). -->
+<resources>
+    <color name="widget_bg">#000000</color>
+    <color name="widget_card">#1C1C1E</color>
+    <color name="widget_card_elevated">#2C2C2E</color>
+    <color name="widget_divider">#38383A</color>
+    <color name="widget_text">#FFFFFF</color>
+    <color name="widget_text_secondary">#99EBEBF5</color>
+    <color name="widget_text_tertiary">#4DEBEBF5</color>
+    <color name="widget_accent">#6A94CE</color>
+</resources>

@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261121-06] Delete confirmation for protected folders: the dialog,
+     its notification, and the switches in Settings. -->
+<resources>
+    <string name="file_guard_title_delete">Minis می‌خواهد فایل‌ها را حذف کند</string>
+    <string name="file_guard_title_replace">Minis می‌خواهد فایل‌ها را جایگزین کند</string>
+    <string name="file_guard_row_folder">پوشه</string>
+    <string name="file_guard_row_files">فایل‌ها</string>
+    <string name="file_guard_row_asked_by">درخواست از</string>
+    <string name="file_guard_asker_terminal">ترمینال</string>
+    <string name="file_guard_asker_untitled_chat">گفتگوی بدون عنوان</string>
+    <string name="file_guard_more_waiting">و %1$d مورد دیگر در انتظار</string>
+    <string name="file_guard_consequence_delete">اگر اجازه دهید، فایل‌ها برای همیشه حذف می‌شوند و قابل بازیابی نیستند. دستور تا پاسخ شما منتظر می‌ماند.</string>
+    <string name="file_guard_consequence_replace">اگر اجازه دهید، فایل‌های موجود جایگزین می‌شوند و محتوای فعلی آن‌ها قابل بازیابی نیست. دستور تا پاسخ شما منتظر می‌ماند.</string>
+    <string name="file_guard_other_requests">%1$d درخواست دیگر در انتظار</string>
+    <string name="file_guard_allow_once">فقط یک‌بار مجاز باشد</string>
+    <string name="file_guard_allow_session">مجاز کردن این پوشه برای این گفتگو</string>
+    <string name="file_guard_allow_terminal">مجاز کردن این پوشه تا راه‌اندازی مجدد</string>
+    <string name="file_guard_deny">مجاز نباشد</string>
+    <string name="file_guard_stop_command">توقف این دستور</string>
+    <string name="file_guard_notif_channel">درخواست‌های حذف فایل</string>
+    <string name="file_guard_notif_title">Minis منتظر پاسخ شماست</string>
+    <string name="file_guard_notif_body_delete">یک دستور می‌خواهد فایل‌هایی را در %1$s حذف کند. برای اجازه یا رد، Minis را باز کنید.</string>
+    <string name="file_guard_notif_body_replace">یک دستور می‌خواهد فایل‌هایی را در %1$s جایگزین کند. برای اجازه یا رد، Minis را باز کنید.</string>
+    <string name="file_guard_settings_header">محافظت در برابر حذف</string>
+    <string name="file_guard_settings_footer">Minis پیش از آنکه دستورهای شل دستیار فایل‌های این پوشه‌ها را حذف یا جایگزین کنند، از شما می‌پرسد. شامل این موارد نمی‌شود: فایل‌هایی که در همان جا بازنویسی می‌شوند، ابزارهای نوشتن فایل دستیار و فایل‌هایی که خودتان در برنامه حذف می‌کنید. پوشه‌های خارجی در صفحهٔ هر پوشه کلید جداگانه دارند.</string>
+    <string name="file_guard_settings_shared">پوشه اشتراکی</string>
+    <string name="file_guard_settings_memory">حافظه</string>
+    <string name="file_guard_settings_skills">مهارت‌ها</string>
+    <string name="file_guard_settings_mcp_servers">سرورهای MCP</string>
+    <string name="file_guard_settings_workspace">فضاهای کاری گفتگو</string>
+    <string name="file_guard_settings_workspace_desc">به‌طور پیش‌فرض خاموش است: دستورها در آنجا فایل‌های زیادی می‌سازند و حذف می‌کنند.</string>
+    <string name="file_guard_mount_confirm">پرسش پیش از حذف</string>
+    <string name="file_guard_mount_confirm_desc">پیش از آنکه دستورهای شل دستیار فایل‌های این پوشه را حذف یا جایگزین کنند، پرسیده شود.</string>
+</resources>

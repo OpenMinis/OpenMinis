@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="add_to_chat_input">Adaugă în câmpul de chat</string>
+    <string name="add_to_chat_input_short">În chat</string>
+    <string name="add_to_chat_input_already">Este deja în câmp</string>
+    <string name="add_to_chat_input_missing">Acest fișier nu mai există</string>
+    <string name="add_to_chat_input_failed">Fișierul nu a putut fi adăugat în câmp</string>
+    <string name="add_to_chat_input_added">Adăugat în câmpul de chat</string>
+</resources>

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="add_to_chat_input">Přidat do pole chatu</string>
+    <string name="add_to_chat_input_short">Do chatu</string>
+    <string name="add_to_chat_input_already">Už je v poli</string>
+    <string name="add_to_chat_input_missing">Tento soubor už neexistuje</string>
+    <string name="add_to_chat_input_failed">Soubor se nepodařilo přidat do pole</string>
+    <string name="add_to_chat_input_added">Přidáno do pole chatu</string>
+</resources>

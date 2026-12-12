@@ -4,4 +4,11 @@
     <string name="chat_search_no_results">결과 없음</string>
     <string name="chat_search_clear">지우기</string>
     <string name="chat_search_done">완료</string>
+    <string name="chat_search_in_chat">채팅에서 검색</string>
+    <string name="chat_search_placeholder">이 채팅 검색</string>
+    <string name="chat_search_wrapped_first">첫 번째 결과로 돌아갔습니다</string>
+    <string name="chat_search_wrapped_last">마지막 결과로 돌아갔습니다</string>
+    <string name="chat_search_previous">이전 결과</string>
+    <string name="chat_search_next">다음 결과</string>
+    <string name="chat_search_result_of">결과 %2$d개 중 %1$d번째</string>
 </resources>

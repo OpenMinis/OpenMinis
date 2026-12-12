@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="usage_range_today">วันนี้</string>
+    <string name="usage_range_7d">7 วัน</string>
+    <string name="usage_range_30d">30 วัน</string>
+    <string name="usage_range_all">ทั้งหมด</string>
+    <string name="usage_range_caption_fmt">%1$s · เวลาท้องถิ่น</string>
+    <string name="usage_total_tokens">โทเค็นทั้งหมด (รวมแคช)</string>
+    <string name="usage_non_cached_fmt">ไม่รวมการอ่านแคช %1$s</string>
+    <string name="usage_daily_avg_fmt">เฉลี่ยต่อวัน %1$s</string>
+    <string name="usage_active_days_fmt">ใช้งาน %1$d/%2$d วัน</string>
+    <string name="usage_seg_input">อินพุต</string>
+    <string name="usage_seg_cache_write">เขียนแคช</string>
+    <string name="usage_seg_cache_read">อ่านแคช</string>
+    <string name="usage_seg_output">เอาต์พุต</string>
+    <string name="usage_cache_hit">อัตราการใช้แคช</string>
+    <string name="usage_cache_basis_fmt">อิงจากอินพุต %1$s</string>
+    <string name="usage_trend">แนวโน้ม</string>
+    <string name="usage_trend_peak_fmt">สูงสุด %1$s</string>
+    <string name="usage_today_short">วันนี้</string>
+    <string name="usage_a11y_chart_fmt">แผนภูมิการใช้งาน โทเค็นรวม %1$s สูงสุด %2$s ในวันที่ %3$s</string>
+    <string name="usage_dim_provider">ผู้ให้บริการ</string>
+    <string name="usage_dim_model">โมเดล</string>
+    <string name="usage_merge_models">รวมโมเดลเดียวกัน</string>
+    <plurals name="usage_n_models">
+        <item quantity="other">%1$d โมเดล</item>
+    </plurals>
+    <plurals name="usage_n_providers">
+        <item quantity="other">%1$d ผู้ให้บริการ</item>
+    </plurals>
+    <string name="usage_other_fmt">อื่นๆ (%1$d)</string>
+    <string name="usage_removed_instances">อินสแตนซ์ที่ถูกลบ</string>
+    <string name="usage_instance_unknown">ไม่ได้บันทึกอินสแตนซ์</string>
+    <string name="usage_unknown_provider">ไม่ทราบ</string>
+    <string name="usage_unknown_model">โมเดลที่ไม่รู้จัก</string>
+    <string name="usage_raw_ids_fmt">ID ดิบ: %1$s</string>
+    <string name="usage_detail_fresh_input">อินพุตใหม่</string>
+    <string name="usage_empty_all">ยังไม่มีข้อมูลการใช้งาน การใช้โทเค็นจะแสดงที่นี่หลังจากคุณแชท</string>
+    <string name="usage_empty_range">ไม่มีการใช้งานในช่วงนี้</string>
+    <string name="usage_show_all">แสดงตลอดเวลา</string>
+    <string name="usage_error">อ่านการใช้งานไม่ได้</string>
+    <string name="usage_retry">ลองอีกครั้ง</string>
+    <string name="usage_note_retained">อิงจากแชทที่คุณยังมีอยู่ แชทที่ถูกลบจะไม่นับรวม</string>
+    <string name="usage_note_background">ไม่รวมการเรียกเบื้องหลัง เช่น การสร้างชื่อและการบีบอัดบริบท</string>
+    <string name="usage_counting_header">การนับ</string>
+    <string name="usage_counting_footer">การใช้งานคำนวณจากแชทของคุณทุกครั้งที่เปิดหน้านี้ ตัวเลือกเหล่านี้เปลี่ยนเฉพาะสิ่งที่นับบนอุปกรณ์นี้ จะไม่มีแชทหรือตัวเลขใดถูกลบ</string>
+    <string name="usage_new_period">เริ่มช่วงใหม่</string>
+    <string name="usage_new_period_hint">นับตั้งแต่ตอนนี้ เช่น ตอนเริ่มรอบการเรียกเก็บเงิน</string>
+    <string name="usage_counting_since_fmt">นับตั้งแต่ %1$s แตะเพื่อเริ่มใหม่จากตอนนี้</string>
+    <string name="usage_count_all_again">นับการใช้งานทั้งหมดอีกครั้ง</string>
+    <string name="usage_hide_removed">ซ่อนผู้ให้บริการที่ถูกลบ</string>
+    <string name="usage_hide_removed_hint">ไม่รวมการใช้งานของผู้ให้บริการที่คุณลบใน การตั้งค่า → ผู้ให้บริการ</string>
+    <string name="usage_new_period_confirm_title">เริ่มช่วงใหม่ไหม?</string>
+    <string name="usage_new_period_confirm_body">การใช้งานก่อนตอนนี้จะไม่นับในหน้านี้อีก ไม่มีอะไรถูกลบ: “นับการใช้งานทั้งหมดอีกครั้ง” จะนำกลับมา</string>
+    <string name="usage_new_period_confirm">เริ่ม</string>
+</resources>

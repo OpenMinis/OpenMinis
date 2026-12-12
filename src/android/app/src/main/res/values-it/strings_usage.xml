@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="usage_range_today">Oggi</string>
+    <string name="usage_range_7d">7 giorni</string>
+    <string name="usage_range_30d">30 giorni</string>
+    <string name="usage_range_all">Tutto</string>
+    <string name="usage_range_caption_fmt">%1$s · ora locale</string>
+    <string name="usage_total_tokens">Token totali (cache inclusa)</string>
+    <string name="usage_non_cached_fmt">Esclusa la lettura della cache %1$s</string>
+    <string name="usage_daily_avg_fmt">Media giornaliera %1$s</string>
+    <string name="usage_active_days_fmt">Attivo %1$d/%2$d giorni</string>
+    <string name="usage_seg_input">Input</string>
+    <string name="usage_seg_cache_write">Scrittura cache</string>
+    <string name="usage_seg_cache_read">Lettura cache</string>
+    <string name="usage_seg_output">Output</string>
+    <string name="usage_cache_hit">Percentuale di hit della cache</string>
+    <string name="usage_cache_basis_fmt">Basato sul %1$s dell\'input</string>
+    <string name="usage_trend">Andamento</string>
+    <string name="usage_trend_peak_fmt">Picco %1$s</string>
+    <string name="usage_today_short">Oggi</string>
+    <string name="usage_a11y_chart_fmt">Grafico di utilizzo. Totale %1$s token, massimo %2$s il %3$s</string>
+    <string name="usage_dim_provider">Provider</string>
+    <string name="usage_dim_model">Modelli</string>
+    <string name="usage_merge_models">Unisci lo stesso modello</string>
+    <plurals name="usage_n_models">
+        <item quantity="one">%1$d modello</item>
+        <item quantity="many">%1$d modelli</item>
+        <item quantity="other">%1$d modelli</item>
+    </plurals>
+    <plurals name="usage_n_providers">
+        <item quantity="one">%1$d provider</item>
+        <item quantity="many">%1$d provider</item>
+        <item quantity="other">%1$d provider</item>
+    </plurals>
+    <string name="usage_other_fmt">Altri (%1$d)</string>
+    <string name="usage_removed_instances">Istanze rimosse</string>
+    <string name="usage_instance_unknown">Istanza non registrata</string>
+    <string name="usage_unknown_provider">Sconosciuto</string>
+    <string name="usage_unknown_model">Modello sconosciuto</string>
+    <string name="usage_raw_ids_fmt">ID originali: %1$s</string>
+    <string name="usage_detail_fresh_input">Input nuovo</string>
+    <string name="usage_empty_all">Ancora nessun dato di utilizzo. L\'utilizzo dei token compare qui dopo che hai chattato.</string>
+    <string name="usage_empty_range">Nessun utilizzo in questo periodo</string>
+    <string name="usage_show_all">Mostra tutto il periodo</string>
+    <string name="usage_error">Impossibile leggere l\'utilizzo</string>
+    <string name="usage_retry">Riprova</string>
+    <string name="usage_note_retained">Basato sulle chat che hai ancora; le chat eliminate non vengono conteggiate.</string>
+    <string name="usage_note_background">Esclude le chiamate in background, come la generazione dei titoli e la compattazione del contesto.</string>
+    <string name="usage_counting_header">Conteggio</string>
+    <string name="usage_counting_footer">L\'utilizzo viene calcolato dalle tue chat a ogni apertura di questa pagina. Queste scelte cambiano solo ciò che viene conteggiato su questo dispositivo; nessuna chat o cifra viene eliminata.</string>
+    <string name="usage_new_period">Inizia un nuovo periodo</string>
+    <string name="usage_new_period_hint">Conta da ora in poi, ad esempio all\'inizio di un ciclo di fatturazione.</string>
+    <string name="usage_counting_since_fmt">Conteggio dal %1$s. Tocca per ricominciare da ora.</string>
+    <string name="usage_count_all_again">Conta di nuovo tutto l\'utilizzo</string>
+    <string name="usage_hide_removed">Nascondi i provider eliminati</string>
+    <string name="usage_hide_removed_hint">Escludi l\'utilizzo dei provider rimossi in Impostazioni → Provider.</string>
+    <string name="usage_new_period_confirm_title">Iniziare un nuovo periodo?</string>
+    <string name="usage_new_period_confirm_body">L\'utilizzo precedente a ora non verrà più conteggiato in questa pagina. Non viene eliminato nulla: “Conta di nuovo tutto l\'utilizzo” lo riporta.</string>
+    <string name="usage_new_period_confirm">Avvia</string>
+</resources>

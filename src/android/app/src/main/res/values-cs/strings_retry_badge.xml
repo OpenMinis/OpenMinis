@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="retry_badge_a11y">Opakování, pokus %1$d z %2$d. Klepnutím zobrazíš opakování.</string>
+    <string name="retry_sheet_title">Automatická opakování</string>
+    <string name="retry_sheet_subtitle">Požadavky opakované během této úlohy. Seznam se vymaže, až odpověď skončí.</string>
+    <string name="retry_sheet_empty">V této úloze žádná opakování.</string>
+    <string name="retry_record_title">Opakování %1$d z %2$d</string>
+    <string name="retry_record_error">Chyba: %1$s</string>
+    <string name="retry_record_model">Model: %1$s</string>
+    <string name="retry_record_endpoint">Endpoint: %1$s</string>
+    <string name="retry_record_delay">Před opakováním čekáno %1$d s</string>
+    <string name="retry_record_switched">Jiný model než při předchozím opakování</string>
+</resources>

@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261121-07] The Trash for files the assistant deletes in a protected
+     folder: the dialog's extra wording, Settings > Storage > Trash, the page
+     that lists what is in it, and the confirmation for the `trash` command. -->
+<resources>
+    <string name="file_trash_title_cannot">ئەخلەت چىلىكىغا يۆتكىگىلى بولمىدى</string>
+    <string name="file_trash_consequence_cannot">بۇ ھۆججەتلەرنى ئەخلەت چىلىكىغا سالغىلى بولمايدۇ (بوشلۇق يېتىشمەيدۇ، چەكتىن ئېشىپ كەتكەن، قاتتىق ئۇلىنىش ياكى كۆچۈرۈش مەغلۇب بولدى). ئەگەر رۇخسەت قىلساڭىز، ئۇلار مەڭگۈلۈك ئۆچۈرۈلىدۇ.</string>
+    <string name="file_trash_consequence_trash">رۇخسەت قىلىنغان ھۆججەتلەر ئەخلەت چىلىكىغا كېتىدۇ ۋە %1$s ساقلىنىدۇ.</string>
+    <string name="file_trash_consequence_cross">بۇ قىسقۇچ ئەپنىڭ ئۆز ساقلاش بوشلۇقىنىڭ سىرتىدا: ھۆججەتلەر ئەخلەت چىلىكىغا كۆچۈرۈلىدۇ، بۇنىڭغا بىر ئاز ۋاقىت كېتىشى مۇمكىن.</string>
+    <string name="file_trash_move">ئەخلەت چىلىكىغا يۆتكە</string>
+    <string name="file_trash_delete_permanently">مەڭگۈلۈك ئۆچۈر</string>
+    <plurals name="file_trash_days">
+        <item quantity="one">%d كۈن</item>
+        <item quantity="other">%d كۈن</item>
+    </plurals>
+    <plurals name="file_trash_items">
+        <item quantity="one">%d تۈر</item>
+        <item quantity="other">%d تۈر</item>
+    </plurals>
+    <string name="file_trash_header">ئەخلەت چىلىكى</string>
+    <string name="file_trash_keep_for">ساقلاش ۋاقتى</string>
+    <string name="file_trash_size_limit">چوڭلۇق چېكى</string>
+    <string name="file_trash_no_limit">چەكسىز</string>
+    <string name="file_trash_in_trash">ئەخلەت چىلىكىدا</string>
+    <string name="file_trash_empty_state">بوش</string>
+    <string name="file_trash_items_size">%1$s · %2$s</string>
+    <string name="file_trash_empty_button">ئەخلەت چىلىكىنى بوشات</string>
+    <string name="file_trash_any_size">ھەر قانداق چوڭلۇق</string>
+    <string name="file_trash_footer">ئېچىلغاندا، ياردەمچى قوغدالغان قىسقۇچتا ئۆچۈرگەن ھۆججەتلەر سىز ئۆچۈرۈشكە رۇخسەت قىلغاندىن كېيىن بۇ يەرگە يۆتكىلىدۇ، ھەمدە يۇقىرىدىكى ۋاقىت توشقاندا ياكى ئەخلەت چىلىكى چوڭلۇق چېكىدىن ئاشقاندا پۈتۈنلەي ئۆچۈرۈلىدۇ. سىرتقى قىسقۇچتىكى ھۆججەتلەر ئەپنىڭ ئۆز ساقلاش بوشلۇقىغا كۆچۈرۈلىدۇ، بۇ ۋاقىت ۋە بوشلۇق ئېلىدۇ؛ چوڭلۇق چېكى ئۇلارغىمۇ ماس كېلىدۇ، %1$s دىن چوڭ بىرەر ھۆججەت كۆچۈرۈلمەيدۇ - ئۇ چاغدا ئۇنى مەڭگۈلۈك ئۆچۈرۈش-ئۆچۈرمەسلىكىڭىز سورىلىدۇ. ئەخلەت چىلىكى پەقەت بۇ ئۈسكۈنىدىلا بولىدۇ ۋە زاپاسلاشقا كىرمەيدۇ.</string>
+    <string name="file_trash_turn_off_title">ئەخلەت چىلىكىنى ئۆچۈرەمسىز؟</string>
+    <string name="file_trash_turn_off_message">ئەخلەت چىلىكىدا %1$s بار. يېڭى ئۆچۈرۈلگەنلەر ئەمدى ساقلانمايدۇ.</string>
+    <string name="file_trash_turn_off_keep">ھۆججەتلەرنى مۇددىتى توشقىچە ساقلا</string>
+    <string name="file_trash_turn_off_empty">ئەخلەت چىلىكىنى ھازىر بوشات</string>
+    <string name="file_trash_empty_title">ئەخلەت چىلىكىنى بوشىتامسىز؟</string>
+    <string name="file_trash_empty_message">%1$s مەڭگۈلۈك ئۆچۈرۈلىدۇ. بۇنى ئەسلىگە كەلتۈرگىلى بولمايدۇ.</string>
+    <string name="file_trash_group_time">ۋاقىت</string>
+    <string name="file_trash_group_asker">ئىلتىماس قىلغۇچى</string>
+    <string name="file_trash_group_folder">قىسقۇچ</string>
+    <string name="file_trash_deleted_files">ئۆچۈرۈلگەن ھۆججەتلەر</string>
+    <string name="file_trash_is_empty">ئەخلەت چىلىكى بوش.</string>
+    <string name="file_trash_ended_chat">ئاخىرلاشقان سۆھبەت</string>
+    <string name="file_trash_unknown">نامەلۇم</string>
+    <string name="file_trash_batch_title">ئۆچۈرۈش</string>
+    <string name="file_trash_files">ھۆججەتلەر</string>
+    <plurals name="file_trash_orphans">
+        <item quantity="one">خاتىرىسىز %d ھۆججەت (مۇددىتى توشقىچە ساقلىنىدۇ)</item>
+        <item quantity="other">خاتىرىسىز %d ھۆججەت (مۇددىتى توشقىچە ساقلىنىدۇ)</item>
+    </plurals>
+    <string name="file_trash_incomplete">بۇ بۇيرۇق ئۆچۈرگەنلەرنىڭ ھەممىسى بۇ يەردە ئەمەس: بەزى ھۆججەتلەرنى ساقلىغىلى بولمىدى.</string>
+    <string name="file_trash_restore">ئەسلىگە كەلتۈر</string>
+    <string name="file_trash_restore_all">ھەممىنى ئەسلىگە كەلتۈر</string>
+    <string name="file_trash_restore_to_shared">ھەمبەھىرلەنگەن قىسقۇچقا ئەسلىگە كەلتۈر</string>
+    <string name="file_trash_batch_footer">ئەسلىگە كەلتۈرۈش ھۆججەتلەرنى ئەسلىدىكى ئورنىغا قايتۇرىدۇ. ئىسمى قايتا ئىگىلىۋېلىنغان ھۆججەت يېڭى ئىسىم بىلەن قايتىدۇ؛ ھېچنېمە ئالماشتۇرۇلمايدۇ. ھەمبەھىرلەنگەن قىسقۇچقا ئەسلىگە كەلتۈرۈش ئۇلارنى /var/minis/shared/Restored from Trash غا قويىدۇ.</string>
+    <string name="file_trash_delete_title">مەڭگۈلۈك ئۆچۈرەمسىز؟</string>
+    <string name="file_trash_cannot_undo">بۇنى ئەسلىگە كەلتۈرگىلى بولمايدۇ.</string>
+    <plurals name="file_trash_restored">
+        <item quantity="one">%d تۈر ئەسلىگە كەلتۈرۈلدى.</item>
+        <item quantity="other">%d تۈر ئەسلىگە كەلتۈرۈلدى.</item>
+    </plurals>
+    <plurals name="file_trash_restored_renamed">
+        <item quantity="one">ئەسلى ئىسىم ئىگىلىۋېلىنغاچقا %d تۈرگە يېڭى ئىسىم بېرىلدى.</item>
+        <item quantity="other">ئەسلى ئىسىملار ئىگىلىۋېلىنغاچقا %d تۈرگە يېڭى ئىسىم بېرىلدى.</item>
+    </plurals>
+    <plurals name="file_trash_restore_failed">
+        <item quantity="one">%d تۈرنى ئەسلىگە كەلتۈرگىلى بولمىدى: ئەسلى قىسقۇچ ئەمدى يوق ياكى بوشلۇقى يوق. «ھەمبەھىرلەنگەن قىسقۇچقا ئەسلىگە كەلتۈر» نى ئىشلىتىڭ.</item>
+        <item quantity="other">%d تۈرنى ئەسلىگە كەلتۈرگىلى بولمىدى: ئەسلى قىسقۇچلار ئەمدى يوق ياكى بوشلۇقى يوق. «ھەمبەھىرلەنگەن قىسقۇچقا ئەسلىگە كەلتۈر» نى ئىشلىتىڭ.</item>
+    </plurals>
+    <!-- [FEAT-261121-08] The offer to turn the Trash on, and a long copy's progress. -->
+    <string name="file_trash_turn_on_allow">ئەخلەت چىلىكىنى ئاچ ۋە رۇخسەت قىل</string>
+    <string name="file_trash_suggest_caption">ئۆچۈرۈلگەن ھۆججەتلەر %1$s ساقلىنىدۇ ۋە تەڭشەك › ساقلاش بوشلۇقى › ئەخلەت چىلىكى دىن ئەسلىگە كەلتۈرگىلى بولىدۇ.</string>
+    <string name="file_trash_allow_without">بىر قېتىم ئەخلەت چىلىكىسىز رۇخسەت قىل</string>
+    <string name="file_trash_dont_suggest">ئەخلەت چىلىكىنى قايتا تەكلىپ قىلما</string>
+    <string name="file_trash_now_on">ئەخلەت چىلىكى ئېچىلدى. تەڭشەك › ساقلاش بوشلۇقى › ئەخلەت چىلىكى دىن باشقۇرۇڭ.</string>
+    <string name="file_trash_moving">ئەخلەت چىلىكىگە يۆتكەلمەكتە</string>
+    <string name="file_trash_progress_now">%1$d تامام · %2$s · ھازىر %3$s (%4$s / %5$s)</string>
+    <string name="file_trash_progress">%1$d تامام · %2$s</string>
+    <string name="file_trash_cli_title">ئەخلەت چىلىكىدىن ئۆچۈرەمسىز؟</string>
+    <string name="file_trash_cli_message">ياردەمچى %1$s (%2$s) نى ئەخلەت چىلىكىدىن مەڭگۈلۈك ئۆچۈرۈشنى تەلەپ قىلدى. بۇنى ئەسلىگە كەلتۈرگىلى بولمايدۇ.</string>
+</resources>

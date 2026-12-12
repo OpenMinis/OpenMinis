@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="usage_range_today">Dzisiaj</string>
+    <string name="usage_range_7d">7 dni</string>
+    <string name="usage_range_30d">30 dni</string>
+    <string name="usage_range_all">Wszystko</string>
+    <string name="usage_range_caption_fmt">%1$s · czas lokalny</string>
+    <string name="usage_total_tokens">Łącznie tokenów (z pamięcią podręczną)</string>
+    <string name="usage_non_cached_fmt">Bez odczytów z pamięci podręcznej: %1$s</string>
+    <string name="usage_daily_avg_fmt">Śr. dziennie: %1$s</string>
+    <string name="usage_active_days_fmt">Aktywne dni: %1$d/%2$d</string>
+    <string name="usage_seg_input">Wejście</string>
+    <string name="usage_seg_cache_write">Zapis do pamięci podręcznej</string>
+    <string name="usage_seg_cache_read">Odczyt z pamięci podręcznej</string>
+    <string name="usage_seg_output">Wyjście</string>
+    <string name="usage_cache_hit">Skuteczność pamięci podręcznej</string>
+    <string name="usage_cache_basis_fmt">Na podstawie %1$s wejścia</string>
+    <string name="usage_trend">Trend</string>
+    <string name="usage_trend_peak_fmt">Szczyt: %1$s</string>
+    <string name="usage_today_short">Dzisiaj</string>
+    <string name="usage_a11y_chart_fmt">Wykres użycia. Łącznie tokenów: %1$s, najwięcej: %2$s w dniu %3$s</string>
+    <string name="usage_dim_provider">Dostawcy</string>
+    <string name="usage_dim_model">Modele</string>
+    <string name="usage_merge_models">Połącz ten sam model</string>
+    <plurals name="usage_n_models">
+        <item quantity="one">%1$d model</item>
+        <item quantity="few">%1$d modele</item>
+        <item quantity="many">%1$d modeli</item>
+        <item quantity="other">%1$d modeli</item>
+    </plurals>
+    <plurals name="usage_n_providers">
+        <item quantity="one">%1$d dostawca</item>
+        <item quantity="few">%1$d dostawców</item>
+        <item quantity="many">%1$d dostawców</item>
+        <item quantity="other">%1$d dostawców</item>
+    </plurals>
+    <string name="usage_other_fmt">Inne (%1$d)</string>
+    <string name="usage_removed_instances">Usunięte instancje</string>
+    <string name="usage_instance_unknown">Instancja niezapisana</string>
+    <string name="usage_unknown_provider">Nieznane</string>
+    <string name="usage_unknown_model">Nieznany model</string>
+    <string name="usage_raw_ids_fmt">Surowe ID: %1$s</string>
+    <string name="usage_detail_fresh_input">Nowe wejście</string>
+    <string name="usage_empty_all">Brak jeszcze danych o użyciu. Zużycie tokenów pojawi się tutaj po rozmowie.</string>
+    <string name="usage_empty_range">Brak użycia w tym okresie</string>
+    <string name="usage_show_all">Pokaż cały czas</string>
+    <string name="usage_error">Nie udało się odczytać użycia</string>
+    <string name="usage_retry">Ponów</string>
+    <string name="usage_note_retained">Na podstawie czatów, które nadal masz; usunięte czaty nie są liczone.</string>
+    <string name="usage_note_background">Nie obejmuje wywołań w tle, takich jak generowanie tytułów i kompresja kontekstu.</string>
+    <string name="usage_counting_header">Liczenie</string>
+    <string name="usage_counting_footer">Użycie jest obliczane z Twoich czatów przy każdym otwarciu tej strony. Te wybory zmieniają tylko to, co jest liczone na tym urządzeniu; żaden czat ani wartość nie jest usuwana.</string>
+    <string name="usage_new_period">Rozpocznij nowy okres</string>
+    <string name="usage_new_period_hint">Licz od teraz, np. na początku cyklu rozliczeniowego.</string>
+    <string name="usage_counting_since_fmt">Liczenie od %1$s. Dotknij, aby zacząć od nowa od teraz.</string>
+    <string name="usage_count_all_again">Licz ponownie całe użycie</string>
+    <string name="usage_hide_removed">Ukryj usuniętych dostawców</string>
+    <string name="usage_hide_removed_hint">Pomiń użycie dostawców usuniętych w Ustawienia → Dostawcy.</string>
+    <string name="usage_new_period_confirm_title">Rozpocząć nowy okres?</string>
+    <string name="usage_new_period_confirm_body">Użycie sprzed teraz nie będzie już liczone na tej stronie. Nic nie jest usuwane: „Licz ponownie całe użycie” je przywraca.</string>
+    <string name="usage_new_period_confirm">Rozpocznij</string>
+</resources>

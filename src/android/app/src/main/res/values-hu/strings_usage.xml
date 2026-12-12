@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="usage_range_today">Ma</string>
+    <string name="usage_range_7d">7 nap</string>
+    <string name="usage_range_30d">30 nap</string>
+    <string name="usage_range_all">Összes</string>
+    <string name="usage_range_caption_fmt">%1$s · helyi idő</string>
+    <string name="usage_total_tokens">Összes token (gyorsítótárral)</string>
+    <string name="usage_non_cached_fmt">Gyorsítótár-olvasások nélkül %1$s</string>
+    <string name="usage_daily_avg_fmt">Napi átlag %1$s</string>
+    <string name="usage_active_days_fmt">Aktív %1$d/%2$d nap</string>
+    <string name="usage_seg_input">Bemenet</string>
+    <string name="usage_seg_cache_write">Gyorsítótár-írás</string>
+    <string name="usage_seg_cache_read">Gyorsítótár-olvasás</string>
+    <string name="usage_seg_output">Kimenet</string>
+    <string name="usage_cache_hit">Gyorsítótár-találati arány</string>
+    <string name="usage_cache_basis_fmt">A bemenet %1$s mennyisége alapján</string>
+    <string name="usage_trend">Trend</string>
+    <string name="usage_trend_peak_fmt">Csúcs %1$s</string>
+    <string name="usage_today_short">Ma</string>
+    <string name="usage_a11y_chart_fmt">Használati diagram. Összesen %1$s token, legmagasabb %2$s, ekkor: %3$s</string>
+    <string name="usage_dim_provider">Szolgáltatók</string>
+    <string name="usage_dim_model">Modellek</string>
+    <string name="usage_merge_models">Azonos modell összevonása</string>
+    <plurals name="usage_n_models">
+        <item quantity="one">%1$d modell</item>
+        <item quantity="other">%1$d modell</item>
+    </plurals>
+    <plurals name="usage_n_providers">
+        <item quantity="one">%1$d szolgáltató</item>
+        <item quantity="other">%1$d szolgáltató</item>
+    </plurals>
+    <string name="usage_other_fmt">Egyéb (%1$d)</string>
+    <string name="usage_removed_instances">Eltávolított példányok</string>
+    <string name="usage_instance_unknown">A példány nincs rögzítve</string>
+    <string name="usage_unknown_provider">Ismeretlen</string>
+    <string name="usage_unknown_model">Ismeretlen modell</string>
+    <string name="usage_raw_ids_fmt">Nyers azonosítók: %1$s</string>
+    <string name="usage_detail_fresh_input">Új bemenet</string>
+    <string name="usage_empty_all">Még nincs használati adat. A tokenhasználat a csevegés után jelenik meg itt.</string>
+    <string name="usage_empty_range">Nincs használat ebben az időszakban</string>
+    <string name="usage_show_all">Teljes időszak megjelenítése</string>
+    <string name="usage_error">A használat nem olvasható</string>
+    <string name="usage_retry">Újra</string>
+    <string name="usage_note_retained">A még meglévő csevegéseken alapul; a törölt csevegések nem számítanak bele.</string>
+    <string name="usage_note_background">Nem tartalmazza a háttérhívásokat, például a címgenerálást és a kontextus tömörítését.</string>
+    <string name="usage_counting_header">Számlálás</string>
+    <string name="usage_counting_footer">A használatot a rendszer minden alkalommal a csevegéseidből számolja ki, amikor megnyitod ezt az oldalt. Ezek a beállítások csak azt változtatják meg, hogy mi számít ezen az eszközön; egyetlen csevegés vagy adat sem törlődik.</string>
+    <string name="usage_new_period">Új időszak indítása</string>
+    <string name="usage_new_period_hint">Számlálás mostantól, például egy számlázási ciklus elején.</string>
+    <string name="usage_counting_since_fmt">Számlálás ettől: %1$s. Koppints az újrakezdéshez mostantól.</string>
+    <string name="usage_count_all_again">Teljes használat újraszámlálása</string>
+    <string name="usage_hide_removed">Törölt szolgáltatók elrejtése</string>
+    <string name="usage_hide_removed_hint">Kihagyja a Beállítások → Szolgáltatók alatt eltávolított szolgáltatók használatát.</string>
+    <string name="usage_new_period_confirm_title">Új időszakot indítasz?</string>
+    <string name="usage_new_period_confirm_body">A mostani időpont előtti használat ezen az oldalon már nem számít bele. Semmi sem törlődik: a „Teljes használat újraszámlálása” visszahozza.</string>
+    <string name="usage_new_period_confirm">Indítás</string>
+</resources>

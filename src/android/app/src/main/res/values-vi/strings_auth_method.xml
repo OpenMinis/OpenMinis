@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [PAR-261112-02] Add Provider > Auth Method: what each method is. -->
+<resources>
+    <string name="auth_desc_api_key_account">Dùng API Key từ tài khoản %1$s của bạn</string>
+    <string name="auth_desc_api_key_xai">Dùng API Key từ xAI Console của bạn (api.x.ai)</string>
+    <string name="auth_desc_api_key_openai">Hỗ trợ API chính thức của OpenAI và các điểm cuối tương thích của bên thứ ba</string>
+    <string name="auth_desc_api_key_responses">Hỗ trợ OpenAI Responses API và các điểm cuối tương thích</string>
+    <string name="auth_desc_copilot_requires_github">GitHub Copilot yêu cầu đăng nhập bằng GitHub</string>
+    <string name="auth_desc_unsupported">Loại nhà cung cấp này không được hỗ trợ trên Android</string>
+    <string name="auth_desc_oauth_xai">Đăng nhập bằng xAI (cần SuperGrok hoặc X Premium+)</string>
+    <string name="auth_desc_oauth_kimi">Đăng nhập bằng tài khoản Kimi của bạn (Coding Plan)</string>
+    <string name="auth_desc_oauth_github">Đăng nhập bằng GitHub (cần gói đăng ký Copilot)</string>
+    <string name="auth_desc_oauth_claude">Đăng nhập bằng tài khoản Claude của bạn</string>
+    <string name="auth_desc_oauth_google">Đăng nhập bằng Google để dùng Cloud Code Assist</string>
+    <string name="auth_desc_oauth_codex">Đăng nhập bằng OpenAI Codex</string>
+    <string name="auth_desc_oauth_openrouter">Đăng nhập bằng OpenRouter</string>
+</resources>

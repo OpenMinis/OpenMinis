@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261121-07] The Trash for files the assistant deletes in a protected
+     folder: the dialog's extra wording, Settings > Storage > Trash, the page
+     that lists what is in it, and the confirmation for the `trash` command. -->
+<resources>
+    <string name="file_trash_title_cannot">Tidak Dapat Dipindahkan ke Sampah</string>
+    <string name="file_trash_consequence_cannot">File ini tidak dapat dimasukkan ke Sampah (tidak ada ruang, melebihi batasnya, berupa hard link, atau penyalinan gagal). Jika Anda mengizinkan, file akan dihapus permanen.</string>
+    <string name="file_trash_consequence_trash">File yang diizinkan masuk ke Sampah dan disimpan selama %1$s.</string>
+    <string name="file_trash_consequence_cross">Folder ini berada di luar penyimpanan milik aplikasi: file disalin ke Sampah, yang mungkin memakan waktu.</string>
+    <string name="file_trash_move">Pindahkan ke Sampah</string>
+    <string name="file_trash_delete_permanently">Hapus Permanen</string>
+    <plurals name="file_trash_days">
+        <item quantity="other">%d hari</item>
+    </plurals>
+    <plurals name="file_trash_items">
+        <item quantity="other">%d item</item>
+    </plurals>
+    <string name="file_trash_header">Sampah</string>
+    <string name="file_trash_keep_for">Simpan Selama</string>
+    <string name="file_trash_size_limit">Batas Ukuran</string>
+    <string name="file_trash_no_limit">Tanpa Batas</string>
+    <string name="file_trash_in_trash">Di Sampah</string>
+    <string name="file_trash_empty_state">Kosong</string>
+    <string name="file_trash_items_size">%1$s · %2$s</string>
+    <string name="file_trash_empty_button">Kosongkan Sampah</string>
+    <string name="file_trash_any_size">ukuran berapa pun</string>
+    <string name="file_trash_footer">Jika aktif, file yang dihapus asisten di folder yang dilindungi dipindahkan ke sini setelah Anda mengizinkan penghapusan, lalu dihapus selamanya setelah waktu di atas atau saat Sampah melebihi batas ukurannya. File di folder eksternal disalin ke penyimpanan milik aplikasi, yang memakan waktu dan ruang; batas ukuran juga berlaku untuk file tersebut, dan satu file yang lebih besar dari %1$s tidak disalin - Anda akan ditanya apakah ingin menghapusnya permanen. Sampah hanya ada di perangkat ini dan tidak termasuk dalam cadangan.</string>
+    <string name="file_trash_turn_off_title">Matikan Sampah?</string>
+    <string name="file_trash_turn_off_message">Sampah berisi %1$s. Penghapusan berikutnya tidak akan disimpan lagi.</string>
+    <string name="file_trash_turn_off_keep">Simpan File Hingga Kedaluwarsa</string>
+    <string name="file_trash_turn_off_empty">Kosongkan Sampah Sekarang</string>
+    <string name="file_trash_empty_title">Kosongkan Sampah?</string>
+    <string name="file_trash_empty_message">%1$s akan dihapus permanen. Tindakan ini tidak dapat dibatalkan.</string>
+    <string name="file_trash_group_time">Waktu</string>
+    <string name="file_trash_group_asker">Diminta oleh</string>
+    <string name="file_trash_group_folder">Folder</string>
+    <string name="file_trash_deleted_files">File yang Dihapus</string>
+    <string name="file_trash_is_empty">Sampah kosong.</string>
+    <string name="file_trash_ended_chat">Obrolan yang telah berakhir</string>
+    <string name="file_trash_unknown">Tidak diketahui</string>
+    <string name="file_trash_batch_title">Penghapusan</string>
+    <string name="file_trash_files">File</string>
+    <plurals name="file_trash_orphans">
+        <item quantity="other">%d file tanpa catatan (disimpan hingga kedaluwarsa)</item>
+    </plurals>
+    <string name="file_trash_incomplete">Tidak semua yang dihapus perintah ini ada di sini: beberapa file tidak dapat disimpan.</string>
+    <string name="file_trash_restore">Pulihkan</string>
+    <string name="file_trash_restore_all">Pulihkan Semua</string>
+    <string name="file_trash_restore_to_shared">Pulihkan ke Folder Bersama</string>
+    <string name="file_trash_batch_footer">Pulihkan mengembalikan file ke lokasi semula. File yang namanya sudah dipakai dikembalikan dengan nama baru; tidak ada yang ditimpa. Pulihkan ke Folder Bersama menempatkannya di /var/minis/shared/Restored from Trash.</string>
+    <string name="file_trash_delete_title">Hapus permanen?</string>
+    <string name="file_trash_cannot_undo">Tindakan ini tidak dapat dibatalkan.</string>
+    <plurals name="file_trash_restored">
+        <item quantity="other">%d item dipulihkan.</item>
+    </plurals>
+    <plurals name="file_trash_restored_renamed">
+        <item quantity="other">%d item diberi nama baru karena nama aslinya sudah dipakai.</item>
+    </plurals>
+    <plurals name="file_trash_restore_failed">
+        <item quantity="other">%d item tidak dapat dipulihkan: folder asalnya sudah tidak ada atau tidak punya ruang. Gunakan Pulihkan ke Folder Bersama.</item>
+    </plurals>
+    <!-- [FEAT-261121-08] The offer to turn the Trash on, and a long copy's progress. -->
+    <string name="file_trash_turn_on_allow">Aktifkan Sampah dan Izinkan</string>
+    <string name="file_trash_suggest_caption">File yang dihapus disimpan selama %1$s dan dapat dipulihkan di Pengaturan › Penyimpanan › Sampah.</string>
+    <string name="file_trash_allow_without">Izinkan Sekali Tanpa Sampah</string>
+    <string name="file_trash_dont_suggest">Jangan Sarankan Sampah Lagi</string>
+    <string name="file_trash_now_on">Sampah aktif. Kelola di Pengaturan › Penyimpanan › Sampah.</string>
+    <string name="file_trash_moving">Memindahkan ke Sampah</string>
+    <string name="file_trash_progress_now">%1$d selesai · %2$s · sekarang %3$s (%4$s dari %5$s)</string>
+    <string name="file_trash_progress">%1$d selesai · %2$s</string>
+    <string name="file_trash_cli_title">Hapus dari Sampah?</string>
+    <string name="file_trash_cli_message">Asisten meminta untuk menghapus permanen %1$s (%2$s) dari Sampah. Tindakan ini tidak dapat dibatalkan.</string>
+</resources>

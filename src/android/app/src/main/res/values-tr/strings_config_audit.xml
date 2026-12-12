@@ -5,4 +5,22 @@
 <resources>
     <string name="config_audit_detail_status">Durum</string>
     <string name="config_audit_detail_reverted">Geri alındı</string>
+    <string name="config_audit_summary_header">Onaylanan değişikliklerin özeti</string>
+    <string name="config_audit_detail_title">Değişiklik Ayrıntıları</string>
+    <string name="config_audit_detail_changed_by">Değiştiren</string>
+    <string name="config_audit_detail_requested">İstenen</string>
+    <string name="config_audit_detail_resolved">Çözümlenen</string>
+    <string name="config_audit_detail_note">Asistanın notu</string>
+    <string name="config_audit_detail_what_changed">Ne değişti</string>
+    <string name="config_audit_detail_predates">Bu kayıt okunabilir açıklamalardan öncesine ait olduğundan yalnızca ham değişiklik gösteriliyor.</string>
+    <string name="config_audit_detail_raw">Ham değişiklik</string>
+    <string name="config_audit_detail_setting">Ayar</string>
+    <string name="config_audit_detail_before">Önce</string>
+    <string name="config_audit_detail_after">Sonra</string>
+    <string name="config_audit_detail_revert">Bu Değişikliği Geri Al</string>
+    <string name="config_audit_revert_undoes">Bu şunu geri alır:</string>
+    <string name="config_audit_actor_assistant">Asistan</string>
+    <string name="config_audit_actor_you">Siz</string>
+    <string name="config_audit_actor_assistant_revert">Asistan (geri alma)</string>
+    <string name="config_audit_actor_you_revert">Siz (geri alma)</string>
 </resources>

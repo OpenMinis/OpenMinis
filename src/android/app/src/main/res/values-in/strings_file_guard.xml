@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261121-06] Delete confirmation for protected folders: the dialog,
+     its notification, and the switches in Settings. -->
+<resources>
+    <string name="file_guard_title_delete">Minis ingin menghapus file</string>
+    <string name="file_guard_title_replace">Minis ingin mengganti file</string>
+    <string name="file_guard_row_folder">Folder</string>
+    <string name="file_guard_row_files">File</string>
+    <string name="file_guard_row_asked_by">Diminta oleh</string>
+    <string name="file_guard_asker_terminal">Terminal</string>
+    <string name="file_guard_asker_untitled_chat">Obrolan tanpa judul</string>
+    <string name="file_guard_more_waiting">dan %1$d lagi menunggu</string>
+    <string name="file_guard_consequence_delete">Jika Anda mengizinkan, file akan dihapus permanen dan tidak dapat dipulihkan. Perintah menunggu sampai Anda menjawab.</string>
+    <string name="file_guard_consequence_replace">Jika Anda mengizinkan, file yang ada akan diganti dan isinya saat ini tidak dapat dipulihkan. Perintah menunggu sampai Anda menjawab.</string>
+    <string name="file_guard_other_requests">%1$d permintaan lagi menunggu</string>
+    <string name="file_guard_allow_once">Izinkan Sekali</string>
+    <string name="file_guard_allow_session">Izinkan Folder Ini untuk Obrolan Ini</string>
+    <string name="file_guard_allow_terminal">Izinkan untuk Folder Ini Sampai Dimulai Ulang</string>
+    <string name="file_guard_deny">Jangan Izinkan</string>
+    <string name="file_guard_stop_command">Hentikan Perintah Ini</string>
+    <string name="file_guard_notif_channel">Permintaan penghapusan file</string>
+    <string name="file_guard_notif_title">Minis menunggu jawaban Anda</string>
+    <string name="file_guard_notif_body_delete">Sebuah perintah ingin menghapus file di %1$s. Buka Minis untuk mengizinkan atau menolak.</string>
+    <string name="file_guard_notif_body_replace">Sebuah perintah ingin mengganti file di %1$s. Buka Minis untuk mengizinkan atau menolak.</string>
+    <string name="file_guard_settings_header">Perlindungan Penghapusan</string>
+    <string name="file_guard_settings_footer">Minis akan bertanya sebelum perintah shell asisten menghapus atau mengganti file di folder ini. Tidak tercakup: file yang ditimpa di tempat, alat penulisan file milik asisten, dan file yang Anda hapus sendiri di aplikasi. Folder eksternal memiliki sakelar sendiri di halaman masing-masing folder.</string>
+    <string name="file_guard_settings_shared">Folder Bersama</string>
+    <string name="file_guard_settings_memory">Memori</string>
+    <string name="file_guard_settings_skills">Keterampilan</string>
+    <string name="file_guard_settings_mcp_servers">Server MCP</string>
+    <string name="file_guard_settings_workspace">Ruang Kerja Obrolan</string>
+    <string name="file_guard_settings_workspace_desc">Nonaktif secara default: perintah membuat dan menghapus banyak file di sana.</string>
+    <string name="file_guard_mount_confirm">Tanya Sebelum Menghapus</string>
+    <string name="file_guard_mount_confirm_desc">Tanya sebelum perintah shell asisten menghapus atau mengganti file di folder ini.</string>
+</resources>

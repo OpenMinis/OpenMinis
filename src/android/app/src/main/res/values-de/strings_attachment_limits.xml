@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="attachment_too_large">Wegen ihrer Größe nicht gesendete Anhänge: %1$d. Bilder dürfen bis zu %2$d MB groß sein, andere Dateien bis zu %3$d MB.</string>
+    <string name="attachment_image_as_file">Bilder, die nicht als Bild gelesen werden konnten, wurden als Dateien angehängt: %1$d.</string>
+</resources>

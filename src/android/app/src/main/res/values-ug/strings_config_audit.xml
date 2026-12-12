@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ئۇيغۇرچە (ug). Machine translation from the English base, awaiting native-speaker review (FEAT-261111-10, OpenMinis/OpenMinis#479). Keep keys in base order. -->
+<resources>
+    <string name="config_audit_summary_header">تەستىقلانغان ئۆزگەرتىشلەرنىڭ خۇلاسىسى</string>
+    <string name="config_audit_detail_title">ئۆزگەرتىش تەپسىلاتى</string>
+    <string name="config_audit_detail_status">ھالەت</string>
+    <string name="config_audit_detail_changed_by">ئۆزگەرتكۈچى</string>
+    <string name="config_audit_detail_requested">تەلەپ قىلىندى</string>
+    <string name="config_audit_detail_resolved">ھەل قىلىندى</string>
+    <string name="config_audit_detail_note">ياردەمچىنىڭ ئىزاھاتى</string>
+    <string name="config_audit_detail_what_changed">نېمە ئۆزگەردى</string>
+    <string name="config_audit_detail_predates">بۇ خاتىرە ئوقۇشچان چۈشەندۈرۈشلەردىن بۇرۇنقى، شۇڭا پەقەت ئەسلى ئۆزگەرتىشلا كۆرسىتىلىدۇ.</string>
+    <string name="config_audit_detail_raw">خام ئۆزگىرىش</string>
+    <string name="config_audit_detail_setting">تەڭشەك</string>
+    <string name="config_audit_detail_before">بۇرۇن</string>
+    <string name="config_audit_detail_after">كېيىن</string>
+    <string name="config_audit_detail_revert">بۇ ئۆزگەرتىشنى قايتۇرۇش</string>
+    <string name="config_audit_detail_reverted">قايتۇرۇلدى</string>
+    <string name="config_audit_revert_undoes">بۇ تۆۋەندىكىلەرنى ئەمەلدىن قالدۇرىدۇ:</string>
+    <string name="config_audit_actor_assistant">ياردەمچى</string>
+    <string name="config_audit_actor_you">سىز</string>
+    <string name="config_audit_actor_assistant_revert">ياردەمچى (قايتۇرۇش)</string>
+    <string name="config_audit_actor_you_revert">سىز (ئەسلىگە قايتۇرۇش)</string>
+</resources>
