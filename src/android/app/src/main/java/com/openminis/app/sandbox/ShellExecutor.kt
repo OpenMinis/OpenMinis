@@ -49,6 +49,8 @@ object ShellExecutor {
         check(PRootKernel.isBooted) { "PRootKernel must be booted before executing commands" }
 
         val first = runOnce(context, command, timeout, environment, lineCallback, noSeccomp = false)
+        // [FIX-261030-14] Pick up proot's seccomp evidence lines for the log.
+        ProotSeccompDiag.collect()
 
         // [T-android-seccomp-selfheal / GH#186] If the child died on an early
         // fatal signal with no output at all, the host kernel's seccomp fast
@@ -58,7 +60,8 @@ object ShellExecutor {
                 exitCode = first.exitCode,
                 durationMs = first.durationMs,
                 producedOutput = first.output.isNotEmpty(),
-                alreadyRetried = false,
+                // [FIX-261030-09] The first run already had the workaround.
+                alreadyRetried = ProotCompatMode.useNoSeccomp,
             )
         ) {
             return@withContext first
@@ -109,6 +112,8 @@ object ShellExecutor {
         // Set required environment for PRoot
         val env = processBuilder.environment()
         env["PROOT_TMP_DIR"] = PRootKernel.getProotTmpDir(context).absolutePath
+        // [FIX-261030-14] stderr is always merged here, so file only.
+        ProotSeccompDiag.applyEnv(env, stderrSeparated = false)
         if (PRootKernel.nativeLibDir.isNotEmpty()) {
             env["LD_LIBRARY_PATH"] = PRootKernel.nativeLibDir
         }
@@ -132,14 +137,21 @@ object ShellExecutor {
         for ((key, value) in environment) {
             env[key] = value
         }
+        // [DOC-261106-05] After the per-call overrides: the manual stays read-only.
+        MinisManual.applyReadOnlyEnv(env)
+        // [FEAT-261121-06] Likewise last: the delete guard cannot be switched off from the guest's side.
+        com.openminis.app.fileguard.FileGuardWiring.applyEnv(env)
 
         // [T-android-seccomp-selfheal / GH#186] Applied last so nothing above
         // can clobber it on the retry attempt.
-        if (noSeccomp) {
-            env[SeccompFallbackPolicy.NO_SECCOMP_ENV] = SeccompFallbackPolicy.NO_SECCOMP_VALUE
+        // [FIX-261030-09] Or the whole device is in compatibility mode.
+        if (noSeccomp || ProotCompatMode.useNoSeccomp) {
+            SeccompFallbackPolicy.applyNoSeccomp(env)
         }
 
-        val output = StringBuilder()
+        // [FIX-261027-18] Head and tail only, and lines capped: see
+        // HeadTailCapture and ShellLineFeeder.
+        val output = HeadTailCapture()
         var exitCode = -1
 
         try {
@@ -153,26 +165,15 @@ object ShellExecutor {
                     // readLine() would consume \r as line terminator, losing progress overwrites.
                     InputStreamReader(process.inputStream, StandardCharsets.UTF_8).use { reader ->
                         val buf = CharArray(4096)
-                        var lastLineForCallback = StringBuilder()
+                        // Feed lines to callback for UI updates
+                        val lines = lineCallback?.let { ShellLineFeeder(dropCarriageReturns = true, callback = it) }
                         var n: Int
                         while (reader.read(buf).also { n = it } != -1) {
-                            output.append(buf, 0, n)
-                            // Feed lines to callback for UI updates
-                            if (lineCallback != null) {
-                                for (i in 0 until n) {
-                                    val c = buf[i]
-                                    if (c == '\n') {
-                                        lineCallback.invoke(lastLineForCallback.toString())
-                                        lastLineForCallback.clear()
-                                    } else if (c != '\r') {
-                                        lastLineForCallback.append(c)
-                                    }
-                                }
-                            }
+                            val text = String(buf, 0, n)
+                            output.append(text)
+                            lines?.feed(text)
                         }
-                        if (lineCallback != null && lastLineForCallback.isNotEmpty()) {
-                            lineCallback.invoke(lastLineForCallback.toString())
-                        }
+                        lines?.flush()
                     }
 
                     exitCode = process.waitFor()
@@ -184,13 +185,23 @@ object ShellExecutor {
             Log.w(TAG, "Command timed out after ${timeout}ms: $command")
             currentProcess?.destroyForcibly()
             currentProcess = null
-            output.appendLine("\n[Command timed out after ${timeout / 1000}s]")
+            output.append("\n[Command timed out after ${timeout / 1000}s]\n")
             exitCode = 124 // Standard timeout exit code
+        } catch (oom: OutOfMemoryError) {
+            // [FIX-261027-18] Last resort; the buffers above are bounded.
+            Log.e(TAG, "Out of memory after ${output.length} chars of output: $command")
+            currentProcess?.destroyForcibly()
+            currentProcess = null
+            return@withContext ShellResult(
+                output = FreshProcessShell.outputOverflowNotice(output.length),
+                exitCode = FreshProcessShell.OUTPUT_OVERFLOW_EXIT,
+                durationMs = System.currentTimeMillis() - startTime,
+            )
         } catch (e: Exception) {
             Log.e(TAG, "Command failed: $command", e)
             currentProcess?.destroyForcibly()
             currentProcess = null
-            output.appendLine("\n[Error: ${e.message}]")
+            output.append("\n[Error: ${e.message}]\n")
             exitCode = -1
         }
 

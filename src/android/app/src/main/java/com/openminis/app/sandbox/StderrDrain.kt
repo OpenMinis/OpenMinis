@@ -62,8 +62,10 @@ internal class StderrDrain(
          * MINIS_NOFF_DEBUG is set (DEV_TOOLS builds). `[fake_netlink] ` joined
          * when its startup line moved from note(INFO) to the debug switch;
          * `[xnet] ` is the transparent forwarding extension (FEAT-261021-11).
+         * `[proot_diag] ` is proot's seccomp evidence mirror (FIX-261030-14,
+         * see ProotSeccompDiag), on only when stderr is this separate pipe.
          */
-        private val PROOT_DEBUG_PREFIXES = listOf("[native_offload] ", "[fake_netlink] ", "[xnet] ")
+        private val PROOT_DEBUG_PREFIXES = listOf("[native_offload] ", "[fake_netlink] ", "[xnet] ", ProotSeccompDiag.STDERR_PREFIX)
 
         fun isProotDebugLine(line: String): Boolean = PROOT_DEBUG_PREFIXES.any { line.startsWith(it) }
     }

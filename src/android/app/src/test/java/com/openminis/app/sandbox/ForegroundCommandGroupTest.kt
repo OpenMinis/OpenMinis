@@ -173,7 +173,8 @@ class ForegroundCommandGroupTest {
         assertTrue("must recycle the shell", body.contains("stop()"))
         assertTrue(
             "must keep whatever the command produced before the deadline",
-            body.contains("cb?.output?.toString()"),
+            // [FIX-261027-18] The partial output is the command's HeadTailCapture.
+            body.contains("val captured = cb?.output") && body.contains("captured.append(\"\\n\$notice\").toString()"),
         )
         assertTrue("must still report 124", body.contains("124"))
     }

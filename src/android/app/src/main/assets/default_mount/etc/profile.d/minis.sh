@@ -44,3 +44,28 @@ export UV_LINK_MODE=symlink
 # core.createObject=rename through GIT_CONFIG_COUNT / GIT_CONFIG_KEY_0 /
 # GIT_CONFIG_VALUE_0, injected by PRootKernel into every shell (login or
 # not), and RootfsManager removes the invalid line from /etc/gitconfig at boot.
+
+# [DOC-261106-05] A profile script that writes `export PATH=\"$X/bin:$PATH\"`
+# (escaped quotes) puts literal quote characters into PATH: the first and last
+# entries become `"/usr/lib/...` and `/bin"`, so /bin stops resolving and
+# ls / cat / sh are "not found". A quote is never part of a real directory
+# here, so drop them. profile.d runs in name order; minis.sh comes after
+# scripts such as android-sdk.sh that users add.
+# Pure shell, no external command: the broken PATH may not find one.
+case "$PATH" in
+    *\"*|*\'*)
+        _minis_p=$PATH
+        _minis_o=
+        while [ -n "$_minis_p" ]; do
+            _minis_c=${_minis_p%"${_minis_p#?}"}
+            _minis_p=${_minis_p#?}
+            case "$_minis_c" in
+                \"|\') ;;
+                *) _minis_o=$_minis_o$_minis_c ;;
+            esac
+        done
+        PATH=$_minis_o
+        export PATH
+        unset _minis_p _minis_o _minis_c
+        ;;
+esac

@@ -207,6 +207,10 @@ class NetworkCoverageTest {
             "auth/OAuthRedirectActivity.kt", // loopback callback
             "ui/MinisImageFetcher.kt", // minis:// local files (Coil mention in a comment)
             "debug/DebugRPCHandler.kt", "debug/NetDebugMethods.kt", "debug/ProviderMutationMethods.kt", // debug tooling
+            // [FEAT-261115-06] usage statistics: its own client, deliberately not
+            // routed through the chat proxy / Tailscale settings (only in builds
+            // configured for statistics; a no-op otherwise).
+            "stats/StatsClient.kt",
         )
         val unknown = found - routed - directByDecision
         assertTrue("HTTP clients without a Settings > Network decision: $unknown", unknown.isEmpty())

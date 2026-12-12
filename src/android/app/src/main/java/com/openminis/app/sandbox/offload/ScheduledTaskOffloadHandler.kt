@@ -24,13 +24,13 @@ import java.util.Calendar
  * AI actions from a prompt.
  *
  *   minis-scheduled list
- *   minis-scheduled create --prompt "..." [--label L]
+ *   minis-scheduled create --prompt "..." | --prompt-file <path> [--label L]
  *                          [--after 30m] | [--interval 10m [--count N]]
  *                          | [--time HH:MM [--repeat once|daily|weekdays|custom --days mon,tue,...]]
  *                          | [--trigger on-completion --of <taskId|jobId>]
  *                          [--target new|follow-up|rerun]
  *                          [--session <id>] [--message <id>]
- *                          [--model entry:<id>|group:<id>|<modelId>] [--thinking off|low|medium|high|xhigh|max|ultra]
+ *                          [--model entry:<id>|group:<id or name>|<group name>|<modelId>] [--thinking off|low|medium|high|xhigh|max|ultra]
  *                          [--command "<cmd>" [--command-timeout 2m]]   (alias --shell)
  *                          [--tool <name> --tool-args '<json>']
  *                          [--start YYYY-MM-DD] [--end YYYY-MM-DD]
@@ -39,6 +39,7 @@ import java.util.Calendar
  *   minis-scheduled enable  --id <taskId>
  *   minis-scheduled disable --id <taskId>
  *   minis-scheduled run     --id <taskId>     (fire immediately, off-schedule)
+ *   minis-scheduled result  --id <taskId|label> (the latest fire's status + answer; never waits)
  *
  * Target modes mirror iOS App Intents:
  *   new        ≈ SendPrompt(no session)   — run prompt in a fresh chat
@@ -85,12 +86,17 @@ class ScheduledTaskOffloadHandler(private val context: Context) : NativeOffloadH
                     // (7effb6f2f; a helper runs under its parent's fs_context).
                     val caller = OffloadCallerSession.resolve(request.sessionId)
                     AppLogger.info(TAG, "create caller=${caller.sid?.take(8) ?: "nil"} via=${caller.source}")
-                    handleCreate(args, caller.sid)
+                    handleCreate(args, caller.sid) { path ->
+                        // [FEAT-261111-07] Resolved like the shell sees it: its
+                        // cwd, and the caller chat's own /var/minis mounts.
+                        readPromptFile(path, request.cwd, caller.sid ?: request.sessionId)
+                    }
                 }
                 "delete", "remove", "rm" -> handleDelete(args)
                 "enable" -> handleSetEnabled(args, true)
                 "disable" -> handleSetEnabled(args, false)
                 "run" -> handleRun(args)
+                "result" -> handleResult(args)
                 else -> NativeOffloadResult(2, "minis-scheduled: unknown subcommand '$sub'\n$HELP")
             }
         } catch (e: IllegalArgumentException) {
@@ -125,16 +131,22 @@ class ScheduledTaskOffloadHandler(private val context: Context) : NativeOffloadH
         val onCompletionOf: String? = null,
     )
 
-    private fun handleCreate(args: OffloadArgs, callerSessionId: String?): NativeOffloadResult {
+    private fun handleCreate(
+        args: OffloadArgs,
+        callerSessionId: String?,
+        readPromptFile: (String) -> String,
+    ): NativeOffloadResult {
         val label = args.get("label", "l") ?: ""
         val trigger = parseTrigger(args) { ofRaw -> resolveUpstream(ofRaw) }
         val thinking = parseThinking(args.get("thinking"))
         // [T-android-scheduled-default-follow-up] Without --target, a task
         // created inside a chat fires back into that chat (iOS c32dda5a7).
         val (target, defaulted) = resolveTarget(args, callerSessionId)
-        val prompt = args.get("prompt", "p") ?: ""
+        val prompt = promptSource(args)?.let { readPromptFile(it) } ?: args.get("prompt", "p") ?: ""
         if (target !is ScheduledTargetMode.RerunMessage && prompt.isBlank()) {
-            throw IllegalArgumentException("--prompt required (except for rerun target)")
+            throw IllegalArgumentException(
+                if (args.get("prompt-file") != null) "--prompt-file is empty" else "--prompt required (except for rerun target)",
+            )
         }
         val prefill = parsePrefill(args, label)
         if (prefill != null && target is ScheduledTargetMode.RerunMessage) {
@@ -190,6 +202,10 @@ class ScheduledTaskOffloadHandler(private val context: Context) : NativeOffloadH
             .put("created", taskJson(task))
             .put("delivery", ScheduledTargetDelivery.sentence(destination, defaulted))
             .put("deliveryTarget", JSONObject(ScheduledTargetDelivery.summary(destination, defaulted)))
+        // [FEAT-261111-06] Appended: the chat every fire lands in, when it is
+        // known now (follow-up, rerun). `--target new` makes its chat at fire
+        // time, so it has none here; `result` names it after the fire.
+        createdSessionId(target)?.let { out.put("sessionId", it) }
         return NativeOffloadResult(0, out.toString(2))
     }
 
@@ -200,14 +216,18 @@ class ScheduledTaskOffloadHandler(private val context: Context) : NativeOffloadH
      * otherwise leave a task that silently never fires.
      */
     private fun resolveUpstream(raw: String): String {
-        val tasks = manager.list()
-        tasks.firstOrNull { it.id == raw }?.let { return it.id }
-        tasks.filter { it.label == raw }.let { byLabel ->
-            if (byLabel.size == 1) return byLabel.first().id
-            if (byLabel.size > 1) throw IllegalArgumentException("--of '$raw' matches ${byLabel.size} tasks by label; use its id")
-        }
+        taskByIdOrLabel(raw, "--of")?.let { return it.id }
         if (com.openminis.app.agent.jobs.AgentJobRegistry.job(raw) != null) return raw
         throw IllegalArgumentException("--of: no scheduled task or agent job with id or label '$raw' (see `minis-scheduled list`)")
+    }
+
+    /** A task by id, else by a label only one task has; null when neither matches. */
+    private fun taskByIdOrLabel(raw: String, flag: String): ScheduledTask? {
+        val tasks = manager.list()
+        tasks.firstOrNull { it.id == raw }?.let { return it }
+        val byLabel = tasks.filter { it.label == raw }
+        if (byLabel.size > 1) throw IllegalArgumentException("$flag '$raw' matches ${byLabel.size} tasks by label; use its id")
+        return byLabel.firstOrNull()
     }
 
     private fun handleDelete(args: OffloadArgs): NativeOffloadResult {
@@ -240,6 +260,61 @@ class ScheduledTaskOffloadHandler(private val context: Context) : NativeOffloadH
     }
 
     /**
+     * [FEAT-261111-07] `--prompt-file <path>`: the file's text, read once now
+     * and stored as the task's prompt (a later edit of the file does not
+     * change the task). Errors are plain usage errors (exit 2).
+     */
+    private fun readPromptFile(path: String, cwd: String, sessionId: String?): String =
+        when (val r = OffloadGuestFile.read(context, path, cwd, sessionId, PROMPT_FILE_MAX_BYTES)) {
+            is OffloadGuestFile.Result.Ok -> r.text
+            is OffloadGuestFile.Result.Err -> throw IllegalArgumentException("--prompt-file ${r.message}")
+        }
+
+    /**
+     * [FEAT-261111-05] `result --id <id|label>`: the most recent fire's status
+     * and its full answer, read from the session's messages. Never waits:
+     * a fire still running answers `running` (ref OpenMinis/OpenMinis#514).
+     */
+    private fun handleResult(args: OffloadArgs): NativeOffloadResult {
+        if (args.hasFlag("id")) throw IllegalArgumentException("--id needs a value")
+        val raw = args.get("id") ?: throw IllegalArgumentException("--id required")
+        val task = taskByIdOrLabel(raw, "--id") ?: return NativeOffloadResult(1, "minis-scheduled: no task with id=$raw")
+        val state = com.openminis.app.scheduled.ScheduledResult.state(task, liveRunning(task.id))
+        val out = JSONObject()
+            .put("id", task.id)
+            .put("label", task.label)
+            .put("status", state.status)
+        state.sessionId?.let { out.put("sessionId", it) }
+        state.firedAt?.let { out.put("firedAt", it) }
+        state.finishedAt?.let { out.put("finishedAt", it) }
+        state.error?.let { out.put("error", it) }
+        if (!task.enabled && state.hasRun) out.put("disabled", true)
+        val ended = state.status == com.openminis.app.scheduled.ScheduledResult.DONE ||
+            state.status == com.openminis.app.scheduled.ScheduledResult.FAILED
+        val sid = state.sessionId
+        if (ended && sid != null) {
+            fireText(task, sid, state.firedAt)?.let { full ->
+                val (text, cut) = com.openminis.app.scheduled.ScheduledResult.capUtf8(full)
+                out.put("text", text)
+                if (cut) out.put("truncated", true)
+            }
+        }
+        return NativeOffloadResult(0, out.toString(2))
+    }
+
+    private fun liveRunning(taskId: String): Boolean =
+        (com.openminis.app.scheduled.ScheduledSessionHold.runningTaskIds.value[taskId] ?: 0) > 0
+
+    /** The fire's answer from its session, or null (session gone, no answer, repository not ready). */
+    private fun fireText(task: ScheduledTask, sessionId: String, firedAt: Long?): String? {
+        val repo = (context.applicationContext as? com.openminis.app.MinisApp)?.chatRepositoryOrNull ?: return null
+        val rows = runBlocking { repo.dao.loadMessages(sessionId) }.map { it.role to it.partsJson }
+        return com.openminis.app.scheduled.ScheduledResult.fireText(
+            rows, task.id, firedAt, rerun = task.targetMode is ScheduledTargetMode.RerunMessage,
+        )
+    }
+
+    /**
      * [T-android-scheduled-default-follow-up] The target mode and whether it was
      * defaulted. Where fires land is settled here, at create time: an explicit
      * follow-up to a session that does not exist is an error (instead of a
@@ -261,10 +336,8 @@ class ScheduledTaskOffloadHandler(private val context: Context) : NativeOffloadH
                 }
             }
             "rerun", "re-run", "retry" -> {
-                val sid = session ?: throw IllegalArgumentException("--session required for rerun target")
-                val mid = args.get("message")
-                    ?: throw IllegalArgumentException("--message required for rerun target")
-                ScheduledTargetMode.RerunMessage(sid, mid) to defaulted
+                if (args.hasFlag("message")) throw IllegalArgumentException("--message needs a value")
+                rerunTarget(session, args.get("message"), callerSessionId, rerunLookup()) to defaulted
             }
             else -> throw IllegalArgumentException("--target must be follow-up|new|rerun")
         }
@@ -285,6 +358,30 @@ class ScheduledTaskOffloadHandler(private val context: Context) : NativeOffloadH
         (context.applicationContext as? com.openminis.app.MinisApp)?.chatRepositoryOrNull?.let { repo ->
             runBlocking { repo.getSession(id) }
         }
+
+    /**
+     * [FIX-261130-02] The rerun check's view of the database: a session's
+     * messages as (id, role), null when there is no such session. Null itself
+     * when the repository is not ready (the check is then skipped, as
+     * [sessionExists] does: never refuse on a guess).
+     */
+    private fun rerunLookup(): ((String) -> List<RerunRow>?)? {
+        val repo = (context.applicationContext as? com.openminis.app.MinisApp)?.chatRepositoryOrNull ?: return null
+        return { sid ->
+            runBlocking {
+                if (repo.getSession(sid) == null) {
+                    null
+                } else {
+                    repo.dao.loadMessages(sid).map { m ->
+                        RerunRow(
+                            m.id, m.role,
+                            hasText = !com.openminis.app.debug.HeadlessChatRunner.extractText(m.partsJson).isNullOrBlank(),
+                        )
+                    }
+                }
+            }
+        }
+    }
 
     /** Unknown (repository not ready) counts as existing: never refuse on a guess. */
     private fun sessionExists(id: String): Boolean {
@@ -338,10 +435,95 @@ class ScheduledTaskOffloadHandler(private val context: Context) : NativeOffloadH
         if (t.lastFiredAt != null) put("lastFiredAt", t.lastFiredAt)
         if (t.lastResultPreview != null) put("lastResultPreview", t.lastResultPreview)
         if (t.lastResultSessionId != null) put("lastResultSessionId", t.lastResultSessionId)
+        // [FEAT-261111-05] Appended: the latest fire's status (running / done /
+        // failed) and when it ended, as `result` reports them.
+        val state = com.openminis.app.scheduled.ScheduledResult.state(t, liveRunning(t.id))
+        if (state.hasRun) put("lastRunStatus", state.status)
+        state.finishedAt?.let { put("lastFinishedAt", it) }
     }
+
+    /** [FIX-261130-04] One stored message as the rerun check sees it. */
+    internal data class RerunRow(val id: String, val role: String, val hasText: Boolean = true)
 
     companion object {
         private const val TAG = "ScheduledTaskOffload"
+
+        /** [FEAT-261111-07] `--prompt-file` size limit. */
+        internal const val PROMPT_FILE_MAX_BYTES = 64 * 1024
+
+        /**
+         * [FEAT-261111-07] The `--prompt-file` path, or null when the prompt is
+         * inline. Giving both, or the flag without a path, is an error.
+         */
+        internal fun promptSource(args: OffloadArgs): String? {
+            if (args.hasFlag("prompt-file")) throw IllegalArgumentException("--prompt-file needs a path")
+            val file = args.get("prompt-file") ?: return null
+            if (args.get("prompt", "p") != null || args.hasFlag("prompt", "p")) {
+                throw IllegalArgumentException("use either --prompt or --prompt-file, not both")
+            }
+            return file
+        }
+
+        /**
+         * [FIX-261130-02] The rerun target, checked at create time. `--session`
+         * defaults to the chat running the command, as on iOS (and as a
+         * follow-up already does here). The session must exist and `--message`
+         * must be one of its USER messages, by the `message_id` that
+         * `minis-sessions-cli messages` prints (the database row id, which is
+         * also what a fire replays). A wrong id used to be accepted and only
+         * failed at every fire. [lookup] null (repository not ready) skips the
+         * database checks.
+         */
+        internal fun rerunTarget(
+            session: String?,
+            message: String?,
+            callerSessionId: String?,
+            lookup: ((String) -> List<RerunRow>?)?,
+        ): ScheduledTargetMode.RerunMessage {
+            val sid = session?.trim()?.takeIf { it.isNotEmpty() } ?: callerSessionId
+                ?: throw IllegalArgumentException(
+                    "--session required for rerun target (or run it from inside a chat to re-run that chat). " +
+                        "Find sessions with `minis-sessions-cli list`.",
+                )
+            val mid = message?.trim()?.takeIf { it.isNotEmpty() }
+                ?: throw IllegalArgumentException(
+                    "--message required for rerun target: the message_id of a role=user message, " +
+                        "from `minis-sessions-cli messages --id $sid`",
+                )
+            if (lookup == null) return ScheduledTargetMode.RerunMessage(sid, mid)
+            val messages = lookup(sid)
+                ?: throw IllegalArgumentException(
+                    "no chat session with id=$sid for the rerun target. Find sessions with `minis-sessions-cli list`.",
+                )
+            val row = messages.firstOrNull { it.id == mid }
+                ?: throw IllegalArgumentException(
+                    "--message $mid is not a message in session $sid. Use the message_id of a role=user message " +
+                        "from `minis-sessions-cli messages --id $sid`",
+                )
+            val role = row.role
+            if (role != "user") {
+                throw IllegalArgumentException(
+                    "--message $mid is a $role message; rerun replays a USER message. Use the message_id of a " +
+                        "role=user message from `minis-sessions-cli messages --id $sid`",
+                )
+            }
+            // [FIX-261130-04] The retry path re-runs a message's text; an
+            // attachments-only message would fail on every fire.
+            if (!row.hasText) {
+                throw IllegalArgumentException(
+                    "--message $mid has no text (attachments only), so it cannot be re-run. Use a user message " +
+                        "with text from `minis-sessions-cli messages --id $sid`",
+                )
+            }
+            return ScheduledTargetMode.RerunMessage(sid, mid)
+        }
+
+        /** [FEAT-261111-06] The session `create` reports: known for follow-up and rerun only. */
+        internal fun createdSessionId(target: ScheduledTargetMode): String? = when (target) {
+            is ScheduledTargetMode.AppendToSession -> target.sessionId
+            is ScheduledTargetMode.RerunMessage -> target.sessionId
+            else -> null
+        }
 
         /** Loop floor, as iOS: a tighter loop is a runaway, not a schedule. */
         internal const val MIN_INTERVAL_SEC = 60L
@@ -562,7 +744,7 @@ class ScheduledTaskOffloadHandler(private val context: Context) : NativeOffloadH
 
             (no subcommand)  Same as `list`
             list
-            create --prompt "..." [--label L]  plus ONE trigger:
+            create --prompt "..." | --prompt-file <path>  [--label L]  plus ONE trigger:
                    --after 30m                               once, after a delay (90s, 30m, 2h)
                    --interval 10m [--count N]                every interval (>= 60s), N times (default: until deleted)
                    --time HH:MM [--repeat once|daily|weekdays|custom --days mon,tue,...]
@@ -575,7 +757,8 @@ class ScheduledTaskOffloadHandler(private val context: Context) : NativeOffloadH
                                                              {{result}} in --prompt becomes its result
                    [--trigger once|loop|cron|on-completion]  optional; inferred from the flags above
                    [--target follow-up|new|rerun --session <id> --message <id>]
-                   [--model entry:<id>|group:<id>|<modelId>] [--thinking off|low|medium|high|xhigh|max|ultra]
+                   [--model entry:<id>|group:<id or name>|<group name>|<modelId>]
+                   [--thinking off|low|medium|high|xhigh|max|ultra]
                    [--start YYYY-MM-DD] [--end YYYY-MM-DD] [--disabled]
                    [--command "<shell command>" [--command-timeout 2m]]   prefilled first step
                    [--tool shell_execute --tool-args '{"command":"..."}']
@@ -583,6 +766,9 @@ class ScheduledTaskOffloadHandler(private val context: Context) : NativeOffloadH
             enable  --id <taskId>          re-enabling an --after/--interval task starts it over
             disable --id <taskId>
             run     --id <taskId>          fire immediately, off-schedule (not counted by --count)
+            result  --id <taskId|label>    the latest fire, without waiting: JSON {id, label, status,
+                                           sessionId, firedAt, finishedAt, text}; status is
+                                           not_fired | running | done | failed (+ error) | disabled
 
             TARGET (default: follow-up when run inside a chat, new otherwise):
               follow-up  each fire is a new turn IN THIS CHAT (or in --session <id>); the
@@ -590,17 +776,44 @@ class ScheduledTaskOffloadHandler(private val context: Context) : NativeOffloadH
               new        each fire opens a separate new chat "Scheduled · <label>"; the
                          result does NOT appear in this conversation — only when the user
                          asks for that
-              rerun      re-run a chat (--session) from a chosen user message (--message,
-                         prompt ignored)
+              rerun      re-run a chat (--session, default: THIS chat) from a chosen user
+                         message (--message, prompt ignored). --message is the message_id of a
+                         role=user message from `minis-sessions-cli messages --id <session_id>`;
+                         it is checked when the task is created. A chat other than this one
+                         shows no badge in the chat list for the task.
 
             MODEL (--model, --target new only): entry:<id> or a bare entry id pins that exact
               entry, group:<id> a model group (the forms `minis-config get session.primaryModel`
-              prints; ids from `minis-config get models`). A bare model id is accepted only
+              prints; ids from `minis-config get models`). A group can also be named:
+              --model "Light Models" or group:"light models" (letter case ignored; ids and
+              names from `minis-config get groups`). A bare model id is accepted only
               when one visible entry serves it; otherwise create fails and lists the entry ids.
+
+            PROMPT FILE (--prompt-file <path>, instead of --prompt): a UTF-8 text file in the
+              Linux file system, up to 64 KB, read ONCE when the task is created and stored as
+              its prompt; editing the file later does not change the task. Handy for long or
+              multi-line prompts that are awkward to quote.
 
             OUTPUT: `create` answers with a `delivery` line saying where every fire will
             land (this chat, another chat, a new chat, a rerun). Check it; if it is not
             what the user asked for, `delete --id` and create again with the right --target.
+            For follow-up and rerun it also gives `sessionId`, the chat the fires land in;
+            `--target new` makes its chat when it fires, so take it from `result` then.
+
+            RESULT (result --id <taskId|label>): answers at once, never waits for a fire.
+              status   not_fired  no fire yet
+                       running    the latest fire's turn has not ended (sessionId, firedAt)
+                       done       it ended; text = that fire's full final answer (its last
+                                  reply after any tool calls), read from the chat
+                       failed     timeout / rejected / an error, in `error`; `interrupted`
+                                  when the app stopped before the fire ended
+                       disabled   the task is disabled and never fired (a disabled task
+                                  that has a result reports it, with "disabled": true)
+              text is capped at 256 KB ("truncated": true). firedAt / finishedAt are epoch ms.
+              --target new: sessionId is the chat that fire created. `list` shows the same
+              status as lastRunStatus, plus lastFinishedAt; lastResultPreview stays a
+              200-character preview. The whole conversation:
+              `minis-sessions-cli messages --id <sessionId> --full`.
 
             PREFILLED TOOL CALL (--command, alias --shell):
               The shell command runs as the FIRST step of every fire, before the model is
@@ -625,6 +838,8 @@ class ScheduledTaskOffloadHandler(private val context: Context) : NativeOffloadH
                 --prompt "Summarise today's weather and say whether I need an umbrella."
               minis-scheduled create --trigger on-completion --of build-watch \
                 --prompt "The build watch ended with: {{result}}. Tell me if anything failed."
+              minis-scheduled create --after 1m --target new --label digest --prompt-file /root/digest.txt
+              minis-scheduled result --id digest     # poll until status is done or failed
         """.trimIndent()
     }
 }

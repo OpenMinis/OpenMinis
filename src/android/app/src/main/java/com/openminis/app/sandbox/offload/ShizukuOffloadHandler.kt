@@ -1,6 +1,7 @@
 package com.openminis.app.sandbox.offload
 
 import android.content.Context
+import com.openminis.app.accessibility.ProtectedAccessibilitySettings
 import com.openminis.app.logging.AppLogger
 import com.openminis.app.offload.ShizukuManager
 import com.openminis.app.sandbox.NativeOffloadHandler
@@ -60,11 +61,15 @@ class ShizukuOffloadHandler(private val context: Context) : NativeOffloadHandler
         // Allow" upgrades the stored level to BYPASS for next time. See
         // OffloadGate for the sync→suspend rationale (handler interface
         // is sync, manager API is suspend).
-        if (!OffloadGate.allow("shizuku_cli", "android-shizuku-cli", request)) {
+        // [FEAT-261111-01] The reply carries why (additive `error.reason`);
+        // errEnvelope logs the WARN.
+        val decision = OffloadGate.decide("shizuku_cli", "android-shizuku-cli", request)
+        if (!decision.allowed) {
             return errEnvelope(
                 "PERMISSION_DENIED",
                 "Agent is not allowed to use android-shizuku-cli. Open Settings → Permissions → Integrations to change.",
                 args,
+                reason = decision.reason?.wire,
             )
         }
 
@@ -76,7 +81,12 @@ class ShizukuOffloadHandler(private val context: Context) : NativeOffloadHandler
             ShizukuManager.State.NOT_RUNNING ->
                 return errEnvelope("SERVICE_NOT_RUNNING", "Shizuku service is not running. Start it via adb or root, then retry.", args)
             ShizukuManager.State.NEED_PERMISSION ->
-                return errEnvelope("PERMISSION_DENIED", "Minis is not authorized for Shizuku. Grant permission in Settings → Permissions → Shizuku.", args)
+                return errEnvelope(
+                    "PERMISSION_DENIED",
+                    "Minis is not authorized for Shizuku. Grant permission in Settings → Permissions → Shizuku.",
+                    args,
+                    reason = REASON_SHIZUKU_NOT_AUTHORIZED,
+                )
             ShizukuManager.State.READY -> { /* fall through */ }
         }
 
@@ -304,6 +314,9 @@ class ShizukuOffloadHandler(private val context: Context) : NativeOffloadHandler
         if (pkg.isNullOrBlank() || perm.isNullOrBlank()) {
             return errEnvelope("INVALID_ARGS", "permission ${if (grant) "grant" else "revoke"} <pkg> <permission>", args)
         }
+        if (grant && ProtectedAccessibilitySettings.isProtectedGrant(pkg, perm, context.packageName)) {
+            return errEnvelope("PROTECTED_SETTING", ProtectedAccessibilitySettings.MESSAGE, args)
+        }
         val cmd = mutableListOf("pm", if (grant) "grant" else "revoke")
         args.get("user")?.let { cmd.addAll(listOf("--user", it)) }
         cmd.add(pkg); cmd.add(perm)
@@ -341,7 +354,13 @@ class ShizukuOffloadHandler(private val context: Context) : NativeOffloadHandler
     }
 
     private fun activityStart(args: OffloadArgs): NativeOffloadResult {
-        val cmd = mutableListOf("am", "start", "-W")
+        // [FEAT-261111-03] `--display <id>` -> `am start --display <id>`.
+        val display = when (val t = ShizukuDisplay.target(args)) {
+            is ShizukuDisplay.Target.Invalid -> return errEnvelope("INVALID_ARGS", t.message, args)
+            is ShizukuDisplay.Target.Id -> t.id
+            ShizukuDisplay.Target.None -> null
+        }
+        val cmd = ShizukuDisplay.amStartPrefix(display)
         args.get("action", "a")?.let { cmd.addAll(listOf("-a", it)) }
         args.get("data", "d")?.let { cmd.addAll(listOf("-d", it)) }
         args.get("package", "p")?.let { cmd.addAll(listOf("-p", it)) }
@@ -358,9 +377,14 @@ class ShizukuOffloadHandler(private val context: Context) : NativeOffloadHandler
             cmd.addAll(listOf("--ez", k, v))
         }
         val r = ShizukuManager.runProcess(cmd.toTypedArray(), timeoutMs = 15_000)
-        return if (r.exitCode == 0) okEnvelope(JSONObject().put("status", "started").put("output", r.stdout), args)
-        else errEnvelope("OPERATION_FAILED", failMessage(r), args)
+        return if (r.exitCode == 0) {
+            okEnvelope(JSONObject().put("status", "started").put("output", r.stdout).withDisplay(display), args)
+        } else errEnvelope("OPERATION_FAILED", failMessage(r), args)
     }
+
+    /** [FEAT-261111-03] `display` is echoed only when `--display` was given. */
+    private fun JSONObject.withDisplay(display: Int?): JSONObject =
+        if (display == null) this else put("display", display)
 
     private fun activityForceStop(pkg: String?, args: OffloadArgs): NativeOffloadResult {
         if (pkg.isNullOrBlank()) return errEnvelope("INVALID_ARGS", "activity force-stop <pkg>", args)
@@ -421,24 +445,9 @@ class ShizukuOffloadHandler(private val context: Context) : NativeOffloadHandler
     private fun displayList(args: OffloadArgs): NativeOffloadResult {
         val r = ShizukuManager.runProcess(arrayOf("dumpsys", "display"), timeoutMs = 6_000)
         if (r.exitCode != 0) return errEnvelope("OPERATION_FAILED", failMessage(r), args)
-        // Parse "DisplayDeviceInfo" blocks; each contains "<id>" + width/height/density/refresh.
-        val displays = JSONArray()
-        val blockRegex = Regex("""DisplayDeviceInfo\{"[^"]*"[^}]*\}""")
-        for (block in blockRegex.findAll(r.stdout)) {
-            val text = block.value
-            val w = Regex("""(\d+) x (\d+)""").find(text)?.groupValues?.get(1)?.toIntOrNull()
-            val h = Regex("""(\d+) x (\d+)""").find(text)?.groupValues?.get(2)?.toIntOrNull()
-            val dpi = Regex("""density (\d+)""").find(text)?.groupValues?.get(1)?.toIntOrNull()
-            val rate = Regex("""(\d+(?:\.\d+)?) fps""").find(text)?.groupValues?.get(1)?.toDoubleOrNull()
-            val rotation = Regex("""rotation (\d+)""").find(text)?.groupValues?.get(1)?.toIntOrNull()
-            displays.put(JSONObject()
-                .put("width", w ?: -1)
-                .put("height", h ?: -1)
-                .put("density", dpi ?: -1)
-                .put("refreshRate", rate ?: -1.0)
-                .put("rotation", rotation ?: 0))
-        }
-        return okEnvelope(displays, args)
+        // [FEAT-261111-03] Same fields and values as before, plus displayId /
+        // uniqueId / name when dumpsys names them; see ShizukuDisplay.
+        return okEnvelope(ShizukuDisplay.parseDisplayList(r.stdout), args)
     }
 
     private fun displaySet(args: OffloadArgs): NativeOffloadResult {
@@ -510,6 +519,9 @@ class ShizukuOffloadHandler(private val context: Context) : NativeOffloadHandler
         if (!validNs(ns) || key.isNullOrBlank() || value == null) {
             return errEnvelope("INVALID_ARGS", "settings set <ns> <key> <value>", args)
         }
+        if (ProtectedAccessibilitySettings.isProtectedKey(ns, key)) {
+            return errEnvelope("PROTECTED_SETTING", ProtectedAccessibilitySettings.MESSAGE, args)
+        }
         val r = ShizukuManager.runProcess(arrayOf("settings", "put", ns!!, key, value))
         return if (r.exitCode == 0) okEnvelope(JSONObject().put("key", key).put("value", value), args)
         else errEnvelope(
@@ -521,6 +533,9 @@ class ShizukuOffloadHandler(private val context: Context) : NativeOffloadHandler
 
     private fun settingsDelete(ns: String?, key: String?, args: OffloadArgs): NativeOffloadResult {
         if (!validNs(ns) || key.isNullOrBlank()) return errEnvelope("INVALID_ARGS", "settings delete <ns> <key>", args)
+        if (ProtectedAccessibilitySettings.isProtectedKey(ns, key)) {
+            return errEnvelope("PROTECTED_SETTING", ProtectedAccessibilitySettings.MESSAGE, args)
+        }
         val r = ShizukuManager.runProcess(arrayOf("settings", "delete", ns!!, key))
         return if (r.exitCode == 0) okEnvelope(JSONObject().put("deleted", key), args)
         else errEnvelope("OPERATION_FAILED", failMessage(r, "settings delete $ns $key"), args)
@@ -661,48 +676,67 @@ class ShizukuOffloadHandler(private val context: Context) : NativeOffloadHandler
     // ─── Group: input ─────────────────────────────────────────────────────
     private fun handleInput(rest: List<String>, args: OffloadArgs): NativeOffloadResult {
         val sub = rest.firstOrNull() ?: return ok(INPUT_HELP)
+        if (sub in listOf("help", "--help", "-h")) return ok(INPUT_HELP)
+        if (sub !in listOf("tap", "swipe", "key", "text")) {
+            return NativeOffloadResult(2, "input: unknown subcommand '$sub'\n$INPUT_HELP")
+        }
+        // [FEAT-261111-03] `--display <id>` -> `input -d <id> ...`. Refused,
+        // not dropped, where `input` cannot target a display.
+        val display = when (val t = ShizukuDisplay.target(args)) {
+            is ShizukuDisplay.Target.Invalid -> return errEnvelope("INVALID_ARGS", t.message, args)
+            is ShizukuDisplay.Target.Id -> {
+                if (android.os.Build.VERSION.SDK_INT < ShizukuDisplay.INPUT_DISPLAY_MIN_SDK) {
+                    return errEnvelope(
+                        "NOT_SUPPORTED",
+                        "input --display needs Android 10 (API ${ShizukuDisplay.INPUT_DISPLAY_MIN_SDK}); " +
+                            "this device runs API ${android.os.Build.VERSION.SDK_INT}.",
+                        args,
+                    )
+                }
+                t.id
+            }
+            ShizukuDisplay.Target.None -> null
+        }
         return when (sub) {
-            "tap" -> inputTap(args.positional.getOrNull(1), args.positional.getOrNull(2), args)
-            "swipe" -> inputSwipe(args.positional.drop(1), args)
-            "key" -> inputKey(args.positional.getOrNull(1), args)
-            "text" -> inputText(args.positional.drop(1).joinToString(" "), args)
-            "help", "--help", "-h" -> ok(INPUT_HELP)
-            else -> NativeOffloadResult(2, "input: unknown subcommand '$sub'\n$INPUT_HELP")
+            "tap" -> inputTap(args.positional.getOrNull(1), args.positional.getOrNull(2), args, display)
+            "swipe" -> inputSwipe(args.positional.drop(1), args, display)
+            "key" -> inputKey(args.positional.getOrNull(1), args, display)
+            else -> inputText(args.positional.drop(1).joinToString(" "), args, display)
         }
     }
 
-    private fun inputTap(x: String?, y: String?, args: OffloadArgs): NativeOffloadResult {
+    private fun inputTap(x: String?, y: String?, args: OffloadArgs, display: Int?): NativeOffloadResult {
         if (x.isNullOrBlank() || y.isNullOrBlank()) return errEnvelope("INVALID_ARGS", "input tap <x> <y>", args)
-        val r = ShizukuManager.runProcess(arrayOf("input", "tap", x, y))
-        return if (r.exitCode == 0) okEnvelope(JSONObject().put("tap", "$x,$y"), args)
+        val r = ShizukuManager.runProcess(ShizukuDisplay.inputArgv(listOf("tap", x, y), display).toTypedArray())
+        return if (r.exitCode == 0) okEnvelope(JSONObject().put("tap", "$x,$y").withDisplay(display), args)
         else errEnvelope("OPERATION_FAILED", failMessage(r), args)
     }
 
-    private fun inputSwipe(coords: List<String>, args: OffloadArgs): NativeOffloadResult {
+    private fun inputSwipe(coords: List<String>, args: OffloadArgs, display: Int?): NativeOffloadResult {
         if (coords.size < 4) return errEnvelope("INVALID_ARGS", "input swipe <x1> <y1> <x2> <y2>", args)
-        val cmd = mutableListOf("input", "swipe", coords[0], coords[1], coords[2], coords[3])
-        args.get("duration")?.let { cmd.add(it) }
-        val r = ShizukuManager.runProcess(cmd.toTypedArray())
-        return if (r.exitCode == 0) okEnvelope(JSONObject().put("swipe", coords.take(4)), args)
+        val sub = mutableListOf("swipe", coords[0], coords[1], coords[2], coords[3])
+        args.get("duration")?.let { sub.add(it) }
+        val r = ShizukuManager.runProcess(ShizukuDisplay.inputArgv(sub, display).toTypedArray())
+        return if (r.exitCode == 0) okEnvelope(JSONObject().put("swipe", coords.take(4)).withDisplay(display), args)
         else errEnvelope("OPERATION_FAILED", failMessage(r), args)
     }
 
-    private fun inputKey(key: String?, args: OffloadArgs): NativeOffloadResult {
+    private fun inputKey(key: String?, args: OffloadArgs, display: Int?): NativeOffloadResult {
         if (key.isNullOrBlank()) return errEnvelope("INVALID_ARGS", "input key <keycode>", args)
-        val cmd = mutableListOf("input", "keyevent")
-        if (args.hasFlag("long-press")) cmd.add("--longpress")
-        cmd.add(key)
-        val r = ShizukuManager.runProcess(cmd.toTypedArray())
-        return if (r.exitCode == 0) okEnvelope(JSONObject().put("key", key), args)
+        val sub = mutableListOf("keyevent")
+        if (args.hasFlag("long-press")) sub.add("--longpress")
+        sub.add(key)
+        val r = ShizukuManager.runProcess(ShizukuDisplay.inputArgv(sub, display).toTypedArray())
+        return if (r.exitCode == 0) okEnvelope(JSONObject().put("key", key).withDisplay(display), args)
         else errEnvelope("OPERATION_FAILED", failMessage(r), args)
     }
 
-    private fun inputText(text: String, args: OffloadArgs): NativeOffloadResult {
+    private fun inputText(text: String, args: OffloadArgs, display: Int?): NativeOffloadResult {
         if (text.isBlank()) return errEnvelope("INVALID_ARGS", "input text <text>", args)
         // `input text` doesn't accept spaces directly — replace with %s
         val safe = text.replace(' ', '%').replace("'", "")
-        val r = ShizukuManager.runProcess(arrayOf("input", "text", safe))
-        return if (r.exitCode == 0) okEnvelope(JSONObject().put("text", text), args)
+        val r = ShizukuManager.runProcess(ShizukuDisplay.inputArgv(listOf("text", safe), display).toTypedArray())
+        return if (r.exitCode == 0) okEnvelope(JSONObject().put("text", text).withDisplay(display), args)
         else errEnvelope("OPERATION_FAILED", failMessage(r), args)
     }
 
@@ -909,8 +943,19 @@ class ShizukuOffloadHandler(private val context: Context) : NativeOffloadHandler
      */
     private fun handleExec(rest: List<String>, args: OffloadArgs): NativeOffloadResult {
         if (rest.isEmpty() || rest.firstOrNull() in listOf("help", "--help", "-h")) return ok(EXEC_HELP)
-        val cmd = rest.joinToString(" ")
-        val timeout = args.getInt("timeout-ms")?.toLong() ?: 30_000L
+        // [FIX-261111-01] Leading options stay out of the command and quoted
+        // arguments keep their quoting; see ExecArgv. Output shaping still
+        // comes from `args`, so --compact / -q behave exactly as before.
+        val parsed = ExecArgv.parse(rest)
+        parsed.error?.let { return errEnvelope("INVALID_ARGS", "exec: $it", args) }
+        val cmd = parsed.command
+            ?: return errEnvelope("INVALID_ARGS", "exec: no command after the options. Usage: exec [--timeout-ms N] [--] <command...>", args)
+        // Checked on the exact string `sh -c` receives.
+        if (ProtectedAccessibilitySettings.isProtectedCommand(cmd, context.packageName)) {
+            return errEnvelope("PROTECTED_SETTING", ProtectedAccessibilitySettings.MESSAGE, args)
+        }
+        // A trailing --timeout-ms (part of the command) is still honoured, as before.
+        val timeout = parsed.timeoutMs ?: args.getInt("timeout-ms")?.toLong() ?: 30_000L
         val r = ShizukuManager.runProcess(arrayOf("sh", "-c", cmd), timeoutMs = timeout)
         val data = JSONObject()
             .put("command", cmd)
@@ -1037,24 +1082,31 @@ class ShizukuOffloadHandler(private val context: Context) : NativeOffloadHandler
             }
         }
 
-    private fun errEnvelope(code: String, message: String, args: OffloadArgs): NativeOffloadResult {
-        val obj = JSONObject().put("ok", false).put(
-            "error",
-            JSONObject().put("code", code).put("message", message),
-        )
+    /**
+     * [reason] (FEAT-261111-01) is an additive `error.reason` field, only on
+     * PERMISSION_DENIED; every other reply keeps its exact old bytes.
+     */
+    private fun errEnvelope(code: String, message: String, args: OffloadArgs, reason: String? = null): NativeOffloadResult {
+        val error = JSONObject().put("code", code).put("message", message)
+        if (reason != null) error.put("reason", reason)
+        val obj = JSONObject().put("ok", false).put("error", error)
         val body = OffloadOutput.formatBody(obj.toString(2), args)
-        AppLogger.warning(TAG, "$code: $message")
+        AppLogger.warning(TAG, if (reason != null) "$code ($reason): $message" else "$code: $message")
         return NativeOffloadResult(1, body + "\n")
     }
 
     companion object {
         private const val TAG = "ShizukuOffload"
 
+        /** [FEAT-261111-01] `error.reason` when Shizuku itself has not authorized Minis. */
+        const val REASON_SHIZUKU_NOT_AUTHORIZED = "shizuku_not_authorized"
+
         private const val HELP = """android-shizuku-cli — privileged Android system control via Shizuku.
 
 Usage:
   android-shizuku-cli <group> <subcommand> [flags]
-  android-shizuku-cli exec <any shell command>      ← fallback passthrough
+  android-shizuku-cli exec [--timeout-ms N] [--] <any shell command>
+                                                    ← fallback passthrough
 
 Fallback:
   exec         Run an arbitrary shell command with Shizuku privilege.
@@ -1064,6 +1116,13 @@ Fallback:
                {stdout, stderr, exitCode}. Curated groups below are
                convenience wrappers around `exec` that return structured
                JSON for common operations.
+               exec's own options (--timeout-ms N, --compact, -q) go
+               BEFORE the command; `--` ends them. Anything after the
+               first command word belongs to the command (`grep -q` keeps
+               its -q). One argument runs verbatim; with several, an
+               argument containing spaces or quotes stays one word
+               (`exec sh -c "pm list packages | grep x"`), others are
+               joined as-is, so | ; > still work. See `exec --help`.
 
 Groups:
   package      list / info / install / uninstall / enable / disable / clear / path
@@ -1084,7 +1143,28 @@ Common flags:
   --compact                  single-line JSON
   -q, --quiet                strip envelope (data only on success, error on failure)
   --user <id>                target user ID
+  --display <id>             target display for input / activity start
+                             (logical id from `display list`)
   --help                     group / subcommand help
+
+Displays:
+  input tap|swipe|key|text --display <id>   runs `input -d <id> ...`
+                             (Android 10+; NOT_SUPPORTED below)
+  activity start --display <id>             runs `am start --display <id>`
+  display list               per display: width, height, density,
+                             refreshRate, rotation, plus displayId (the
+                             logical id --display takes), uniqueId and
+                             name when dumpsys names them.
+  --display is NOT verified on virtual displays yet.
+
+Permission:
+  PERMISSION_DENIED replies carry error.reason: level_not_allowed
+  (Settings has the tool at Not Allowed), denied_by_session_cache (the
+  user chose "Deny in this session"), dialog_denied, timeout (the prompt
+  was not answered), no_turn (another prompt held the screen),
+  shizuku_not_authorized (Shizuku itself has not authorized Minis).
+  Dismissing the permission prompt denies only that call; the next call
+  asks again.
 
 Run `android-shizuku-cli <group> --help` for group-specific flags.
 """
@@ -1092,21 +1172,27 @@ Run `android-shizuku-cli <group> --help` for group-specific flags.
         private const val EXEC_HELP = """exec — raw shell passthrough (T341).
 
 Usage:
-  android-shizuku-cli exec <shell command...>     [--timeout-ms N]
+  android-shizuku-cli exec [--timeout-ms N] [--compact] [-q] [--] <shell command...>
 
-Runs the joined argv via `sh -c` under the Shizuku service uid (same
+Runs the command via `sh -c` under the Shizuku service uid (same
 privilege as `adb shell`). Returns {ok, data:{command, exitCode, stdout,
 stderr, combined}}. On non-zero exit the stdout/stderr are still
 included in `data` so callers can diagnose without re-running.
 
 Examples:
   android-shizuku-cli exec pm list packages -f
-  android-shizuku-cli exec dumpsys battery
+  android-shizuku-cli exec --timeout-ms 5000 dumpsys battery
   android-shizuku-cli exec "settings get global airplane_mode_on"
   android-shizuku-cli exec "logcat -d -t 200 | grep MyTag"
+  android-shizuku-cli exec sh -c "pm list packages | grep google"
 
 Notes:
-  - Caller owns quoting/escaping. Metacharacters (; | > backticks) work.
+  - exec's own options go BEFORE the command; `--` ends them. Anything
+    after the first command word belongs to the command (so `grep -q`
+    keeps its -q).
+  - One argument runs verbatim. With several, an argument containing
+    spaces or quotes is passed as one word (single-quoted); others are
+    joined as-is, so metacharacters (; | > backticks) still work.
   - Default timeout 30s; override via --timeout-ms.
   - Prefer curated subcommands when they exist — they emit structured JSON.
 """
@@ -1145,6 +1231,8 @@ Usage:
 Usage:
   android-shizuku-cli activity start [-p pkg] [-c component] [-a action] [-d uri]
                                [--extra-string k=v;k=v] [--extra-int k=v]
+                               [--display <id>]   start on that display
+                                                  (am start --display)
   android-shizuku-cli activity force-stop <pkg>
   android-shizuku-cli activity kill <pkg>
   android-shizuku-cli activity broadcast <action> [--package pkg]
@@ -1155,6 +1243,9 @@ Usage:
 
 Usage:
   android-shizuku-cli display list
+      Each display: width, height, density, refreshRate, rotation, and,
+      when dumpsys names them, displayId (the logical id --display takes),
+      uniqueId and name.
   android-shizuku-cli display set [--width N] [--height N] [--density DPI]
   android-shizuku-cli display reset
 """
@@ -1194,6 +1285,9 @@ Usage:
   android-shizuku-cli input swipe <x1> <y1> <x2> <y2> [--duration MS]
   android-shizuku-cli input key <KEYCODE> [--long-press]
   android-shizuku-cli input text <text>
+
+  --display <id>   send to that display (input -d <id>; Android 10+,
+                   NOT_SUPPORTED below). Ids: `display list` displayId.
 """
 
         private const val NOTIFICATION_HELP = """notification — system notifications.

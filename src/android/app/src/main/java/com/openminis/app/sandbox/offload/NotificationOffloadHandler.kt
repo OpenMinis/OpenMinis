@@ -17,6 +17,7 @@ import androidx.core.content.ContextCompat
 import com.openminis.app.R
 import com.openminis.app.logging.AppLogger
 import com.openminis.app.offload.MinisNotificationListenerService
+import com.openminis.app.notification.NotificationPermissionFlow
 import com.openminis.app.offload.OffloadPermissionManager
 import com.openminis.app.offload.ScheduledNotificationReceiver
 import com.openminis.app.offload.ScheduledNotificationStore
@@ -106,50 +107,14 @@ class NotificationOffloadHandler(private val context: Context) : NativeOffloadHa
         val title = args.get("title")
             ?: return NativeOffloadResult(2, "android-notification send: --title is required\n")
 
-        // Android 13+: POST_NOTIFICATIONS is a runtime permission. First try
-        // the system dialog; if the user has permanently denied it the dialog
-        // won't re-appear, so fall back to an in-app "go to settings" gate
-        // that polls for the grant.
+        // Android 13+: POST_NOTIFICATIONS is a runtime permission. The system
+        // dialog, or the in-app "go to settings" gate when it would not appear;
+        // see NotificationPermissionFlow.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED
         ) {
-            val result = runBlocking {
-                var r = OffloadPermissionManager.requestAndroidPermission(
-                    listOf(Manifest.permission.POST_NOTIFICATIONS)
-                )
-                val hasNotifPerm = {
-                    ContextCompat.checkSelfPermission(
-                        context, Manifest.permission.POST_NOTIFICATIONS
-                    ) == PackageManager.PERMISSION_GRANTED
-                }
-                if (r == OffloadPermissionManager.AndroidPermissionResult.DENIED &&
-                    OffloadPermissionManager.pollForPermissionGrant(hasNotifPerm)
-                ) {
-                    AppLogger.info(TAG, "Notification permission granted during post-DENY poll")
-                    r = OffloadPermissionManager.AndroidPermissionResult.GRANTED
-                }
-                if (r == OffloadPermissionManager.AndroidPermissionResult.DENIED) {
-                    // Dialog either won't re-appear or the user just tapped
-                    // "Don't allow". Offer the in-app path to Settings.
-                    r = OffloadPermissionManager.requestSettingsGate(
-                        OffloadPermissionManager.SettingsGateRequest(
-                            id = Manifest.permission.POST_NOTIFICATIONS,
-                            title = "Notifications are off",
-                            message = "Minis needs notification permission to send notifications. Open Settings to allow it.",
-                            settingsAction = Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                            requiresPackageUri = true,
-                            positiveLabel = "Open Settings",
-                        ),
-                        check = {
-                            ContextCompat.checkSelfPermission(
-                                context, Manifest.permission.POST_NOTIFICATIONS
-                            ) == PackageManager.PERMISSION_GRANTED
-                        },
-                    )
-                }
-                r
-            }
+            val result = runBlocking { NotificationPermissionFlow.ensure(context) }
             when (result) {
                 OffloadPermissionManager.AndroidPermissionResult.GRANTED -> {} // continue
                 OffloadPermissionManager.AndroidPermissionResult.DENIED -> {
@@ -367,9 +332,25 @@ class NotificationOffloadHandler(private val context: Context) : NativeOffloadHa
     private fun handlePending(args: OffloadArgs): NativeOffloadResult {
         store.sweepExpired()
         val all = store.loadAll()
+        // [PAR-261117-01] --limit (default: all, as before) and --offset.
+        val limit: Int
+        val offset: Int
+        try {
+            limit = OffloadPaging.countArg(args.get("limit", "max"), "--limit", -1, 0)
+            offset = OffloadPaging.countArg(args.get("offset"), "--offset", 0, 0)
+        } catch (e: OffloadPaging.BadArg) {
+            return NativeOffloadResult(
+                2, OffloadOutput.formatBody(JSONObject().put("error", "invalid_args").put("message", e.message).toString(), args) + "\n",
+            )
+        }
+        val page = OffloadPaging.slice(all, offset, limit)
         val out = JSONObject()
-            .put("notifications", all)
-            .put("count", all.length())
+            .put("notifications", page)
+            .put("count", page.length())
+        OffloadPaging.describe(
+            out, total = all.length(), offset = offset, returned = page.length(), limit = limit,
+            command = "android-notification pending",
+        )
         return NativeOffloadResult(0, OffloadOutput.formatBody(out.toString(2), args) + "\n")
     }
 
@@ -507,14 +488,22 @@ class NotificationOffloadHandler(private val context: Context) : NativeOffloadHa
                     ) + "\n",
                 )
 
-        val max = args.get("max")?.toIntOrNull()?.coerceAtLeast(1) ?: 50
+        // [PAR-261117-01] --limit (--max kept) and --offset; 50 at once by default.
+        val max: Int
+        val offset: Int
+        try {
+            max = OffloadPaging.countArg(args.get("limit", "max"), "--limit", 50, 0)
+            offset = OffloadPaging.countArg(args.get("offset"), "--offset", 0, 0)
+        } catch (e: OffloadPaging.BadArg) {
+            return NativeOffloadResult(
+                2, OffloadOutput.formatBody(JSONObject().put("error", "invalid_args").put("message", e.message).toString(), args) + "\n",
+            )
+        }
         val pm = context.packageManager
         val appNameCache = mutableMapOf<String, String>()
 
         val arr = JSONArray()
-        var i = 0
-        for (sbn in active.sortedByDescending { it.postTime }) {
-            if (i >= max) break
+        for (sbn in OffloadPaging.slice(active.sortedByDescending { it.postTime }, offset, max)) {
             val extras = sbn.notification.extras
             val title = extras.getCharSequence("android.title")?.toString() ?: ""
             val text = extras.getCharSequence("android.text")?.toString()
@@ -536,14 +525,17 @@ class NotificationOffloadHandler(private val context: Context) : NativeOffloadHa
             if (!subText.isNullOrEmpty()) obj.put("subtitle", subText)
             if (sbn.isOngoing) obj.put("ongoing", true)
             arr.put(obj)
-            i++
         }
 
-        val out = JSONObject()
+        val data = JSONObject()
             .put("count", arr.length())
             .put("total_active", active.size)
             .put("notifications", arr)
-            .toString(2)
+        OffloadPaging.describe(
+            data, total = active.size, offset = offset, returned = arr.length(), limit = max,
+            command = "android-notification list", file = "notifications.json",
+        )
+        val out = data.toString(2)
         return NativeOffloadResult(0, OffloadOutput.formatBody(out, args) + "\n")
     }
 
@@ -554,14 +546,15 @@ class NotificationOffloadHandler(private val context: Context) : NativeOffloadHa
         private var channelCreated = false
 
         private const val HELP = """android-notification — send / schedule / list / cancel notifications
-                              (mirrors apple-notification)
 
 Usage:
   android-notification schedule --title T --body B [--after SECS | --at ISO]
                                        (alias: send — same flags)
   android-notification                  Same as `list` (default subcommand)
-  android-notification list [--max N]   Active (already-delivered)
-  android-notification pending          Scheduled but not yet fired
+  android-notification list [--limit N] [--offset N]     Active (already-delivered); 50 at once by default
+  android-notification pending [--limit N] [--offset N]  Scheduled but not yet fired; all by default
+                                        Both answers carry total, offset, truncated and, when rows are
+                                        left, next_offset and a hint with the next command.
   android-notification cancel --id <id>
   android-notification cancel --all
   android-notification clear            Cancel all delivered (legacy)

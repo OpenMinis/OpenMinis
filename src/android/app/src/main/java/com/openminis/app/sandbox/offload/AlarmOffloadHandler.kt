@@ -409,7 +409,7 @@ class AlarmOffloadHandler(private val context: Context) : NativeOffloadHandler {
     companion object {
         private const val TAG = "AlarmOffload"
         private const val VIEW_URL = "minis://views/alarm"
-        private const val HELP = """android-alarm — schedule alarms and timers (mirrors apple-alarm)
+        private const val HELP = """android-alarm — schedule alarms and timers
 
 Usage:
   android-alarm set --time <HH:MM|ISO> [--label L] [--repeat ONCE|DAILY|WEEKDAYS]

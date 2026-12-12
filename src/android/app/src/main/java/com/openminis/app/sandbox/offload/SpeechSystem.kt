@@ -306,7 +306,7 @@ internal class AndroidSpeechSystem(private val context: Context) : SpeechSystem 
     override fun requestMicPermission(): OffloadPermissionManager.AndroidPermissionResult = runBlocking {
         var r = OffloadPermissionManager.requestAndroidPermission(listOf(Manifest.permission.RECORD_AUDIO))
         if (r == OffloadPermissionManager.AndroidPermissionResult.DENIED &&
-            OffloadPermissionManager.pollForPermissionGrant({ hasMicPermission() })
+            OffloadPermissionManager.pollForGrantRace({ hasMicPermission() })
         ) {
             AppLogger.info(TAG, "Mic permission granted during post-DENY poll")
             r = OffloadPermissionManager.AndroidPermissionResult.GRANTED

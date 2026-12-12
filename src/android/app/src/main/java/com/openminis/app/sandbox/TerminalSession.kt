@@ -30,7 +30,39 @@ import java.util.concurrent.CopyOnWriteArrayList
  * Output is delivered as raw bytes through [outputBytes]; a TerminalEmulator
  * should consume these and parse ANSI sequences.
  */
-class TerminalSession(private val context: Context) {
+class TerminalSession internal constructor(
+    private val context: Context,
+    private val pty: Pty,
+    /** Test seam: replaces [prepareSpawn], which needs a booted proot kernel. */
+    private val spawnOverride: ((sessionId: String?) -> Spawn)?,
+) {
+
+    constructor(context: Context) : this(context, NativePty, null)
+
+    /** The PTY calls a session makes; [NativePty] in the app, a fake in unit tests. */
+    internal interface Pty {
+        fun forkExec(cmd: String, argv: Array<String>, envp: Array<String>, cwd: String?, cols: Int, rows: Int, outPid: IntArray): Int
+        fun readBytes(fd: Int, buf: ByteArray, off: Int, len: Int): Int
+        fun writeBytes(fd: Int, buf: ByteArray, off: Int, len: Int): Int
+        fun setWindowSize(fd: Int, cols: Int, rows: Int): Int
+        fun closeFd(fd: Int): Int
+        fun sendSignal(pid: Int, sig: Int): Int
+        fun waitFor(pid: Int): Int
+    }
+
+    internal object NativePty : Pty {
+        override fun forkExec(cmd: String, argv: Array<String>, envp: Array<String>, cwd: String?, cols: Int, rows: Int, outPid: IntArray) =
+            PtyBridge.forkExec(cmd, argv, envp, cwd, cols, rows, outPid)
+        override fun readBytes(fd: Int, buf: ByteArray, off: Int, len: Int) = PtyBridge.readBytes(fd, buf, off, len)
+        override fun writeBytes(fd: Int, buf: ByteArray, off: Int, len: Int) = PtyBridge.writeBytes(fd, buf, off, len)
+        override fun setWindowSize(fd: Int, cols: Int, rows: Int) = PtyBridge.setWindowSize(fd, cols, rows)
+        override fun closeFd(fd: Int) = PtyBridge.closeFd(fd)
+        override fun sendSignal(pid: Int, sig: Int) = PtyBridge.sendSignal(pid, sig)
+        override fun waitFor(pid: Int) = PtyBridge.waitFor(pid)
+    }
+
+    /** What one shell start executes. [env] is mutable so [start] can add the seccomp fallback last. */
+    internal class Spawn(val argv: List<String>, val env: MutableMap<String, String>, val cwd: String?)
 
     companion object {
         /**
@@ -49,6 +81,35 @@ class TerminalSession(private val context: Context) {
         private const val CHUNK_SIZE = 2048
         const val DEFAULT_COLS = 80
         const val DEFAULT_ROWS = 24
+
+        /** How long a retry waits for the dead attempt's reader before closing its fd. */
+        private const val READER_DRAIN_MS = 500L
+
+        /**
+         * [FIX-261113-08] The line a terminal shows when its shell is gone.
+         * [status] is the [PtyBridge.waitFor] value: an exit code, or
+         * -(128+signal) for a signal death. Pure, for unit tests.
+         */
+        internal fun exitNotice(status: Int, retriedWithoutSeccomp: Boolean): String {
+            val code = if (status < 0) -status else status
+            val signal = if (status < 0) SeccompFallbackPolicy.signalName(code) else null
+            val what = if (signal != null) "killed by $signal, exit code $code" else "exit code $code"
+            val retry = if (retriedWithoutSeccomp && status < 0) {
+                " The shell also failed to start in compatibility mode (${SeccompFallbackPolicy.NO_SECCOMP_ENV}=1)."
+            } else {
+                ""
+            }
+            return "\r\n[Process exited: $what]$retry\r\n"
+        }
+
+        /** [FIX-261113-08] Shown once when input arrives and no shell can take it. Pure. */
+        internal fun inputDroppedNotice(state: State): String = when (state) {
+            State.BOOTING ->
+                "\r\n\u001b[2m[Minis] The shell is still starting. Input is ignored until the prompt appears.\u001b[0m\r\n"
+            else ->
+                "\r\n\u001b[2m[Minis] The shell is not running, so input is ignored. " +
+                    "Close the terminal and open it again.\u001b[0m\r\n"
+        }
 
         /**
          * Weak-reference registry of live sessions so the Application can push
@@ -103,6 +164,25 @@ class TerminalSession(private val context: Context) {
     private var masterFd: Int = -1
     private var childPid: Int = 0
     private var readerJob: Job? = null
+    private var bannerJob: Job? = null
+
+    /**
+     * [FIX-261115-10] Which start attempt owns this terminal. start() and
+     * stop() each move it on, so an attempt that was still preparing or
+     * forking when the terminal was closed sees it is no longer wanted and
+     * ends its own shell. Before this, stop() during boot found no fd and no
+     * pid, and the start then went on to leave a shell, its PTY and a reader
+     * behind, and set the closed terminal RUNNING.
+     */
+    private val attempt = java.util.concurrent.atomic.AtomicInteger(0)
+    private val lifecycleLock = Any()
+
+    /**
+     * [FIX-261113-08] The state [inputDroppedNotice] was last shown for, so a
+     * user who keeps typing gets one line per state, not one per key.
+     */
+    @Volatile
+    private var droppedNoticeFor: State? = null
 
     /**
      * [T-android-seccomp-selfheal / GH#186] Set once the interactive shell has
@@ -133,74 +213,58 @@ class TerminalSession(private val context: Context) {
     fun start(sessionId: String? = null, initialCols: Int = DEFAULT_COLS, initialRows: Int = DEFAULT_ROWS) {
         if (_state.value == State.RUNNING) return
         _state.value = State.BOOTING
+        droppedNoticeFor = null
         cols = initialCols
         rows = initialRows
         // Fresh per PTY incarnation, so a retry is judged on its own output
         // rather than inheriting the dead attempt's.
         sawOutput = false
+        val mine = attempt.incrementAndGet()
 
         scope.launch {
             try {
-                PRootKernel.boot(context)
-
-                // [T-envvar-disable] The user's variables used to be putAll()-ed
-                // into the process-wide PRootKernel.customEnvironment here. That
-                // map is never cleared, and every shell copies it (FreshProcessShell,
-                // PersistentShell, ShellExecutor), so once a terminal had been
-                // opened a deleted - or disabled - variable kept reaching every
-                // later command until the app restarted. They now go only into
-                // this terminal's own environment, below.
-
-                val cmdList = buildInteractiveCommand(sessionId)
-                val cmd = cmdList.first()
-                val argv = cmdList.toTypedArray()
-
-                // Environment in KEY=VALUE form
-                val envMap = LinkedHashMap<String, String>()
-                envMap["PROOT_TMP_DIR"] = PRootKernel.getProotTmpDir(context).absolutePath
-                if (PRootKernel.nativeLibDir.isNotEmpty())
-                    envMap["LD_LIBRARY_PATH"] = PRootKernel.nativeLibDir
-                if (PRootKernel.prootLoaderPath.isNotEmpty())
-                    envMap["PROOT_LOADER"] = PRootKernel.prootLoaderPath
-                if (PRootKernel.prootLoader32Path.isNotEmpty())
-                    envMap["PROOT_LOADER_32"] = PRootKernel.prootLoader32Path
-                envMap["TERM"] = "xterm-256color"
-                envMap["LANG"] = "C.UTF-8"
-                envMap["LC_ALL"] = "C.UTF-8"
-                // Timezone: PRootKernel.boot() already seeded customEnvironment["TZ"],
-                // but set a fresh value here too in case the kernel was booted earlier
-                // and the system timezone changed since.
-                envMap["TZ"] = PRootKernel.posixTz()
-                // [T-net-android-phase3] Settings > Network "Shell" route (empty
-                // = direct, unchanged); the user's own variables below win.
-                envMap.putAll(com.openminis.app.network.NetworkShellEnvironment.proxyVariables())
-                envMap.putAll(
-                    terminalEnvironment(
-                        PRootKernel.customEnvironment,
-                        ExecutionCoordinator.envVarRepository?.allAsDict().orEmpty(),
-                    )
-                )
+                val spawn = spawnOverride?.invoke(sessionId) ?: prepareSpawn(sessionId)
+                val envMap = spawn.env
 
                 // [T-android-seccomp-selfheal / GH#186] Applied last so nothing
                 // above can clobber it once this device is known to need it.
-                if (useNoSeccomp) {
-                    envMap[SeccompFallbackPolicy.NO_SECCOMP_ENV] = SeccompFallbackPolicy.NO_SECCOMP_VALUE
+                // [FIX-261030-09] Or the whole device is in compatibility mode.
+                if (useNoSeccomp || (spawnOverride == null && ProotCompatMode.useNoSeccomp)) {
+                    SeccompFallbackPolicy.applyNoSeccomp(envMap)
                 }
 
+                val cmd = spawn.argv.first()
+                val argv = spawn.argv.toTypedArray()
                 val envp = envMap.map { (k, v) -> "$k=$v" }.toTypedArray()
-                val cwd = File(cmd).parentFile?.absolutePath
+                val cwd = spawn.cwd
 
                 val outPid = IntArray(1)
-                val fd = PtyBridge.forkExec(cmd, argv, envp, cwd, cols, rows, outPid)
+                val fd = pty.forkExec(cmd, argv, envp, cwd, cols, rows, outPid)
                 if (fd < 0) {
                     Log.e(TAG, "forkExec failed: errno=${-fd}")
                     _outputBytes.emit("Failed to start PTY: errno=${-fd}\r\n".toByteArray())
                     _state.value = State.STOPPED
                     return@launch
                 }
-                masterFd = fd
-                childPid = outPid[0]
-                _state.value = State.RUNNING
+                // Publish the shell and check the attempt under the lock
+                // stop() takes, so one of the two always sees the other.
+                val wanted = synchronized(lifecycleLock) {
+                    if (attempt.get() != mine) return@synchronized false
+                    masterFd = fd
+                    childPid = outPid[0]
+                    _state.value = State.RUNNING
+                    true
+                }
+                if (!wanted) {
+                    Log.i(TAG, "PTY start abandoned (closed while booting): fd=$fd pid=${outPid[0]}")
+                    pty.closeFd(fd)
+                    if (outPid[0] > 0) {
+                        pty.sendSignal(outPid[0], 15) // SIGTERM
+                        // Reap it; no exit watcher was started for this shell.
+                        pty.waitFor(outPid[0])
+                    }
+                    return@launch
+                }
                 liveSessions.add(WeakReference(this@TerminalSession))
                 Log.i(TAG, "PTY started: fd=$fd pid=$childPid cols=$cols rows=$rows")
 
@@ -208,11 +272,13 @@ class TerminalSession(private val context: Context) {
                     kotlinx.coroutines.delay(300)
                     writeInput("cd /var/minis && clear\n".toByteArray())
                 }
+                // Closed during the wait above: stop() already took the fd.
+                if (attempt.get() != mine) return@launch
                 // [T-android-session-private-mounts] Say which files this
                 // terminal sees. Written to the screen, not typed into the
                 // shell, so it never lands in history. Delayed past the
                 // `clear` above so it is not wiped.
-                scope.launch {
+                bannerJob = scope.launch {
                     kotlinx.coroutines.delay(if (sessionId != null) 600 else 300)
                     _outputBytes.emit(banner(sessionId).toByteArray())
                 }
@@ -221,9 +287,13 @@ class TerminalSession(private val context: Context) {
 
                 // Wait for child exit in a sibling coroutine.
                 val spawnedAt = System.currentTimeMillis()
+                val watchedPid = childPid
                 scope.launch {
-                    val status = PtyBridge.waitFor(childPid)
+                    val status = pty.waitFor(watchedPid)
                     Log.i(TAG, "Child exited: status=$status")
+                    // stop() ran, or a newer shell replaced this one: nothing
+                    // to restart and nothing to report on its behalf.
+                    if (childPid != watchedPid || _state.value != State.RUNNING) return@launch
 
                     // [T-android-seccomp-selfheal / GH#186] PtyBridge reports a
                     // signal death as -(128+signal) (pty_bridge.c:234), so
@@ -244,15 +314,43 @@ class TerminalSession(private val context: Context) {
                             SeccompFallbackPolicy.retryLogLine(-status, aliveMs, "interactive terminal"),
                         )
                         useNoSeccomp = true
+                        // [FIX-261113-08 / GH#572] Tear the dead attempt down
+                        // before starting again. start() returns at once while
+                        // the state is RUNNING, so without the state change
+                        // below the retry never ran: the terminal stayed
+                        // RUNNING with no shell and dropped every key.
+                        val oldFd = masterFd
+                        val oldReader = readerJob
                         masterFd = -1
                         childPid = 0
-                        readerJob?.cancel()
                         readerJob = null
+                        // The first attempt's banner would print a second time.
+                        bannerJob?.cancel()
+                        bannerJob = null
+                        // The reader sits in a blocking read that ends on its
+                        // own once the child is gone (EIO). Give it a moment
+                        // so the fd is not closed, and its number reused,
+                        // under a read in flight.
+                        oldReader?.cancel()
+                        kotlinx.coroutines.withTimeoutOrNull(READER_DRAIN_MS) { oldReader?.join() }
+                        if (oldFd >= 0) pty.closeFd(oldFd)
+                        liveSessions.removeAll { it.get() === this@TerminalSession || it.get() == null }
+                        // stop() may have run while the reader drained.
+                        if (_state.value != State.RUNNING) return@launch
+                        _state.value = State.BOOTING
                         start(sessionId, cols, rows)
                         return@launch
                     }
 
-                    _outputBytes.emit("\r\n[Process exited: $status]\r\n".toByteArray())
+                    if (useNoSeccomp) {
+                        com.openminis.app.logging.AppLogger.warning(
+                            TAG,
+                            "[proot-retry] interactive terminal exited again: status=$status sawOutput=$sawOutput",
+                        )
+                    }
+                    // A retried shell that printed something did start; its
+                    // exit is then an ordinary one.
+                    _outputBytes.emit(exitNotice(status, retriedWithoutSeccomp = useNoSeccomp && !sawOutput).toByteArray())
                     _state.value = State.STOPPED
                 }
             } catch (t: Throwable) {
@@ -263,11 +361,58 @@ class TerminalSession(private val context: Context) {
         }
     }
 
+    /** Boot the kernel and build the proot command and environment for one shell start. */
+    private suspend fun prepareSpawn(sessionId: String?): Spawn {
+        PRootKernel.boot(context)
+
+        // [T-envvar-disable] The user's variables used to be putAll()-ed
+        // into the process-wide PRootKernel.customEnvironment here. That
+        // map is never cleared, and every shell copies it (FreshProcessShell,
+        // PersistentShell, ShellExecutor), so once a terminal had been
+        // opened a deleted - or disabled - variable kept reaching every
+        // later command until the app restarted. They now go only into
+        // this terminal's own environment, below.
+
+        val cmdList = buildInteractiveCommand(sessionId)
+        // Environment in KEY=VALUE form
+        val envMap = LinkedHashMap<String, String>()
+        envMap["PROOT_TMP_DIR"] = PRootKernel.getProotTmpDir(context).absolutePath
+        // [FIX-261030-14] stderr is the terminal here, so file only.
+        ProotSeccompDiag.applyEnv(envMap, stderrSeparated = false)
+        if (PRootKernel.nativeLibDir.isNotEmpty())
+            envMap["LD_LIBRARY_PATH"] = PRootKernel.nativeLibDir
+        if (PRootKernel.prootLoaderPath.isNotEmpty())
+            envMap["PROOT_LOADER"] = PRootKernel.prootLoaderPath
+        if (PRootKernel.prootLoader32Path.isNotEmpty())
+            envMap["PROOT_LOADER_32"] = PRootKernel.prootLoader32Path
+        envMap["TERM"] = "xterm-256color"
+        envMap["LANG"] = "C.UTF-8"
+        envMap["LC_ALL"] = "C.UTF-8"
+        // Timezone: PRootKernel.boot() already seeded customEnvironment["TZ"],
+        // but set a fresh value here too in case the kernel was booted earlier
+        // and the system timezone changed since.
+        envMap["TZ"] = PRootKernel.posixTz()
+        // [T-net-android-phase3] Settings > Network "Shell" route (empty
+        // = direct, unchanged); the user's own variables below win.
+        envMap.putAll(com.openminis.app.network.NetworkShellEnvironment.proxyVariables())
+        envMap.putAll(
+            terminalEnvironment(
+                PRootKernel.customEnvironment,
+                ExecutionCoordinator.envVarRepository?.allAsDict().orEmpty(),
+            )
+        )
+        // [DOC-261106-05] After the user's variables: the manual stays read-only.
+        MinisManual.applyReadOnlyEnv(envMap)
+        // [FEAT-261121-06] Likewise last: the delete guard cannot be switched off from the guest's side.
+        com.openminis.app.fileguard.FileGuardWiring.applyEnv(envMap)
+        return Spawn(cmdList, envMap, File(cmdList.first()).parentFile?.absolutePath)
+    }
+
     private suspend fun readLoop() {
         val fd = masterFd
         val buf = ByteArray(READ_BUFFER_SIZE)
         while (_state.value == State.RUNNING) {
-            val n = PtyBridge.readBytes(fd, buf, 0, buf.size)
+            val n = pty.readBytes(fd, buf, 0, buf.size)
             if (n <= 0) {
                 // EOF or error → child exited / fd closed
                 if (n < 0) Log.d(TAG, "readBytes returned errno=${-n}")
@@ -280,7 +425,18 @@ class TerminalSession(private val context: Context) {
 
     /** Send raw bytes to PTY master. Suitable for keystrokes, control codes, etc. */
     fun sendRawBytes(bytes: ByteArray) {
-        if (bytes.isEmpty() || masterFd < 0) return
+        if (bytes.isEmpty()) return
+        if (masterFd < 0) {
+            // [FIX-261113-08 / GH#572] Say so instead of dropping keys in
+            // silence: with no shell, typing and the toolbar keys both looked
+            // dead and nothing on screen explained why.
+            val now = _state.value
+            if (droppedNoticeFor != now) {
+                droppedNoticeFor = now
+                _outputBytes.tryEmit(inputDroppedNotice(now).toByteArray())
+            }
+            return
+        }
         scope.launch { writeInput(bytes) }
     }
 
@@ -350,7 +506,7 @@ class TerminalSession(private val context: Context) {
         cols = newCols
         rows = newRows
         if (masterFd >= 0) {
-            val rc = PtyBridge.setWindowSize(masterFd, newCols, newRows)
+            val rc = pty.setWindowSize(masterFd, newCols, newRows)
             if (rc < 0) Log.w(TAG, "setWindowSize failed: errno=${-rc}")
         }
     }
@@ -358,13 +514,21 @@ class TerminalSession(private val context: Context) {
     fun stop() {
         readerJob?.cancel()
         readerJob = null
-        val fd = masterFd
-        val pid = childPid
-        masterFd = -1
-        childPid = 0
-        if (fd >= 0) PtyBridge.closeFd(fd)
-        if (pid > 0) PtyBridge.sendSignal(pid, 15) // SIGTERM
-        if (_state.value != State.STOPPED) _state.value = State.STOPPED
+        bannerJob?.cancel()
+        bannerJob = null
+        val fd: Int
+        val pid: Int
+        synchronized(lifecycleLock) {
+            // [FIX-261115-10] A start still on its way ends itself.
+            attempt.incrementAndGet()
+            fd = masterFd
+            pid = childPid
+            masterFd = -1
+            childPid = 0
+            if (_state.value != State.STOPPED) _state.value = State.STOPPED
+        }
+        if (fd >= 0) pty.closeFd(fd)
+        if (pid > 0) pty.sendSignal(pid, 15) // SIGTERM
         liveSessions.removeAll { it.get() === this || it.get() == null }
     }
 
@@ -408,7 +572,7 @@ class TerminalSession(private val context: Context) {
         var off = 0
         while (off < bytes.size) {
             val take = minOf(CHUNK_SIZE, bytes.size - off)
-            val rc = PtyBridge.writeBytes(fd, bytes, off, take)
+            val rc = pty.writeBytes(fd, bytes, off, take)
             if (rc < 0) {
                 Log.w(TAG, "writeBytes failed: errno=${-rc}")
                 return

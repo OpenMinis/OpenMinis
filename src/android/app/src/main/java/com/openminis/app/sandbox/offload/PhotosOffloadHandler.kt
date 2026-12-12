@@ -107,7 +107,19 @@ class PhotosOffloadHandler(private val context: Context) : NativeOffloadHandler 
     // ── list (T59: + --type, --start, --end, --days, --limit) ────────────
 
     private fun handleList(args: OffloadArgs): NativeOffloadResult {
-        val limit = (args.getInt("limit") ?: args.getInt("max") ?: 20).coerceIn(1, 100)
+        // [PAR-261117-01] --offset, and the total: 20 of a library of 5,000
+        // used to look the same as 20 of 20.
+        val requested: Int
+        val offset: Int
+        try {
+            requested = OffloadPaging.countArg(args.get("limit", "max"), "--limit", 20, 1)
+            offset = OffloadPaging.countArg(args.get("offset"), "--offset", 0, 0)
+        } catch (e: OffloadPaging.BadArg) {
+            return NativeOffloadResult(
+                2, OffloadOutput.formatBody(JSONObject().put("error", "invalid_args").put("message", e.message).toString(), args) + "\n",
+            )
+        }
+        val limit = minOf(requested, LIST_MAX_LIMIT)
         val type = (args.get("type") ?: "all").lowercase()
         if (type !in setOf("photo", "video", "all")) {
             return NativeOffloadResult(2, "android-photos list: --type must be photo|video|all\n")
@@ -115,14 +127,31 @@ class PhotosOffloadHandler(private val context: Context) : NativeOffloadHandler 
         val (startMs, endMs) = resolveDateRange(args)
         AppLogger.info(TAG, "list: type=$type limit=$limit range=${startMs?.let { formatIso(it) }}..${endMs?.let { formatIso(it) }}")
         val arr = JSONArray()
-        if (type == "photo" || type == "all") queryMedia(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "photo", startMs, endMs, limit - arr.length(), arr)
-        if (type == "video" || type == "all") queryMedia(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "video", startMs, endMs, limit - arr.length(), arr)
+        // Photos, then videos, as before; the offset runs through both.
+        var total = 0
+        if (type == "photo" || type == "all") {
+            total += queryMedia(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "photo", startMs, endMs, offset, limit, arr)
+        }
+        if (type == "video" || type == "all") {
+            total += queryMedia(
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "video", startMs, endMs,
+                skip = maxOf(0, offset - total), max = limit - arr.length(), sink = arr,
+            )
+        }
         val data = JSONObject()
             .put("media", arr)
             .put("count", arr.length())
             .put("type", type)
         if (startMs != null) data.put("range_start", formatIso(startMs))
         if (endMs != null) data.put("range_end", formatIso(endMs))
+        // The next command keeps the type and the range as dates.
+        val command = "android-photos list --type $type" +
+            OffloadPaging.option("--start", startMs?.let { formatIso(it) }) +
+            OffloadPaging.option("--end", endMs?.let { formatIso(it) })
+        OffloadPaging.describe(
+            data, total = total, offset = offset, returned = arr.length(), limit = limit,
+            requestedLimit = requested, maxLimit = LIST_MAX_LIMIT, command = command, file = "photos.json",
+        )
         return NativeOffloadResult(0, OffloadOutput.formatBody(data.toString(2), args) + "\n")
     }
 
@@ -133,8 +162,12 @@ class PhotosOffloadHandler(private val context: Context) : NativeOffloadHandler 
      * supply a window, and fall back to the (cheaper) implicit "all rows"
      * query when no range is set.
      */
-    private fun queryMedia(uri: Uri, kind: String, startMs: Long?, endMs: Long?, max: Int, sink: JSONArray) {
-        if (max <= 0) return
+    /**
+     * Appends up to [max] rows to [sink], after skipping [skip], and returns
+     * how many rows the query matches in all. [PAR-261117-01] Asked also when
+     * no row is wanted any more, for that count.
+     */
+    private fun queryMedia(uri: Uri, kind: String, startMs: Long?, endMs: Long?, skip: Int, max: Int, sink: JSONArray): Int {
         val projection = arrayOf(
             MediaStore.Images.Media._ID,
             MediaStore.Images.Media.DISPLAY_NAME,
@@ -158,8 +191,10 @@ class PhotosOffloadHandler(private val context: Context) : NativeOffloadHandler 
         }
         val selection = if (selectionParts.isEmpty()) null else selectionParts.joinToString(" AND ")
         val selArgs = if (selectionArgs.isEmpty()) null else selectionArgs.toTypedArray()
-        context.contentResolver.query(uri, projection, selection, selArgs, "${MediaStore.Images.Media.DATE_TAKEN} DESC")?.use { c ->
+        return context.contentResolver.query(uri, projection, selection, selArgs, "${MediaStore.Images.Media.DATE_TAKEN} DESC")?.use { c ->
             var n = 0
+            // Position before the first wanted row; moveToNext then reads it.
+            if (max <= 0 || !c.moveToPosition(skip - 1) && skip > 0) return@use c.count
             while (c.moveToNext() && n < max) {
                 val p = JSONObject()
                     .put("id", c.getLong(0))
@@ -176,7 +211,8 @@ class PhotosOffloadHandler(private val context: Context) : NativeOffloadHandler 
                 sink.put(p)
                 n++
             }
-        }
+            c.count
+        } ?: 0
     }
 
     // ── near (T59: + --lat/--lon flags + --limit) ────────────────────────
@@ -241,7 +277,7 @@ class PhotosOffloadHandler(private val context: Context) : NativeOffloadHandler 
         val result = runBlocking {
             var r = OffloadPermissionManager.requestAndroidPermission(requestList)
             if (r == OffloadPermissionManager.AndroidPermissionResult.DENIED &&
-                OffloadPermissionManager.pollForPermissionGrant({ hasMediaPermission() })
+                OffloadPermissionManager.pollForGrantRace({ hasMediaPermission() })
             ) {
                 AppLogger.info(TAG, "Photos permission granted during post-DENY poll")
                 r = OffloadPermissionManager.AndroidPermissionResult.GRANTED
@@ -304,7 +340,7 @@ class PhotosOffloadHandler(private val context: Context) : NativeOffloadHandler 
                 listOf("android.permission.ACCESS_MEDIA_LOCATION"),
             )
             if (r == OffloadPermissionManager.AndroidPermissionResult.DENIED &&
-                OffloadPermissionManager.pollForPermissionGrant({ hasMediaLocationPermission() })
+                OffloadPermissionManager.pollForGrantRace({ hasMediaLocationPermission() })
             ) {
                 AppLogger.info(TAG, "Media location permission granted during post-DENY poll")
                 r = OffloadPermissionManager.AndroidPermissionResult.GRANTED
@@ -388,8 +424,35 @@ class PhotosOffloadHandler(private val context: Context) : NativeOffloadHandler 
                     }
                 }
             }
-        AppLogger.info(TAG, "albums: type=$type count=${items.length()}")
-        val data = JSONObject().put("albums", items).put("count", items.length())
+        // [PAR-261117-01] --query (name contains), --limit, --offset. Without
+        // them every album is returned, as before.
+        val query = args.get("query")
+        val limit: Int
+        val offset: Int
+        try {
+            limit = OffloadPaging.countArg(args.get("limit", "max"), "--limit", -1, 0)
+            offset = OffloadPaging.countArg(args.get("offset"), "--offset", 0, 0)
+        } catch (e: OffloadPaging.BadArg) {
+            return NativeOffloadResult(
+                2, OffloadOutput.formatBody(JSONObject().put("error", "invalid_args").put("message", e.message).toString(), args) + "\n",
+            )
+        }
+        val matching = if (query == null) items else JSONArray().also { out ->
+            for (i in 0 until items.length()) {
+                val album = items.getJSONObject(i)
+                if (album.optString("name").contains(query, ignoreCase = true)) out.put(album)
+            }
+        }
+        val page = OffloadPaging.slice(matching, offset, limit)
+        AppLogger.info(TAG, "albums: type=$type count=${page.length()} total=${matching.length()}")
+        val data = JSONObject().put("albums", page).put("count", page.length())
+        if (limit < 0 && query == null && matching.length() > ALBUMS_HINT_ABOVE) {
+            data.put("hint", "${matching.length()} albums. To take fewer: --query <text> (name contains), --limit N, or --offset N.")
+        }
+        OffloadPaging.describe(
+            data, total = matching.length(), offset = offset, returned = page.length(), limit = limit,
+            command = "android-photos albums --type $type" + OffloadPaging.option("--query", query), file = "albums.json",
+        )
         return NativeOffloadResult(0, OffloadOutput.formatBody(data.toString(2), args) + "\n")
     }
 
@@ -405,7 +468,19 @@ class PhotosOffloadHandler(private val context: Context) : NativeOffloadHandler 
         if (bucketId == null && bucketName == null) {
             return NativeOffloadResult(2, "android-photos album: --id <bucket_id> or --name <bucket_name> is required\n")
         }
-        val limit = (args.getInt("limit") ?: args.getInt("max") ?: 50).coerceIn(1, 200)
+        // [PAR-261117-01] --offset and the total, as `list`.
+        val requested: Int
+        val offset: Int
+        try {
+            requested = OffloadPaging.countArg(args.get("limit", "max"), "--limit", 50, 1)
+            offset = OffloadPaging.countArg(args.get("offset"), "--offset", 0, 0)
+        } catch (e: OffloadPaging.BadArg) {
+            return NativeOffloadResult(
+                2, OffloadOutput.formatBody(JSONObject().put("error", "invalid_args").put("message", e.message).toString(), args) + "\n",
+            )
+        }
+        val limit = minOf(requested, ALBUM_MAX_LIMIT)
+        var total = 0
         val arr = JSONArray()
         val selection: String
         val selArgs: Array<String>
@@ -422,7 +497,6 @@ class PhotosOffloadHandler(private val context: Context) : NativeOffloadHandler 
             MediaStore.Images.Media.EXTERNAL_CONTENT_URI to "photo",
             MediaStore.Video.Media.EXTERNAL_CONTENT_URI to "video",
         ).forEach { (uri, kind) ->
-            if (arr.length() >= limit) return@forEach
             val proj = arrayOf(
                 MediaStore.Images.Media._ID,
                 MediaStore.Images.Media.DISPLAY_NAME,
@@ -433,6 +507,10 @@ class PhotosOffloadHandler(private val context: Context) : NativeOffloadHandler 
                 MediaStore.Images.Media.BUCKET_DISPLAY_NAME,
             )
             context.contentResolver.query(uri, proj, selection, selArgs, "${MediaStore.Images.Media.DATE_TAKEN} DESC")?.use { c ->
+                // The offset runs through photos, then videos.
+                val skip = maxOf(0, offset - total)
+                total += c.count
+                if (arr.length() >= limit || (skip > 0 && !c.moveToPosition(skip - 1))) return@use
                 while (c.moveToNext() && arr.length() < limit) {
                     val p = JSONObject()
                         .put("id", c.getLong(0))
@@ -456,6 +534,12 @@ class PhotosOffloadHandler(private val context: Context) : NativeOffloadHandler 
                 if (bucketId != null) put("id", bucketId)
                 if (bucketName != null) put("name", bucketName)
             })
+        val command = "android-photos album" +
+            (if (bucketId != null) " --id $bucketId" else OffloadPaging.option("--name", bucketName))
+        OffloadPaging.describe(
+            data, total = total, offset = offset, returned = arr.length(), limit = limit,
+            requestedLimit = requested, maxLimit = ALBUM_MAX_LIMIT, command = command, file = "album.json",
+        )
         return NativeOffloadResult(0, OffloadOutput.formatBody(data.toString(2), args) + "\n")
     }
 
@@ -1027,17 +1111,24 @@ class PhotosOffloadHandler(private val context: Context) : NativeOffloadHandler 
 
     companion object {
         private const val TAG = "PhotosOffload"
+
+        // [PAR-261117-01] The most one answer holds (unchanged); --offset reads the rest.
+        private const val LIST_MAX_LIMIT = 100
+        private const val ALBUM_MAX_LIMIT = 200
+        private const val ALBUMS_HINT_ABOVE = 100
         private const val HELP = """android-photos — query and manage device photos & videos
-                              (mirrors apple-photos)
 
 Usage:
   android-photos list [--type photo|video|all]
-                      [--start ISO --end ISO | --days N] [--limit N]
+                      [--start ISO --end ISO | --days N] [--limit N] [--offset N]
+                      (default 20, max 100; list, albums and album answer with
+                      total, offset, truncated and, when rows are left,
+                      next_offset and a hint with the next command)
   android-photos stats
   android-photos near --lat L --lon N [--radius KM] [--limit N]
                       (legacy: near <lat> <lon>)
-  android-photos albums [--type user|smart|all]
-  android-photos album --id <bucket_id> | --name <bucket_name> [--limit N]
+  android-photos albums [--type user|smart|all] [--query TEXT] [--limit N] [--offset N]
+  android-photos album --id <bucket_id> | --name <bucket_name> [--limit N] [--offset N]
   android-photos export --id <asset_id> [--size thumb|medium|original]
   android-photos import <file> [--album-name <name>]          (alias: save)
                        (--path <file> also accepted)
@@ -1050,7 +1141,7 @@ Aliases for backwards compatibility:
   --lng ↔ --lon
   positional `near <lat> <lon>` (flag form preferred)
 
-Android edge cases vs apple-photos:
+Android edge cases:
   - No native smart-album concept. `albums --type smart` returns empty
     with a structured note. `--type user` and `--type all` are equivalent.
   - No "create empty album" API. `create-album` returns an instructional

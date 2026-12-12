@@ -95,7 +95,7 @@ class CalendarOffloadHandler(private val context: Context) : NativeOffloadHandle
         val result = runBlocking {
             var r = OffloadPermissionManager.requestAndroidPermission(permissions)
             if (r == OffloadPermissionManager.AndroidPermissionResult.DENIED &&
-                OffloadPermissionManager.pollForPermissionGrant(satisfied)
+                OffloadPermissionManager.pollForGrantRace(satisfied)
             ) {
                 AppLogger.info(TAG, "Calendar $humanLabel permission granted during post-DENY poll")
                 r = OffloadPermissionManager.AndroidPermissionResult.GRANTED
@@ -155,7 +155,17 @@ class CalendarOffloadHandler(private val context: Context) : NativeOffloadHandle
                 "android-calendar list: invalid or missing date range. Use --today, --days N, or --start/--end (ISO 8601 or YYYY-MM-DD).\n",
             )
         // --limit is the apple-calendar name; --max kept as alias.
-        val limit = args.getInt("limit") ?: args.getInt("max") ?: DEFAULT_LIMIT
+        // [PAR-261117-01] --offset pages through a range that holds more than one answer.
+        val limit: Int
+        val offset: Int
+        try {
+            limit = OffloadPaging.countArg(args.get("limit", "max"), "--limit", DEFAULT_LIMIT, 0)
+            offset = OffloadPaging.countArg(args.get("offset"), "--offset", 0, 0)
+        } catch (e: OffloadPaging.BadArg) {
+            return NativeOffloadResult(
+                2, OffloadOutput.formatBody(JSONObject().put("error", "invalid_args").put("message", e.message).toString(), args) + "\n",
+            )
+        }
         val calFilter = args.get("calendar")
 
         val projection = arrayOf(
@@ -228,9 +238,8 @@ class CalendarOffloadHandler(private val context: Context) : NativeOffloadHandle
         rows.sortedBy { it.first }.forEach { matches.put(it.second) }
 
         val total = matches.length()
-        val truncated = total > limit
-        val events = JSONArray()
-        for (i in 0 until minOf(total, limit)) events.put(matches.getJSONObject(i))
+        val events = OffloadPaging.slice(matches, offset, limit)
+        val truncated = minOf(offset, total) + events.length() < total
 
         if (events.length() == 0) {
             // Check whether the user actually has any writable calendar account —
@@ -255,9 +264,18 @@ class CalendarOffloadHandler(private val context: Context) : NativeOffloadHandle
             .put("range", JSONObject().put("start", formatIso(startMs)).put("end", formatIso(endMs)))
             .put("count", events.length())
         if (truncated) {
-            data.put("_warning", "Results truncated by --limit. Returned $limit of $total total records. Use a larger --limit to retrieve more data.")
+            // Kept for a caller that reads the old keys.
+            data.put("_warning", "Results truncated by --limit. Returned ${events.length()} of $total total records. Read on with --offset (see hint).")
             data.put("total_available", total)
         }
+        // [PAR-261117-01] The shared paging fields; the next command keeps the
+        // range as dates and the calendar filter.
+        val command = "android-calendar list --start ${formatIso(startMs)} --end ${formatIso(endMs)}" +
+            OffloadPaging.option("--calendar", calFilter)
+        OffloadPaging.describe(
+            data, total = total, offset = offset, returned = events.length(), limit = limit,
+            command = command, file = "events.json",
+        )
         return NativeOffloadResult(0, OffloadOutput.formatBody(data.toString(2), args) + "\n")
     }
 
@@ -1112,7 +1130,6 @@ class CalendarOffloadHandler(private val context: Context) : NativeOffloadHandle
         private const val TAG = "CalendarOffload"
         private const val DEFAULT_LIMIT = 50
         private const val HELP = """android-calendar — list, create, update, delete events; query free/busy
-                                    (mirrors apple-calendar)
 
 Usage:
   android-calendar                  Same as `list` (default subcommand)

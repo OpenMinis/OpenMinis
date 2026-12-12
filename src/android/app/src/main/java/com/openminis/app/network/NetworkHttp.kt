@@ -59,6 +59,21 @@ object NetworkHttp {
     }
 
     /**
+     * [PAR-261101-01] [base] with a connection pool of its own that keeps
+     * nothing: the one call made on it gets a new connection, shares it with
+     * no other stream, and the connection closes when the stream ends. Port
+     * of iOS cb2ae70f1 (FIX-261031-03), where the short-lease reuse window
+     * (b038b7bf2, PAR-261028-07 here) was taken out again: the next agent
+     * step was handed the connection the last one had just finished on, a
+     * relay had often dropped it already, and the request hung with no
+     * response head while a new connection never did. Each stream pays one
+     * TCP + TLS handshake. Network routing, listeners and timeouts come from
+     * [base]; this client lives for one call.
+     */
+    fun oneStreamClient(base: OkHttpClient): OkHttpClient =
+        base.newBuilder().connectionPool(okhttp3.ConnectionPool(0, 1, java.util.concurrent.TimeUnit.SECONDS)).build()
+
+    /**
      * Answers OkHttp's preemptive challenge (and a real 407) with the entry
      * credentials, once: a second 407 means the password is stale (the entry
      * restarted), and retrying would loop.

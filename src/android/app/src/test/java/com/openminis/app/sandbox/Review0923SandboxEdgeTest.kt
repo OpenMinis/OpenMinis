@@ -42,6 +42,8 @@ class Review0923SandboxEdgeTest {
 
     private val freshCode by lazy { code("src/main/java/com/openminis/app/sandbox/FreshProcessShell.kt") }
     private val coordCode by lazy { code("src/main/java/com/openminis/app/sandbox/ExecutionCoordinator.kt") }
+    // [FIX-261030-12] executeFresh hands its retries to ProotRetryFlow.
+    private val flowCode by lazy { code("src/main/java/com/openminis/app/sandbox/ProotRetryFlow.kt") }
 
     // ── 71e813d03: CR folding vs. escape sequences ─────────────────────────
 
@@ -78,7 +80,8 @@ class Review0923SandboxEdgeTest {
         // caller consults the policy, so on a GH#186 device every shell_execute
         // on the (now default) fresh path dies with SIGBUS/SIGSEGV.
         val consulted = freshCode.contains("SeccompFallbackPolicy.shouldRetryWithoutSeccomp") ||
-            coordCode.contains("SeccompFallbackPolicy.shouldRetryWithoutSeccomp")
+            coordCode.contains("SeccompFallbackPolicy.shouldRetryWithoutSeccomp") ||
+            (coordCode.contains("ProotRetryFlow(") && flowCode.contains("SeccompFallbackPolicy.shouldRetryWithoutSeccomp"))
         assertTrue("fresh path must consult SeccompFallbackPolicy", consulted)
     }
 

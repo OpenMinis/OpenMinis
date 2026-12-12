@@ -123,6 +123,15 @@ data class NetworkSettings(
      * every name looked up, but keeps resolvers that only work here).
      */
     val exitNodeDNS: Boolean = false,
+    /**
+     * [FEAT-261108-01] OpenMinis/OpenMinis#508: the Tailscale coordination
+     * server (a self-hosted Headscale / private login server), normalized by
+     * [TailscaleControlServer.normalize]. Empty = Tailscale's own server, the
+     * default and the behaviour before this setting existed. Device-local
+     * like the rest of these settings; change it only through
+     * NetworkHub.setControlServer (the identity belongs to one server).
+     */
+    val controlURL: String = "",
 ) {
     fun route(scope: NetworkScope): NetworkRoute = NetworkRoute.parse(scopes[scope.tag] ?: "default")
 
@@ -177,6 +186,44 @@ data class NetworkSettings(
 
     /** True for a user who never touched Settings > Network (or reset it). */
     val isUnconfigured: Boolean get() = this == NetworkSettings()
+}
+
+/**
+ * [FEAT-261108-01] Validation of the Tailscale coordination server URL, the
+ * same rules as Go's tsnet.NormalizeControlURL (which still checks the value
+ * before a start) and iOS TailscaleControlServer. Kept in Kotlin so the
+ * settings page can say why a value is refused, in the user's language.
+ */
+object TailscaleControlServer {
+    enum class Problem { INVALID, NOT_HTTPS, EXTRA_PARTS }
+
+    sealed interface Result {
+        /** "" = Tailscale's own server. */
+        data class Ok(val value: String) : Result
+        data class Refused(val problem: Problem) : Result
+    }
+
+    /** The hosts that mean Tailscale's own server; they normalize to "", so typing one never resets the node. */
+    val OFFICIAL_HOSTS = setOf("controlplane.tailscale.com", "login.tailscale.com")
+
+    /** "" for the official server, else an https URL with a lower-case host and no trailing slash. */
+    fun normalize(raw: String): Result {
+        val s = raw.trim()
+        if (s.isEmpty()) return Result.Ok("")
+        val u = runCatching { java.net.URI(s) }.getOrNull() ?: return Result.Refused(Problem.INVALID)
+        val host = u.host
+        if (host.isNullOrEmpty()) return Result.Refused(Problem.INVALID)
+        if (!u.scheme.equals("https", ignoreCase = true)) return Result.Refused(Problem.NOT_HTTPS)
+        if (u.rawUserInfo != null || u.rawQuery != null || u.rawFragment != null) return Result.Refused(Problem.EXTRA_PARTS)
+        val path = u.rawPath.orEmpty()
+        if (host.lowercase() in OFFICIAL_HOSTS && (path.isEmpty() || path == "/")) return Result.Ok("")
+        val port = if (u.port >= 0) ":${u.port}" else ""
+        return Result.Ok("https://${host.lowercase()}$port$path".trimEnd('/'))
+    }
+
+    /** What the settings row shows for a stored value: the host, or null for Tailscale's own server. */
+    fun displayHost(controlURL: String): String? =
+        controlURL.takeIf { it.isNotEmpty() }?.let { runCatching { java.net.URI(it).host }.getOrNull() ?: it }
 }
 
 /** Persistence of [NetworkSettings] (plain prefs; no secrets in it). */

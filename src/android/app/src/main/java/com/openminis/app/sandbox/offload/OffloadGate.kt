@@ -50,6 +50,22 @@ internal object OffloadGate {
         allow(toolName, displayName, request.sessionId)
 
     /**
+     * [FEAT-261111-01] [allow] with the reason, for handlers that put it in
+     * their PERMISSION_DENIED reply (`error.reason`). Same session rule.
+     */
+    fun decide(
+        toolName: String,
+        displayName: String,
+        request: NativeOffloadRequest,
+    ): OffloadPermissionManager.Decision = runBlocking {
+        OffloadPermissionManager.checkPermissionDetailed(
+            toolName,
+            displayName,
+            request.sessionId ?: OffloadPermissionManager.OFFLOAD_GLOBAL_SESSION_ID,
+        )
+    }
+
+    /**
      * Convenience: gate the call and return null when allowed, or a
      * pre-formatted PERMISSION_DENIED envelope when not. Lets a handler
      * write `enforce(...)?.let { return it }` at the top of `handle`.

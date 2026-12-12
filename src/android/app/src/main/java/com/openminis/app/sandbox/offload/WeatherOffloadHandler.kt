@@ -280,7 +280,7 @@ class WeatherOffloadHandler(private val context: Context) : NativeOffloadHandler
         private const val TAG = "WeatherOffload"
         private val SUBCOMMANDS = setOf("current", "hourly", "daily", "alerts", "report")
         private const val HELP = """android-weather — current, hourly, daily forecast, alerts, combined report
-                              (mirrors apple-weather, Open-Meteo backend, no API key)
+                              (Open-Meteo backend, no API key)
 
 Usage:
   android-weather current   --lat L --lon N
@@ -293,7 +293,7 @@ Legacy form (kept for backwards compatibility):
   android-weather <lat> <lon>           Plain-text combined report
 
 Aliases:
-  --lng                                 Apple-weather naming alias for --lon
+  --lng                                 Alias for --lon
 
 Notes:
   - Coordinates are decimal degrees (latitude -90..90, longitude -180..180).

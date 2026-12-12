@@ -19,8 +19,8 @@ import org.json.JSONObject
  * contacts via the ContactsContract ContentProvider.
  *
  * Usage:
- *   android-contacts list [--max N]
- *   android-contacts search <query> [--max N]
+ *   android-contacts list [--limit N] [--offset N]
+ *   android-contacts search <query> [--limit N] [--offset N]
  *   android-contacts get <id>
  *   android-contacts delete <id>
  *   android-contacts --help
@@ -98,7 +98,7 @@ class ContactsOffloadHandler(private val context: Context) : NativeOffloadHandle
         val result = runBlocking {
             var r = OffloadPermissionManager.requestAndroidPermission(perms)
             if (r == OffloadPermissionManager.AndroidPermissionResult.DENIED &&
-                OffloadPermissionManager.pollForPermissionGrant({ hasPermission(needsWrite) })
+                OffloadPermissionManager.pollForGrantRace({ hasPermission(needsWrite) })
             ) {
                 AppLogger.info(TAG, "Contacts permission granted during post-DENY poll")
                 r = OffloadPermissionManager.AndroidPermissionResult.GRANTED
@@ -146,7 +146,7 @@ class ContactsOffloadHandler(private val context: Context) : NativeOffloadHandle
     }
 
     private fun doList(args: List<String>, parsedArgs: OffloadArgs): NativeOffloadResult {
-        val max = parseMax(args, default = 50)
+        val page = try { parsePage(args, default = 50) } catch (e: OffloadPaging.BadArg) { return badArgs(e, parsedArgs) }
         val projection = arrayOf(
             ContactsContract.Contacts._ID,
             ContactsContract.Contacts.DISPLAY_NAME_PRIMARY,
@@ -157,21 +157,14 @@ class ContactsOffloadHandler(private val context: Context) : NativeOffloadHandle
             ContactsContract.Contacts.CONTENT_URI, projection, null, null, sort,
         ) ?: return NativeOffloadResult(1, OffloadOutput.formatBody("android-contacts: failed to query contacts", parsedArgs) + "\n")
 
-        val arr = JSONArray()
-        cursor.use {
-            var n = 0
-            while (it.moveToNext() && n < max) {
-                arr.put(readContactRow(it))
-                n++
-            }
-        }
-        return NativeOffloadResult(0, OffloadOutput.formatBody(arr.toString(2), parsedArgs) + "\n")
+        val (arr, total) = readPage(cursor, page)
+        return NativeOffloadResult(0, OffloadOutput.formatBody(pageBody(arr, total, page, "android-contacts list"), parsedArgs) + "\n")
     }
 
     private fun doSearch(args: List<String>, parsedArgs: OffloadArgs): NativeOffloadResult {
         val query = args.firstOrNull { !it.startsWith("-") }
             ?: return NativeOffloadResult(2, "android-contacts search: missing <query>\n")
-        val max = parseMax(args, default = 20)
+        val page = try { parsePage(args, default = 20) } catch (e: OffloadPaging.BadArg) { return badArgs(e, parsedArgs) }
 
         val projection = arrayOf(
             ContactsContract.Contacts._ID,
@@ -185,18 +178,66 @@ class ContactsOffloadHandler(private val context: Context) : NativeOffloadHandle
             ContactsContract.Contacts.CONTENT_URI, projection, selection, selectionArgs, sort,
         ) ?: return NativeOffloadResult(1, OffloadOutput.formatBody("android-contacts: failed to query contacts", parsedArgs) + "\n")
 
-        val arr = JSONArray()
-        cursor.use {
-            var n = 0
-            while (it.moveToNext() && n < max) {
-                arr.put(readContactRow(it))
-                n++
-            }
-        }
-        if (arr.length() == 0) {
+        val (arr, total) = readPage(cursor, page)
+        if (total == 0) {
             return NativeOffloadResult(0, OffloadOutput.formatBody("No contacts found matching '$query'.", parsedArgs) + "\n")
         }
-        return NativeOffloadResult(0, OffloadOutput.formatBody(arr.toString(2), parsedArgs) + "\n")
+        val command = "android-contacts search ${OffloadPaging.shellWord(query)}"
+        return NativeOffloadResult(0, OffloadOutput.formatBody(pageBody(arr, total, page, command), parsedArgs) + "\n")
+    }
+
+    // ── paging [PAR-261117-01] ───────────────────────────────────────────
+
+    private class Page(val offset: Int, val limit: Int, val requestedLimit: Int, val asked: Boolean)
+
+    /**
+     * --limit (aliases --max, -n) and --offset. A --limit above [MAX_LIMIT]
+     * is lowered, and the answer says so.
+     */
+    private fun parsePage(args: List<String>, default: Int): Page {
+        fun value(vararg names: String): String? {
+            val i = args.indexOfFirst { it in names }
+            if (i >= 0) return args.getOrNull(i + 1)
+            return names.firstNotNullOfOrNull { n -> args.firstOrNull { it.startsWith("$n=") }?.substringAfter('=') }
+        }
+        val rawLimit = value("--limit", "--max", "-n")
+        val rawOffset = value("--offset")
+        val requested = OffloadPaging.countArg(rawLimit, "--limit", default, 0)
+        val offset = OffloadPaging.countArg(rawOffset, "--offset", 0, 0)
+        return Page(offset, minOf(requested, MAX_LIMIT), requested, asked = rawLimit != null || rawOffset != null)
+    }
+
+    private fun badArgs(e: OffloadPaging.BadArg, parsedArgs: OffloadArgs): NativeOffloadResult =
+        NativeOffloadResult(
+            2,
+            OffloadOutput.formatBody(JSONObject().put("error", "invalid_args").put("message", e.message).toString(), parsedArgs) + "\n",
+        )
+
+    /** The rows of [page] and how many rows the query matched in all. */
+    private fun readPage(cursor: android.database.Cursor, page: Page): Pair<JSONArray, Int> = cursor.use {
+        val arr = JSONArray()
+        val total = it.count
+        if (page.limit > 0 && it.moveToPosition(page.offset)) {
+            do { arr.put(readContactRow(it)) } while (arr.length() < page.limit && it.moveToNext())
+        }
+        arr to total
+    }
+
+    /**
+     * A complete answer that nobody paged is the bare array it always was.
+     * An answer that leaves rows behind - which used to be cut without a
+     * word - or one asked for with --limit / --offset is an object: the rows
+     * under "contacts" and the paging fields beside them.
+     */
+    private fun pageBody(arr: JSONArray, total: Int, page: Page, command: String): String {
+        val complete = page.offset == 0 && arr.length() == total
+        if (complete && !page.asked) return arr.toString(2)
+        val data = JSONObject().put("contacts", arr).put("count", arr.length())
+        OffloadPaging.describe(
+            data, total = total, offset = page.offset, returned = arr.length(), limit = page.limit,
+            requestedLimit = page.requestedLimit, maxLimit = MAX_LIMIT, command = command, file = "contacts.json",
+        )
+        return data.toString(2)
     }
 
     private fun doGet(args: List<String>, parsedArgs: OffloadArgs): NativeOffloadResult {
@@ -309,24 +350,29 @@ class ContactsOffloadHandler(private val context: Context) : NativeOffloadHandle
         return arr
     }
 
-    private fun parseMax(args: List<String>, default: Int): Int {
-        val i = args.indexOfFirst { it == "--max" || it == "-n" }
-        if (i < 0 || i + 1 >= args.size) return default
-        return args[i + 1].toIntOrNull() ?: default
-    }
-
     companion object {
         private const val TAG = "ContactsOffload"
+
+        /** The most one answer holds; paging reads everything. */
+        private const val MAX_LIMIT = 1000
         private const val HELP_TEXT = """android-contacts — read + delete device contacts (requires READ_CONTACTS, plus WRITE_CONTACTS for delete)
 
 Usage:
-  android-contacts list [--max N]         List contacts (default 50)
-  android-contacts search <query> [--max N]  Search by name (default 20)
+  android-contacts list [--limit N] [--offset N]            List contacts (default 50, max 1000)
+  android-contacts search <query> [--limit N] [--offset N]  Search by name (default 20, max 1000)
   android-contacts get <id>               Get a single contact by id
   android-contacts delete <id>            Delete a contact by id (PERMANENT — cascades all raw rows)
   android-contacts --help                 Show this help
 
 Output is JSON. Each contact has: id, name, phones[], emails[].
+
+PAGING
+  A complete answer is a JSON array of contacts.
+  When rows are left after it, or with --limit / --offset, the answer is an
+  object: {"contacts": [...], "count", "total", "offset", "limit",
+  "max_limit", "truncated", "next_offset", "hint"}. "hint" holds the next
+  command, ready to run; repeat with next_offset until "truncated" is false.
+  --max and -n are accepted for --limit.
 """
     }
 }

@@ -25,7 +25,7 @@ object TerminalSanitizer {
      * this. 400k chars is ~800 KB — bounded work for the passes, while still
      * far more text than the 50k that ultimately survives.
      */
-    private const val PRE_SANITIZE_MAX_CHARS = 400_000
+    internal const val PRE_SANITIZE_MAX_CHARS = 400_000
 
     /**
      * Sanitize terminal output in two passes:
@@ -56,7 +56,18 @@ object TerminalSanitizer {
         // the head/tail this keeps still bracket far more than the 50k that
         // survives. Only the discarded middle of an enormous dump is affected,
         // and that middle was never going to be shown.
-        val pre = truncateIfNeeded(raw, PRE_SANITIZE_MAX_CHARS)
+        return sanitizeCaptured(truncateIfNeeded(raw, PRE_SANITIZE_MAX_CHARS))
+    }
+
+    /**
+     * [FIX-261027-18] [sanitize] for output that is already cut to
+     * [PRE_SANITIZE_MAX_CHARS] - a [HeadTailCapture]'s text, which is exactly
+     * `truncateIfNeeded(raw, PRE_SANITIZE_MAX_CHARS)`. Calling [sanitize] on it
+     * again would cut it a second time (head + marker + tail is longer than the
+     * limit) and replace the marker's count with the marker's own length.
+     */
+    fun sanitizeCaptured(pre: String): String {
+        if (pre.isEmpty()) return pre
 
         // Pass 1: CR folding
         val crFolded = foldCarriageReturns(pre)

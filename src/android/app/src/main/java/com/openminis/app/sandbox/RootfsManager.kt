@@ -128,7 +128,7 @@ class RootfsManager private constructor(private val context: Context) {
             // T219-6: also pre-create `mounts/` so PRoot's `-b host:/var/minis/mounts/<name>`
             // has the parent directory to bind into; without this, PRoot silently
             // skips bind mounts whose target path doesn't exist.
-            val minisSubdirs = listOf("attachments", "offloads", "workspace", "skills", "memory", "shared", "mounts")
+            val minisSubdirs = listOf("attachments", "offloads", "workspace", "skills", "memory", "shared", "mounts", "docs")
             for (subdir in minisSubdirs) {
                 File(rootfsDir, "var/minis/$subdir").mkdirs()
             }
@@ -210,9 +210,16 @@ class RootfsManager private constructor(private val context: Context) {
     /**
      * Calculate the total size of the rootfs directory in bytes.
      */
+    /**
+     * [PAR-261120-01] A walk of the whole tree, so only on request. It stops
+     * when the calling coroutine is cancelled (the walk itself is blocking
+     * and would otherwise run to the end).
+     */
     suspend fun getRootfsSize(): Long = withContext(Dispatchers.IO) {
         if (!rootfsDir.exists()) return@withContext 0L
-        calculateDirSize(rootfsDir)
+        val job = coroutineContext[kotlinx.coroutines.Job]
+        com.openminis.app.data.session.SessionStorage.directorySizeOrNull(rootfsDir) { job?.isActive == false }
+            ?: throw kotlinx.coroutines.CancellationException("rootfs size count cancelled")
     }
 
     /**
@@ -265,8 +272,16 @@ class RootfsManager private constructor(private val context: Context) {
      * then write resolv.conf into the Alpine rootfs.
      * Mirrors iOS ISHKernel.configureDns / refreshDns.
      * Falls back to 8.8.8.8 / 8.8.4.4 if no system DNS available.
+     *
+     * [FIX-261029-05] GH #497: [linkProperties] is the default network's, as
+     * NetworkMonitor's default-network callback delivers them; without it the
+     * active network is read now. [noNetwork] means there is no default
+     * network at all, so only the public fallback can answer. Synchronized:
+     * the callback, boot and the Settings page can all call this, and the last
+     * write must be the newest network's.
      */
-    fun refreshDns() {
+    @Synchronized
+    fun refreshDns(linkProperties: LinkProperties? = null, noNetwork: Boolean = false) {
         if (!rootfsDir.exists()) return
 
         // [T-container-network-dns] (OpenMinis#396) Custom mode: the user's
@@ -282,51 +297,41 @@ class RootfsManager private constructor(private val context: Context) {
             return
         }
 
-        val resolvConf = StringBuilder()
-
-        try {
-            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-            val network = cm?.activeNetwork
-            val linkProps: LinkProperties? = if (network != null) cm.getLinkProperties(network) else null
-
-            if (linkProps != null) {
-                // Search domains
-                val domains = linkProps.domains
-                if (!domains.isNullOrBlank()) {
-                    resolvConf.append("search $domains\n")
-                    Log.i(TAG, "[DNS] search domains: $domains")
+        var domains: String? = null
+        val servers = mutableListOf<String>()
+        if (!noNetwork) {
+            try {
+                val linkProps: LinkProperties? = linkProperties ?: run {
+                    val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                    val network = cm?.activeNetwork
+                    if (network != null) cm.getLinkProperties(network) else null
                 }
-
-                // Nameservers
-                val dnsServers = linkProps.dnsServers
-                if (dnsServers.isNotEmpty()) {
-                    for (server in dnsServers) {
-                        val addr = server.hostAddress ?: continue
-                        resolvConf.append("nameserver $addr\n")
-                        Log.i(TAG, "[DNS] system server: $addr")
-                    }
+                if (linkProps != null) {
+                    domains = linkProps.domains
+                    linkProps.dnsServers.mapNotNullTo(servers) { it.hostAddress }
                 }
+            } catch (e: Exception) {
+                Log.w(TAG, "[DNS] Failed to read system DNS: ${e.message}")
             }
-        } catch (e: Exception) {
-            Log.w(TAG, "[DNS] Failed to read system DNS: ${e.message}")
         }
+        if (servers.isEmpty()) Log.i(TAG, "[DNS] no system DNS — using fallback: 8.8.8.8, 8.8.4.4")
 
-        // Fallback to public DNS if no system servers were found
-        if (!resolvConf.contains("nameserver")) {
-            Log.i(TAG, "[DNS] no system DNS — using fallback: 8.8.8.8, 8.8.4.4")
-            resolvConf.append("nameserver 8.8.8.8\n")
-            resolvConf.append("nameserver 8.8.4.4\n")
-        }
-
-        writeResolvConf(resolvConf.toString())
+        writeResolvConf(autoResolvConf(domains, servers))
     }
 
     private fun writeResolvConf(content: String) {
         try {
             val file = File(rootfsDir, "etc/resolv.conf")
+            // [FIX-261029-05] Unchanged: nothing to write, nothing to tell.
+            if (file.isFile && runCatching { file.readText() }.getOrNull() == content) return
             file.parentFile?.mkdirs()
             file.writeText(content)
             Log.i(TAG, "[DNS] resolv.conf updated:\n$content")
+            // The shell's transparent forwarding takes its resolver list from
+            // this file. Its own network callback can run before this write,
+            // so it would keep the previous network's servers until the next
+            // change; tell it the file moved on.
+            com.openminis.app.network.ShellTransparentNet.sync("resolv.conf changed")
         } catch (e: Exception) {
             Log.e(TAG, "[DNS] Failed to write resolv.conf: ${e.message}")
         }
@@ -667,6 +672,20 @@ class RootfsManager private constructor(private val context: Context) {
 
     companion object {
         private const val TAG = "RootfsManager"
+
+        /**
+         * resolv.conf in Auto mode: the network's search domains and servers,
+         * or the public fallback when it has none. Pure, for the unit test.
+         */
+        internal fun autoResolvConf(domains: String?, servers: List<String>): String = buildString {
+            if (!domains.isNullOrBlank()) append("search $domains\n")
+            if (servers.isEmpty()) {
+                append("nameserver 8.8.8.8\n")
+                append("nameserver 8.8.4.4\n")
+            } else {
+                for (server in servers) append("nameserver $server\n")
+            }
+        }
 
         /** [T-git-createobject-rename] Apply [migrateGitConfigText] to [file] in place; 0 when it is absent. */
         internal fun migrateGitConfigFile(file: File): Int {

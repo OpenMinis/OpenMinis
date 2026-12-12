@@ -6,10 +6,11 @@ import com.openminis.app.sandbox.NativeOffloadRequest
 import com.openminis.app.sandbox.NativeOffloadResult
 
 /**
- * android-player — control audio playback.
+ * android-player — control audio playback (and, with --float, video in a
+ * chat floating window).
  *
  * Usage:
- *   android-player play <session> <path>
+ *   android-player play <session> <path> [--float]
  *   android-player pause <session>
  *   android-player resume <session>
  *   android-player seek <session> <position_ms>
@@ -19,7 +20,7 @@ import com.openminis.app.sandbox.NativeOffloadResult
  */
 class PlayerOffloadHandler : NativeOffloadHandler {
     override fun handle(request: NativeOffloadRequest): NativeOffloadResult {
-        val args = OffloadArgs(request.argv.drop(1))
+        val args = OffloadArgs(request.argv.drop(1), setOf("float"))
         // [T-offload-defaults-batch-android] Help only on explicit
         // --help/-h; no subcommand defaults to `list` (NOT `status`, which
         // requires a <session> id and would exit 2 with zero args).
@@ -36,7 +37,11 @@ class PlayerOffloadHandler : NativeOffloadHandler {
                     if (id == null || path == null) {
                         return NativeOffloadResult(2, "android-player play: need <session> <path>\n")
                     }
-                    MediaPlayerManager.play(id, path)
+                    if (args.hasFlag("float")) {
+                        com.openminis.app.ui.floating.FloatingPlayerEntry.playFloating(id, path, request.sessionId)
+                    } else {
+                        MediaPlayerManager.play(id, path, chatSessionId = request.sessionId)
+                    }
                 }
                 "pause" -> {
                     if (id == null) return NativeOffloadResult(2, "android-player pause: need <session>\n")
@@ -75,17 +80,24 @@ class PlayerOffloadHandler : NativeOffloadHandler {
     }
 
     companion object {
-        private const val HELP = """android-player — control audio playback sessions
+        private const val HELP = """android-player — control audio and video playback sessions
 
 Usage:
   android-player                    Same as `list` (default subcommand)
-  android-player play <session> <path>
+  android-player play <session> <path> [--float]
   android-player pause <session>
   android-player resume <session>
   android-player seek <session> <position_ms>
   android-player stop <session>
   android-player status <session>
   android-player list
+
+  --float   play in a floating window over the chat that ran it: a round
+            icon; tap it for the player. Video needs it (there is no other
+            screen for it). Audio keeps playing without it. From a chat that
+            is not on screen, the window waits there and starts when that
+            chat is opened.
+  status / list show chat_session=<id>: the chat that started the session.
 """
     }
 }
