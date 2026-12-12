@@ -299,24 +299,22 @@ final class VoiceActivityDetector: NSObject {
         observersRegistered = true
         let nc = NotificationCenter.default
         nc.addObserver(self, selector: #selector(handleInterruption(_:)),
-                       name: AVAudioSession.interruptionNotification, object: nil)
+                       name: AudioSessionPlatform.interruptionNotification, object: nil)
         nc.addObserver(self, selector: #selector(handleRouteChange(_:)),
-                       name: AVAudioSession.routeChangeNotification, object: nil)
+                       name: AudioSessionPlatform.routeChangeNotification, object: nil)
     }
 
     private func unregisterSessionObservers() {
         guard observersRegistered else { return }
         observersRegistered = false
         let nc = NotificationCenter.default
-        nc.removeObserver(self, name: AVAudioSession.interruptionNotification, object: nil)
-        nc.removeObserver(self, name: AVAudioSession.routeChangeNotification, object: nil)
+        nc.removeObserver(self, name: AudioSessionPlatform.interruptionNotification, object: nil)
+        nc.removeObserver(self, name: AudioSessionPlatform.routeChangeNotification, object: nil)
     }
 
     @objc private func handleInterruption(_ note: Notification) {
-        guard let info = note.userInfo,
-              let raw = info[AVAudioSessionInterruptionTypeKey] as? UInt,
-              let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
-        switch type {
+        guard let interruption = AudioSessionPlatform.interruption(note) else { return }
+        switch interruption {
         case .began:
             if isRunning {
                 // [T-voice-interrupt-cannot-restart] Arm the resume FIRST, even
@@ -337,11 +335,7 @@ final class VoiceActivityDetector: NSObject {
                 VoiceLog.log("audio interruption BEGAN — engine stopped, pausing capture")
                 tearDownEngineOnly()
             }
-        case .ended:
-            let opts = (info[AVAudioSessionInterruptionOptionKey] as? UInt).map {
-                AVAudioSession.InterruptionOptions(rawValue: $0)
-            } ?? []
-            let shouldResume = opts.contains(.shouldResume)
+        case .ended(let shouldResume):
             VoiceLog.log("audio interruption ENDED (shouldResume=\(shouldResume), wasRunning=\(interruptedWhileRunning))")
             if interruptedWhileRunning {
                 interruptedWhileRunning = false
@@ -354,8 +348,6 @@ final class VoiceActivityDetector: NSObject {
                     attemptResume()
                 }
             }
-        @unknown default:
-            break
         }
     }
 
@@ -613,8 +605,8 @@ final class VoiceActivityDetector: NSObject {
     /// path call this before re-claiming without risking a negative count.
     private func releaseSessionClaims() {
         MainActor.assumeIsolated {
-            AudioSessionCoordinator.shared.end(.capture)
-            BackgroundKeepAliveManager.shared.resumeSilentAudioForMedia(caller: "VAD.capture")
+            AudioSessionPlatform.end(.capture)
+            KeepAlive.resumeSilentAudioForMedia(caller: "VAD.capture")
         }
         VoiceLog.log("AVAudioSession: end(.capture)")
     }
@@ -637,8 +629,8 @@ final class VoiceActivityDetector: NSObject {
         let t0 = CFAbsoluteTimeGetCurrent()
         var applied = false
         MainActor.assumeIsolated {
-            BackgroundKeepAliveManager.shared.suspendSilentAudioForMedia(caller: "VAD.capture")
-            applied = AudioSessionCoordinator.shared.beginAndWait(.capture)
+            KeepAlive.suspendSilentAudioForMedia(caller: "VAD.capture")
+            applied = AudioSessionPlatform.beginAndWait(.capture)
         }
         let ms = (CFAbsoluteTimeGetCurrent() - t0) * 1000
         VoiceLog.log("[VoiceInputDebug] AVAudioSession: begin(.capture) applied=\(applied) waited=\(String(format: "%.0f", ms))ms")
@@ -687,7 +679,7 @@ final class VoiceActivityDetector: NSObject {
             // actionable message. If activation SUCCEEDED and we still got 0
             // channels, the cause is unknown (route mid-change, hardware), so
             // keep the generic error rather than blaming another app.
-            if let applyError = AudioSessionCoordinator.lastApplyError {
+            if let applyError = AudioSessionPlatform.lastApplyError {
                 VoiceLog.log("ERROR: microphone unavailable — audio session activation failed: \(applyError.localizedDescription)")
                 throw VoiceProviderError.audioSessionPreempted
             }
@@ -932,33 +924,14 @@ extension VoiceActivityDetector {
     enum MicrophonePermission { case granted, denied, undetermined }
 
     static var microphonePermission: MicrophonePermission {
-        let raw: AVAudioSession.RecordPermission
-        if #available(iOS 17.0, *) {
-            switch AVAudioApplication.shared.recordPermission {
-            case .granted:      return .granted
-            case .denied:       return .denied
-            case .undetermined: return .undetermined
-            @unknown default:   return .undetermined
-            }
-        } else {
-            raw = AVAudioSession.sharedInstance().recordPermission
-        }
-        switch raw {
+        switch AudioSessionPlatform.recordPermission {
         case .granted:      return .granted
         case .denied:       return .denied
         case .undetermined: return .undetermined
-        @unknown default:   return .undetermined
         }
     }
 
     static func requestMicrophonePermission() async -> Bool {
-        if #available(iOS 17.0, *) {
-            return await AVAudioApplication.requestRecordPermission()
-        }
-        return await withCheckedContinuation { continuation in
-            AVAudioSession.sharedInstance().requestRecordPermission { granted in
-                continuation.resume(returning: granted)
-            }
-        }
+        await AudioSessionPlatform.requestRecordPermission()
     }
 }

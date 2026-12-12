@@ -8,10 +8,10 @@ enum GeminiModelsAPI {
 
     private static let defaultBaseURL = "https://generativelanguage.googleapis.com/v1beta/models"
 
-    static func fetchModels(apiKey: String, customBaseURL: String? = nil, forceRefresh: Bool = false) async throws -> [LLMModel] {
+    static func fetchModels(apiKey: String, customBaseURL: String? = nil, forceRefresh: Bool = false) async throws -> FetchedModelList {
         if !forceRefresh, let cached = GeminiModelsCache.load(credential: apiKey) {
             logger.info("Returning \(cached.count) cached models (API key)")
-            return cached
+            return FetchedModelList(models: cached, kind: .vendor(complete: false))
         }
 
         let modelsURL = customBaseURL.map { base -> String in
@@ -34,7 +34,9 @@ enum GeminiModelsAPI {
         guard var components = URLComponents(string: modelsURL) else {
             throw LLMError.providerError(message: "Invalid Gemini base URL: \(modelsURL)")
         }
-        components.queryItems = [URLQueryItem(name: "key", value: apiKey)]
+        // [FIX-261103-02] The default page is 50 models; 1000 is the maximum.
+        components.queryItems = [URLQueryItem(name: "key", value: apiKey),
+                                 URLQueryItem(name: "pageSize", value: "1000")]
 
         // Also guarded: `components.url` is a SECOND failure point. Percent-encoding
         // rules differ between the parser and the serializer, so a string that parsed
@@ -45,15 +47,15 @@ enum GeminiModelsAPI {
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         logger.info("Fetching Gemini models (API key auth)")
-        let models = try await performFetch(request)
-        GeminiModelsCache.save(models, credential: apiKey)
-        return models
+        let list = try await performFetch(request)
+        GeminiModelsCache.save(list.models, credential: apiKey)
+        return list
     }
 
-    static func fetchModels(oauthToken: String, customBaseURL: String? = nil, forceRefresh: Bool = false) async throws -> [LLMModel] {
+    static func fetchModels(oauthToken: String, customBaseURL: String? = nil, forceRefresh: Bool = false) async throws -> FetchedModelList {
         if !forceRefresh, let cached = GeminiModelsCache.load(credential: oauthToken) {
             logger.info("Returning \(cached.count) cached models (OAuth)")
-            return cached
+            return FetchedModelList(models: cached, kind: .vendor(complete: false))
         }
 
         let modelsURL = customBaseURL.map { base -> String in
@@ -64,7 +66,11 @@ enum GeminiModelsAPI {
         } ?? defaultBaseURL
         // [T-ios-gemini-baseurl-force-unwrap] Same untrusted `customBaseURL` as the
         // API-key path above — the OAuth variant crashed identically.
-        guard let url = URL(string: modelsURL) else {
+        guard var oauthComponents = URLComponents(string: modelsURL) else {
+            throw LLMError.providerError(message: "Invalid Gemini base URL: \(modelsURL)")
+        }
+        oauthComponents.queryItems = [URLQueryItem(name: "pageSize", value: "1000")]
+        guard let url = oauthComponents.url else {
             throw LLMError.providerError(message: "Invalid Gemini base URL: \(modelsURL)")
         }
         var request = URLRequest(url: url)
@@ -74,14 +80,15 @@ enum GeminiModelsAPI {
         // [T-log-redaction] Length only - never a token prefix.
         logger.debug("OAuth token \(LogRedaction.secret(oauthToken))")
         do {
-            let models = try await performFetch(request)
-            GeminiModelsCache.save(models, credential: oauthToken)
-            return models
+            let list = try await performFetch(request)
+            GeminiModelsCache.save(list.models, credential: oauthToken)
+            return list
         } catch {
             // Standard API returns 403 for OAuth clients without generative-language scope.
             // Fall back to built-in model list.
             logger.warning("Standard models API failed for OAuth: \(error.localizedDescription). Using built-in list.")
-            return ModelsDevAPI.enrichModels(LLMModel.allGemini)
+            return FetchedModelList(models: ModelsDevAPI.enrichModels(LLMModel.allGemini),
+                                    kind: .degraded(error.localizedDescription))
         }
     }
 
@@ -89,16 +96,17 @@ enum GeminiModelsAPI {
     /// Cloud Code Assist has no listModels endpoint and the standard API returns 403 for
     /// this OAuth client (insufficient scopes), so we return the built-in model list directly.
     /// When a custom base URL is set, attempt a real fetch before falling back.
-    static func fetchModels(oauthToken: String, gcpProjectID: String, customBaseURL: String? = nil) async throws -> [LLMModel] {
+    static func fetchModels(oauthToken: String, gcpProjectID: String, customBaseURL: String? = nil,
+                            forceRefresh: Bool = false) async throws -> FetchedModelList {
         if let customBaseURL, !customBaseURL.isEmpty {
             logger.info("OAuth + Cloud Code: custom base URL set, attempting real fetch")
-            return try await fetchModels(oauthToken: oauthToken, customBaseURL: customBaseURL)
+            return try await fetchModels(oauthToken: oauthToken, customBaseURL: customBaseURL, forceRefresh: forceRefresh)
         }
         logger.info("Using built-in Gemini model list (OAuth + Cloud Code Assist)")
-        return LLMModel.allGemini
+        return FetchedModelList(models: ModelsDevAPI.enrichModels(LLMModel.allGemini), kind: .staticList)
     }
 
-    private static func performFetch(_ request: URLRequest) async throws -> [LLMModel] {
+    private static func performFetch(_ request: URLRequest) async throws -> FetchedModelList {
         // Redact API key from logged URL
         let logURL: String
         if let url = request.url, var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) {
@@ -112,7 +120,7 @@ enum GeminiModelsAPI {
         }
         logger.info("GET \(logURL)")
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await NetworkSessionFactory.plain().data(for: request)
         let http = response as? HTTPURLResponse
         let statusCode = http?.statusCode ?? -1
         let responseBody = String(data: data, encoding: .utf8) ?? "<binary>"
@@ -160,7 +168,7 @@ enum GeminiModelsAPI {
            let debugStr = String(data: debugData, encoding: .utf8) {
             logger.info("First model raw JSON:\n\(debugStr)")
         }
-        return enriched
+        return FetchedModelList(models: enriched, kind: .vendor(complete: !ModelListParsing.hasMorePages(data)))
     }
 }
 
@@ -176,7 +184,7 @@ private enum GeminiModelsCache {
     private static let ttl: TimeInterval = 7 * 24 * 3600
 
     private static var cacheDir: URL {
-        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        AppDirectories.caches
             .appendingPathComponent("com.openminis.app.gemini-models-cache", isDirectory: true)
     }
 

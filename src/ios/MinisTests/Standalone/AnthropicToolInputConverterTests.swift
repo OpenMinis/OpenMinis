@@ -168,7 +168,7 @@ print("\n4. Source guards")
 let convertBody = between(provider, "private func convertToInput(_ dict: [String: Any]) -> MessageResponse.Content.Input {", "\n    }") ?? ""
 check("convertToInput delegates to the converter", convertBody.contains("AnthropicToolInputConverter.input(dict)"))
 check("the request path still replays tool_use through convertToInput",
-      provider.contains("return .toolUse(sanitizeToolId(id), name, convertToInput(input))"))
+      provider.contains("return .toolUse(wireIds.wire(id), name, convertToInput(input))"))
 
 print(failures == 0 ? "\n✅ ALL PASSED" : "\n❌ \(failures) FAILED")
 exit(failures == 0 ? 0 : 1)

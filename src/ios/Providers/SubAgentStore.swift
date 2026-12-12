@@ -42,15 +42,55 @@ final class SubAgentStore: ObservableObject {
 
     /// The roster in disclosure order, built-in first, always normalized.
     @Published private(set) var subAgents: [SubAgentDefinition] = []
+    /// [FIX-261019-19] sub-agents.json exists but could not be read (before
+    /// the first unlock after a reboot). The roster then holds only the
+    /// built-in, so delegation still works, but it is "not read", not "only
+    /// the built-in": no edit, reorder or sync merge is applied or saved
+    /// (any of them used to save the built-in-only roster over the file) and
+    /// the file is read again when protected data opens.
+    @Published private(set) var waitingForProtectedData = false
 
     private let fileURL: URL
 
     init() {
-        let libraryURL = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first!
+        let libraryURL = AppDirectories.library
         let baseURL = libraryURL.appendingPathComponent("MinisChat", isDirectory: true)
         try? FileManager.default.createDirectory(at: baseURL, withIntermediateDirectories: true)
         self.fileURL = baseURL.appendingPathComponent("sub-agents.json")
-        self.subAgents = Self.load(from: fileURL)
+        if ProtectedFile.read(fileURL).isUnreadable {
+            self.subAgents = SubAgentRoster.normalize([])
+            self.waitingForProtectedData = true
+            logger.warning("[SubAgents] sub-agents.json not readable yet - built-in only until protected data opens; nothing is saved until then")
+            ProtectedDataGate.whenAvailable("sub agents") { [weak self] in self?.reloadAfterUnlock() }
+        } else {
+            self.subAgents = Self.load(from: fileURL)
+        }
+    }
+
+    /// [FIX-261019-19] Protected data opened: read the roster.
+    private func reloadAfterUnlock(attempt: Int = 1) {
+        guard waitingForProtectedData else { return }
+        if ProtectedFile.read(fileURL).isUnreadable {
+            guard attempt < 5 else {
+                logger.error("[SubAgents] sub-agents.json still unreadable after \(attempt) tries")
+                return
+            }
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                self?.reloadAfterUnlock(attempt: attempt + 1)
+            }
+            return
+        }
+        waitingForProtectedData = false
+        subAgents = Self.load(from: fileURL)
+        logger.info("[SubAgents] read \(subAgents.count) definition(s) after the unlock")
+    }
+
+    /// Mutations are refused while the roster is unread.
+    private func refusedWhileWaiting(_ what: String) -> Bool {
+        guard waitingForProtectedData else { return false }
+        logger.error("[SubAgents] \(what) refused: sub-agents.json was not readable at launch (waiting for protected data)")
+        return true
     }
 
     // MARK: - Persistence
@@ -71,6 +111,10 @@ final class SubAgentStore: ObservableObject {
     }
 
     private func persist() {
+        guard !waitingForProtectedData else {
+            logger.error("[SubAgents] save suppressed: waiting for protected data")
+            return
+        }
         do {
             let data = try JSONEncoder().encode(subAgents)
             try data.write(to: fileURL, options: .atomic)
@@ -82,6 +126,7 @@ final class SubAgentStore: ObservableObject {
     /// Re-read from disk. Used after an inbound sync merge writes the file
     /// underneath us, mirroring `EnvVarStore.reloadFromDisk`.
     func reloadFromDisk() {
+        guard !waitingForProtectedData else { return }
         subAgents = Self.load(from: fileURL)
     }
 
@@ -111,6 +156,7 @@ final class SubAgentStore: ObservableObject {
     /// Insert or update one definition. Clamped on the way in, so the stored
     /// roster is valid regardless of what the caller passed.
     func upsertSubAgent(_ definition: SubAgentDefinition) {
+        guard !refusedWhileWaiting("edit") else { return }
         var list = subAgents
         var incoming = definition.clamped()
         incoming.updatedAt = Date()
@@ -146,6 +192,7 @@ final class SubAgentStore: ObservableObject {
             logger.warning("[SubAgents] refusing to delete the built-in definition")
             return
         }
+        guard !refusedWhileWaiting("delete") else { return }
         var list = subAgents
         guard list.contains(where: { $0.id == id }) else { return }
         list.removeAll { $0.id == id }
@@ -162,6 +209,7 @@ final class SubAgentStore: ObservableObject {
     /// Reorder the custom entries. Order is disclosure order in the roster the
     /// main model reads, so it is a real setting. The built-in stays first.
     func reorderSubAgents(_ orderedIds: [String]) {
+        guard !refusedWhileWaiting("reorder") else { return }
         let byId = Dictionary(uniqueKeysWithValues: subAgents.map { ($0.id, $0) })
         var list: [SubAgentDefinition] = []
         for id in orderedIds where id != SubAgentDefinition.builtInId {
@@ -184,6 +232,7 @@ final class SubAgentStore: ObservableObject {
     /// deleted out from under a definition — the agent stays, it just reverts to
     /// letting the delegating model choose.
     func clearModelGroup(_ groupId: String) {
+        guard !refusedWhileWaiting("clear group") else { return }
         var list = subAgents
         var touched: [String] = []
         for i in list.indices where list[i].modelGroupId == groupId {
@@ -199,6 +248,7 @@ final class SubAgentStore: ObservableObject {
     /// Replace the whole roster from an inbound sync merge, WITHOUT re-emitting
     /// markDirty — the caller decides what to push back.
     func applyMergedFromSync(_ roster: [SubAgentDefinition]) {
+        guard !refusedWhileWaiting("sync merge") else { return }
         subAgents = SubAgentRoster.normalize(roster)
         persist()
     }
@@ -218,6 +268,7 @@ final class SubAgentStore: ObservableObject {
     /// Re-emit an upsert for every definition. Used by the force-sync path so a
     /// device can re-push its whole roster.
     func markAllDirty() {
+        guard !refusedWhileWaiting("re-push") else { return }
         for d in subAgents {
             Task { await ChatStore.shared.markDirty(recordType: "SubAgentV3", recordId: d.id, operation: "upsert") }
         }

@@ -16,6 +16,18 @@ enum FallbackStrategy: String, Codable, Hashable, Sendable {
     /// Fallback on any error — including network errors and transient server errors —
     /// without retrying on the current model. Cycles through all group members.
     case always
+
+    /// [T-b01-xplat-decode] Android calls `limited` "default" (the first case
+    /// of its enum), so both names read as `limited`. Encoding is unchanged:
+    /// iOS keeps writing "limited". Any other unknown value still throws.
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        guard let value = FallbackStrategy(rawValue: raw == "default" ? Self.limited.rawValue : raw) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath,
+                                                    debugDescription: "Cannot initialize FallbackStrategy from invalid String value \(raw)"))
+        }
+        self = value
+    }
 }
 
 /// Named group of ModelEntry refs with a routing strategy.
@@ -84,8 +96,13 @@ struct ModelGroup: Identifiable, Codable, Hashable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(String.self, forKey: .id)
         name = try container.decode(String.self, forKey: .name)
-        memberEntryIds = try container.decode([String].self, forKey: .memberEntryIds)
-        strategy = try container.decode(RoutingStrategy.self, forKey: .strategy)
+        // [T-b01-xplat-decode] Android omits a field equal to its default, so
+        // its groups arrive without `strategy` when it is fallback and without
+        // `memberEntryIds` when empty. Requiring them made ProviderConfig's
+        // lenient group decode drop every such group without a word. A value
+        // of the wrong type or an unknown strategy still throws.
+        memberEntryIds = try container.decodeIfPresent([String].self, forKey: .memberEntryIds) ?? []
+        strategy = try container.decodeIfPresent(RoutingStrategy.self, forKey: .strategy) ?? .fallback
         fallbackStrategy = try container.decodeIfPresent(FallbackStrategy.self, forKey: .fallbackStrategy) ?? .limited
         if let raw = try container.decodeIfPresent(String.self, forKey: .defaultThinkingLevel) {
             defaultThinkingLevel = ThinkingLevel.decoded(raw)

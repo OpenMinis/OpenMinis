@@ -39,6 +39,8 @@ final class GeminiAgentProvider: AgentProvider {
             throw provider.mapError(error)
         }
 
+        // [FEAT-261031-01] Record only: the stream's trace (StreamTrace).
+        let trace = StreamTraceRecorder.current
         return AsyncThrowingStream { continuation in
             let task = Task {
                 var emittedTextStart = false
@@ -69,6 +71,7 @@ final class GeminiAgentProvider: AgentProvider {
                     for try await event in stream {
                         switch event {
                         case .textDelta(let text):
+                            trace?.raw(.text)   // [FEAT-261031-01]
                             if !emittedTextStart {
                                 continuation.yield(.contentBlockStart(.text))
                                 emittedTextStart = true
@@ -76,6 +79,7 @@ final class GeminiAgentProvider: AgentProvider {
                             continuation.yield(.textDelta(text))
 
                         case .thinkingDelta(let text):
+                            trace?.raw(.think)   // [FEAT-261031-01]
                             reasoningAccumulator += text
                             continuation.yield(.thinkingDelta(text))
 
@@ -87,14 +91,21 @@ final class GeminiAgentProvider: AgentProvider {
                             let id = UUID().uuidString
                             let metadata = thoughtSignature.map { ToolCallMetadata(thoughtSignature: $0) }
                             continuation.yield(.contentBlockStart(.toolUse(id: id, name: name)))
+                            // [FEAT-261031-01] Record only: a whole call at once.
+                            trace?.raw(.toolStart)
+                            let argChars = (try? JSONSerialization.data(withJSONObject: args)).map(\.count) ?? 0
+                            trace?.raw(.toolArg(chars: argChars))
+                            trace?.note("tool_burst", "1")
                             // Gemini delivers complete function calls at once (no streaming partial JSON)
                             continuation.yield(.toolCallComplete(id: id, name: name, args: args, metadata: metadata))
 
                         case .usage(let u):
                             continuation.yield(.usage(u))
+                            trace?.raw(.meta("usage"))   // [FEAT-261031-01]
 
                         case .responseModel(let m):
                             continuation.yield(.responseModel(m))
+                            trace?.raw(.meta("model"))   // [FEAT-261031-01]
 
                         case .finishReason(let reason):
                             // Gemini sends STOP even when function calls are present,
@@ -125,7 +136,11 @@ final class GeminiAgentProvider: AgentProvider {
                     continuation.finish(throwing: self.provider.mapError(error))
                 }
             }
-            continuation.onTermination = { _ in task.cancel() }
+            continuation.onTermination = { termination in
+                // [FIX-261107-01] Diagnostics only: the consumer cancelled this stream.
+                if case .cancelled = termination { NetCancelLog.note(.streamCancelled, site: "GeminiAgentProvider.stream") }
+                task.cancel()
+            }
         }
     }
 
@@ -172,7 +187,8 @@ final class GeminiAgentProvider: AgentProvider {
         // spread further — an older unsigned turn must not drag down a later
         // fully-signed one, which would discard reasoning context that replays
         // perfectly well.
-        let requiresSig = model.id.lowercased().contains("gemini-3")
+        // [OpenMinis#470] Gemini 3 and later by major version, not "gemini-3" only.
+        let requiresSig = GeminiThinkingFamily.usesThinkingLevel(model.id)
         var unsignedToolCallIds: Set<String> = []
         if requiresSig {
             for msg in messages {

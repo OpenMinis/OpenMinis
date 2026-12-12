@@ -1,6 +1,4 @@
 import Foundation
-import UIKit
-import SafariServices
 import CryptoKit
 import os.log
 
@@ -34,7 +32,7 @@ final class ClaudeOAuthManager: NSObject, ObservableObject {
     // MARK: - Private
 
     private var callbackServer: OAuthCallbackServer?
-    private weak var safariVC: SFSafariViewController?
+    private let authBrowser = AuthBrowser()
 
     /// [T-oauth-refresh-race] Single-flight dedup: at most one in-flight refresh
     /// per provider instance. Anthropic rotates the refresh token on every
@@ -80,8 +78,7 @@ final class ClaudeOAuthManager: NSObject, ObservableObject {
             isAuthenticating = false
             callbackServer?.stop()
             callbackServer = nil
-            safariVC?.dismiss(animated: true)
-            safariVC = nil
+            authBrowser.dismiss()
         }
 
         let (verifier, challenge) = generatePKCE()
@@ -110,7 +107,7 @@ final class ClaudeOAuthManager: NSObject, ObservableObject {
         logger.info("Authorization URL: \(authorizationURL.absoluteString)")
 
         // 3. Open in-app Safari
-        presentSafariViewController(url: authorizationURL)
+        authBrowser.present(authorizationURL)
         logger.info("Opened in-app Safari for authorization")
 
         // 4. Wait for callback (5 min timeout)
@@ -144,7 +141,16 @@ final class ClaudeOAuthManager: NSObject, ObservableObject {
         ProviderKeychainHelper.deleteOAuthToken(instanceId: instanceId)
     }
 
+    /// [FEAT-261021-14] A refresh here serves this instance's requests, so it
+    /// follows the instance's route in Settings > Network. Sign-in does not
+    /// (it runs before the user picks a route): it stays on the default route.
     func validAccessToken(instanceId: String) async throws -> String {
+        try await NetworkSessionFactory.withProvider(instanceId) {
+            try await validAccessTokenUnrouted(instanceId: instanceId)
+        }
+    }
+
+    private func validAccessTokenUnrouted(instanceId: String) async throws -> String {
         guard var storage = ProviderKeychainHelper.loadOAuthToken(instanceId: instanceId, as: ClaudeTokenStorage.self) else {
             throw LLMError.invalidAPIKey(detail: "Claude: no OAuth token found for instance \(instanceId)")
         }
@@ -375,7 +381,7 @@ final class ClaudeOAuthManager: NSObject, ObservableObject {
         // files that are exported and readable through the debug server.
         logger.info("\(context) Body keys: \(body.keys.sorted().joined(separator: ", "))")
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await NetworkSessionFactory.plain().data(for: request)
         let http = response as? HTTPURLResponse
         let statusCode = http?.statusCode ?? -1
         let responseBody = String(data: data, encoding: .utf8) ?? "<binary>"
@@ -419,19 +425,6 @@ final class ClaudeOAuthManager: NSObject, ObservableObject {
             expireDate: expireDate,
             lastRefresh: Date()
         )
-    }
-
-    // MARK: - In-App Safari
-
-    private func presentSafariViewController(url: URL) {
-        guard let scene = UIApplication.shared.connectedScenes
-            .compactMap({ $0 as? UIWindowScene }).first,
-              let root = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController else { return }
-        var topVC = root
-        while let presented = topVC.presentedViewController { topVC = presented }
-        let vc = SFSafariViewController(url: url)
-        topVC.present(vc, animated: true)
-        self.safariVC = vc
     }
 }
 

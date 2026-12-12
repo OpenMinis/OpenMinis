@@ -203,12 +203,13 @@ do {
     let g = source("Providers/Gemini/GeminiAgentProvider.swift")
     let res = source("Providers/Thinking/ThinkingRuleResolver.swift")
     if g.isEmpty || res.isEmpty { print("  ⏭  sources not readable") } else {
-        check("signature requirement keyed on gemini-3", g.contains("let requiresSig = model.id.lowercased().contains(\"gemini-3\")"))
+        // [OpenMinis#470] Gemini 3 and later by major version.
+        check("signature requirement keyed on the Gemini 3+ family", g.contains("let requiresSig = GeminiThinkingFamily.usesThinkingLevel(model.id)"))
         check("unit is the message: anyUnsigned condemns the whole batch", g.contains("if anyUnsigned { unsignedToolCallIds.formUnion(idsInMessage) }"))
         check("unsigned calls are narrated, not dropped", g.contains("parts.append([\"text\": Self.narratedToolCall(name: name, input: input)])"))
         check("…and so are their results", g.contains("parts.append([\"text\": Self.narratedToolResult(name: resolvedName, content: content)])"))
         check("specialized-modality suffix list is checked FIRST", res.contains("let noThinkingSuffixes = [\"-tts\", \"-image\", \"-embedding\", \"-vision\"]"))
-        check("…before the level check", res.range(of: "noThinkingSuffixes.contains(where:")!.lowerBound < res.range(of: "if level.isEnabled {\n            if id.contains(\"gemini-3\") {")!.lowerBound)
+        check("…before the family/format switch", res.range(of: "if rejectsThinking(modelId) { return [:] }")!.lowerBound < res.range(of: "switch preferred ?? (usesThinkingLevel(modelId) ? .level : .budget)")!.lowerBound)
     }
 }
 

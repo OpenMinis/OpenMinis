@@ -8,10 +8,10 @@ enum OpenRouterModelsAPI {
 
     private static let baseURL = "https://openrouter.ai/api/v1"
 
-    static func fetchModels(apiKey: String, forceRefresh: Bool = false) async throws -> [LLMModel] {
+    static func fetchModels(apiKey: String, forceRefresh: Bool = false) async throws -> FetchedModelList {
         if !forceRefresh, let cached = OpenRouterModelsCache.load(credential: apiKey) {
             logger.info("Returning \(cached.count) cached OpenRouter models")
-            return cached
+            return FetchedModelList(models: cached, kind: .vendor(complete: false))
         }
 
         // [T-openrouter-voice-catalog] OpenMinis#280. The default list holds
@@ -25,15 +25,20 @@ enum OpenRouterModelsAPI {
         // The chat catalog is required, so its failure propagates exactly as
         // before. A failed filter endpoint only costs its voice models.
         let chatModels = try await defaultList
+        // [FIX-261103-02] A list without those models is not the whole list, so
+        // it must not delete the voice models it failed to fetch.
+        var complete = true
         let speech: [LLMModel]
         let transcription: [LLMModel]
         do { speech = try await speechList } catch {
             logger.warning("OpenRouter speech catalog unavailable: \(error.localizedDescription)")
             speech = []
+            complete = false
         }
         do { transcription = try await transcriptionList } catch {
             logger.warning("OpenRouter transcription catalog unavailable: \(error.localizedDescription)")
             transcription = []
+            complete = false
         }
 
         let merged = mergeVoiceCatalogs(
@@ -42,7 +47,7 @@ enum OpenRouterModelsAPI {
             transcription: transcription)
         logger.info("Fetched OpenRouter models: chat=\(chatModels.count) speech=\(speech.count) transcription=\(transcription.count)")
         OpenRouterModelsCache.save(merged, credential: apiKey)
-        return merged
+        return FetchedModelList(models: merged, kind: .vendor(complete: complete))
     }
 
     /// Fetch and parse one `/models` listing.
@@ -54,7 +59,7 @@ enum OpenRouterModelsAPI {
         request.setValue("Minis App", forHTTPHeaderField: "X-Title")
         logger.info("Fetching OpenRouter models \(path)")
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await NetworkSessionFactory.plain().data(for: request)
         let http = response as? HTTPURLResponse
         let statusCode = http?.statusCode ?? -1
 
@@ -182,7 +187,7 @@ private enum OpenRouterModelsCache {
     private static let ttl: TimeInterval = 7 * 24 * 3600
 
     private static var cacheDir: URL {
-        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        AppDirectories.caches
             // [T-openrouter-voice-catalog] "-v2": entries saved before the
             // speech / transcription catalogs were merged in hold no voice
             // models and no voiceRole, and would otherwise be served for up to

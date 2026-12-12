@@ -1,6 +1,4 @@
 import Foundation
-import UIKit
-import SafariServices
 import CryptoKit
 
 private let logger = AppLogger(category: "XAIOAuth")
@@ -32,7 +30,7 @@ final class XAIOAuthManager: NSObject, ObservableObject {
     // MARK: - Private
 
     private var callbackServer: OAuthCallbackServer?
-    private weak var safariVC: SFSafariViewController?
+    private let authBrowser = AuthBrowser()
 
     /// [T-oauth-refresh-race] Instance-level single-flight for token refresh.
     private let refreshSingleFlight = OAuthRefreshSingleFlight<XAITokenStorage>()
@@ -84,8 +82,7 @@ final class XAIOAuthManager: NSObject, ObservableObject {
             isAuthenticating = false
             callbackServer?.stop()
             callbackServer = nil
-            safariVC?.dismiss(animated: true)
-            safariVC = nil
+            authBrowser.dismiss()
         }
 
         // 0. Discover endpoints (validated against trusted hosts).
@@ -125,7 +122,17 @@ final class XAIOAuthManager: NSObject, ObservableObject {
         logger.info("Authorization URL: \(authorizationURL.absoluteString)")
 
         // 3. Open in-app Safari.
-        presentSafariViewController(url: authorizationURL)
+        // Observe user-driven dismissal (Done button / swipe-down) so we
+        // can stop the loopback server immediately rather than letting
+        // `waitForCallback` hang the full 5-min timeout. Without this,
+        // `isAuthenticating` stays true and the re-entrancy guard blocks
+        // every subsequent tap (T-xai-oauth-stop-resume).
+        // Stopping the server resumes any in-flight waitForCallback with a
+        // "cancelled" error, which lets login()'s defer run and reset
+        // `isAuthenticating` — so the user can tap "Sign in with xAI" again.
+        authBrowser.present(authorizationURL) { [weak self] in
+            self?.callbackServer?.stop()
+        }
 
         // 4. Wait for callback (5 min).
         logger.info("Waiting for callback...")
@@ -162,7 +169,16 @@ final class XAIOAuthManager: NSObject, ObservableObject {
         objectWillChange.send()
     }
 
+    /// [FEAT-261021-14] A refresh here serves this instance's requests, so it
+    /// follows the instance's route in Settings > Network. Sign-in does not
+    /// (it runs before the user picks a route): it stays on the default route.
     func validAccessToken(instanceId: String) async throws -> String {
+        try await NetworkSessionFactory.withProvider(instanceId) {
+            try await validAccessTokenUnrouted(instanceId: instanceId)
+        }
+    }
+
+    private func validAccessTokenUnrouted(instanceId: String) async throws -> String {
         guard var storage = ProviderKeychainHelper.loadOAuthToken(instanceId: instanceId, as: XAITokenStorage.self) else {
             throw LLMError.invalidAPIKey(detail: "xAI: no OAuth token found for instance \(instanceId)")
         }
@@ -228,7 +244,7 @@ final class XAIOAuthManager: NSObject, ObservableObject {
 
     private func fetchDiscovery() async throws -> Discovery {
         let url = URL(string: discoveryURL)!
-        let (data, response) = try await URLSession.shared.data(from: url)
+        let (data, response) = try await NetworkSessionFactory.plain().data(from: url)
         let status = (response as? HTTPURLResponse)?.statusCode ?? -1
         guard (200..<300).contains(status) else {
             throw LLMError.providerError(message: "xAI discovery failed: HTTP \(status)")
@@ -332,7 +348,7 @@ final class XAIOAuthManager: NSObject, ObservableObject {
 
         logger.info("\(context) POST \(endpoint)")
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await NetworkSessionFactory.plain().data(for: request)
         let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
         let responseBody = String(data: data, encoding: .utf8) ?? "<binary>"
         logger.info("\(context) Response status: \(statusCode)")
@@ -413,39 +429,8 @@ final class XAIOAuthManager: NSObject, ObservableObject {
         guard let data = Data(base64Encoded: base64) else { return nil }
         return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
     }
-
-    // MARK: - In-App Safari
-
-    private func presentSafariViewController(url: URL) {
-        guard let scene = UIApplication.shared.connectedScenes
-            .compactMap({ $0 as? UIWindowScene }).first,
-              let root = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController else { return }
-        var topVC = root
-        while let presented = topVC.presentedViewController { topVC = presented }
-        let vc = SFSafariViewController(url: url)
-        // Observe user-driven dismissal (Done button / swipe-down) so we
-        // can stop the loopback server immediately rather than letting
-        // `waitForCallback` hang the full 5-min timeout. Without this,
-        // `isAuthenticating` stays true and the re-entrancy guard blocks
-        // every subsequent tap (T-xai-oauth-stop-resume).
-        vc.delegate = self
-        topVC.present(vc, animated: true)
-        self.safariVC = vc
-    }
 }
 
-extension XAIOAuthManager: SFSafariViewControllerDelegate {
-    nonisolated func safariViewControllerDidFinish(_ controller: SFSafariViewController) {
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            // Stopping the server resumes any in-flight waitForCallback
-            // with a "cancelled" error, which lets the login()'s defer
-            // run and resets `isAuthenticating` — so the user can tap
-            // "Sign in with xAI" again.
-            self.callbackServer?.stop()
-        }
-    }
-}
 
 private extension Data {
     func xaiBase64URLEncoded() -> String {

@@ -1,6 +1,4 @@
 import Foundation
-import UIKit
-import SafariServices
 import CryptoKit
 import os.log
 
@@ -29,7 +27,7 @@ final class CodexOAuthManager: NSObject, ObservableObject {
     // MARK: - Private
 
     private var callbackServer: OAuthCallbackServer?
-    private weak var safariVC: SFSafariViewController?
+    private let authBrowser = AuthBrowser()
 
     /// [T-oauth-refresh-race] Instance-level single-flight for token refresh.
     private let refreshSingleFlight = OAuthRefreshSingleFlight<CodexTokenStorage>()
@@ -50,11 +48,30 @@ final class CodexOAuthManager: NSObject, ObservableObject {
     }
 
     func accountId(instanceId: String) -> String? {
-        ProviderKeychainHelper.loadOAuthToken(instanceId: instanceId, as: CodexTokenStorage.self)?.accountId
+        backfilledStorage(instanceId: instanceId)?.accountId
     }
 
     func planType(instanceId: String) -> String? {
-        ProviderKeychainHelper.loadOAuthToken(instanceId: instanceId, as: CodexTokenStorage.self)?.planType
+        backfilledStorage(instanceId: instanceId)?.planType
+    }
+
+    /// [T-ios-codex-account-id-claim] The stored token, with the account id and
+    /// plan filled in from its own tokens when they are missing. Sign-ins made
+    /// before the login path read the namespaced claim (GH #447) stored none;
+    /// the value is written back once, so no new sign-in is needed. Load and
+    /// save run on the main actor with no suspension between them, so a
+    /// refresh cannot land in between and have its rotated tokens overwritten.
+    private func backfilledStorage(instanceId: String) -> CodexTokenStorage? {
+        guard let storage = ProviderKeychainHelper.loadOAuthToken(instanceId: instanceId, as: CodexTokenStorage.self) else { return nil }
+        guard let filled = CodexAccountClaims.backfilled(storage) else { return storage }
+        // Saving also clears the needs-re-login mark; a token marked dead
+        // stays marked, and the value is only returned.
+        if !ProviderKeychainHelper.oauthNeedsReauth(instanceId: instanceId) {
+            ProviderKeychainHelper.saveOAuthToken(filled, instanceId: instanceId)
+            let source = CodexAccountClaims.extract(idToken: storage.idToken, accessToken: storage.accessToken).source
+            logger.info("Account claims backfilled (instance: \(instanceId)) hasAccountId=\(filled.accountId != nil) source=\(source?.rawValue ?? "none")")
+        }
+        return filled
     }
 
     func login(instanceId: String) async throws {
@@ -67,8 +84,7 @@ final class CodexOAuthManager: NSObject, ObservableObject {
             isAuthenticating = false
             callbackServer?.stop()
             callbackServer = nil
-            safariVC?.dismiss(animated: true)
-            safariVC = nil
+            authBrowser.dismiss()
         }
 
         let (verifier, challenge) = generatePKCE()
@@ -99,7 +115,7 @@ final class CodexOAuthManager: NSObject, ObservableObject {
         logger.info("Authorization URL: \(authorizationURL.absoluteString)")
 
         // 3. Open in-app Safari
-        presentSafariViewController(url: authorizationURL)
+        authBrowser.present(authorizationURL)
 
         // 4. Wait for callback (5 min timeout)
         logger.info("Waiting for callback...")
@@ -126,7 +142,16 @@ final class CodexOAuthManager: NSObject, ObservableObject {
         ProviderKeychainHelper.deleteOAuthToken(instanceId: instanceId)
     }
 
+    /// [FEAT-261021-14] A refresh here serves this instance's requests, so it
+    /// follows the instance's route in Settings > Network. Sign-in does not
+    /// (it runs before the user picks a route): it stays on the default route.
     func validAccessToken(instanceId: String) async throws -> String {
+        try await NetworkSessionFactory.withProvider(instanceId) {
+            try await validAccessTokenUnrouted(instanceId: instanceId)
+        }
+    }
+
+    private func validAccessTokenUnrouted(instanceId: String) async throws -> String {
         guard var storage = ProviderKeychainHelper.loadOAuthToken(instanceId: instanceId, as: CodexTokenStorage.self) else {
             throw LLMError.invalidAPIKey(detail: "Codex: no OAuth token found for instance \(instanceId)")
         }
@@ -169,7 +194,7 @@ final class CodexOAuthManager: NSObject, ObservableObject {
             return try await refreshSingleFlight.run(instanceId: instanceId) { [weak self] in
                 guard let self else { throw LLMError.providerError(message: "OAuth manager deallocated") }
                 logger.info("Refreshing Codex token on-demand (instance: \(instanceId))...")
-                let refreshed = try await self.performRefresh(refreshToken: staleRefreshToken)
+                let refreshed = try await self.performRefresh(refreshToken: staleRefreshToken, previous: existingStorage)
                 ProviderKeychainHelper.saveOAuthToken(refreshed, instanceId: instanceId)
                 return refreshed
             }
@@ -248,7 +273,7 @@ final class CodexOAuthManager: NSObject, ObservableObject {
         return try await postTokenRequest(body: body, context: "Token exchange")
     }
 
-    private func performRefresh(refreshToken: String) async throws -> CodexTokenStorage {
+    private func performRefresh(refreshToken: String, previous: CodexTokenStorage) async throws -> CodexTokenStorage {
         let body: [String: String] = [
             "grant_type": "refresh_token",
             "client_id": clientID,
@@ -256,20 +281,11 @@ final class CodexOAuthManager: NSObject, ObservableObject {
             "scope": scopes,
         ]
 
-        var storage = try await postTokenRequest(body: body, context: "Token refresh")
-        // OpenAI may not return a new refresh token on every refresh;
-        // preserve the existing one so subsequent refreshes keep working.
-        if storage.refreshToken == nil {
-            storage = CodexTokenStorage(
-                accessToken: storage.accessToken,
-                refreshToken: refreshToken,
-                idToken: storage.idToken,
-                expireDate: storage.expireDate,
-                lastRefresh: storage.lastRefresh,
-                accountId: storage.accountId,
-                planType: storage.planType
-            )
-        }
+        let response = try await postTokenRequest(body: body, context: "Token refresh")
+        // OpenAI may not return a new refresh token or id_token on every
+        // refresh; keep the existing ones, and the account id and plan.
+        let storage = CodexAccountClaims.refreshed(response, previous: previous, usedRefreshToken: refreshToken)
+        logger.info("Token refresh: idToken \(response.idToken != nil ? "new" : "kept") hasAccountId=\(storage.accountId != nil)")
         return storage
     }
 
@@ -283,7 +299,7 @@ final class CodexOAuthManager: NSObject, ObservableObject {
 
         logger.info("\(context) POST \(self.tokenURL)")
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await NetworkSessionFactory.plain().data(for: request)
         let http = response as? HTTPURLResponse
         let statusCode = http?.statusCode ?? -1
         let responseBody = String(data: data, encoding: .utf8) ?? "<binary>"
@@ -316,20 +332,11 @@ final class CodexOAuthManager: NSObject, ObservableObject {
         let expireDate = expiresIn.map { Date().addingTimeInterval($0) }
         let idToken = json["id_token"] as? String
 
-        // Parse JWT id_token to extract account info
-        var extractedAccountId: String?
-        var extractedPlanType: String?
-        if let idToken {
-            let claims = Self.decodeJWTPayload(idToken)
-            extractedAccountId = claims?["chatgpt_account_id"] as? String
-            extractedPlanType = claims?["chatgpt_plan_type"] as? String
-            if let aid = extractedAccountId {
-                logger.info("Extracted accountId: \(aid)")
-            }
-            if let plan = extractedPlanType {
-                logger.info("Extracted planType: \(plan)")
-            }
-        }
+        // Account id and plan, from the id_token or else the access_token.
+        // [T-ios-codex-account-id-claim] Read the top level only before
+        // GH #447, where OpenAI's id_token does not have them.
+        let claims = CodexAccountClaims.extract(idToken: idToken, accessToken: accessToken)
+        logger.info("Account claims: hasAccountId=\(claims.accountId != nil) hasPlanType=\(claims.planType != nil) source=\(claims.source?.rawValue ?? "none")")
 
         return CodexTokenStorage(
             accessToken: accessToken,
@@ -337,12 +344,70 @@ final class CodexOAuthManager: NSObject, ObservableObject {
             idToken: idToken,
             expireDate: expireDate,
             lastRefresh: Date(),
-            accountId: extractedAccountId,
-            planType: extractedPlanType
+            accountId: claims.accountId,
+            planType: claims.planType
         )
     }
 
     // MARK: - JWT Decode
+
+    /// Decode the payload (segment[1]) of a JWT without signature verification.
+    static func decodeJWTPayload(_ jwt: String) -> [String: Any]? {
+        CodexAccountClaims.decodeJWTPayload(jwt)
+    }
+}
+
+// MARK: - Token Storage Model
+
+// BEGIN CodexTokenStorage
+struct CodexTokenStorage: Codable {
+    let accessToken: String
+    let refreshToken: String?
+    let idToken: String?
+    let expireDate: Date?
+    let lastRefresh: Date?
+    let accountId: String?
+    let planType: String?
+
+    var isExpired: Bool {
+        guard let expire = expireDate else { return false }
+        return expire < Date()
+    }
+}
+// END CodexTokenStorage
+
+extension CodexTokenStorage: RefreshableOAuthToken {}
+
+// MARK: - Account Claims
+
+// BEGIN CodexAccountClaims
+/// [T-ios-codex-account-id-claim] The ChatGPT account id and plan of a Codex
+/// sign-in (GH #447). They are sent as the Chatgpt-Account-Id header on Codex
+/// inference, model discovery and quota requests.
+///
+/// OpenAI's tokens carry them in the namespaced claim object
+/// "https://api.openai.com/auth"; the top level of the payload is accepted as
+/// a fallback. The id_token is read first, then the access_token when it is a
+/// JWT with the same claims. Each claim is taken from the first place that has
+/// a non-empty value. Same order as Android's
+/// OpenAIOAuthManager.claimsFromTokens. Foundation only: a Standalone test
+/// compiles this block as it ships.
+enum CodexAccountClaims {
+    static let namespace = "https://api.openai.com/auth"
+
+    /// Where the account id came from (for logs; never the value).
+    enum Source: String {
+        case idTokenNested = "id_token/nested"
+        case idTokenTopLevel = "id_token/top-level"
+        case accessTokenNested = "access_token/nested"
+        case accessTokenTopLevel = "access_token/top-level"
+    }
+
+    struct Found {
+        var accountId: String?
+        var planType: String?
+        var source: Source?
+    }
 
     /// Decode the payload (segment[1]) of a JWT without signature verification.
     static func decodeJWTPayload(_ jwt: String) -> [String: Any]? {
@@ -362,38 +427,57 @@ final class CodexOAuthManager: NSObject, ObservableObject {
         return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
     }
 
-    // MARK: - In-App Safari
+    static func extract(idToken: String?, accessToken: String?) -> Found {
+        // The places to look, in order, each with its source.
+        var places: [([String: Any], Source)] = []
+        for (token, nested, top) in [(idToken, Source.idTokenNested, Source.idTokenTopLevel),
+                                     (accessToken, Source.accessTokenNested, Source.accessTokenTopLevel)] {
+            guard let token, let payload = decodeJWTPayload(token) else { continue }
+            if let auth = payload[namespace] as? [String: Any] { places.append((auth, nested)) }
+            places.append((payload, top))
+        }
+        func first(_ claim: String) -> (String, Source)? {
+            for (claims, source) in places {
+                if let value = claims[claim] as? String, !value.isEmpty { return (value, source) }
+            }
+            return nil
+        }
+        let account = first("chatgpt_account_id")
+        return Found(accountId: account?.0, planType: first("chatgpt_plan_type")?.0, source: account?.1)
+    }
 
-    private func presentSafariViewController(url: URL) {
-        guard let scene = UIApplication.shared.connectedScenes
-            .compactMap({ $0 as? UIWindowScene }).first,
-              let root = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController else { return }
-        var topVC = root
-        while let presented = topVC.presentedViewController { topVC = presented }
-        let vc = SFSafariViewController(url: url)
-        topVC.present(vc, animated: true)
-        self.safariVC = vc
+    /// `storage` with a missing account id or plan filled in from its own
+    /// tokens; nil when there is nothing to add (so nothing to write). A
+    /// stored value is never replaced.
+    static func backfilled(_ storage: CodexTokenStorage) -> CodexTokenStorage? {
+        guard storage.accountId == nil || storage.planType == nil else { return nil }
+        let found = extract(idToken: storage.idToken, accessToken: storage.accessToken)
+        let accountId = storage.accountId ?? found.accountId
+        let planType = storage.planType ?? found.planType
+        guard accountId != storage.accountId || planType != storage.planType else { return nil }
+        return CodexTokenStorage(accessToken: storage.accessToken, refreshToken: storage.refreshToken,
+                                 idToken: storage.idToken, expireDate: storage.expireDate,
+                                 lastRefresh: storage.lastRefresh, accountId: accountId, planType: planType)
+    }
+
+    /// The token to save after a refresh: the `response`, keeping what it left
+    /// out. The refresh token and the id_token may not come back on every
+    /// refresh; without the id_token a sign-in that has no account id stored
+    /// could never backfill it. A new id_token's claims replace the stored
+    /// ones; a token without them keeps what was stored.
+    static func refreshed(_ response: CodexTokenStorage, previous: CodexTokenStorage,
+                          usedRefreshToken: String) -> CodexTokenStorage {
+        let idToken = response.idToken ?? previous.idToken
+        let found = extract(idToken: idToken, accessToken: response.accessToken)
+        return CodexTokenStorage(accessToken: response.accessToken,
+                                 refreshToken: response.refreshToken ?? usedRefreshToken,
+                                 idToken: idToken, expireDate: response.expireDate,
+                                 lastRefresh: response.lastRefresh,
+                                 accountId: found.accountId ?? previous.accountId,
+                                 planType: found.planType ?? previous.planType)
     }
 }
-
-// MARK: - Token Storage Model
-
-struct CodexTokenStorage: Codable {
-    let accessToken: String
-    let refreshToken: String?
-    let idToken: String?
-    let expireDate: Date?
-    let lastRefresh: Date?
-    let accountId: String?
-    let planType: String?
-
-    var isExpired: Bool {
-        guard let expire = expireDate else { return false }
-        return expire < Date()
-    }
-}
-
-extension CodexTokenStorage: RefreshableOAuthToken {}
+// END CodexAccountClaims
 
 // MARK: - Helpers
 

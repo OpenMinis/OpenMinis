@@ -30,9 +30,10 @@ struct ModelOverrides: Codable, Hashable, Sendable {
 
     // MARK: - [T-model-custom-params] User-set request parameters
     //
-    // Phase one: storage only. These are carried on the entry and round-trip
-    // through config / backup / sync; nothing reads them into a request yet,
-    // so adding them changes no behaviour on its own.
+    // Carried on the entry and round-tripped through config / backup / sync.
+    // Read into requests by LLMProviderFactory.applyModelOverrides (OpenAI-
+    // compatible providers: headers, temperature, top_p, extra body params);
+    // other provider types do not apply them.
     //
     // All optional, and absence means "don't send it" rather than "send a
     // default" — a model whose provider has its own sampling defaults must
@@ -184,41 +185,9 @@ struct ModelEntry: Identifiable, Codable, Hashable {
     /// stale override names from old devices that never stamped a modification time.
     var userModifiedAt: Date?
 
-    /// [T-model-absence-grace] When the provider's `/v1/models` first stopped
-    /// listing this model, or nil while the provider is still reporting it.
-    ///
-    /// Exists because "this refresh did not list the model" and "this model is
-    /// gone" are different facts, and `replaceEntries` used to treat them as
-    /// one: a catalog entry missing from a single response was deleted outright,
-    /// taking its `overrides` with it. Relay/aggregator endpoints (the reported
-    /// case: CPA-Mini2 serving `gemini-3.8-flash-high`) drop a model from the
-    /// list transiently — upstream quota, a backend rotation, a partial outage —
-    /// and list it again minutes later. The user saw the model vanish from the
-    /// provider, and separately saw a context-window override "revert", which
-    /// was the same deletion seen from the other side.
-    ///
-    /// While set, the entry is kept and shown as unavailable rather than
-    /// deleted; it is only really removed once the absence has persisted past
-    /// `ProviderConfigStore.modelAbsenceGracePeriod`. A model that comes back is
-    /// cleared back to nil and is indistinguishable from one that never left —
-    /// overrides included.
-    ///
-    /// DELIBERATELY LOCAL-ONLY, and not part of `isUserModified`: absence is a
-    /// per-device observation (each device refreshes on its own schedule against
-    /// possibly different upstream state), not user intent, so it must neither
-    /// travel over iCloud nor make an otherwise-untouched entry start syncing.
-    /// It is dropped on encode for exactly that reason — see `encode(to:)`.
-    var absentSince: Date?
-
-    /// True while the provider is not currently listing this model.
-    var isUnavailableFromProvider: Bool { absentSince != nil }
-
     /// True if this entry carries any user intent that should propagate via iCloud sync.
     /// Purely derived from existing state — no extra field to maintain. New override fields
     /// plug in automatically via `ModelOverrides.isEmpty`.
-    ///
-    /// `absentSince` is intentionally absent from this list: it is a local
-    /// observation about the provider, not something the user did.
     var isUserModified: Bool {
         isCustom || isHidden || !overrides.isEmpty
     }
@@ -255,8 +224,7 @@ struct ModelEntry: Identifiable, Codable, Hashable {
         overrides: ModelOverrides = ModelOverrides(),
         isCustom: Bool = false,
         isHidden: Bool = false,
-        userModifiedAt: Date? = nil,
-        absentSince: Date? = nil
+        userModifiedAt: Date? = nil
     ) {
         self.uuid = uuid
         self.providerInstanceId = providerInstanceId
@@ -265,12 +233,10 @@ struct ModelEntry: Identifiable, Codable, Hashable {
         self.isCustom = isCustom
         self.isHidden = isHidden
         self.userModifiedAt = userModifiedAt
-        self.absentSince = absentSince
     }
 
     private enum CodingKeys: String, CodingKey {
         case uuid, providerInstanceId, model, overrides, isCustom, isHidden, userModifiedAt
-        case absentSince
     }
 
     // Decode with backwards compatibility: generate uuid if missing in old data,
@@ -281,12 +247,11 @@ struct ModelEntry: Identifiable, Codable, Hashable {
         self.providerInstanceId = try container.decode(String.self, forKey: .providerInstanceId)
         self.baseModel = try container.decode(LLMModel.self, forKey: .model)
         self.overrides = try container.decodeIfPresent(ModelOverrides.self, forKey: .overrides) ?? ModelOverrides()
-        self.isCustom = try container.decode(Bool.self, forKey: .isCustom)
-        self.isHidden = try container.decode(Bool.self, forKey: .isHidden)
+        // [T-b01-xplat-decode] Absent in Android's packages when false (it
+        // omits fields equal to their default). A wrong type still throws.
+        self.isCustom = try container.decodeIfPresent(Bool.self, forKey: .isCustom) ?? false
+        self.isHidden = try container.decodeIfPresent(Bool.self, forKey: .isHidden) ?? false
         self.userModifiedAt = try container.decodeIfPresent(Date.self, forKey: .userModifiedAt)
-        // [T-model-absence-grace] Decoded so the grace window survives a relaunch;
-        // written only to the LOCAL config file (see encode(to:)).
-        self.absentSince = try container.decodeIfPresent(Date.self, forKey: .absentSince)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -300,14 +265,6 @@ struct ModelEntry: Identifiable, Codable, Hashable {
         try container.encode(isCustom, forKey: .isCustom)
         try container.encode(isHidden, forKey: .isHidden)
         try container.encodeIfPresent(userModifiedAt, forKey: .userModifiedAt)
-        // [T-model-absence-grace] Encoded so the grace window survives a
-        // relaunch. It reaches the local config file only: the iCloud upload
-        // filters to `isUserModified` entries (CloudSyncEngine :1363/:2184),
-        // which absence deliberately does not set, and an entry that IS user
-        // modified carries a field the receiving device simply re-derives from
-        // its own next refresh. Each device observes its own provider, so a
-        // synced absence would be a claim one device cannot make for another.
-        try container.encodeIfPresent(absentSince, forKey: .absentSince)
     }
 
     // Hashable/Equatable based on stored properties only
@@ -318,12 +275,7 @@ struct ModelEntry: Identifiable, Codable, Hashable {
         lhs.overrides == rhs.overrides &&
         lhs.isCustom == rhs.isCustom &&
         lhs.isHidden == rhs.isHidden &&
-        lhs.userModifiedAt == rhs.userModifiedAt &&
-        // [T-model-absence-grace] Part of equality so a change in availability
-        // is seen as a change: callers that diff entries before persisting
-        // (ProviderConfigDB's row-dirty check) would otherwise treat a model
-        // going unavailable — or coming back — as a no-op and never write it.
-        lhs.absentSince == rhs.absentSince
+        lhs.userModifiedAt == rhs.userModifiedAt
     }
 
     func hash(into hasher: inout Hasher) {
@@ -334,7 +286,6 @@ struct ModelEntry: Identifiable, Codable, Hashable {
         hasher.combine(isCustom)
         hasher.combine(isHidden)
         hasher.combine(userModifiedAt)
-        hasher.combine(absentSince)
     }
 }
 

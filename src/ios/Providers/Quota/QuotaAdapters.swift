@@ -119,11 +119,17 @@ extension QuotaHTTPTransport {
 
 /// Dedicated ephemeral session: 10 s timeout, no URL cache, no cookies — a
 /// balance response must never land in the shared URLCache.
+/// [FEAT-261021-14] One per network tag: the quota store runs each fetch
+/// under the instance's tag (NetworkSessionFactory.ambientTag), and the
+/// session follows that route; configured exactly as before when direct.
 final class QuotaURLSessionTransport: QuotaHTTPTransport, @unchecked Sendable {
     static let shared = QuotaURLSessionTransport()
-    private let session: URLSession
 
-    init() {
+    private var session: URLSession {
+        NetworkSessionFactory.session("quota", tag: NetworkSessionFactory.ambientTag, make: Self.makeConfiguration)
+    }
+
+    static func makeConfiguration() -> URLSessionConfiguration {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 10
         cfg.timeoutIntervalForResource = 20
@@ -131,7 +137,7 @@ final class QuotaURLSessionTransport: QuotaHTTPTransport, @unchecked Sendable {
         cfg.urlCache = nil
         cfg.httpCookieStorage = nil
         cfg.httpShouldSetCookies = false
-        session = URLSession(configuration: cfg)
+        return cfg
     }
 
     func get(_ url: URL, bearer: String, headers: [String: String]) async throws -> QuotaHTTPResponse {
@@ -651,10 +657,14 @@ struct OpenRouterQuotaAdapter: ProviderQuotaAdapter {
 /// Pools (keys shared by both sources, so they merge per window):
 /// - `subscription`, windows `5h` and `7d`: the account's limit, bound
 ///   account-wide (scope not stated upstream → assumedSubjectWide);
-/// - `model:opus` / `model:sonnet` (`7d`): a per-model-family weekly limit,
-///   bound to that family, named upstream (explicitUpstream);
-/// - `product:oauth_apps` (`7d`): the limit for third-party OAuth apps, a
-///   product pool (never bound to a model).
+/// - `model:<family>` (`7d`): a per-model weekly limit, bound to that family,
+///   named upstream (explicitUpstream). Fable's arrives as the `7d_oi` headers
+///   and as a `weekly_scoped` row of the usage reply's `limits[]`;
+/// - `product:<name>` (`7d`): a limit on a product or surface (third-party
+///   OAuth apps, Cowork), never bound to a model.
+///
+/// Plans differ in which of these exist: a verified Ultra account has no 5h
+/// window, so a missing window means "no such limit", not an error.
 struct ClaudeSubscriptionQuotaAdapter: ProviderQuotaAdapter {
     var adapterId: String { "claude.oauth-usage" }
     var vendor: QuotaVendor { .claudeSubscription }
@@ -686,32 +696,90 @@ struct ClaudeSubscriptionQuotaAdapter: ProviderQuotaAdapter {
         var duration: TimeInterval?
         var target: QuotaPoolBinding.Target
         var evidence: QuotaPoolBinding.Evidence
+        /// Pool name as shown.
+        var label: String
+    }
+
+    private static func normalized(_ rawName: String) -> String {
+        rawName.lowercased().replacingOccurrences(of: "-", with: "_")
+    }
+
+    /// The window an upstream name starts with and what qualifies it:
+    /// `seven_day_opus` → (`7d`, `opus`). nil for a name that is no usage window.
+    private static func parsedWindow(_ normalizedName: String) -> (id: String, qualifier: String)? {
+        for (name, id) in [("five_hour", "5h"), ("5h", "5h"), ("seven_day", "7d"), ("7d", "7d")] {
+            if normalizedName == name { return (id, "") }
+            if normalizedName.hasPrefix(name + "_") { return (id, String(normalizedName.dropFirst(name.count + 1))) }
+        }
+        return nil
+    }
+
+    /// False for the neighbours sharing the same prefix or naming scheme, which
+    /// are not subscription windows: `overage` and `overage-period-*` (usage
+    /// credits), `slow-budget`, `grace-5h`, `grace-7d`, `extra_usage`.
+    static func isUsageWindow(_ rawName: String) -> Bool {
+        parsedWindow(normalized(rawName)) != nil
+    }
+
+    private static func duration(ofWindow id: String) -> TimeInterval? {
+        id == "5h" ? 5 * 3600 : (id == "7d" ? 7 * 86400 : nil)
+    }
+
+    private static func modelSpec(family: String, windowId: String) -> WindowSpec {
+        WindowSpec(poolFamily: "model:\(family)", windowId: windowId, duration: duration(ofWindow: windowId),
+                   target: .modelFamily(pattern: "claude-\(family)*"), evidence: .explicitUpstream,
+                   label: family.prefix(1).uppercased() + family.dropFirst())
+    }
+
+    private static func productSpec(name: String, label: String, windowId: String) -> WindowSpec {
+        WindowSpec(poolFamily: "product:\(name)", windowId: windowId, duration: duration(ofWindow: windowId),
+                   target: .product(name: name), evidence: .explicitUpstream, label: label)
     }
 
     /// Maps an upstream window name — API key (`five_hour`, `seven_day_opus`)
-    /// or header segment (`5h`, `7d`, `7d_opus`) — to its pool / window.
+    /// or header segment (`5h`, `7d`, `7d_opus`, `7d_oi`) — to its pool / window.
+    /// A qualifier always leaves the account pool: `7d_oi` read as plain `7d`
+    /// would overwrite the all-models weekly figure with Fable's.
     static func spec(for rawName: String) -> WindowSpec {
-        let n = rawName.lowercased().replacingOccurrences(of: "-", with: "_")
-        let family: String? = {
-            for f in ["opus", "sonnet", "haiku"] where n.hasSuffix("_" + f) { return f }
-            return nil
-        }()
-        let base: String = {
-            if n.hasPrefix("five_hour") || n.hasPrefix("5h") { return "5h" }
-            if n.hasPrefix("seven_day") || n.hasPrefix("7d") { return "7d" }
-            return n
-        }()
-        let duration: TimeInterval? = base == "5h" ? 5 * 3600 : (base == "7d" ? 7 * 86400 : nil)
-        if let family {
-            return WindowSpec(poolFamily: "model:\(family)", windowId: base, duration: duration,
-                              target: .modelFamily(pattern: "claude-\(family)*"), evidence: .explicitUpstream)
+        let n = normalized(rawName)
+        let (id, qualifier) = parsedWindow(n) ?? (n, "")
+        // "Overage included" is the Fable bucket: the official CLI names this
+        // window "Fable limit", and its usage row carries the model by name.
+        if qualifier == "oi" || qualifier == "overage_included" { return modelSpec(family: "fable", windowId: id) }
+        for f in ["opus", "sonnet", "haiku"] where qualifier == f || qualifier.hasSuffix("_" + f) {
+            return modelSpec(family: f, windowId: id)
         }
-        if n.contains("oauth_apps") {
-            return WindowSpec(poolFamily: "product:oauth_apps", windowId: base, duration: duration,
-                              target: .product(name: "oauth_apps"), evidence: .explicitUpstream)
+        if !qualifier.isEmpty { return productSpec(name: qualifier, label: qualifier, windowId: id) }
+        return WindowSpec(poolFamily: "subscription", windowId: id, duration: duration(ofWindow: id),
+                          target: .subject, evidence: .assumedSubjectWide, label: "Claude subscription")
+    }
+
+    /// `Fable 5.1` → `fable`.
+    private static func modelFamily(displayName: String) -> String? {
+        displayName.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+            .map(String.init).first { $0 != "claude" }
+    }
+
+    /// One row of the usage reply's `limits[]`. Which rows exist is the
+    /// server's call and a new meter needs no client release, so a row of an
+    /// unknown kind is still shown, as a product pool: it never binds to a model
+    /// or moves the account's status. nil only for a row without a usable name.
+    static func spec(forLimitRow row: [String: Any]) -> WindowSpec? {
+        guard let kind = (row["kind"] as? String)?.lowercased(), !kind.isEmpty else { return nil }
+        if kind == "session" { return spec(for: "five_hour") }
+        if kind == "weekly_all" { return spec(for: "seven_day") }
+        let group = (row["group"] as? String)?.lowercased() ?? ""
+        let windowId = group == "session" ? "5h" : (group == "weekly" || group.isEmpty ? "7d" : group)
+        let scope = row["scope"] as? [String: Any]
+        func displayName(_ key: String) -> String? {
+            ((scope?[key] as? [String: Any])?["display_name"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         }
-        return WindowSpec(poolFamily: "subscription", windowId: base, duration: duration,
-                          target: .subject, evidence: .assumedSubjectWide)
+        if let family = displayName("model").flatMap(modelFamily(displayName:)) {
+            return modelSpec(family: family, windowId: windowId)
+        }
+        let label = displayName("surface") ?? kind
+        let name = label.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).joined(separator: "_")
+        return name.isEmpty ? nil : productSpec(name: name, label: label, windowId: windowId)
     }
 
     /// Utilization as a 0…1 fraction. The API reports percent (0–100) and the
@@ -725,27 +793,46 @@ struct ClaudeSubscriptionQuotaAdapter: ProviderQuotaAdapter {
     // MARK: Active: /api/oauth/usage
 
     /// `{"five_hour":{"utilization":6.0,"resets_at":"2025-11-04T04:59:59.94+00:00"},
-    ///   "seven_day":{…}, "seven_day_opus":{…}|null, "seven_day_oauth_apps":null, "extra_usage":{…}}`
+    ///   "seven_day":{…}, "seven_day_opus":{…}|null, "seven_day_oauth_apps":null, "extra_usage":{…},
+    ///   "limits":[{"kind":"weekly_scoped","group":"weekly","percent":40,"resets_at":"…",
+    ///              "scope":{"model":{"display_name":"Fable"}},"severity":"normal","is_active":false}]}`
+    ///
+    /// Bodies without `limits` still parse. When both forms name a window the
+    /// named field wins: it is the same figure with more precision (`percent`
+    /// is whole). Two rows for one model family keep the fuller one.
     static func parseUsage(_ data: Data, subjectId: QuotaSubjectID, adapterId: String = "claude.oauth-usage",
                            now: Date) throws -> UpstreamQuotaSnapshot {
         let obj = try QuotaHTTP.jsonObject(data, endpoint: endpoint)
         let prov = QuotaProvenance(source: .providerDashboardAPI, confidence: .observedClient,
                                    adapterId: adapterId, endpoint: endpoint, relayHost: nil)
+        func window(_ spec: WindowSpec, percent: Decimal, resetsAt: Any?) -> QuotaWindow {
+            QuotaWindow(id: spec.windowId, duration: spec.duration, isRolling: true,
+                        reportedUsedFraction: fraction(percent, isPercent: true),
+                        resetsAt: (resetsAt as? String).flatMap(parseISODate), observedAt: now, provenance: prov)
+        }
         var windows: [(WindowSpec, QuotaWindow)] = []
         for (key, value) in obj {
-            guard key.hasPrefix("five_hour") || key.hasPrefix("seven_day"),
+            guard isUsageWindow(key),
                   let w = value as? [String: Any],
                   let u = QuotaDecimalParser.parse(w["utilization"]) else { continue }
             let spec = spec(for: key)
-            let resets = (w["resets_at"] as? String).flatMap(parseISODate)
-            windows.append((spec, QuotaWindow(id: spec.windowId, duration: spec.duration, isRolling: true,
-                                              reportedUsedFraction: fraction(u, isPercent: true),
-                                              resetsAt: resets, observedAt: now, provenance: prov)))
+            windows.append((spec, window(spec, percent: u, resetsAt: w["resets_at"])))
         }
+        let named = Set(windows.map { "\($0.0.poolFamily)|\($0.0.windowId)" })
+        var fromRows: [String: (WindowSpec, QuotaWindow)] = [:]
+        for row in (obj["limits"] as? [Any])?.compactMap({ $0 as? [String: Any] }) ?? [] {
+            guard let spec = spec(forLimitRow: row), let percent = QuotaDecimalParser.parse(row["percent"]) else { continue }
+            let key = "\(spec.poolFamily)|\(spec.windowId)"
+            guard !named.contains(key) else { continue }
+            let w = window(spec, percent: percent, resetsAt: row["resets_at"])
+            if let held = fromRows[key]?.1.reportedUsedFraction, let new = w.reportedUsedFraction, held >= new { continue }
+            fromRows[key] = (spec, w)
+        }
+        windows += fromRows.values
         guard !windows.isEmpty else {
             throw QuotaFetchError(kind: .unsupportedResponse, detail: "no usage windows in \(endpoint)")
         }
-        return snapshot(windows, subjectId: subjectId, provenance: prov, verdict: nil, now: now)
+        return snapshot(windows, subjectId: subjectId, provenance: prov, verdict: nil, verdictFamily: "subscription", now: now)
     }
 
     // MARK: Passive: anthropic-ratelimit-unified-* headers
@@ -758,11 +845,13 @@ struct ClaudeSubscriptionQuotaAdapter: ProviderQuotaAdapter {
                              adapterId: String = "claude.oauth-usage", now: Date) -> UpstreamQuotaSnapshot? {
         var byWindow: [String: [String: String]] = [:]
         var overallStatus: String?
+        var claim: String?
         for (rawKey, value) in headers {
             let key = rawKey.lowercased()
             guard key.hasPrefix(headerPrefix) else { continue }
             let rest = String(key.dropFirst(headerPrefix.count))
             if rest == "status" { overallStatus = value.lowercased(); continue }
+            if rest == "representative-claim" { claim = value; continue }
             for field in ["utilization", "reset", "status"] where rest.hasSuffix("-" + field) {
                 let window = String(rest.dropLast(field.count + 1))
                 byWindow[window, default: [:]][field] = value
@@ -771,7 +860,7 @@ struct ClaudeSubscriptionQuotaAdapter: ProviderQuotaAdapter {
         let prov = QuotaProvenance(source: .officialHeaders, confidence: .observedClient,
                                    adapterId: adapterId, endpoint: "response headers", relayHost: nil)
         var windows: [(WindowSpec, QuotaWindow)] = []
-        for (name, fields) in byWindow {
+        for (name, fields) in byWindow where isUsageWindow(name) {
             guard let raw = fields["utilization"], let u = QuotaDecimalParser.parse(string: raw) else { continue }
             let spec = spec(for: name)
             let resets = fields["reset"].flatMap { TimeInterval($0) }.map { Date(timeIntervalSince1970: $0) }
@@ -788,14 +877,18 @@ struct ClaudeSubscriptionQuotaAdapter: ProviderQuotaAdapter {
             default: return nil
             }
         }()
-        return snapshot(windows, subjectId: subjectId, provenance: prov, verdict: verdict, now: now)
+        // The overall status answers for the limit the claim names: Fable's
+        // limit running out leaves every other model usable.
+        let verdictFamily = claim.flatMap { isUsageWindow($0) ? spec(for: $0).poolFamily : nil } ?? "subscription"
+        return snapshot(windows, subjectId: subjectId, provenance: prov, verdict: verdict,
+                        verdictFamily: verdictFamily, now: now)
     }
 
     // MARK: Shared assembly
 
     private static func snapshot(_ windows: [(WindowSpec, QuotaWindow)], subjectId: QuotaSubjectID,
                                  provenance: QuotaProvenance, verdict: QuotaPool.Verdict?,
-                                 now: Date) -> UpstreamQuotaSnapshot {
+                                 verdictFamily: String, now: Date) -> UpstreamQuotaSnapshot {
         var pools: [QuotaPoolKey: QuotaPool] = [:]
         var bindings: [QuotaPoolBinding] = []
         for (spec, window) in windows.sorted(by: { $0.1.id < $1.1.id }) {
@@ -803,10 +896,9 @@ struct ClaudeSubscriptionQuotaAdapter: ProviderQuotaAdapter {
             if pools[key] == nil {
                 pools[key] = QuotaPool(
                     id: key, subjectId: subjectId, kind: .usageWindow, unit: .percentOnly,
-                    vendorLabel: spec.poolFamily == "subscription" ? "Claude subscription" : spec.poolFamily,
+                    vendorLabel: spec.label,
                     amounts: nil, windows: [],
-                    // The overall status describes the account limit, not a family pool.
-                    verdict: spec.poolFamily == "subscription" ? verdict : nil,
+                    verdict: spec.poolFamily == verdictFamily ? verdict : nil,
                     unlimited: false, provenance: provenance, observedAt: now)
                 bindings.append(QuotaPoolBinding(poolKey: key, target: spec.target, evidence: spec.evidence))
             }

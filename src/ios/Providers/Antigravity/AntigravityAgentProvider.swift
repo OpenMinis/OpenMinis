@@ -111,7 +111,11 @@ final class AntigravityAgentProvider: AgentProvider {
                     continuation.finish(throwing: self.provider.mapError(error))
                 }
             }
-            continuation.onTermination = { _ in task.cancel() }
+            continuation.onTermination = { termination in
+                // [FIX-261107-01] Diagnostics only: the consumer cancelled this stream.
+                if case .cancelled = termination { NetCancelLog.note(.streamCancelled, site: "AntigravityAgentProvider.stream") }
+                task.cancel()
+            }
         }
     }
 
@@ -132,7 +136,8 @@ final class AntigravityAgentProvider: AgentProvider {
             }
         }
 
-        let requiresSig = model.id.lowercased().contains("gemini-3")
+        // [OpenMinis#470] Gemini 3 and later by major version, not "gemini-3" only.
+        let requiresSig = GeminiThinkingFamily.usesThinkingLevel(model.id)
         var unsignedToolCallIds: Set<String> = []
         if requiresSig {
             for msg in messages {

@@ -87,7 +87,7 @@ struct ModelGroupDetailView: View {
             ToolbarItem(placement: .secondaryAction) {
                 if let group {
                     Button {
-                        UIPasteboard.general.string = "group:\(group.id)"
+                        Pasteboard.string = "group:\(group.id)"
                         MinisToast.show(AppLocalized("Copied: \(group.name)"))
                     } label: {
                         Label(AppLocalized("Copy Shortcut Model ID"), systemImage: "link")
@@ -303,11 +303,11 @@ struct ModelGroupDetailView: View {
                         var updated = group
                         if enabled {
                             // Restore the user's last selection verbatim, defaulting
-                            // to 128K for first-time activation. The slider is fixed
-                            // 7-stop and accepts any value; we no longer cap by group
+                            // to 100K for first-time activation. The slider is a fixed
+                            // 100K-step ladder and accepts any value; we no longer cap by group
                             // member context window because that field is noisy /
                             // unreliable for image-output and "router"-style models.
-                            updated.contextLimitTokens = updated.lastContextLimitTokens ?? 128_000
+                            updated.contextLimitTokens = updated.lastContextLimitTokens ?? 100_000
                         } else {
                             // Remember the current value so the next ON restores it.
                             if let cur = updated.contextLimitTokens {
@@ -590,13 +590,13 @@ struct ModelGroupDetailView: View {
 }
 
 /// Discrete slider for context window limit selection.
-/// Lower steps are fixed (32K…1M). The final "Unlimited" step stores a concrete
+/// Lower steps are fixed, every 100K from 100K to 1M. The final "Unlimited" step stores a concrete
 /// value — the largest member context window in the group — so the slider never
 /// collapses the binding to nil (which would dismiss the parent toggle).
 private struct ContextLimitSlider: View {
     @Binding var value: Int?
 
-    /// Fixed 7-stop ladder, always shown verbatim regardless of which models
+    /// Fixed ladder of 100K steps (100K…1M) plus Unlimited, always shown verbatim regardless of which models
     /// (if any) are in the group. The previous behaviour clipped the ladder
     /// to the largest member-declared context window, but model metadata is
     /// unreliable (e.g. `google/nano-banana` reports no `gemini` substring
@@ -609,20 +609,20 @@ private struct ContextLimitSlider: View {
     /// The "Unlimited" stop maps to `Int.max` in the binding; the consumer
     /// (`AIChatViewModel.effectiveContextWindow`) treats anything ≥ Int.max
     /// as "no override, use the model's native window".
-    private let steps: [(label: String, tokens: Int)] = [
-        ("32K",  32_000),
-        ("64K",  64_000),
-        ("128K", 128_000),
-        ("200K", 200_000),
-        ("400K", 400_000),
-        ("1M",   1_000_000),
-        (AppLocalized("Unlimited"), Int.max),
-    ]
+    private let steps: [(label: String, tokens: Int)] = {
+        var steps: [(label: String, tokens: Int)] = []
+        for tokens in stride(from: 100_000, through: 1_000_000, by: 100_000) {
+            let label = tokens >= 1_000_000 ? "\(tokens / 1_000_000)M" : "\(tokens / 1000)K"
+            steps.append((label: label, tokens: tokens))
+        }
+        steps.append((label: AppLocalized("Unlimited"), tokens: Int.max))
+        return steps
+    }()
 
     private var sliderIndex: Double {
         guard let v = value else { return Double(steps.count - 1) }
-        // Snap to nearest stop ≤ v (so a legacy saved 350K lands on 200K,
-        // not 400K). Values at or above Int.max snap to Unlimited.
+        // Snap to nearest stop ≤ v (so a legacy saved 128K lands on 100K,
+        // not 200K; anything below 100K lands on the first stop). Values at or above Int.max snap to Unlimited.
         if v >= Int.max { return Double(steps.count - 1) }
         let idx = steps.lastIndex(where: { $0.tokens <= v }) ?? 0
         return Double(idx)
@@ -661,7 +661,7 @@ private struct ContextLimitSlider: View {
                 step: 1
             )
             HStack {
-                Text(steps.first?.label ?? "32K")
+                Text(steps.first?.label ?? "100K")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
                 Spacer()

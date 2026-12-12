@@ -34,7 +34,6 @@
 
 import Combine
 import Foundation
-import UIKit
 
 private let logger = AppLogger(category: "Quota")
 
@@ -363,7 +362,10 @@ final class QuotaStore: ObservableObject {
         #endif
         let outcome: QuotaFetchOutcome
         do {
-            outcome = try await adapter.fetch(ctx)
+            // [FEAT-261021-14] Same route as the instance's chat requests.
+            outcome = try await NetworkSessionFactory.withProvider(d.instanceId) {
+                try await adapter.fetch(ctx)
+            }
         } catch {
             let fe = (error as? QuotaFetchError)
                 ?? QuotaFetchError(kind: .network, detail: "\((error as NSError).domain) \((error as NSError).code)")
@@ -559,11 +561,11 @@ final class QuotaStore: ObservableObject {
         ensureLoaded()
         pruneDeletedInstances()
         let nc = NotificationCenter.default
-        observers.append(nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil,
+        observers.append(nc.addObserver(forName: AppLifecycle.didBecomeActive, object: nil,
                                         queue: .main) { [weak self] _ in
             Task { @MainActor in self?.becameActive() }
         })
-        observers.append(nc.addObserver(forName: UIApplication.willResignActiveNotification, object: nil,
+        observers.append(nc.addObserver(forName: AppLifecycle.willResignActive, object: nil,
                                         queue: .main) { [weak self] _ in
             Task { @MainActor in self?.resignedActive() }
         })
@@ -574,7 +576,7 @@ final class QuotaStore: ObservableObject {
             .sink { [weak self] _ in
                 Task { @MainActor in self?.credentialsChanged() }
             }
-        if UIApplication.shared.applicationState == .active { becameActive() }
+        if AppLifecycle.isActive { becameActive() }
         logger.info("[Quota] started — subjects=\(self.subjects.count) pools=\(self.pools.count)")
     }
 
@@ -654,12 +656,27 @@ final class QuotaStore: ObservableObject {
     // MARK: - Persistence
 
     private static var fileURL: URL? {
-        guard let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return nil }
+        guard let base = Optional(AppDirectories.applicationSupport) else { return nil }
         return base.appendingPathComponent("Quota", isDirectory: true).appendingPathComponent("store.json")
     }
 
+    /// The unreadable store.json was logged once (every access retries).
+    private var loggedUnreadable = false
+
     private func ensureLoaded() {
         guard !loaded else { return }
+        // [FIX-261019-19] A store.json that exists but cannot be read (before
+        // the first unlock after a reboot) is not "no quota data": stay
+        // unloaded - so nothing is persisted (flushPersist needs `loaded`)
+        // and the next access tries again - instead of starting empty and
+        // saving that over the file two seconds later.
+        if let url = Self.fileURL, case .unreadable(let why) = ProtectedFile.read(url) {
+            if !loggedUnreadable {
+                loggedUnreadable = true
+                logger.warning("[Quota] store.json not readable yet (\(why)) - not loaded, nothing saved until it is")
+            }
+            return
+        }
         loaded = true
         guard let url = Self.fileURL, let data = try? Data(contentsOf: url) else { return }
         guard let file = QuotaStoreFile.decode(data) else {
@@ -723,7 +740,7 @@ final class QuotaStore: ObservableObject {
     /// never goes to the fake server. Absent in Release builds; no file = no
     /// override.
     static func debugEndpointOverride(instanceId: String) -> URL? {
-        guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first,
+        guard let caches = Optional(AppDirectories.caches),
               let data = try? Data(contentsOf: caches.appendingPathComponent("quota-debug-endpoints.json")),
               let map = (try? JSONSerialization.jsonObject(with: data)) as? [String: String],
               let raw = map[instanceId], let url = URL(string: raw),

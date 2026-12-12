@@ -134,10 +134,14 @@ print("B. OAuthHTTPClient.swift inner sessions")
 let client = source("Providers/Anthropic/OAuthHTTPClient.swift")
 check("no inner session built on a bare .default configuration",
       !client.contains("URLSession(configuration: .default, delegate:"))
-check("all three URLProtocols use makeInnerProtocolSession",
-      client.components(separatedBy: "innerSession: URLSession = makeInnerProtocolSession(delegate: self)").count - 1 == 3)
+// [FEAT-261107-08] The three URLProtocols take their inner session from
+// AnthropicSessionPool, which makes every one with makeInnerProtocolSession.
+let pool = source("Agent/Network/AnthropicSessionPool.swift")
+check("all three URLProtocols use the pool, and the pool uses makeInnerProtocolSession",
+      ["oauth", "apikey", "dualauth"].allSatisfy { client.contains("AnthropicSessionPool.transport(kind: .\($0), request: request,") }
+      && pool.contains("makeSession: { key, delegate in makeInnerProtocolSession(delegate: delegate, tag: key.tag) },"))
 check("makeInnerProtocolSession applies anthropicRequestIdleTimeout",
-      client.contains("config.timeoutIntervalForRequest = anthropicRequestIdleTimeout\n    return URLSession(configuration: config, delegate: delegate"))
+      client.contains("config.timeoutIntervalForRequest = anthropicRequestIdleTimeout") && client.contains("return NetworkSessionFactory.makeSession(tag: tag, config: config, delegate: delegate)"))
 if let range = client.range(of: #"let anthropicRequestIdleTimeout: TimeInterval = (\d+)"#, options: .regularExpression),
    let value = Int(client[range].split(separator: "=").last!.trimmingCharacters(in: .whitespaces)) {
     check("idle timeout covers a 220s reasoning TTFB with margin (\(value)s >= 300s)", value >= 300)

@@ -324,12 +324,19 @@ enum ModelsDevAPI {
     /// `stage2Index` / `releaseIndex`: keyed on `cacheTimestamp`, so a
     /// background models.dev refresh rebuilds it without a relaunch.
     private static func aggregateIndex(for registry: [String: ModelsDevProvider]) -> [String: ModelsDevModel]? {
-        if let cached = cachedAggregateIndex, aggregateIndexBuiltFrom == cacheTimestamp {
-            return cached
+        // [T-modelsdev-race] Check and store under stateLock; build outside it.
+        let (hit, builtFor) = locked { () -> ([String: ModelsDevModel]?, Date?) in
+            if let cached = cachedAggregateIndex, aggregateIndexBuiltFrom == cacheTimestamp {
+                return (cached, cacheTimestamp)
+            }
+            return (nil, cacheTimestamp)
         }
+        if let hit { return hit }
         let index = buildAggregateIndex(registry)
-        cachedAggregateIndex = index
-        aggregateIndexBuiltFrom = cacheTimestamp
+        locked {
+            cachedAggregateIndex = index
+            aggregateIndexBuiltFrom = builtFor
+        }
         logger.info("[ModelsDev] aggregate index built: \(index.count) prefixes")
         return index
     }
@@ -429,12 +436,19 @@ enum ModelsDevAPI {
     /// timestamp moves, so a background models.dev refresh is picked up without
     /// a relaunch — same invalidation rule as `releaseIndex()`.
     private static func stage2Index(for registry: [String: ModelsDevProvider]) -> [String: DevModelMatch]? {
-        if let cached = cachedStage2Index, stage2IndexBuiltFrom == cacheTimestamp {
-            return cached
+        // [T-modelsdev-race] Check and store under stateLock; build outside it.
+        let (hit, builtFor) = locked { () -> ([String: DevModelMatch]?, Date?) in
+            if let cached = cachedStage2Index, stage2IndexBuiltFrom == cacheTimestamp {
+                return (cached, cacheTimestamp)
+            }
+            return (nil, cacheTimestamp)
         }
+        if let hit { return hit }
         let index = buildStage2Index(registry)
-        cachedStage2Index = index
-        stage2IndexBuiltFrom = cacheTimestamp
+        locked {
+            cachedStage2Index = index
+            stage2IndexBuiltFrom = builtFor
+        }
         logger.info("[ModelsDev] stage-2 index built: \(index.count) normalized keys")
         return index
     }
@@ -586,6 +600,32 @@ enum ModelsDevAPI {
 
     // MARK: - Registry Cache
 
+    // [T-modelsdev-race] Every mutable static in this enum - the registry,
+    // its timestamp, `isRefreshing` and the three memoized indexes - is read
+    // and written only while holding `stateLock`.
+    //
+    // They used to be bare `static var`s. `enrichModels` runs on whatever
+    // task fetches a provider's model list, and the launch auto-refresh
+    // fetches every provider concurrently, while the models.dev background
+    // refresh replaces `cachedRegistry` from a detached task. Field crashes
+    // on 1.15 (15), all in `autoRefreshModels → performFetch → enrichModels`:
+    // a SIGABRT from Swift's exclusivity check in `loadRegistry`, and two
+    // SIGSEGVs reading a registry dictionary that a concurrent write had
+    // just released (`loadRegistry` + 920, `resolveDevModel`
+    // `Dictionary.subscript.getter`).
+    //
+    // Callers get the registry back as a value, so a refresh swapping in a
+    // new snapshot never frees the one they are iterating. Index builds run
+    // outside the lock; two racing callers may both build, and the later
+    // store wins, which is harmless.
+    private static let stateLock = NSLock()
+
+    private static func locked<T>(_ body: () -> T) -> T {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return body()
+    }
+
     private static var cachedRegistry: [String: ModelsDevProvider]?
     private static var cacheTimestamp: Date?
     /// True while a background network fetch is in flight (prevents concurrent fetches).
@@ -620,9 +660,14 @@ enum ModelsDevAPI {
     /// refresh of models.dev is picked up without a relaunch.
     static func releaseIndex() -> ReleaseIndex? {
         guard let registry = loadRegistry() else { return nil }
-        if let cached = cachedReleaseIndex, releaseIndexBuiltFrom == cacheTimestamp {
-            return cached
+        // [T-modelsdev-race] Check and store under stateLock; build outside it.
+        let (hit, builtFor) = locked { () -> (ReleaseIndex?, Date?) in
+            if let cached = cachedReleaseIndex, releaseIndexBuiltFrom == cacheTimestamp {
+                return (cached, cacheTimestamp)
+            }
+            return (nil, cacheTimestamp)
         }
+        if let hit { return hit }
         var byFullId: [String: ReleaseEntry] = [:]
         var byTail: [String: ReleaseEntry] = [:]
         for provider in registry.values {
@@ -646,13 +691,23 @@ enum ModelsDevAPI {
             }
         }
         let index = ReleaseIndex(byFullId: byFullId, byTail: byTail)
-        cachedReleaseIndex = index
-        releaseIndexBuiltFrom = cacheTimestamp
+        locked {
+            cachedReleaseIndex = index
+            releaseIndexBuiltFrom = builtFor
+        }
         logger.info("[ModelRank] release index built: full=\(byFullId.count) tail=\(byTail.count)")
         return index
     }
 
     private static func loadRegistry() -> [String: ModelsDevProvider]? {
+        // [T-modelsdev-race] Held for the whole lookup, including the
+        // first-time disk / bundle parse: concurrent first callers wait for
+        // one parse instead of each decoding the multi-MB catalog.
+        locked { loadRegistryLocked() }
+    }
+
+    /// Caller holds `stateLock`.
+    private static func loadRegistryLocked() -> [String: ModelsDevProvider]? {
         // 1. In-memory cache (fresh)
         if let cached = cachedRegistry, let ts = cacheTimestamp,
            Date().timeIntervalSince(ts) < cacheTTL {
@@ -691,6 +746,7 @@ enum ModelsDevAPI {
     }
 
     /// Schedule a background refresh if one isn't already in flight.
+    /// Caller holds `stateLock` (only `loadRegistryLocked` calls it).
     private static func scheduleBackgroundRefresh() {
         guard !isRefreshing else { return }
         isRefreshing = true
@@ -700,19 +756,21 @@ enum ModelsDevAPI {
     }
 
     private static func refreshFromNetwork() async {
-        defer { isRefreshing = false }
+        defer { locked { isRefreshing = false } }
         do {
             guard let url = URL(string: sourceURL) else { return }
             var request = URLRequest(url: url)
             request.timeoutInterval = 15
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await NetworkSessionFactory.plain().data(for: request)
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
                 logger.error("models.dev HTTP error: \((response as? HTTPURLResponse)?.statusCode ?? -1)")
                 return
             }
             if let parsed = parseRegistry(data) {
-                cachedRegistry = parsed
-                cacheTimestamp = Date()
+                locked {
+                    cachedRegistry = parsed
+                    cacheTimestamp = Date()
+                }
                 saveDiskCache(data)
                 logger.info("Background-refreshed models.dev registry: \(parsed.count) providers")
             }
@@ -755,7 +813,7 @@ enum ModelsDevAPI {
     // MARK: - Disk Cache
 
     private static var cacheFileURL: URL {
-        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
+        let caches = AppDirectories.caches
         return caches.appendingPathComponent("com.openminis.app.models-dev-cache").appendingPathComponent("api.json")
     }
 

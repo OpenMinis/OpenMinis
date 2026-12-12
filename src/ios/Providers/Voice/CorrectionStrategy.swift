@@ -68,7 +68,11 @@ struct LLMCorrectionStrategy: CorrectionStrategy {
                  locale: String) async throws -> CorrectionOutcome {
         let started = Date()
 
-        guard let resolved = await CorrectionModelResolver.resolve() else {
+        // [T-voice-correction-fallback] Every routable model, best first: the sub
+        // group's members, then the primary group's. A correction used to call only
+        // the first one and give up on its first error.
+        let models = await CorrectionModelResolver.candidates()
+        guard !models.isEmpty else {
             throw CorrectionError.noModelAvailable
         }
 
@@ -76,6 +80,63 @@ struct LLMCorrectionStrategy: CorrectionStrategy {
         let profile = CorrectionLanguageProfile.resolve(locale: locale, transcript: transcript)
         let prompt = Self.buildPrompt(transcript: transcript, candidates: candidates,
                                       context: context, profile: profile, diagnostics: diagnostics)
+        // [T-voice-correction-fallback] What to do after an error follows the
+        // candidate's own group (its `fallbackStrategy`), with the chat path's
+        // classification and retry ladder; each send has its own 15 s budget.
+        let (cleaned, resolved, attempt) = try await CorrectionFallback.run(
+            models, maxCandidates: CorrectionFallback.maxCandidates,
+            mode: { $0.mode },
+            classify: { Self.errorKind($0) },
+            retrySchedule: { error, hasNext in
+                [0] + AIChatViewModel.retryDelaysFor(error: error, hasGroup: hasNext)
+            },
+            reason: { error, kind, exhausted in Self.failureReason(error, kind: kind, retriesExhausted: exhausted) },
+            label: { $0.display },
+            sleep: { seconds in try await Task.sleep(nanoseconds: UInt64(seconds) * 1_000_000_000) }
+        ) { resolved in
+            try await withCorrectionTimeout(ms: VoiceCorrectionConfig.perModelAttemptMs) {
+                try await Self.callModel(resolved, prompt: prompt, profile: profile,
+                                         transcriptChars: transcript.count)
+            }
+        }
+
+        let ms = Int(Date().timeIntervalSince(started) * 1000)
+        return CorrectionOutcome(correctedText: cleaned,
+                                 modelGroupUsed: attempt > 1 ? "\(resolved.groupKind)+fallback\(attempt)" : resolved.groupKind,
+                                 durationMs: ms,
+                                 prompt: prompt,
+                                 diagnostics: diagnostics)
+    }
+
+    /// [T-voice-correction-fallback] The chat path's error classes, for
+    /// `CorrectionFallback.action` (see `AIChatViewModel.streamWithGroupFallback`).
+    static func errorKind(_ error: Error) -> CorrectionFallback.ErrorKind {
+        if error is CancellationError { return .cancelled }
+        if error is CorrectionTimeoutError { return .timeout }
+        if case CorrectionError.emptyResponse? = error as? CorrectionError { return .emptyResponse }
+        guard let llm = error as? LLMError else { return .other }
+        if case .cancelled = llm { return .cancelled }
+        if llm.isFallbackable { return .fallbackable }
+        if llm.isRetryable { return .retryable }
+        return .other
+    }
+
+    /// One line of the "why every model failed" list, in the words the chat's
+    /// exhausted-group error already uses (`groupExhaustedError`): no new strings.
+    static func failureReason(_ error: Error, kind: CorrectionFallback.ErrorKind,
+                              retriesExhausted: Bool) -> String {
+        if retriesExhausted { return AppLocalized("Retries exhausted") }
+        switch kind {
+        case .timeout: return AppLocalized("Timed out")
+        case .emptyResponse: return AppLocalized("Empty response")
+        default: return (error as? LLMError)?.fallbackReason ?? AppLocalized("Error")
+        }
+    }
+
+    /// One correction request on one model. Throws on a provider error or an
+    /// empty answer, so `CorrectionFallback` decides what happens next.
+    private static func callModel(_ resolved: CorrectionModelResolver.Resolved, prompt: String,
+                                  profile: CorrectionLanguageProfile, transcriptChars: Int) async throws -> String {
         // [T-opencode-every-entry] A correction belongs to no chat: its own one-off id.
         let provider = await AIChatViewModel.makeAgentProvider(for: resolved.entry, sessionId: OpenCodeChannel.oneOffSessionId())
 
@@ -92,7 +153,7 @@ struct LLMCorrectionStrategy: CorrectionStrategy {
             // thinking_tokens before the explicit-disable fix landed — keep
             // headroom), target 1.2× the input chars, ceiling = the model
             // entry's own max-output limit (group override included).
-            maxTokens: Self.correctionMaxTokens(transcriptChars: transcript.count,
+            maxTokens: Self.correctionMaxTokens(transcriptChars: transcriptChars,
                                                 modelCap: resolved.entry.model.maxOutputTokens),
             thinkingLevel: .off
         )
@@ -107,13 +168,7 @@ struct LLMCorrectionStrategy: CorrectionStrategy {
 
         let cleaned = Self.cleanResponse(responseText)
         guard !cleaned.isEmpty else { throw CorrectionError.emptyResponse }
-
-        let ms = Int(Date().timeIntervalSince(started) * 1000)
-        return CorrectionOutcome(correctedText: cleaned,
-                                 modelGroupUsed: resolved.groupKind,
-                                 durationMs: ms,
-                                 prompt: prompt,
-                                 diagnostics: diagnostics)
+        return cleaned
     }
 
     /// Output-token budget for one correction call (user decision 2026-07-17):
@@ -463,27 +518,202 @@ enum CorrectionModelResolver {
     struct Resolved {
         let entry: ModelEntry
         let groupKind: String   // "sub" | "primary"
+        /// [T-voice-correction-fallback] The group's `fallbackStrategy`: what an
+        /// error on this model leads to.
+        var mode: CorrectionFallback.Mode = .limited
+        /// "Model (Provider)", as the chat's exhausted-group list names a model.
+        var display: String = ""
     }
 
     @MainActor
     static func resolve() -> Resolved? {
+        candidates().first
+    }
+
+    /// [T-voice-correction-fallback] Every model a correction may use, in the order
+    /// to try them: the sub group's available members (its routing pick first, then
+    /// the rest of the ring, as `ModelGroupRouter.nextFallback` walks it for chat and
+    /// compaction), then the primary group's. A model in both groups is tried once,
+    /// as "sub". Hidden, disabled and credential-less members are already filtered
+    /// by the router.
+    @MainActor
+    static func candidates() -> [Resolved] {
         let store = ProviderConfigStore.shared
-        if let subId = store.defaultSubGroupId,
-           let group = store.group(for: subId),
-           let entryId = ModelGroupRouter.resolve(group: group, sessionId: "voice-correction", store: store),
-           let entry = store.entry(for: entryId) {
-            return Resolved(entry: entry, groupKind: "sub")
+        func ring(_ groupId: String?) -> [String] {
+            guard let groupId, let group = store.group(for: groupId),
+                  let first = ModelGroupRouter.resolve(group: group, sessionId: "voice-correction", store: store) else {
+                return []
+            }
+            var ids = [first]
+            var current = first
+            while let next = ModelGroupRouter.nextFallback(group: group, currentEntryId: current, store: store),
+                  !ids.contains(next) {
+                ids.append(next)
+                current = next
+            }
+            return ids
         }
-        if let primaryId = store.defaultPrimaryGroupId,
-           let group = store.group(for: primaryId),
-           let entryId = ModelGroupRouter.resolve(group: group, sessionId: "voice-correction", store: store),
-           let entry = store.entry(for: entryId) {
-            return Resolved(entry: entry, groupKind: "primary")
+        func mode(_ groupId: String?) -> CorrectionFallback.Mode {
+            groupId.flatMap { store.group(for: $0) }?.fallbackStrategy == .always ? .always : .limited
         }
-        logger.error("[VoiceCorrection][Correct] no sub/primary model group configured — correction unavailable")
-        return nil
+        let modes = ["sub": mode(store.defaultSubGroupId), "primary": mode(store.defaultPrimaryGroupId)]
+        let ordered = CorrectionFallback.order(sub: ring(store.defaultSubGroupId),
+                                               primary: ring(store.defaultPrimaryGroupId))
+        let resolved = ordered.compactMap { item in
+            store.entry(for: item.id).map { entry in
+                let provider = store.instance(for: entry.providerInstanceId)?.label ?? entry.model.provider
+                return Resolved(entry: entry, groupKind: item.kind, mode: modes[item.kind] ?? .limited,
+                                display: "\(entry.model.displayName) (\(provider))")
+            }
+        }
+        if resolved.isEmpty {
+            logger.error("[VoiceCorrection][Correct] no sub/primary model group configured — correction unavailable")
+        }
+        return resolved
     }
 }
+
+// BEGIN CorrectionFallback
+/// [T-voice-correction-fallback] Try the correction on each candidate model until
+/// one answers. Before this a correction called one model and, on its first error
+/// (a 429, an expired key, a network drop, an empty answer), returned the original
+/// text - while a second model in the same group, or the primary group, would have
+/// worked. Pure, so the order, the per-error actions and the stopping rules can be
+/// tested. Product decisions (2026-10-15, iOS and Android alike):
+///   1. Each SEND has its own 15 s budget; a send stuck past it moves on to the
+///      next candidate. The chain as a whole may take longer; `maxCandidates`
+///      bounds it.
+///   2. What an error leads to follows the candidate's group fallback strategy,
+///      with the chat path's rules (AIChatViewModel.streamWithGroupFallback):
+///      provider-level errors move on at once; `always` moves on for any error;
+///      `limited` retries a network / 5xx error on the same model on the chat's
+///      ladder, then moves on; a cancellation stops.
+///   3. When every candidate failed the caller shows the existing "correction
+///      failed, original kept" notice with these per-model reasons.
+enum CorrectionFallback {
+    /// Candidate models per correction.
+    static let maxCandidates = 3
+
+    /// The group's `FallbackStrategy`, mirrored so this block stays standalone.
+    enum Mode: Equatable { case limited, always }
+
+    /// The chat path's error classes.
+    enum ErrorKind: Equatable {
+        /// `LLMError.isFallbackable`: rate limit, invalid key, provider rejection.
+        case fallbackable
+        /// `LLMError.isRetryable`: network error, transient (5xx) server error.
+        case retryable
+        /// This send ran past its 15 s budget.
+        case timeout
+        /// HTTP 200 with no text.
+        case emptyResponse
+        /// The correction was cancelled.
+        case cancelled
+        /// Anything else (decoding, unknown).
+        case other
+    }
+
+    enum Action: Equatable {
+        /// Send again to the same model after this many seconds.
+        case retrySame(afterSeconds: Int)
+        /// Move on to the next candidate; `retriesExhausted` when the same-model
+        /// ladder ran out (the reason shown is then "Retries exhausted").
+        case nextModel(retriesExhausted: Bool)
+        case stop
+    }
+
+    struct Failure: Equatable {
+        let model: String
+        let reason: String
+    }
+
+    /// Every candidate failed (or none was tried). `failures` is the per-model
+    /// list the notice shows; `last` the final error and its class.
+    struct Exhausted: Error {
+        let failures: [Failure]
+        let last: Error
+        let lastKind: ErrorKind
+    }
+
+    /// Sub members first, then primary members not already listed.
+    static func order(sub: [String], primary: [String]) -> [(id: String, kind: String)] {
+        var seen = Set<String>()
+        var out: [(id: String, kind: String)] = []
+        for id in sub where seen.insert(id).inserted { out.append((id, "sub")) }
+        for id in primary where seen.insert(id).inserted { out.append((id, "primary")) }
+        return out
+    }
+
+    /// What one failed send leads to. `sends` = sends already made to this model
+    /// (at least 1); `schedule` = the waits before each further send of a
+    /// retryable error (the chat's: an immediate resend, then its delay ladder).
+    static func action(kind: ErrorKind, mode: Mode, sends: Int, schedule: [Int]) -> Action {
+        switch kind {
+        case .cancelled:
+            return .stop
+        case .timeout, .emptyResponse, .fallbackable:
+            return .nextModel(retriesExhausted: false)
+        case .retryable, .other:
+            if mode == .always { return .nextModel(retriesExhausted: false) }
+            // `other`: the chat resends once (its ladder's immediate first
+            // attempt), and a non-retryable error there ends the ladder.
+            let ladder = kind == .retryable ? schedule : Array(schedule.prefix(1))
+            let index = sends - 1
+            guard index < ladder.count else { return .nextModel(retriesExhausted: true) }
+            return .retrySame(afterSeconds: ladder[index])
+        }
+    }
+
+    /// Run `attempt` on the candidates in order and return the first answer with
+    /// the model that gave it and its 1-based candidate number.
+    static func run<M, R>(_ models: [M], maxCandidates: Int,
+                          mode: (M) -> Mode,
+                          classify: (Error) -> ErrorKind,
+                          retrySchedule: (Error, _ hasNextModel: Bool) -> [Int],
+                          reason: (Error, ErrorKind, _ retriesExhausted: Bool) -> String,
+                          label: (M) -> String = { _ in "" },
+                          sleep: (Int) async throws -> Void,
+                          attempt: (M) async throws -> R) async throws -> (R, M, Int) {
+        let candidates = Array(models.prefix(maxCandidates))
+        var failures: [Failure] = []
+        var last: Error = CorrectionError.noModelAvailable
+        var lastKind: ErrorKind = .other
+        for (index, model) in candidates.enumerated() {
+            let hasNext = index + 1 < candidates.count
+            var sends = 0
+            while true {
+                try Task.checkCancellation()
+                sends += 1
+                do {
+                    let result = try await attempt(model)
+                    if index > 0 || sends > 1 {
+                        logger.info("[VoiceCorrection][Fallback] answered by candidate \(index + 1) model=\(label(model)) send=\(sends)")
+                    }
+                    return (result, model, index + 1)
+                } catch {
+                    let kind = classify(error)
+                    last = error
+                    lastKind = kind
+                    let next = action(kind: kind, mode: mode(model), sends: sends,
+                                      schedule: retrySchedule(error, hasNext))
+                    logger.warning("[VoiceCorrection][Fallback] candidate \(index + 1) model=\(label(model)) send=\(sends) \(kind) → \(next): \(error)")
+                    switch next {
+                    case .stop:
+                        throw error is CancellationError ? error : CancellationError()
+                    case .retrySame(let seconds):
+                        if seconds > 0 { try await sleep(seconds) }
+                        continue
+                    case .nextModel(let exhausted):
+                        failures.append(Failure(model: label(model), reason: reason(error, kind, exhausted)))
+                    }
+                }
+                break
+            }
+        }
+        throw Exhausted(failures: failures, last: last, lastKind: lastKind)
+    }
+}
+// END CorrectionFallback
 
 private extension Array where Element == String {
     /// Order-preserving dedup (Set would scramble the "most relevant first" ordering the

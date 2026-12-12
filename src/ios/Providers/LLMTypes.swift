@@ -157,6 +157,23 @@ struct LLMModel: Equatable, Hashable, Identifiable, Sendable, Codable {
         maxOutputTokens: 128_000
     )
 
+    /// [FIX-261110-02] Claude Fable 5.2 (CLIProxyAPI registry 19a0a854): 1M
+    /// context, 128K output, text + image in, thinking levels low…max with no
+    /// way to switch thinking off (`zero_allowed: false`). Adaptive-thinking
+    /// only, like Fable 5.1 below: `parseClaudeVersion` reads (5,2), so
+    /// `offThinking` answers `.lowEffort` and `temperature` is dropped.
+    ///
+    /// Gated on the CLI fingerprint: Anthropic rejects this id from Claude
+    /// Code older than 2.1.290 ("Claude Code 2.1.280 does not support this
+    /// model"), which is why `ClaudeCLIMimicry` moved to 2.1.321.
+    static let claudeFable52 = LLMModel(
+        id: "claude-fable-5-2",
+        displayName: "Claude Fable 5.2",
+        provider: "Anthropic",
+        contextWindow: 1_000_000,
+        maxOutputTokens: 128_000
+    )
+
     /// Fable 5.1 is adaptive-thinking ONLY — deliberately no manual thinking
     /// budget is modeled here. Declaring a min/max budget makes the server read
     /// the model as hybrid-thinking and reject the request upstream. The
@@ -261,7 +278,7 @@ struct LLMModel: Equatable, Hashable, Identifiable, Sendable, Codable {
     )
 
     static let allAnthropic: [LLMModel] = [
-        .claudeFable51, .claudeFable5, .claudeOpus55, .claudeOpus5, .claudeOpus48, .claudeOpus46, .claudeSonnet55, .claudeSonnet5, .claudeSonnet46, .claudeHaiku45,
+        .claudeFable52, .claudeFable51, .claudeFable5, .claudeOpus55, .claudeOpus5, .claudeOpus48, .claudeOpus46, .claudeSonnet55, .claudeSonnet5, .claudeSonnet46, .claudeHaiku45,
     ]
 
     // MARK: - Gemini Models
@@ -568,22 +585,55 @@ struct LLMModel: Equatable, Hashable, Identifiable, Sendable, Codable {
         modalityOverride: [.textInput, .imageInput, .imageOutput]
     )
 
-    /// [T-codex-gpt-image25-variants] Every model that routes through the Codex
-    /// OAuth `image_generation` tool. One list so the routing gate in
-    /// `ModelUseOffloadBridge` and the tool-object builder in `OpenAIProvider`
-    /// cannot drift apart — adding a variant in one place and forgetting the
-    /// other would either strand the model on the wrong endpoint or send it
-    /// without the `model` field it needs.
+    /// [FEAT-261106-01] The GPT Image 2.6 pair, released 2026-11-04. Same
+    /// Codex OAuth image path and the same rules as the 2.5 variants: listed
+    /// only for Codex OAuth, and the Responses `image_generation` tool object
+    /// names them explicitly. Only these two ids: there is no bare
+    /// `gpt-image-2.6` API model, and dated snapshots are not listed.
+    static let gptImage26Sunburst = LLMModel(
+        id: "gpt-image-2.6-sunburst",
+        displayName: "GPT Image 2.6 Sunburst",
+        provider: "OpenAI",
+        modalityOverride: [.textInput, .imageInput, .imageOutput]
+    )
+
+    static let gptImage26Flare = LLMModel(
+        id: "gpt-image-2.6-flare",
+        displayName: "GPT Image 2.6 Flare",
+        provider: "OpenAI",
+        modalityOverride: [.textInput, .imageInput, .imageOutput]
+    )
+
+    /// [T-codex-gpt-image25-variants] The built-in Codex OAuth image models:
+    /// the entries Codex discovery re-appends after a successful refresh
+    /// (`OpenAIModelsAPI.appendBuiltInImageModels`). Every id here must satisfy
+    /// `isCodexImageModelID`, the one predicate that drives both the routing
+    /// gate in `ModelUseOffloadBridge` and the tool-object builder in
+    /// `OpenAIProvider` (via `codexImageToolNeedsExplicitModel`), so the two
+    /// cannot drift apart. [FEAT-261106-01] 2.6 added.
     static let allCodexOAuthImageModelIDs: Set<String> = [
         gptImage2.id, gptImage25Sunburst.id, gptImage25Flare.id,
+        gptImage26Sunburst.id, gptImage26Flare.id,
     ]
 
-    /// [T-codex-gpt-image25-variants] True when the tool object must carry an
-    /// explicit `"model"`. `gpt-image-2` is deliberately excluded: it predates
-    /// the field and is served by the backend default, so leaving it alone
-    /// keeps that path byte-identical to what shipped.
+    /// [FIX-261105-17] Does this model go through the Codex OAuth image path?
+    /// A family match, not a fixed list: `gpt-image-2` itself and every variant
+    /// of it (`gpt-image-2.5-sunburst`, `gpt-image-2.5-flare`,
+    /// `gpt-image-2.6-sunburst`, `gpt-image-2.6-flare`, dated snapshots). A fixed list meant each new variant
+    /// silently fell onto the ordinary text path until someone added it.
+    /// Same rule as Android `isCodexImageModelId`. `allCodexOAuthImageModelIDs`
+    /// stays the list of built-in entries Codex discovery re-appends.
+    static func isCodexImageModelID(_ modelId: String) -> Bool {
+        modelId == gptImage2.id || modelId.hasPrefix("gpt-image-2.") || modelId.hasPrefix("gpt-image-2-")
+    }
+
+    /// [T-codex-gpt-image25-variants] True when the Responses image_generation
+    /// tool object must carry an explicit `"model"`. `gpt-image-2` is
+    /// deliberately excluded: it predates the field and is served by the backend
+    /// default, so leaving it alone keeps that path byte-identical to what
+    /// shipped. [FIX-261105-17] Every other member of the family names itself.
     static func codexImageToolNeedsExplicitModel(_ modelId: String) -> Bool {
-        modelId == gptImage25Sunburst.id || modelId == gptImage25Flare.id
+        isCodexImageModelID(modelId) && modelId != gptImage2.id
     }
 
     static let allOpenAI: [LLMModel] = [
@@ -629,8 +679,10 @@ struct LLMModel: Equatable, Hashable, Identifiable, Sendable, Codable {
         .gpt55, .gpt54, .gpt54Mini,
         // gptImage2 is kept: it is an image endpoint, not a Codex chat model,
         // so the text-model probe above does not apply to it. Same reasoning
-        // for the 2.5 variants. [T-codex-gpt-image25-variants]
+        // for the 2.5 and 2.6 variants. [T-codex-gpt-image25-variants]
+        // [FEAT-261106-01]
         .gptImage2,
+        .gptImage26Sunburst, .gptImage26Flare,
         .gptImage25Sunburst, .gptImage25Flare,
     ]
 
@@ -1323,7 +1375,198 @@ struct LLMUsage: Sendable {
     let outputTokens: Int
     let cacheCreationInputTokens: Int?
     let cacheReadInputTokens: Int?
+    /// [T-ios-dsml-leak] Reasoning tokens inside `outputTokens`, when the
+    /// provider reports them (Chat Completions
+    /// `completion_tokens_details.reasoning_tokens`). nil when not reported.
+    /// Diagnostic only — billing and usage display keep reading outputTokens.
+    var reasoningTokens: Int? = nil
+    /// [T-usage-metrics] The same chunk with absent fields kept absent (nil),
+    /// so `TokenUsage.add` can merge field by field (USAGE_METRICS_SPEC §3).
+    /// Set by every parser that goes through `UsageWire.normalize`; nil for a
+    /// provider that still builds LLMUsage by hand, which then merges from the
+    /// fields above.
+    var chunk: UsageChunk? = nil
+
+    /// [T-usage-metrics] Build from a normalized chunk: absent counts read as 0
+    /// for the legacy fields, absent cache fields stay nil.
+    init(_ c: UsageChunk) {
+        self.init(inputTokens: c.input ?? 0, outputTokens: c.output ?? 0,
+                  cacheCreationInputTokens: c.cacheWrite, cacheReadInputTokens: c.cacheRead,
+                  reasoningTokens: c.reasoning, chunk: c)
+    }
+
+    init(inputTokens: Int, outputTokens: Int, cacheCreationInputTokens: Int?, cacheReadInputTokens: Int?,
+         reasoningTokens: Int? = nil, chunk: UsageChunk? = nil) {
+        self.inputTokens = inputTokens
+        self.outputTokens = outputTokens
+        self.cacheCreationInputTokens = cacheCreationInputTokens
+        self.cacheReadInputTokens = cacheReadInputTokens
+        self.reasoningTokens = reasoningTokens
+        self.chunk = chunk
+    }
 }
+
+// BEGIN UsageWire
+/// [T-usage-metrics] Provider usage → the five internal fields, and the merge of
+/// several usage chunks of one request (src/shared/usage/USAGE_METRICS_SPEC.md
+/// §2, §3; vectors P01-P15 in usage_test_vectors.json). Pure, so the shared
+/// vectors run against this exact code.
+///
+/// Five fields: `input` is fresh input WITHOUT cache read/write, `output`
+/// includes reasoning, `reasoning` is a subset of output and is never added to
+/// any total. A field the chunk does not carry is nil, so a later chunk that
+/// omits it (an Anthropic `message_delta` with only `output_tokens`) cannot
+/// clear it.
+struct UsageChunk: Equatable, Sendable {
+    var input: Int? = nil
+    var cacheRead: Int? = nil
+    var cacheWrite: Int? = nil
+    var output: Int? = nil
+    var reasoning: Int? = nil
+    /// A cache key appeared in the response (a 0 counts).
+    var cacheReported = false
+}
+
+enum UsageWire {
+    enum WireProtocol: String {
+        case anthropic
+        case openAIChat = "openai_chat"
+        case openAIResponses = "openai_responses"
+        case gemini
+    }
+
+    /// JSON number → token count (spec §4.2): fractions truncate toward 0, a
+    /// negative or a value above 2^53-1 is 0; a string, a bool or anything else
+    /// is not a number (nil). `JSONSerialization` hands bools over as NSNumber,
+    /// so they are told apart by their CFBoolean type.
+    static func count(_ value: Any?) -> Int? {
+        guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return nil }
+        let d = n.doubleValue
+        guard d.isFinite else { return 0 }
+        if d < 0 || d > 9_007_199_254_740_991 { return 0 }
+        // Integers above 2^53 lose precision as Double; read those exactly.
+        if d == d.rounded(.towardZero) { return n.int64Value >= 0 ? Int(n.int64Value) : 0 }
+        return Int(d.rounded(.towardZero))
+    }
+
+    private static func maxPresent(_ values: [Int?]) -> Int? {
+        values.compactMap { $0 }.max()
+    }
+
+    /// One usage object (the `usage` / `usageMetadata` JSON) → a chunk.
+    static func normalize(_ u: [String: Any], protocol proto: WireProtocol) -> UsageChunk {
+        var c = UsageChunk()
+        switch proto {
+        case .anthropic:
+            c.input = count(u["input_tokens"])
+            c.cacheRead = count(u["cache_read_input_tokens"])
+            c.cacheWrite = count(u["cache_creation_input_tokens"])
+            c.output = count(u["output_tokens"])
+            c.cacheReported = u["cache_read_input_tokens"] != nil || u["cache_creation_input_tokens"] != nil
+
+        case .openAIChat:
+            // OpenAI, DeepSeek, Kimi, OpenRouter and other compatible services.
+            // `prompt_tokens` includes the cache; the read is reported under
+            // three names (OpenAI / DeepSeek / Kimi) - take the largest present,
+            // so a `cached_tokens: 0` next to a real `prompt_cache_hit_tokens`
+            // no longer hides the hit (vector P15).
+            let details = u["prompt_tokens_details"] as? [String: Any]
+            let cr = maxPresent([count(details?["cached_tokens"]), count(u["prompt_cache_hit_tokens"]),
+                                 count(u["cached_tokens"])])
+            let cw = maxPresent([count(details?["cache_write_tokens"]),
+                                 count(details?["cache_creation_input_tokens"])])
+            c.cacheRead = cr
+            c.cacheWrite = cw
+            c.cacheReported = details?["cached_tokens"] != nil || u["prompt_cache_hit_tokens"] != nil
+                || u["cached_tokens"] != nil || details?["cache_write_tokens"] != nil
+                || details?["cache_creation_input_tokens"] != nil
+            if let prompt = count(u["prompt_tokens"]) {
+                c.input = freshChatInput(prompt: prompt, cacheRead: cr, cacheWrite: cw)
+            }
+            c.output = count(u["completion_tokens"])
+            c.reasoning = count((u["completion_tokens_details"] as? [String: Any])?["reasoning_tokens"])
+
+        case .openAIResponses:
+            // [FIX-261029-07] Azure (GPT-5.6+ / GPT-6) also reports the write,
+            // `input_tokens_details.cache_write_tokens`, inside `input_tokens`
+            // (GH #504: 2,963 in, 0 read, 2,960 written). It was left in the
+            // input, so a cache-filling request read as plain uncached input.
+            // Same subtraction as Chat; without a write it is the old rule.
+            let details = u["input_tokens_details"] as? [String: Any]
+            let cr = count(details?["cached_tokens"])
+            let cw = count(details?["cache_write_tokens"])
+            c.cacheRead = cr
+            c.cacheWrite = cw
+            c.cacheReported = details?["cached_tokens"] != nil || details?["cache_write_tokens"] != nil
+            if let total = count(u["input_tokens"]) {
+                c.input = freshChatInput(prompt: total, cacheRead: cr, cacheWrite: cw)
+            }
+            c.output = count(u["output_tokens"])
+            c.reasoning = count((u["output_tokens_details"] as? [String: Any])?["reasoning_tokens"])
+
+        case .gemini:
+            let cached = count(u["cachedContentTokenCount"])
+            c.cacheRead = cached
+            c.cacheReported = u["cachedContentTokenCount"] != nil
+            // Clamped, unlike the OpenAI family (spec §2.4, kept as is).
+            c.input = count(u["promptTokenCount"]).map { max(0, $0 - (cached ?? 0)) }
+            let candidates = count(u["candidatesTokenCount"])
+            let thoughts = count(u["thoughtsTokenCount"])
+            if candidates != nil || thoughts != nil { c.output = (candidates ?? 0) + (thoughts ?? 0) }
+            c.reasoning = thoughts
+        }
+        return c
+    }
+
+    /// The OpenAI-family subtraction (spec §2.1): take read and write out of
+    /// `prompt_tokens`; if that goes negative assume the write was not inside it
+    /// (OpenRouter's `cache_write_tokens` is inferred, not documented, to be
+    /// included); if even the read does not fit, the cache was reported
+    /// separately and the prompt stands.
+    static func freshChatInput(prompt: Int, cacheRead: Int?, cacheWrite: Int?) -> Int {
+        guard cacheRead != nil || cacheWrite != nil else { return prompt }
+        let r = cacheRead ?? 0, w = cacheWrite ?? 0
+        if prompt - r - w >= 0 { return prompt - r - w }
+        if prompt - r >= 0 { return prompt - r }
+        return prompt
+    }
+}
+
+/// The running merge of one request's chunks (spec §3.1): a field updates only
+/// when the chunk carries it, and then to the larger value - usage is cumulative
+/// (Anthropic `message_delta`, OpenAI-compatible repeats), and a relay's
+/// `input_tokens: 0` placeholder must not erase the real count. Exception
+/// (GH#384): a chunk that newly reports a larger cache read restates the same
+/// prompt split, so its input replaces the earlier one.
+struct UsageMergeState: Equatable, Sendable {
+    var input: Int? = nil
+    var cacheRead: Int? = nil
+    var cacheWrite: Int? = nil
+    var output: Int? = nil
+    var reasoning: Int? = nil
+    var cacheReported = false
+    /// At least one chunk arrived.
+    var received = false
+
+    mutating func merge(_ c: UsageChunk) {
+        received = true
+        let newly = c.cacheRead.map { $0 > (cacheRead ?? 0) } ?? false
+        if let i = c.input { input = newly ? i : max(input ?? 0, i) }
+        if let v = c.cacheRead { cacheRead = max(cacheRead ?? 0, v) }
+        if let v = c.cacheWrite { cacheWrite = max(cacheWrite ?? 0, v) }
+        if let v = c.output { output = max(output ?? 0, v) }
+        if let v = c.reasoning { reasoning = max(reasoning ?? 0, v) }
+        cacheReported = cacheReported || c.cacheReported
+    }
+
+    /// Final values: absent counts are 0, reasoning stays nil when never
+    /// reported and never exceeds output.
+    var final: (input: Int, cacheRead: Int, cacheWrite: Int, output: Int, reasoning: Int?) {
+        let out = output ?? 0
+        return (input ?? 0, cacheRead ?? 0, cacheWrite ?? 0, out, reasoning.map { min($0, out) })
+    }
+}
+// END UsageWire
 
 // MARK: - Model ID → Display Name
 

@@ -8,31 +8,33 @@ enum AntigravityModelsAPI {
 
     /// Fetch available models from the Antigravity Cloud Code endpoint.
     /// Tries each base URL in fallback order.
-    static func fetchModels(oauthToken: String, projectID: String, forceRefresh: Bool = false) async throws -> [LLMModel] {
+    static func fetchModels(oauthToken: String, projectID: String, forceRefresh: Bool = false) async throws -> FetchedModelList {
         if !forceRefresh, let cached = AntigravityModelsCache.load(credential: oauthToken) {
             logger.info("Returning \(cached.count) cached Antigravity models")
-            return cached
+            return FetchedModelList(models: cached, kind: .vendor(complete: false))
         }
 
+        var failure = "the provider listed no models"
         for baseURL in AntigravityOAuthManager.cloudCodeBaseURLs {
             do {
                 let models = try await fetchFromEndpoint(baseURL: baseURL, token: oauthToken)
                 if !models.isEmpty {
                     AntigravityModelsCache.save(models, credential: oauthToken)
-                    return models
+                    return FetchedModelList(models: models)
                 }
             } catch {
                 logger.warning("fetchAvailableModels failed for \(baseURL): \(error.localizedDescription)")
+                failure = error.localizedDescription
             }
         }
 
         // Empty response: return last-known-good or built-in list
         if let cached = AntigravityModelsCache.load(credential: oauthToken) {
             logger.info("All endpoints failed — returning last-known-good cache (\(cached.count) models)")
-            return cached
+            return FetchedModelList(models: cached, kind: .degraded(failure))
         }
         logger.info("All endpoints failed — returning built-in Antigravity model list")
-        return LLMModel.allAntigravity
+        return FetchedModelList(models: LLMModel.allAntigravity, kind: .degraded(failure))
     }
 
     /// Fetch models using built-in list (when no OAuth token or project is available yet).
@@ -55,7 +57,7 @@ enum AntigravityModelsAPI {
 
         logger.info("POST \(urlString)")
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await NetworkSessionFactory.plain().data(for: request)
         let http = response as? HTTPURLResponse
         let statusCode = http?.statusCode ?? -1
         let responseBody = String(data: data, encoding: .utf8) ?? "<binary>"
@@ -115,7 +117,7 @@ private enum AntigravityModelsCache {
     private static let ttl: TimeInterval = 7 * 24 * 3600
 
     private static var cacheDir: URL {
-        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        AppDirectories.caches
             .appendingPathComponent("com.openminis.app.antigravity-models-cache", isDirectory: true)
     }
 

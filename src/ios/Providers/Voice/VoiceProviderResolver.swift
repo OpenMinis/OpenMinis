@@ -1,5 +1,4 @@
 import Foundation
-import UIKit
 import SwiftUI
 
 // MARK: - VoiceProviderResolver
@@ -55,6 +54,10 @@ protocol SpeechControlling: AnyObject {
     func stopSpeech()
     func nextSpeechSpeed()
     func disableSpeech(resetSpeed: Bool)
+    /// The user asked for silence (capsule stop / close): a Shortcut's
+    /// "Read Replies: On" for the running turn must not start reading again
+    /// at the next streamed sentence. [T-shortcut-speech-silence]
+    func silenceCurrentTurn()
     /// External audio paused (true) or released (false) the cloud TTS player;
     /// mirror it in the read-aloud UI state.
     func reflectExternalPause(_ paused: Bool)
@@ -72,7 +75,9 @@ final class VoiceOutputState: ObservableObject {
     @Published var isEnabled: Bool {
         didSet {
             guard oldValue != isEnabled else { return }
-            VoiceLog.log("[VoiceOutputState] isEnabled \(oldValue) → \(isEnabled)")
+            // [T-tts-rate-after-relaunch] Log both speeds: the persisted one is
+            // what plays, `speechSpeed` is what the capsule shows.
+            VoiceLog.log("[VoiceOutputState] isEnabled \(oldValue) → \(isEnabled) speed=\(VoiceOutputPreferences.speedMultiplier) shown=\(speechSpeed)")
             VoiceOutputPreferences.isEnabled = isEnabled
             if !isEnabled {
                 // Off → stop whatever is currently being read aloud, app-wide,
@@ -124,7 +129,7 @@ final class VoiceOutputState: ObservableObject {
             guard oldValue != v else { return }
             VoiceOutputPreferences.readAloudVolume = v
             VoiceOutputPlayer.shared.setVolume(v)
-            let settings = BackgroundKeepAliveManager.shared
+            let settings = KeepAlive.self
             if settings.speechVolume != v { settings.speechVolume = v }
         }
     }
@@ -162,16 +167,36 @@ final class VoiceOutputState: ObservableObject {
     }
     func stop() {
         VoiceLog.log("[VoiceOutputState] stop() (isEnabled stays \(isEnabled))")
+        activeController?.silenceCurrentTurn()
         if let c = activeController { c.stopSpeech() }
         else { VoiceOutputPlayer.shared.stopAll() }
         isReadingAloud = false; speechPaused = false
     }
     func nextSpeed() {
-        activeController?.nextSpeechSpeed()
+        if let c = activeController { c.nextSpeechSpeed(); return }
+        // [T-tts-rate-after-relaunch] No chat is reading yet (e.g. right after a
+        // relaunch, with the capsule restored from the persisted switch): the tap
+        // used to do nothing. Cycle the persisted speed, which every engine reads
+        // when it starts a unit, and apply it to whatever is playing now.
+        let steps = VoiceOutputPreferences.speedSteps
+        let cur = VoiceOutputPreferences.speedMultiplier
+        let next = steps[((steps.firstIndex(of: cur) ?? 0) + 1) % steps.count]
+        VoiceOutputPreferences.speedMultiplier = next
+        VoiceOutputPlayer.shared.setRate(next)
+        speechSpeed = next
     }
     func disable() {
         VoiceLog.log("[VoiceOutputState] disable() → isEnabled=false")
-        activeController?.disableSpeech(resetSpeed: true)
+        // [T-tts-rate-after-relaunch] Keep the speed, as the toolbar's off/on
+        // toggle already does ("resume last speed"). Resetting it here changed
+        // the persisted speed every engine plays at but not this object's
+        // `speechSpeed`, so the capsule kept showing e.g. 1.5x while the next
+        // reading played at 1.0x.
+        // Read replies may already be off (a Shortcut "On" turn is what was
+        // reading): `isEnabled` then does not change, the view model's
+        // removeDuplicates'd sink never fires, and only this drops the "On".
+        activeController?.silenceCurrentTurn()
+        activeController?.disableSpeech(resetSpeed: false)
         isEnabled = false
     }
 
@@ -205,185 +230,26 @@ final class VoiceOutputState: ObservableObject {
         )
     }
 
-    /// [T-ios-live-activity-audio-toggle] Pause/resume read-aloud in response to
+    /// [T-ios-live-activity-audio-toggle] Mute/un-mute read-aloud in response to
     /// the Live Activity button, then immediately push the audio state to the
     /// Live Activity so the icon flips without waiting for the next periodic
-    /// refresh. Routed via `togglePause()` → activeController (System TTS) or
-    /// VoiceOutputPlayer (cloud), never `stop()`.
+    /// refresh.
+    /// [T-la-mute-sync] This used to `togglePause()` the reply being read: the
+    /// next reply spoke again and the in-app speaker button never showed
+    /// "muted". It now flips the same persisted `isMuted` that button flips, so
+    /// later replies stay silent until un-muted from either place; `isMuted`'s
+    /// didSet stops what is playing.
     func handleLiveActivityToggle() {
-        VoiceLog.log("[VoiceOutputState] Live Activity toggle received — isReadingAloud=\(isReadingAloud) speechPaused=\(speechPaused)")
-        guard isReadingAloud else { return }
-        togglePause()
+        VoiceLog.log("[VoiceOutputState] Live Activity toggle received — isMuted=\(isMuted) isEnabled=\(isEnabled) isReadingAloud=\(isReadingAloud)")
+        guard isEnabled else { return }
+        isMuted.toggle()
         // [T-live-activity-audio-toggle-latency] This exact source string is what
         // tells AgentLiveActivityManager the push came from a USER TAP and may skip
         // the 3s/5s throttle (so the speaker glyph flips immediately). Use the
         // shared constant — a typo here would silently reinstate the up-to-5s lag.
-        BackgroundKeepAliveManager.shared.audioPlaybackStateChanged(
-            source: AgentLiveActivityManager.userAudioToggleSource
+        KeepAlive.audioPlaybackStateChanged(
+            source: KeepAlive.LiveActivity.userAudioToggleSource
         )
-    }
-}
-
-/// Window-coordinate avoidance for the app-root speech capsule. Instead of
-/// guessing fixed lift values, every protectable element (input bar, keyboard,
-/// scroll-jump buttons, voice panel) REGISTERS its frame in window coordinates;
-/// the capsule then computes the actual overlap and lifts only as much as needed
-/// to clear the highest overlapping rect. No fixed offsets, no accumulation.
-@MainActor
-final class SpeechCapsulePlacement: ObservableObject {
-    static let shared = SpeechCapsulePlacement()
-
-    /// Protected frames in WINDOW coordinates, keyed by owner ("inputBar",
-    /// "keyboard", "scrollButtons", …). The capsule must not overlap any of them.
-    @Published private(set) var protectedRects: [String: CGRect] = [:]
-
-    /// Per-key debounce tasks for frame updates during keyboard animation.
-    private var debounceTasks: [String: Task<Void, Never>] = [:]
-
-    /// Debounced setRect — coalesces rapid frame changes (e.g. during keyboard
-    /// animation or voice panel height growth) into a single update after 200ms
-    /// of stability. The longer window prevents interleaved inputBar/keyboard
-    /// updates from each resetting the other's debounce, which caused the
-    /// capsule to jitter during transitions.
-    func setRectDebounced(_ key: String, _ rect: CGRect?) {
-        debounceTasks[key]?.cancel()
-        debounceTasks[key] = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(200))
-            guard !Task.isCancelled else { return }
-            self?.setRect(key, rect)
-        }
-    }
-
-    /// True if `r` looks like a real on-screen frame (not a layout/animation
-    /// transient). SwiftUI's `.global` frame briefly reports garbage during
-    /// transitions — negative X, off-screen, or absurd sizes — which made the
-    /// capsule lift jump wildly. We reject those.
-    private func isSaneRect(_ r: CGRect) -> Bool {
-        let s = UIScreen.main.bounds
-        guard r.width > 0.5, r.height > 0.5 else { return false }
-        guard r.minX >= -2, r.maxX <= s.width + 2 else { return false }   // within screen X
-        guard r.maxY > 0, r.minY < s.height + 2 else { return false }     // intersects screen
-        guard r.width <= s.width + 2, r.height <= s.height else { return false }
-        return true
-    }
-
-    /// Register / update a protected region (window coords). nil/empty removes it.
-    func setRect(_ key: String, _ rect: CGRect?) {
-        if let r = rect, isSaneRect(r) {
-            if protectedRects[key] != r {
-                protectedRects[key] = r
-                VoiceLog.log("[capsule-placement] setRect \(key) y=\(Int(r.minY))…\(Int(r.maxY)) x=\(Int(r.minX))…\(Int(r.maxX))")
-            }
-        } else if rect == nil, protectedRects[key] != nil {
-            protectedRects[key] = nil
-            VoiceLog.log("[capsule-placement] clearRect \(key)")
-        } else if let r = rect {
-            VoiceLog.log("[capsule-placement] REJECT \(key) y=\(Int(r.minY))…\(Int(r.maxY)) x=\(Int(r.minX))…\(Int(r.maxX)) (insane)")
-        }
-    }
-    func clearRect(_ key: String) { setRect(key, nil) }
-
-    /// How far UP the capsule must move from its resting window frame so it clears
-    /// every protected rect it horizontally overlaps. `spacing` = gap to keep.
-    /// 0 when there's no overlap → capsule stays at its default position.
-    ///
-    /// ITERATIVE: obstacles STACK (keyboard at the bottom, input bar directly
-    /// above it). The old single-pass version computed each rect's need against
-    /// the RESTING frame only and took the max — the resting capsule overlapped
-    /// just the keyboard, so it lifted exactly past the keyboard top… and landed
-    /// INSIDE the input bar band above it (device log: inputBar y365…546,
-    /// keyboard y546…874, lift=290 → displayBottom=538, squarely on the send
-    /// button). Each pass re-checks overlap at the LIFTED position and raises
-    /// again, so a stack of obstacles is cleared obstacle by obstacle until the
-    /// frame is free (bounded iterations — rect count is tiny).
-    func requiredLift(forCapsule capsule: CGRect, spacing: CGFloat = 8) -> CGFloat {
-        guard capsule.width > 0 else { return 0 }
-
-        // ALL rects participate (the keyboard included): the capsule ignores the
-        // keyboard safe area so it does NOT get pushed up by the system — it must
-        // avoid the keyboard rect itself, or it gets covered.
-        var lift: CGFloat = 0
-        var lastHit = ""
-        var passes = 0
-        var lines: [String] = []
-        for pass in 0..<8 {
-            passes = pass + 1
-            let lifted = capsule.offsetBy(dx: 0, dy: -lift)
-            var needed: CGFloat = 0
-            var hitKey = ""
-            for (k, r) in protectedRects {
-                let xOverlap = r.maxX > lifted.minX && r.minX < lifted.maxX
-                let yAmount = min(lifted.maxY, r.maxY) - max(lifted.minY, r.minY)
-                let overlaps = xOverlap && yAmount > 4
-                let n = overlaps ? max(0, lifted.maxY - (r.minY - spacing)) : 0
-                if pass == 0 || overlaps {
-                    lines.append("    p\(pass) \(k)[y\(Int(r.minY))…\(Int(r.maxY)) x\(Int(r.minX))…\(Int(r.maxX))] xOv=\(xOverlap) yOv=\(Int(yAmount)) overlap=\(overlaps) needLift=\(Int(n))")
-                }
-                if overlaps, n > needed { needed = n; hitKey = k }
-            }
-            guard needed > 0.5 else { break }
-            lift += needed
-            lastHit = hitKey
-        }
-        VoiceLog.log("[capsule-calc] capsule[y\(Int(capsule.minY))…\(Int(capsule.maxY)) x\(Int(capsule.minX))…\(Int(capsule.maxX))] rects=\(protectedRects.count) passes=\(passes) → lift=\(Int(lift)) by=\(lastHit.isEmpty ? "none" : lastHit)\n" + (lines.isEmpty ? "    (no protected rects)" : lines.joined(separator: "\n")))
-        return lift
-    }
-
-    private init() {
-        let nc = NotificationCenter.default
-        let onKB: @Sendable (Notification) -> Void = { [weak self] note in
-            let end = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect) ?? .zero
-            Task { @MainActor in
-                let screenH = UIScreen.main.bounds.height
-                let visible = end.minY < screenH - 1 && end.height > 1
-                // DEBOUNCED: the keyboard fires willChangeFrame many times during its
-                // show/hide animation with intermediate frames (e.g. 318…874 then
-                // 546…874). Applying each one made the capsule drift. Coalesce to the
-                // last stable frame so avoidance only reacts to the settled keyboard.
-                self?.setRectDebounced("keyboard", visible ? end : nil)
-            }
-        }
-        nc.addObserver(forName: UIResponder.keyboardWillShowNotification, object: nil, queue: .main, using: onKB)
-        nc.addObserver(forName: UIResponder.keyboardWillChangeFrameNotification, object: nil, queue: .main, using: onKB)
-        nc.addObserver(forName: UIResponder.keyboardWillHideNotification, object: nil, queue: .main) { [weak self] _ in
-            VoiceLog.log("[capsule-kbd] willHide → clear")
-            Task { @MainActor in self?.setRectDebounced("keyboard", nil) }
-        }
-    }
-}
-
-/// Reports a view's window-coordinate frame to `SpeechCapsulePlacement` under a
-/// key, keeping it updated as layout changes and clearing it on disappear.
-struct CapsuleProtectedFrame: ViewModifier {
-    let key: String
-    private static func isSane(_ f: CGRect) -> Bool {
-        let s = UIScreen.main.bounds
-        return f.width > 0.5 && f.height > 0.5
-            && f.minX >= -2 && f.maxX <= s.width + 2
-            && f.maxY > 0 && f.minY < s.height + 2
-    }
-    func body(content: Content) -> some View {
-        content
-            .background(
-                GeometryReader { geo in
-                    Color.clear
-                        .onAppear {
-                            let f = geo.frame(in: .global)
-                            if Self.isSane(f) { SpeechCapsulePlacement.shared.setRectDebounced(key, f) }
-                        }
-                        .onChange(of: geo.frame(in: .global)) { f in
-                            if Self.isSane(f) { SpeechCapsulePlacement.shared.setRectDebounced(key, f) }
-                        }
-                }
-            )
-            .onDisappear { SpeechCapsulePlacement.shared.setRectDebounced(key, nil) }
-    }
-}
-
-extension View {
-    /// Mark this view as a region the global speech capsule must not cover.
-    func capsuleProtectedFrame(_ key: String) -> some View {
-        modifier(CapsuleProtectedFrame(key: key))
     }
 }
 

@@ -13,7 +13,7 @@ private func stripV1Suffix(_ base: String) -> String {
 
 enum AnthropicModelsAPI {
 
-    static func fetchModels(apiKey: String, baseURL: String? = nil, appendV1Suffix: Bool = true, forceRefresh: Bool = false, userAgent: String? = nil) async throws -> [LLMModel] {
+    static func fetchModels(apiKey: String, baseURL: String? = nil, appendV1Suffix: Bool = true, forceRefresh: Bool = false, userAgent: String? = nil) async throws -> FetchedModelList {
         try await fetchWithFallback(credential: apiKey, baseURL: baseURL, appendV1Suffix: appendV1Suffix, forceRefresh: forceRefresh) { request in
             request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
             request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
@@ -24,7 +24,7 @@ enum AnthropicModelsAPI {
     /// Fetch models using a plain Bearer token (no Anthropic OAuth beta header).
     /// Used for manual OAuth tokens on proxy/third-party endpoints.
     /// Sends both `Authorization: Bearer` and `x-api-key` for maximum compatibility.
-    static func fetchModels(bearerToken: String, baseURL: String? = nil, appendV1Suffix: Bool = true, forceRefresh: Bool = false, userAgent: String? = nil) async throws -> [LLMModel] {
+    static func fetchModels(bearerToken: String, baseURL: String? = nil, appendV1Suffix: Bool = true, forceRefresh: Bool = false, userAgent: String? = nil) async throws -> FetchedModelList {
         try await fetchWithFallback(credential: bearerToken, baseURL: baseURL, appendV1Suffix: appendV1Suffix, forceRefresh: forceRefresh) { request in
             request.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
             request.setValue(bearerToken, forHTTPHeaderField: "x-api-key")
@@ -33,7 +33,7 @@ enum AnthropicModelsAPI {
         }
     }
 
-    static func fetchModels(oauthToken: String, baseURL: String? = nil, appendV1Suffix: Bool = true, forceRefresh: Bool = false) async throws -> [LLMModel] {
+    static func fetchModels(oauthToken: String, baseURL: String? = nil, appendV1Suffix: Bool = true, forceRefresh: Bool = false) async throws -> FetchedModelList {
         try await fetchWithFallback(credential: oauthToken, baseURL: baseURL, appendV1Suffix: appendV1Suffix, forceRefresh: forceRefresh) { request in
             request.setValue("Bearer \(oauthToken)", forHTTPHeaderField: "Authorization")
             request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
@@ -51,8 +51,10 @@ enum AnthropicModelsAPI {
         appendV1Suffix: Bool,
         forceRefresh: Bool,
         applyAuth: (inout URLRequest) -> Void
-    ) async throws -> [LLMModel] {
-        if !forceRefresh, let cached = ModelsCache.load(credential: credential) { return cached }
+    ) async throws -> FetchedModelList {
+        if !forceRefresh, let cached = ModelsCache.load(credential: credential) {
+            return FetchedModelList(models: cached, kind: .vendor(complete: false))
+        }
 
         let initialBase = appendV1Suffix
             ? stripV1Suffix(baseURL ?? "https://api.anthropic.com")
@@ -73,12 +75,12 @@ enum AnthropicModelsAPI {
             var request = URLRequest(url: url)
             applyAuth(&request)
             do {
-                let models = try await performFetch(request)
-                ModelsCache.save(models, credential: credential)
+                let list = try await performFetch(request)
+                ModelsCache.save(list.models, credential: credential)
                 if idx > 0 {
                     logger.info("Models fetched via fallback base: \(base)")
                 }
-                return models
+                return list
             } catch {
                 lastError = error
                 logger.info("Models fetch failed at base \(base): \(error.localizedDescription)")
@@ -101,8 +103,8 @@ enum AnthropicModelsAPI {
         return components.string
     }
 
-    private static func performFetch(_ request: URLRequest) async throws -> [LLMModel] {
-        let (data, response) = try await URLSession.shared.data(for: request)
+    private static func performFetch(_ request: URLRequest) async throws -> FetchedModelList {
+        let (data, response) = try await NetworkSessionFactory.plain().data(for: request)
 
         let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(statusCode) else {
@@ -127,9 +129,24 @@ enum AnthropicModelsAPI {
             guard let id = item["id"] as? String else { return nil }
             // Anthropic format uses "display_name"; OpenAI-compatible proxies use "id" only
             let displayName = (item["display_name"] as? String) ?? modelDisplayName(from: id)
-            return LLMModel(id: id, displayName: displayName, provider: "Anthropic")
+            var model = LLMModel(id: id, displayName: displayName, provider: "Anthropic")
+            // [T-anthropic-list-reported-limits] An Anthropic-compatible relay
+            // that reports `context_length` / `max_output_tokens` (or any
+            // spelling reportedLimits reads) is the authority on them, as on
+            // the OpenAI-compatible path ([OpenMinis#438]). Without this a
+            // relay serving `cn:deepseek-v4-pro` with a 1M window landed with
+            // no window and fell to the family's 128K guess. A list that
+            // reports nothing builds exactly the model it did before.
+            let limits = ModelListParsing.reportedLimits(of: item)
+            if limits.context != nil || limits.output != nil {
+                model.contextWindow = limits.context
+                model.maxOutputTokens = limits.output
+                model.limitsReportedByEndpoint = true
+            }
+            return model
         }
-        return ModelsDevAPI.enrichModels(raw)
+        return FetchedModelList(models: ModelsDevAPI.enrichModels(raw),
+                                kind: .vendor(complete: !ModelListParsing.hasMorePages(data)))
     }
 }
 
@@ -146,7 +163,7 @@ private enum ModelsCache {
     private static let ttl: TimeInterval = 7 * 24 * 3600
 
     private static var cacheDir: URL {
-        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        AppDirectories.caches
             .appendingPathComponent("com.openminis.app.models-cache", isDirectory: true)
     }
 

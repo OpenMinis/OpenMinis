@@ -301,7 +301,8 @@ enum QuotaMerge {
     /// `authoritative` snapshots — a complete active query — also retire pools
     /// the SAME adapter produced for this subject earlier but no longer returns
     /// (e.g. a currency the account no longer holds), so a vanished balance is
-    /// not shown forever.
+    /// not shown forever. The same goes for a window that pool no longer
+    /// returns (a plan without a 5h limit), unless something newer reported it.
     static func ingest(_ snapshot: UpstreamQuotaSnapshot,
                        authoritative: Bool,
                        pools: inout [QuotaPoolKey: QuotaPool],
@@ -339,8 +340,12 @@ enum QuotaMerge {
                 if let old = byId[w.id], old.observedAt > w.observedAt { continue }
                 byId[w.id] = w
             }
-            existing.windows = existing.windows.compactMap { byId.removeValue(forKey: $0.id) }
-                + incoming.windows.compactMap { byId.removeValue(forKey: $0.id) }
+            let returnedWindows = Set(incoming.windows.map(\.id))
+            let sameAdapter = existing.provenance.adapterId == snapshot.provenance.adapterId
+            existing.windows = (existing.windows.compactMap { byId.removeValue(forKey: $0.id) }
+                + incoming.windows.compactMap { byId.removeValue(forKey: $0.id) })
+                .filter { !authoritative || !sameAdapter || returnedWindows.contains($0.id)
+                    || $0.observedAt > incoming.observedAt }
             existing.observedAt = max(existing.observedAt, incoming.observedAt)
             pools[incoming.id] = existing
         }
