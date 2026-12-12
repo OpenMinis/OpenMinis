@@ -390,6 +390,29 @@
         }
       }
     },
+    "${…} is kept as written, not expanded." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "${…} is kept as written, not expanded."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "${…} 按原样保留，不会展开。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "${…} 依原樣保留，不會展開。"
+          }
+        }
+      }
+    },
     "%1$@: removed %2$@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -7679,6 +7702,29 @@
         }
       }
     },
+    "%lld entries: %lld new, %lld conflicts, %lld invalid" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld entries: %lld new, %lld conflicts, %lld invalid"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "共 %1$lld 条：%2$lld 条新增，%3$lld 条冲突，%4$lld 条无效"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "共 %1$lld 筆：%2$lld 筆新增，%3$lld 筆衝突，%4$lld 筆無效"
+          }
+        }
+      }
+    },
     "%lld failed" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -10497,6 +10543,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%lld 輪"
+          }
+        }
+      }
+    },
+    "%lld variables will be exported." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld variables will be exported."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将导出 %lld 个变量。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "將匯出 %lld 個變數。"
           }
         }
       }
@@ -19747,6 +19816,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "新增 win-docker"
+          }
+        }
+      }
+    },
+    "Added %lld, overwritten %lld." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Added %lld, overwritten %lld."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新增 %1$lld 条，覆盖 %2$lld 条。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新增 %1$lld 筆，覆寫 %2$lld 筆。"
           }
         }
       }
@@ -40789,6 +40881,29 @@
         }
       }
     },
+    "Compare" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Compare"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "对比"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "比較"
+          }
+        }
+      }
+    },
     "Compare this code with the one shown for this device on the other screen. It identifies the device whichever way it is reached." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -43270,6 +43385,29 @@
         }
       }
     },
+    "Converted from a number or true/false." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Converted from a number or true/false."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "由数字或 true/false 转换而来。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "由數字或 true/false 轉換而來。"
+          }
+        }
+      }
+    },
     "Converted to text" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -43289,6 +43427,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已轉為文字"
+          }
+        }
+      }
+    },
+    "Copied %lld variables. The clipboard clears in 2 minutes." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copied %lld variables. The clipboard clears in 2 minutes."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已复制 %lld 个变量，剪贴板将在 2 分钟后清除。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已拷貝 %lld 個變數，剪貼簿將在 2 分鐘後清除。"
           }
         }
       }
@@ -45868,6 +46029,29 @@
         }
       }
     },
+    "Copy to Clipboard" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copy to Clipboard"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "复制到剪贴板"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拷貝到剪貼簿"
+          }
+        }
+      }
+    },
     "Copying %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -46919,6 +47103,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "無法從「傳送到」選單移除 Minis：%@"
+          }
+        }
+      }
+    },
+    "Could not save to the Keychain" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not save to the Keychain"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法存入钥匙串"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法存入鑰匙圈"
           }
         }
       }
@@ -63241,6 +63448,29 @@
         }
       }
     },
+    "Environment variables are not available until the device has been unlocked." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Environment variables are not available until the device has been unlocked."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设备解锁前无法使用环境变量。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "裝置解鎖前無法使用環境變數。"
+          }
+        }
+      }
+    },
     "Escalation" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -64361,6 +64591,29 @@
         }
       }
     },
+    "Every value base64-encoded, so line breaks and spaces survive a move to another Minis. Encoded, not encrypted." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Every value base64-encoded, so line breaks and spaces survive a move to another Minis. Encoded, not encrypted."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "每个值都以 base64 编码，换行和空格能完整搬到另一台 Minis。这是编码，不是加密。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "每個值都以 base64 編碼，換行和空格能完整搬到另一台 Minis。這是編碼，不是加密。"
+          }
+        }
+      }
+    },
     "Everyday" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -64944,6 +65197,52 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已存在的名稱"
+          }
+        }
+      }
+    },
+    "Exists" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Exists"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已存在"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已存在"
+          }
+        }
+      }
+    },
+    "Existing Variables" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Existing Variables"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已有变量"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已有變數"
           }
         }
       }
@@ -66944,6 +67243,29 @@
         }
       }
     },
+    "Export Usable Secrets?" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Export Usable Secrets?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "导出可用的密钥？"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "匯出可用的密鑰？"
+          }
+        }
+      }
+    },
     "Export Variables" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -67261,6 +67583,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "匯出完成 — %@（%@）"
+          }
+        }
+      }
+    },
+    "Exported %lld variables." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Exported %lld variables."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已导出 %lld 个变量。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已匯出 %lld 個變數。"
           }
         }
       }
@@ -78346,6 +78691,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "匯入 %@ 筆"
+          }
+        }
+      }
+    },
+    "Import %lld Variable(s)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Import %lld Variable(s)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "导入 %lld 条"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "匯入 %lld 筆"
           }
         }
       }
@@ -92337,6 +92705,29 @@
         }
       }
     },
+    "Minis does not support multi-line values" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Minis does not support multi-line values"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Minis 不支持多行值"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Minis 不支援多行值"
+          }
+        }
+      }
+    },
     "Minis doesn't support multi-line values" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -96502,6 +96893,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "名稱後綴"
+          }
+        }
+      }
+    },
+    "Names and notes only, no values. Nothing secret leaves the device." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Names and notes only, no values. Nothing secret leaves the device."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只导出名称和备注，不含值，不会带出任何密钥。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只匯出名稱和備註，不含值，不會帶出任何密鑰。"
           }
         }
       }
@@ -103037,6 +103451,29 @@
         }
       }
     },
+    "No variables found. Use one KEY=VALUE per line, or a JSON object." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No variables found. Use one KEY=VALUE per line, or a JSON object."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有找到变量。请每行写一个 KEY=VALUE，或使用 JSON 对象。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "沒有找到變數。請每行寫一個 KEY=VALUE，或使用 JSON 物件。"
+          }
+        }
+      }
+    },
     "No way to reach this device. Open Minis on it nearby, or add its address." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -104775,6 +105212,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "未恢復：本機已刪除（%@）"
+          }
+        }
+      }
+    },
+    "Not selected" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not selected"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未选择"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未選取"
           }
         }
       }
@@ -112624,6 +113084,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "覆蓋思考強度"
+          }
+        }
+      }
+    },
+    "Overwriting keeps each variable's note and its on/off switch." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Overwriting keeps each variable's note and its on/off switch."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "覆盖会保留每个变量的备注和启用开关。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "覆寫會保留每個變數的備註和啟用開關。"
           }
         }
       }
@@ -128433,6 +128916,29 @@
         }
       }
     },
+    "Repeated below" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Repeated below"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下方有重复"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下方有重複"
+          }
+        }
+      }
+    },
     "Repeating & Timers" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -139009,6 +139515,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Python（sqlite3）、Node（node:sqlite）等程式中的 SQLite 資料庫：插入、索引與範圍查詢、全文搜尋和 JSON 函式。"
+          }
+        }
+      }
+    },
+    "Same" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Same"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "相同"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "相同"
           }
         }
       }
@@ -151921,6 +152450,29 @@
         }
       }
     },
+    "Simple values as plain text for docker, dotenv or source; values with spaces, line breaks or symbols stay base64-encoded." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Simple values as plain text for docker, dotenv or source; values with spaces, line breaks or symbols stay base64-encoded."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "简单的值写成明文，可供 docker、dotenv 或 source 使用；含空格、换行或符号的值仍以 base64 编码。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "簡單的值寫成明文，可供 docker、dotenv 或 source 使用；含空格、換行或符號的值仍以 base64 編碼。"
+          }
+        }
+      }
+    },
     "Since the replacement this chat got %lld new message(s). Undoing directly loses them." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -163543,6 +164095,29 @@
         }
       }
     },
+    "The JSON could not be read." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The JSON could not be read."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法读取这个 JSON。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法讀取這個 JSON。"
+          }
+        }
+      }
+    },
     "The Linux environment failed to start" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -165284,6 +165859,29 @@
         }
       }
     },
+    "The clipboard copy stays on this device and is cleared after 2 minutes." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The clipboard copy stays on this device and is cleared after 2 minutes."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "剪贴板内容只留在本机，2 分钟后自动清除。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "剪貼簿內容只留在本機，2 分鐘後自動清除。"
+          }
+        }
+      }
+    },
     "The code expired. Start again." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -166304,6 +166902,29 @@
         }
       }
     },
+    "The file contains %lld usable secrets. base64 is only an encoding, not encryption: anyone can decode it." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The file contains %lld usable secrets. base64 is only an encoding, not encryption: anyone can decode it."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文件含 %lld 个可用密钥。base64 只是编码，不是加密，任何人都能解码。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "檔案含 %lld 個可用密鑰。base64 只是編碼，不是加密，任何人都能解碼。"
+          }
+        }
+      }
+    },
     "The file couldn't be opened." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -166323,6 +166944,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "無法打開該檔案。"
+          }
+        }
+      }
+    },
+    "The file has more than 500 variables." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The file has more than 500 variables."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文件中的变量超过 500 条。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "檔案中的變數超過 500 筆。"
           }
         }
       }
@@ -166369,6 +167013,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "檔案用這個密碼加密。請告訴在另一台裝置上打開檔案的人；密碼不會保存。"
+          }
+        }
+      }
+    },
+    "The file is not UTF-8 text." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The file is not UTF-8 text."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文件不是 UTF-8 文本。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "檔案不是 UTF-8 文字。"
           }
         }
       }
@@ -199404,6 +200071,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "apk add %@ 失敗：%@"
+          }
+        }
+      }
+    },
+    "base64 (Default)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "base64 (Default)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "base64（默认）"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "base64（預設）"
           }
         }
       }

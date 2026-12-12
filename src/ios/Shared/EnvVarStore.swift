@@ -489,6 +489,8 @@ final class EnvVarStore: ObservableObject {
     /// note, which re-saves the value) cannot strip it.
     private static func sanitizeValue(_ value: String, forKey key: String) -> String {
         if isShortcutKey(key) { return sanitizeShortcutValue(value) }
+        // EnvVarImport.storedForm mirrors this rule for the import preview
+        // ("sanitized" rows); change both together.
         return String(value.unicodeScalars.filter { scalar in
             // Allow printable ASCII (0x20-0x7E) and tab (0x09)
             (scalar.value >= 0x20 && scalar.value <= 0x7E) || scalar.value == 0x09
@@ -609,13 +611,23 @@ final class EnvVarStore: ObservableObject {
             logger.error("[EnvVarStore] add refused: the list was not readable at launch (waiting for protected data)")
             return
         }
+        guard case .done(let id) = addCore(key: key, value: value, note: note) else { return }
+        saveEntries()
+        markEntryDirty(entryId: id, operation: "upsert")
+    }
+
+    /// The outcome of `addCore` / `updateCore`.
+    private enum CoreOutcome { case done(String), invalidKey, duplicate, notFound, keychainFailed }
+
+    /// `add` without saving the list or queueing sync (importBatch does both once).
+    private func addCore(key: String, value: String, note: String) -> CoreOutcome {
         let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        guard !trimmedKey.isEmpty, Self.isValidKey(trimmedKey) else { return }
+        guard !trimmedKey.isEmpty, Self.isValidKey(trimmedKey) else { return .invalidKey }
 
         // Don't allow duplicate keys
         guard !entries.contains(where: { $0.key == trimmedKey }) else {
             logger.warning("Duplicate env var key: \(trimmedKey)")
-            return
+            return .duplicate
         }
 
         let cleanValue = Self.sanitizeValue(value, forKey: trimmedKey)
@@ -623,29 +635,37 @@ final class EnvVarStore: ObservableObject {
         // list entry — otherwise the variable shows up with a blank value.
         guard Self.saveValue(cleanValue, forKey: trimmedKey) else {
             logger.error("Add env var aborted — Keychain write failed for \(trimmedKey)")
-            return
+            return .keychainFailed
         }
         let entry = EnvVarEntry(key: trimmedKey, note: note)
         entries.append(entry)
-        saveEntries()
-        markEntryDirty(entryId: entry.id, operation: "upsert")
         logger.info("Added env var: \(trimmedKey)")
+        return .done(entry.id)
     }
 
     /// Update an entry. Pass `note: nil` to leave the existing note untouched
     /// (used by the deep-link overwrite path which only updates the value).
     func update(id: String, key: String, value: String, note: String? = nil) {
-        guard let idx = entries.firstIndex(where: { $0.id == id }) else { return }
+        guard case .done = updateCore(id: id, key: key, value: value, note: note) else { return }
+        saveEntries()
+        markEntryDirty(entryId: id, operation: "upsert")
+    }
+
+    /// `update` without saving the list or queueing sync (importBatch does
+    /// both once). Keeps the id, so the enabled state, the sync identity and
+    /// (with `note: nil`) the note stay.
+    private func updateCore(id: String, key: String, value: String, note: String?) -> CoreOutcome {
+        guard let idx = entries.firstIndex(where: { $0.id == id }) else { return .notFound }
 
         let oldKey = entries[idx].key
         let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        guard !trimmedKey.isEmpty, Self.isValidKey(trimmedKey) else { return }
+        guard !trimmedKey.isEmpty, Self.isValidKey(trimmedKey) else { return .invalidKey }
 
         // If key changed, delete old keychain entry and check for duplicates
         if oldKey != trimmedKey {
             guard !entries.contains(where: { $0.key == trimmedKey && $0.id != id }) else {
                 logger.warning("Cannot rename to duplicate key: \(trimmedKey)")
-                return
+                return .duplicate
             }
             Self.deleteValue(forKey: oldKey)
         }
@@ -658,7 +678,7 @@ final class EnvVarStore: ObservableObject {
         // fails, re-log so the caller can retry.
         guard Self.saveValue(cleanValue, forKey: trimmedKey) else {
             logger.error("Update env var aborted — Keychain write failed for \(trimmedKey)")
-            return
+            return .keychainFailed
         }
         entries[idx].key = trimmedKey
         if let note { entries[idx].note = note }
@@ -668,9 +688,77 @@ final class EnvVarStore: ObservableObject {
             stateBook.rename(id, to: trimmedKey)
             saveStateBook()
         }
-        saveEntries()
-        markEntryDirty(entryId: entries[idx].id, operation: "upsert")
         logger.info("Updated env var: \(trimmedKey)")
+        return .done(id)
+    }
+
+    // MARK: - Batch import [OpenMinis/OpenMinis#548]
+
+    enum ImportPolicy { case skip, overwrite }
+
+    struct ImportResult: Equatable {
+        enum Outcome: Equatable {
+            case added, overwritten
+            /// The key exists and the policy is Skip, or the value is the same.
+            case skipped
+            /// Not written; the reason is for the UI.
+            case failed(String)
+        }
+        let key: String
+        let outcome: Outcome
+    }
+
+    /// Writes the chosen rows of an import preview (src/shared/envvars/
+    /// import-spec.md §7, §9): one list write, one sync pass, one redactor
+    /// cache drop, and a result per row (unlike `add`, nothing is dropped
+    /// silently). An existing key is overwritten only with `.overwrite`, in
+    /// place through `updateCore` (same id: enabled / disabled state, sync
+    /// identity kept; a disabled variable stays disabled); the note is
+    /// replaced only when the file has one. Rows the preview cannot tick
+    /// (invalid, sanitized, empty, earlier duplicates) are refused here too.
+    /// Refuses everything while the list is unreadable (waitingForProtectedData),
+    /// the same gate as the "+" button.
+    @discardableResult
+    func importBatch(_ rows: [EnvVarImport.ParsedEntry], policy: ImportPolicy) -> [ImportResult] {
+        guard !waitingForProtectedData else {
+            logger.error("[EnvVarStore] import refused: the list was not readable at launch (waiting for protected data)")
+            let reason = AppLocalized("Environment variables are not available until the device has been unlocked.")
+            return rows.map { ImportResult(key: $0.key, outcome: .failed(reason)) }
+        }
+        var results: [ImportResult] = []
+        var changed: [String] = []
+        var done = Set<String>()
+        for row in rows {
+            switch row.status {
+            case .invalidKey: results.append(.init(key: row.key, outcome: .failed(AppLocalized("Invalid name")))); continue
+            case .invalidValue: results.append(.init(key: row.key, outcome: .failed(AppLocalized("Invalid value")))); continue
+            case .sanitized: results.append(.init(key: row.key, outcome: .failed(AppLocalized("Minis does not support multi-line values")))); continue
+            case .empty: results.append(.init(key: row.key, outcome: .failed(AppLocalized("Empty value")))); continue
+            case .duplicateInFile: results.append(.init(key: row.key, outcome: .skipped)); continue
+            case .new, .conflict, .identical: break
+            }
+            guard done.insert(row.key).inserted else { results.append(.init(key: row.key, outcome: .skipped)); continue }
+            let outcome: CoreOutcome
+            if let existing = entries.first(where: { $0.key == row.key }) {
+                guard policy == .overwrite else { results.append(.init(key: row.key, outcome: .skipped)); continue }
+                outcome = updateCore(id: existing.id, key: row.key, value: row.value, note: row.note)
+                if case .done = outcome { results.append(.init(key: row.key, outcome: .overwritten)) }
+            } else {
+                outcome = addCore(key: row.key, value: row.value, note: row.note ?? "")
+                if case .done = outcome { results.append(.init(key: row.key, outcome: .added)) }
+            }
+            switch outcome {
+            case .done(let id): changed.append(id)
+            case .invalidKey: results.append(.init(key: row.key, outcome: .failed(AppLocalized("Invalid name"))))
+            case .duplicate, .notFound: results.append(.init(key: row.key, outcome: .skipped))
+            case .keychainFailed: results.append(.init(key: row.key, outcome: .failed(AppLocalized("Could not save to the Keychain"))))
+            }
+        }
+        guard !changed.isEmpty else { return results }
+        saveEntries()   // one manifest write + one redactor cache drop
+        for id in changed { markEntryDirty(entryId: id, operation: "upsert") }
+        logger.info("[EnvVarStore] imported \(changed.count) of \(rows.count) variable(s)")
+        return results
     }
 
     /// Update only the human-readable note without touching the

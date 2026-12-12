@@ -623,6 +623,9 @@
 		EAB000051 /* SyncMigrationDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAB000050 /* SyncMigrationDetailView.swift */; };
 		EAB000071 /* UploadPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAB000070 /* UploadPolicy.swift */; };
 		EAB000081 /* CloudSyncSettingsV2View.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAB000080 /* CloudSyncSettingsV2View.swift */; };
+		EV5480000000000000000001 /* EnvVarImport.swift in Sources */ = {isa = PBXBuildFile; fileRef = EV5480000000000000000011 /* EnvVarImport.swift */; };
+		EV5480000000000000000002 /* EnvVarImportPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = EV5480000000000000000012 /* EnvVarImportPreview.swift */; };
+		EV5480000000000000000003 /* EnvVarExport.swift in Sources */ = {isa = PBXBuildFile; fileRef = EV5480000000000000000013 /* EnvVarExport.swift */; };
 		EXA000001 /* xAIModelsAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = EXA000011 /* xAIModelsAPI.swift */; };
 		EXA000002 /* XAITokenStorage.swift in Sources */ = {isa = PBXBuildFile; fileRef = EXA000012 /* XAITokenStorage.swift */; };
 		EXA000003 /* XAIOAuthManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = EXA000013 /* XAIOAuthManager.swift */; };
@@ -1501,6 +1504,9 @@
 		EAB000070 /* UploadPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UploadPolicy.swift; sourceTree = "<group>"; };
 		EAB000080 /* CloudSyncSettingsV2View.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudSyncSettingsV2View.swift; sourceTree = "<group>"; };
 		EF08A43E8045BF444E5F2DF1 /* UserAskCore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UserAskCore.swift; sourceTree = "<group>"; };
+		EV5480000000000000000011 /* EnvVarImport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EnvVarImport.swift; sourceTree = "<group>"; };
+		EV5480000000000000000012 /* EnvVarImportPreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EnvVarImportPreview.swift; sourceTree = "<group>"; };
+		EV5480000000000000000013 /* EnvVarExport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EnvVarExport.swift; sourceTree = "<group>"; };
 		EXA000011 /* xAIModelsAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = xAIModelsAPI.swift; sourceTree = "<group>"; };
 		EXA000012 /* XAITokenStorage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XAITokenStorage.swift; sourceTree = "<group>"; };
 		EXA000013 /* XAIOAuthManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XAIOAuthManager.swift; sourceTree = "<group>"; };
@@ -2188,6 +2194,8 @@
 				E5S000011 /* DeviceIdentity.swift */,
 				F1S00010 /* Environment */,
 				E5P000011 /* EnvVarStore.swift */,
+				EV5480000000000000000011 /* EnvVarImport.swift */,
+				EV5480000000000000000013 /* EnvVarExport.swift */,
 				E5PRIV11 /* EnvVarPrivacyStore.swift */,
 				E5PRIV12 /* EnvVarRedactor.swift */,
 				E5Q000014 /* FontSettings.swift */,
@@ -2750,6 +2758,7 @@
 				E5S000014 /* CloudSyncSettingsView.swift */,
 				E5G000013 /* EnhancedBackgroundSettingsView.swift */,
 				E5P000012 /* EnvironmentVariablesView.swift */,
+				EV5480000000000000000012 /* EnvVarImportPreview.swift */,
 				E5J000012 /* LogManagementView.swift */,
 				E5CDX0012 /* CrashDiagnosticsView.swift */,
 				E5J000013 /* ConfigAuditView.swift */,
@@ -3677,9 +3686,12 @@
 				E5N0000052F3B941A00049557 /* SessionMemoryView.swift in Sources */,
 				E5N0000062F3B941A00049557 /* AlarmListView.swift in Sources */,
 				E5P000001 /* EnvVarStore.swift in Sources */,
+				EV5480000000000000000001 /* EnvVarImport.swift in Sources */,
+				EV5480000000000000000003 /* EnvVarExport.swift in Sources */,
 				E5PRIV01 /* EnvVarPrivacyStore.swift in Sources */,
 				E5PRIV02 /* EnvVarRedactor.swift in Sources */,
 				E5P000002 /* EnvironmentVariablesView.swift in Sources */,
+				EV5480000000000000000002 /* EnvVarImportPreview.swift in Sources */,
 				E5P000003 /* DeepLinkCoordinator.swift in Sources */,
 				E5P000004 /* DeepLinkRouter.swift in Sources */,
 				E5CFG0001 /* ConfigAuditEntry.swift in Sources */,
