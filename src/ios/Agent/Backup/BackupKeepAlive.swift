@@ -1,5 +1,4 @@
 import AVFoundation
-import UIKit
 
 private let logger = AppLogger(category: "Backup")
 

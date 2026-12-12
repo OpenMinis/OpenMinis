@@ -63,7 +63,7 @@ final class BackupRunController: ObservableObject {
         // Held for the whole run so leaving the app doesn't cut the transfer
         // short. beginBackgroundTask alone buys ~30s, which is nowhere near
         // enough to push a large package to a NAS.
-        BackupKeepAlive.begin()
+        KeepAlive.Backup.begin()
         return true
     }
 
@@ -97,12 +97,12 @@ final class BackupRunController: ObservableObject {
         // route through here. An audio session left running after the work is
         // done keeps the app awake for nothing and shows the user a stale
         // "audio playing" indicator.
-        BackupKeepAlive.end()
+        KeepAlive.Backup.end()
         // The screen-awake opt-in is per-run, not a persistent preference: it
         // exists to get THIS backup finished. Leaving the idle timer disabled
         // afterwards would quietly stop the phone ever locking again.
-        if BackupScreenAwake.isEnabled {
-            BackupScreenAwake.set(false)
+        if KeepAlive.Backup.screenAwakeEnabled {
+            KeepAlive.Backup.setScreenAwake(false)
         }
     }
 

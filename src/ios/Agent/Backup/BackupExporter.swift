@@ -1,5 +1,5 @@
+import CryptoKit
 import Foundation
-import UIKit
 
 private let logger = AppLogger(category: "Backup")
 
@@ -18,6 +18,45 @@ private let logger = AppLogger(category: "Backup")
 /// existing iCloud backup and session-export paths already do, and it means a
 /// failure part-way leaves no half-written package at the destination.
 actor BackupExporter {
+
+    /// [FEAT-261108-13] Where the data being exported lives. `.live` (the
+    /// default, used by every backup) is this app's own stores, exactly as
+    /// before. The Mac's migration from the iPad app passes a copy of that
+    /// app's data instead: chats from a `ChatStore` opened on the copied
+    /// minis.db, files and memory from the copied directories. Only the
+    /// categories a source can supply may be requested with a non-live
+    /// source (`Source.supports`).
+    struct Source: @unchecked Sendable {
+        var chatStore: ChatStore
+        /// `Library/MinisChat/minis/` (one directory per chat).
+        var chatFilesRoot: URL
+        /// The App Group's `MinisFileProvider/memory` and `/shared`.
+        var memoryDir: URL
+        var sharedDir: URL
+        /// The manifest's device name; nil = this device's.
+        var deviceName: String? = nil
+        /// A one-off package for another flow (migration): no export journal,
+        /// so a failed run is never offered as a backup to resume.
+        var journaled = true
+
+        static var live: Source {
+            Source(chatStore: ChatStore.shared,
+                   chatFilesRoot: AIChatViewModel.minisPersistentBase,
+                   memoryDir: AIChatViewModel.minisMemoryPersistentDir,
+                   sharedDir: AIChatViewModel.minisSharedPersistentDir)
+        }
+
+        /// What a copied data root can be exported for. The other categories
+        /// read app singletons (SkillStore, ProviderConfigStore, the
+        /// Keychain, ...) and stay live-only.
+        static let foreignCategories: Set<BackupCategory> = [.chats, .sharedFiles, .memory]
+    }
+
+    private let source: Source
+
+    init(source: Source = .live) {
+        self.source = source
+    }
 
     struct Options {
         var categories: Set<BackupCategory> = Set(BackupCategory.backupable)
@@ -60,6 +99,16 @@ actor BackupExporter {
         /// in Backup History, where the run being continued is named.
         var allowResume = false
 
+        /// [FEAT-261105-15] A handoff package: only the plan's items, plus the
+        /// manifest's `handoff` block. nil is
+        /// the ordinary whole-device backup, unchanged.
+        var handoff: HandoffExportPlan?
+
+        /// [FEAT-261105-15] Encrypt with this random bundle key instead of a
+        /// passphrase (`kdf.alg` = `handoff-wrapped`, protocol.md 7): the key
+        /// itself travels wrapped in OFFER.
+        var bundleKey: SymmetricKey?
+
         init(categories: Set<BackupCategory> = Set(BackupCategory.backupable),
              maxFileBytes: Int64? = nil,
              includeCredentials: Bool = true,
@@ -91,6 +140,8 @@ actor BackupExporter {
         /// conversation deleted afterwards can no longer be looked up.
         var sessionTitles: [String: String] = [:]
         var duration: TimeInterval
+        /// [FEAT-261105-15] Handoff exports: files left out by the default exclusions.
+        var handoffExcluded: [HandoffManifestBlock.Excluded] = []
     }
 
     private let fm = FileManager.default
@@ -149,7 +200,7 @@ actor BackupExporter {
         // the same at warning level. Base64 is an encoding, not protection —
         // that has to be said where the user chooses, not enforced by silently
         // dropping their data.
-        let hasPassphrase = !(options.passphrase ?? "").isEmpty
+        let hasPassphrase = !(options.passphrase ?? "").isEmpty || options.bundleKey != nil
 
         let started = Date()
 
@@ -167,6 +218,14 @@ actor BackupExporter {
         // snapshot of the instant the user first pressed Create Backup, not
         // silently re-scope to now.
         var options = options
+        if source.chatStore !== ChatStore.shared {
+            // [FEAT-261108-13] A copied data root: only what it can supply,
+            // never credentials (those would be read from THIS app's
+            // Keychain), and never a resume of a live backup.
+            options.categories.formIntersection(Source.foreignCategories)
+            options.includeCredentials = false
+            options.allowResume = false
+        }
         let resumed = options.allowResume ? Self.resumableRun(for: options) : nil
         let backupId: String
         if let resumed {
@@ -175,12 +234,12 @@ actor BackupExporter {
             logger.info("[Backup] resuming interrupted export id=\(backupId) snapshotAt=\(resumed.snapshotAt)")
         } else {
             backupId = UUID().uuidString
-            BackupExportJournal.begin(.init(
+            if source.journaled { BackupExportJournal.begin(.init(
                 backupId: backupId, startedAt: started, snapshotAt: options.snapshotAt,
                 categories: options.categories.map(\.rawValue).sorted(),
                 includeCredentials: options.includeCredentials,
                 maxFileBytes: options.maxFileBytes,
-                encrypted: hasPassphrase))
+                encrypted: hasPassphrase)) }
         }
         onBackupId?(backupId)
 
@@ -222,8 +281,8 @@ actor BackupExporter {
         // NOT used for encrypted or resumed runs:
         //   - encryption still works by rewriting the staged tree in place
         //     after every category has run, so its members have to BE there.
-        //     Moving encryption into the write path is the next step in
-        //     docs/internal/backup-streaming-package-design.md;
+        //     Moving encryption into the write path is the next step of the
+        //     streaming package design;
         //   - a resume adopts staging written by the previous attempt, which
         //     may predate this build.
         // Both keep the old path, which is unchanged and still correct.
@@ -246,7 +305,8 @@ actor BackupExporter {
         // thing the device field in a filename exists to do. `displayName`
         // returns the name the user set in Settings when there is one
         // ([T-backup-device-name-setting]) and the automatic name otherwise.
-        let deviceName = await MainActor.run { DeviceIdentity.displayName }
+        let liveDeviceName = await MainActor.run { DeviceIdentity.displayName }
+        let deviceName = source.deviceName ?? liveDeviceName
         let packageURLInProgress = fm.temporaryDirectory
             .appendingPathComponent(Self.packageFileName(
                 backupId: backupId, at: options.snapshotAt, deviceName: deviceName,
@@ -265,8 +325,16 @@ actor BackupExporter {
             blobStore.rehydrate(fromFileIndexAt: fileIndexURL)
         }
         let fileIndex = BackupFileIndexWriter(url: fileIndexURL)
-        let trees = BackupFileTreeExporter(blobStore: blobStore, fileIndex: fileIndex,
+        var trees = BackupFileTreeExporter(blobStore: blobStore, fileIndex: fileIndex,
                                            snapshotAt: options.snapshotAt)
+        let plan = options.handoff
+        if let plan {
+            trees.recordMtime = true
+            trees.sharedOnly = plan.sharedPaths
+            trees.exclude = { sid, rel, isDir in
+                plan.exclusion(sessionId: sid, relativePath: rel, isDirectory: isDir).map { ($0.reason, $0.pattern) }
+            }
+        }
 
         var stats: [String: BackupManifest.CategoryStat] = [:]
         var resumedCategories = 0
@@ -305,7 +373,7 @@ actor BackupExporter {
 
         try await run(.chats, AppLocalized("Exporting chats…"), announces: true) {
             try await exportChats(dataDir: dataDir, trees: trees,
-                                  snapshotAt: options.snapshotAt,
+                                  snapshotAt: options.snapshotAt, plan: plan,
                                   progress: { text, transient in
                 // Prefer the detailed channel when the caller supplied one;
                 // otherwise fall back to the plain one, which simply loses the
@@ -321,21 +389,21 @@ actor BackupExporter {
             try exportSharedFiles(trees: trees)
         }
         try await run(.skills, AppLocalized("Exporting skills…")) {
-            try await exportSkills(dataDir: dataDir, trees: trees)
+            try await exportSkills(dataDir: dataDir, trees: trees, plan: plan)
         }
         try await run(.memory, AppLocalized("Exporting memory…")) {
-            try exportMemory(dataDir: dataDir)
+            try exportMemory(dataDir: dataDir, plan: plan)
         }
         try await run(.providers, AppLocalized("Exporting providers…")) {
             try await exportProviders(dataDir: dataDir, staging: staging,
-                                      includeCredentials: options.includeCredentials)
+                                      includeCredentials: options.includeCredentials, plan: plan)
         }
         try await run(.mcpServers, AppLocalized("Exporting MCP servers…")) {
-            try exportMCPServers(dataDir: dataDir)
+            try exportMCPServers(dataDir: dataDir, plan: plan)
         }
         try await run(.environmentVariables,
                       AppLocalized("Exporting environment variables…")) {
-            try await exportEnvironmentVariables(dataDir: dataDir)
+            try await exportEnvironmentVariables(dataDir: dataDir, plan: plan)
         }
         // [T-backup-credentials-without-encryption] `secrets.json` for a
         // selection that carries credentials but NOT `.providers`.
@@ -354,7 +422,7 @@ actor BackupExporter {
         if options.includeCredentials,
            !options.categories.contains(.providers),
            options.categories.contains(where: Self.credentialBearingCategories.contains) {
-            try await writeSecrets(staging: staging)
+            try await writeSecrets(staging: staging, plan: plan)
         }
         // [2026-08-15] Not reached in normal use: `.voiceCorrections` is absent
         // from `BackupCategory.backupable`, so it never appears in
@@ -389,13 +457,29 @@ actor BackupExporter {
         // its files.
         fileIndex.close()
         try writeBlobIndex(blobStore.blobIndex, to: staging)
+        // [FIX-261030-03] Names other platforms cannot write, from the
+        // complete index (resumed categories included) and before encryption
+        // turns it into ciphertext. Reported only; nothing is renamed.
+        let portability = Self.portabilityWarnings(fileIndexURL: fileIndexURL)
 
         // Encryption happens BEFORE the manifest is built, because §5.3 says
         // `integrity` records the CIPHERTEXT hash — that is what lets a reader
         // verify a package's completeness without holding the passphrase.
         var encryption: BackupManifest.Encryption?
         var keys: BackupCrypto.Keys?
-        if let passphrase = options.passphrase, !passphrase.isEmpty {
+        if let bundleKey = options.bundleKey {
+            // [FEAT-261105-15] Same key set and member format; only the KEK
+            // source differs. A placeholder salt keeps old readers on their
+            // "unsupported key derivation" error.
+            say("Encrypting…")
+            let kdf = BackupManifest.Encryption.KDF(alg: HandoffOfflineCrypto.wrappedAlg, mKib: nil, t: nil, p: nil,
+                                                    iterations: nil, salt: BackupCrypto.makeSalt().base64EncodedString())
+            let derived = BackupCrypto.keys(bundleKey: bundleKey)
+            try encryptStagedMembers(in: staging, keys: derived)
+            encryption = BackupManifest.Encryption(scheme: BackupCrypto.scheme, kdf: kdf, verifier: derived.verifier)
+            keys = derived
+            for key in stats.keys { stats[key]?.encrypted = true }
+        } else if let passphrase = options.passphrase, !passphrase.isEmpty {
             say("Encrypting…")
             let salt = BackupCrypto.makeSalt()
             let kdf = BackupCrypto.currentKDF(salt: salt)
@@ -414,6 +498,11 @@ actor BackupExporter {
             backupId: backupId, categories: stats, blobStore: blobStore,
             staging: staging, encryption: encryption,
             snapshotAt: options.snapshotAt)
+        if let portability { manifest.warnings = .init(portability: portability) }
+        if var block = plan?.block {
+            block.excluded = trees.excludedLog.entries.map(HandoffExportPlan.excludedEntry)
+            manifest.handoff = block
+        }
         if let keys {
             manifest.manifestMac = try BackupCrypto.manifestMAC(manifest, key: keys.macKey)
         }
@@ -483,7 +572,8 @@ actor BackupExporter {
             categories: stats, skippedFiles: blobStore.skippedFiles,
             skippedBytes: blobStore.skippedBytes, skippedPaths: blobStore.skippedPaths,
             sessionTitles: titles,
-            duration: Date().timeIntervalSince(started))
+            duration: Date().timeIntervalSince(started),
+            handoffExcluded: plan == nil ? [] : trees.excludedLog.entries.map(HandoffExportPlan.excludedEntry))
     }
 
 
@@ -523,10 +613,13 @@ actor BackupExporter {
     /// covers everything the in-app file browser shows.
     private func exportChats(dataDir: URL, trees: BackupFileTreeExporter,
                              snapshotAt: Date,
+                             plan: HandoffExportPlan? = nil,
                              progress: (@Sendable (String, Bool) -> Void)? = nil) async throws
         -> BackupManifest.CategoryStat {
-        let store = ChatStore.shared
-        let sessionIds = await store.allSessionIds()
+        let store = source.chatStore
+        var sessionIds = await store.allSessionIds()
+        if let plan { sessionIds = sessionIds.filter { plan.sessionIds.contains($0) } }
+        var folderIdsInScope: Set<String> = []
         let tombstoned = Set(await store.tombstonedSessionIds())
 
         // Chats is the only category that runs long enough to need live
@@ -576,6 +669,7 @@ actor BackupExporter {
                 continue
             }
 
+            if let f = session.folderId { folderIdsInScope.insert(f) }
             let extras = await store.getSessionExtras(sid)
             try sessions.write(BackupRecordEnvelope(t: "SessionV2", d: SessionRecord(
                 session: session,
@@ -587,10 +681,10 @@ actor BackupExporter {
             // JSON-encoding of a long session's messages produces a burst of
             // autoreleased buffers that otherwise pile up across all 2284
             // sessions (the pool can't drain inside a loop that suspends).
-            let sessionMsgs = await store.loadMessages(sessionId: sid)
+            var sessionMsgs = await store.loadMessages(sessionId: sid)
             try autoreleasepool {
                 for msg in sessionMsgs where msg.createdAt <= snapshotAt {
-                    try messages.write(BackupRecordEnvelope(t: "MessageV2", d: msg))
+                    try messages.write(BackupRecordEnvelope(t: "MessageV2", d: BackupMessageRecord(msg)))
                     messageCount += 1
                     sessionMessages += 1
                 }
@@ -605,7 +699,7 @@ actor BackupExporter {
 
             // The session's whole on-disk tree: attachments / offloads /
             // workspace / browser.
-            let dir = AIChatViewModel.minisPersistentBase
+            let dir = source.chatFilesRoot
                 .appendingPathComponent(sid, isDirectory: true)
             let r = try trees.export(root: dir, logicalPrefix: "chats/\(sid)",
                                      category: .chats, sessionId: sid)
@@ -613,7 +707,8 @@ actor BackupExporter {
             fileBytes += r.bytesIncluded
         }
 
-        for folder in await store.listFolders() {
+        // A handoff carries only the folders its chats are filed in.
+        for folder in await store.listFolders() where plan == nil || folderIdsInScope.contains(folder.id) {
             try folders.write(BackupRecordEnvelope(t: "FolderV2", d: folder))
         }
 
@@ -646,7 +741,7 @@ actor BackupExporter {
     /// the App Group directory, NOT anything inside the rootfs.
     private func exportSharedFiles(trees: BackupFileTreeExporter) throws
         -> BackupManifest.CategoryStat {
-        let r = try trees.export(root: AIChatViewModel.minisSharedPersistentDir,
+        let r = try trees.export(root: source.sharedDir,
                                  logicalPrefix: "shared",
                                  category: .sharedFiles)
         return BackupManifest.CategoryStat(
@@ -655,9 +750,11 @@ actor BackupExporter {
 
     // MARK: - Skills
 
-    private func exportSkills(dataDir: URL, trees: BackupFileTreeExporter) async throws
+    private func exportSkills(dataDir: URL, trees: BackupFileTreeExporter,
+                              plan: HandoffExportPlan? = nil) async throws
         -> BackupManifest.CategoryStat {
         let rows = await MainActor.run { SkillStore.shared.skills.map(SkillRecord.init) }
+            .filter { plan == nil || plan!.skillIds.contains($0.id) }
         let writer = BackupJSONLWriter(directory: dataDir, baseName: "skills")
         defer { try? writer.close() }
         for row in rows {
@@ -667,10 +764,23 @@ actor BackupExporter {
 
         var fileBytes: Int64 = 0
         var fileCount = 0
+        // [FIX-261029-11] Record each file's permission bits so a restore
+        // brings back the executable bit on the skill's scripts. The guest's
+        // modes are in meta.db; without one (no rootfs yet, the Mac) the host
+        // file's own bits are the truth.
+        // One read for every skill: the query scans meta.db's paths table.
+        let guestModes = BackupGuestModes.read(
+            metaDB: AppDirectories.documents.appendingPathComponent("alpine-rootfs/meta.db"),
+            linuxDir: AIChatViewModel.minisSkillsLinuxDir)
         for row in rows {
             let dir = await MainActor.run { SkillStore.shared.skillDirectoryURL(for: row.id) }
             let r = try trees.export(root: dir, logicalPrefix: "skills/\(row.id)",
-                                     category: .skills)
+                                     category: .skills,
+                                     modeFor: { rel, url in
+                if let guestModes { return guestModes["\(row.id)/\(rel)"] }
+                return (try? FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions])
+                    .flatMap { $0 as? Int }.map { $0 & 0o7777 }
+            })
             fileBytes += r.bytesIncluded
             fileCount += r.filesIncluded
         }
@@ -712,8 +822,8 @@ actor BackupExporter {
     /// Note this deliberately does NOT reuse the sync hydrator's daily-memory
     /// path: that one drops anything older than 30 days, which is correct for
     /// sync traffic and wrong for a full backup.
-    private func exportMemory(dataDir: URL) throws -> BackupManifest.CategoryStat {
-        let src = AIChatViewModel.minisMemoryPersistentDir
+    private func exportMemory(dataDir: URL, plan: HandoffExportPlan? = nil) throws -> BackupManifest.CategoryStat {
+        let src = source.memoryDir
         let dst = dataDir.appendingPathComponent("memory", isDirectory: true)
         try fm.createDirectory(at: dst, withIntermediateDirectories: true)
 
@@ -726,7 +836,8 @@ actor BackupExporter {
         // The icon is the one non-Markdown file this directory holds; matching
         // it by name rather than widening to every extension keeps stray files
         // (editor swap files, .DS_Store) out of the package.
-        for name in names where name.hasSuffix(".md") || name == SoulIconImage.sidecarName {
+        for name in names where (name.hasSuffix(".md") || name == SoulIconImage.sidecarName)
+            && (plan?.memoryNameInScope(name) ?? true) {
             let from = src.appendingPathComponent(name)
             guard (try? from.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true
             else { continue }
@@ -749,9 +860,18 @@ actor BackupExporter {
     /// Keychain keyed by instance UUID and are collected separately into
     /// `secrets.json` (§5.4).
     private func exportProviders(dataDir: URL, staging: URL,
-                                 includeCredentials: Bool) async throws
+                                 includeCredentials: Bool,
+                                 plan: HandoffExportPlan? = nil) async throws
         -> BackupManifest.CategoryStat {
-        let config = await MainActor.run { ProviderConfigStore.shared.config }
+        // [FEAT-261027-04] Local-only providers (LocalOnlyProviders: the Mac's
+        // --dev-provider test provider) stay on this device: a backup is one
+        // more way off it, so they, their entries and groups are left out and
+        // their keys never reach secrets.json. Nothing is marked on iOS.
+        var config = await MainActor.run { ProviderConfigStore.shared.config.withoutLocalOnly() }
+        if let plan {
+            config = config.handoffScoped(instances: plan.providerIds, groups: plan.modelGroupIds,
+                                          sessions: plan.sessionIds)
+        }
         let url = dataDir.appendingPathComponent("provider_config.json")
         try BackupJSONFile.write(config, to: url)
         var bytes = (try? fm.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
@@ -767,7 +887,7 @@ actor BackupExporter {
         // `allCustomThinkingRuleIds()` is `WHERE is_builtin = 0`, which is the
         // filter this needs: built-ins ship with the app and must not be
         // resurrected from an old package onto a newer build.
-        let ruleCount = try await exportThinkingRules(dataDir: dataDir)
+        let ruleCount = try await exportThinkingRules(dataDir: dataDir, instanceIds: plan.map { $0.providerIds })
         if ruleCount > 0 {
             let rulesURL = dataDir.appendingPathComponent("thinking_rules.jsonl")
             bytes += (try? fm.attributesOfItem(atPath: rulesURL.path)[.size] as? Int64) ?? 0
@@ -779,7 +899,8 @@ actor BackupExporter {
         // lose them — exactly the [T-backup-thinking-rules] failure recorded
         // above, for the same structural reason. Written as their own JSONL
         // file, alongside the rules.
-        let subAgentCount = try await exportSubAgents(dataDir: dataDir)
+        // A handoff does not carry sub-agent definitions (not an item kind yet).
+        let subAgentCount = plan == nil ? try await exportSubAgents(dataDir: dataDir) : 0
         if subAgentCount > 0 {
             let agentsURL = dataDir.appendingPathComponent("sub_agents.jsonl")
             bytes += (try? fm.attributesOfItem(atPath: agentsURL.path)[.size] as? Int64) ?? 0
@@ -797,7 +918,7 @@ actor BackupExporter {
         }
 
         bytes += try await writeSecrets(staging: staging,
-                                        instances: config.instances)
+                                        instances: config.instances, plan: plan)
 
         return BackupManifest.CategoryStat(
             entries: config.instances.count, bytes: bytes, encrypted: false,
@@ -829,12 +950,14 @@ actor BackupExporter {
     /// the collector does not consult the list at all.
     @discardableResult
     private func writeSecrets(staging: URL,
-                              instances: [ProviderInstance]? = nil) async throws -> Int64 {
-        let secrets = await MainActor.run {
+                              instances: [ProviderInstance]? = nil,
+                              plan: HandoffExportPlan? = nil) async throws -> Int64 {
+        var secrets = await MainActor.run {
             let list = instances
-                ?? ProviderConfigStore.shared.config.instances
+                ?? ProviderConfigStore.shared.config.withoutLocalOnly().instances
             return BackupSecretsCollector.collect(instances: list)
         }
+        if let plan { secrets = secrets.handoffScoped(plan) }
         let secretsURL = staging.appendingPathComponent("secrets.json")
         try BackupJSONFile.write(secrets, to: secretsURL)
 
@@ -891,7 +1014,7 @@ actor BackupExporter {
         return written
     }
 
-    private func exportThinkingRules(dataDir: URL) async throws -> Int {
+    private func exportThinkingRules(dataDir: URL, instanceIds: Set<String>? = nil) async throws -> Int {
         guard let db = await MainActor.run(body: { ProviderConfigStore.shared.db }) else { return 0 }
         let ids = await db.allCustomThinkingRuleIds()   // WHERE is_builtin = 0
         guard !ids.isEmpty else { return 0 }
@@ -901,6 +1024,7 @@ actor BackupExporter {
         var written = 0
         for id in ids {
             guard let row = await db.thinkingRuleRow(id: id) else { continue }
+            if let instanceIds, !instanceIds.contains((row["instance_id"] as? String) ?? "") { continue }
             let record = BackupThinkingRuleRecord(
                 id: id,
                 instanceId: (row["instance_id"] as? String) ?? "",
@@ -931,12 +1055,22 @@ actor BackupExporter {
     /// rather than the FileProvider-visible one. Stage 3 must decide whether it
     /// belongs behind the credential subkey; for now it is exported as-is and
     /// the whole package is expected to be treated as sensitive.
-    private func exportMCPServers(dataDir: URL) throws -> BackupManifest.CategoryStat? {
+    private func exportMCPServers(dataDir: URL, plan: HandoffExportPlan? = nil) throws -> BackupManifest.CategoryStat? {
         let src = MCPStore.syncFileURL
         guard fm.fileExists(atPath: src.path) else { return nil }
         let dst = dataDir.appendingPathComponent("mcp_servers.json")
         try? fm.removeItem(at: dst)
-        try fm.copyItem(at: src, to: dst)
+        if let plan {
+            // Only the chosen servers; the rest of the file's shape is kept.
+            guard let data = try? Data(contentsOf: src),
+                  var root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let servers = root["mcpServers"] as? [String: Any] else { return nil }
+            root["mcpServers"] = servers.filter { plan.mcpServerIds.contains($0.key) }
+            try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
+                .write(to: dst, options: .atomic)
+        } else {
+            try fm.copyItem(at: src, to: dst)
+        }
         let bytes = (try? fm.attributesOfItem(atPath: dst.path)[.size] as? Int64) ?? 0
         // [T-backup-category-counts] Count the SERVERS, not the file. This used
         // to report `entries: 1` for any number of servers, so a user with
@@ -976,7 +1110,7 @@ actor BackupExporter {
     /// secrets.json while nothing exported this file, so a restore wrote
     /// Keychain values that no entry referenced: invisible in the UI and
     /// missing from `allAsDict()`.
-    private func exportEnvironmentVariables(dataDir: URL) async throws
+    private func exportEnvironmentVariables(dataDir: URL, plan: HandoffExportPlan? = nil) async throws
         -> BackupManifest.CategoryStat? {
         // [T-envvar-disable] Each line carries `enabled` (EnvVarBackupEntry);
         // a backup reader that predates it ignores the extra field.
@@ -987,6 +1121,7 @@ actor BackupExporter {
                                   note: $0.note, enabled: store.isEnabled(id: $0.id))
             }
         }
+        .filter { plan == nil || plan!.envVarNames.contains($0.key.uppercased()) }
         guard !entries.isEmpty else { return nil }
         let url = dataDir.appendingPathComponent("env_vars.json")
         try BackupJSONFile.write(entries, to: url)
@@ -1112,6 +1247,17 @@ actor BackupExporter {
         try out.write(to: url, options: .atomic)
     }
 
+    /// [FIX-261030-03] BackupPortability over every path in files.index,
+    /// nil when there is nothing to report. One log line either way.
+    static func portabilityWarnings(fileIndexURL: URL) -> BackupPortability.Report? {
+        guard let data = try? Data(contentsOf: fileIndexURL) else { return nil }
+        let index = BackupFileIndexEntry.decodeLines(data)
+        let paths = index.entries.map(\.path)
+        let report = BackupPortability.check(paths: paths)
+        logger.info("[Backup] portability paths=\(paths.count) warnings=\(report.total) \(report.summary) unreadableLines=\(index.rejected.count)")
+        return report.total == 0 ? nil : report
+    }
+
     private func buildManifest(backupId: String,
                                categories: [String: BackupManifest.CategoryStat],
                                blobStore: BackupBlobStore,
@@ -1121,7 +1267,8 @@ actor BackupExporter {
         let bundle = Bundle.main
         // Same source as the filename, so the manifest agrees with the name on
         // the package rather than recording a bare "iPhone" beside it.
-        let deviceName = await MainActor.run { DeviceIdentity.displayName }
+        let liveName = await MainActor.run { DeviceIdentity.displayName }
+        let deviceName = source.deviceName ?? liveName
 
         // Integrity covers every packaged file. Stage 1 is unencrypted, so
         // these are plaintext hashes; §5.3 makes them ciphertext hashes once
@@ -1161,7 +1308,7 @@ actor BackupExporter {
 
         return BackupManifest(
             createdAt: Date(),
-            app: .init(platform: "ios",
+            app: .init(platform: Self.manifestPlatform,
                        version: bundle.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?",
                        build: bundle.infoDictionary?["CFBundleVersion"] as? String ?? "?"),
             deviceName: deviceName,
@@ -1285,6 +1432,16 @@ actor BackupExporter {
     /// exactly the wrong moment to find out. It goes AFTER the id rather than
     /// in front so it cannot disturb the chronological name sort the id
     /// exists to provide.
+    /// `app.platform` in the manifest: shown by every reader as where the
+    /// package came from (iOS, Android and Windows only display it).
+    static var manifestPlatform: String {
+        #if os(macOS)
+        return "macos"
+        #else
+        return "ios"
+        #endif
+    }
+
     static func packageFileName(backupId: String, at date: Date,
                                 deviceName: String, encrypted: Bool = false) -> String {
         let device = filenameDeviceToken(deviceName)

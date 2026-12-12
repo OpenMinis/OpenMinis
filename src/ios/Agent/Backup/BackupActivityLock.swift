@@ -1,5 +1,4 @@
 import Foundation
-import UIKit
 
 private let logger = AppLogger(category: "Backup")
 
@@ -22,7 +21,7 @@ enum BackupBackgroundAssertion {
 
     /// Run `body` while holding a background-task assertion.
     static func run<T>(_ name: String, _ body: () async throws -> T) async rethrows -> T {
-        var id = UIApplication.shared.beginBackgroundTask(withName: name) {
+        var id = AppLifecycle.beginBackgroundTask(withName: name) {
             // Expiry: nothing to roll back here. The export's own staging is
             // persistent and resumable, so being cut short costs time, not
             // data. Logged because "why did my backup stop" is otherwise
@@ -36,7 +35,7 @@ enum BackupBackgroundAssertion {
         }
         defer {
             if id != .invalid {
-                UIApplication.shared.endBackgroundTask(id)
+                AppLifecycle.endBackgroundTask(id)
                 id = .invalid
             }
         }

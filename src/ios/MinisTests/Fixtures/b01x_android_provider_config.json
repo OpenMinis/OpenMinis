@@ -1,0 +1,71 @@
+{
+  "instances": [
+    {
+      "id": "221762f2-7d8b-47bd-a553-bbb284d27731",
+      "label": "B01X-P1",
+      "providerType": "openAI",
+      "credentialType": "apiKey",
+      "createdAt": "2026-10-16T04:31:29Z",
+      "customBaseURL": "https://b01x.invalid"
+    }
+  ],
+  "modelEntries": [
+    {
+      "providerInstanceId": "221762f2-7d8b-47bd-a553-bbb284d27731",
+      "model": {
+        "id": "b01x-m1",
+        "displayName": "Y",
+        "provider": "OpenAI",
+        "contextWindow": 200000
+      },
+      "overrides": {
+        "displayName": "Y",
+        "contextWindow": 200000
+      },
+      "isCustom": true,
+      "isHidden": true,
+      "uuid": "221762f2-7d8b-47bd-a553-bbb284d27731/b01x-m1",
+      "userModifiedAt": "2026-10-16T04:31:56Z"
+    },
+    {
+      "providerInstanceId": "221762f2-7d8b-47bd-a553-bbb284d27731",
+      "model": {
+        "id": "b01x-m2",
+        "displayName": "B01X m2",
+        "provider": "OpenAI",
+        "contextWindow": 128000
+      },
+      "isCustom": true,
+      "uuid": "221762f2-7d8b-47bd-a553-bbb284d27731/b01x-m2"
+    }
+  ],
+  "modelGroups": [
+    {
+      "id": "27b2d60c-ad99-4d66-a568-5718cf32ac8a",
+      "name": "B01X-G-CODEX",
+      "memberEntryIds": [
+        "221762f2-7d8b-47bd-a553-bbb284d27731/b01x-m1",
+        "221762f2-7d8b-47bd-a553-bbb284d27731/b01x-m2"
+      ],
+      "defaultThinkingLevel": "HIGH"
+    },
+    {
+      "id": "ce025eb8-46bb-4100-bee2-17a9ee7866bd",
+      "name": "B01X-G-SAME",
+      "memberEntryIds": [
+        "221762f2-7d8b-47bd-a553-bbb284d27731/b01x-m2"
+      ],
+      "strategy": "loadBalance",
+      "fallbackStrategy": "always",
+      "defaultThinkingLevel": "MEDIUM"
+    },
+    {
+      "id": "b2f8c55b-11e6-4f7d-a8d5-07069b603752",
+      "name": "B01X-G-NEW",
+      "memberEntryIds": [
+        "221762f2-7d8b-47bd-a553-bbb284d27731/b01x-m2",
+        "221762f2-7d8b-47bd-a553-bbb284d27731/b01x-m1"
+      ]
+    }
+  ]
+}
