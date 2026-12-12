@@ -116,6 +116,8 @@ struct StubLogger {
 }
 let logger = StubLogger()
 final class StubPublisher { var sends = 0; func send() { sends += 1 } }
+/// [FEAT-261108-05] The pool's window-anchor sync is iOS UI plumbing; a no-op here.
+func anchorSyncNow() {}
 final class WKWebViewConfiguration {}
 final class WKWebView {}
 

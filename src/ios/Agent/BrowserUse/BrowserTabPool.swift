@@ -1,5 +1,4 @@
 import Foundation
-import UIKit
 import WebKit
 import Combine
 import os.log
@@ -33,7 +32,7 @@ final class BrowserTabPoolRegistry {
 
     private init() {
         memoryWarningObserver = NotificationCenter.default.addObserver(
-            forName: UIApplication.didReceiveMemoryWarningNotification,
+            forName: AppLifecycle.didReceiveMemoryWarning,
             object: nil,
             queue: .main
         ) { _ in
@@ -376,6 +375,11 @@ final class BrowserTabPool: ObservableObject {
     private static let viewportWidthKey = "BrowserCustomViewportWidth"
     private static let viewportHeightKey = "BrowserCustomViewportHeight"
 
+    /// [FEAT-261108-05] Stable key of this pool (one per chat) for
+    /// WebViewPlacement, which keeps every live tab's WKWebView in a window.
+    /// Not the session id: a new chat's pool has none until its first send.
+    let anchorKey = "pool-" + UUID().uuidString.prefix(8).lowercased()
+
     /// Session ID for disk persistence. Set by AIChatViewModel.
     var sessionId: String? {
         didSet {
@@ -391,6 +395,42 @@ final class BrowserTabPool: ObservableObject {
 
     /// Whether the active tab's webview is currently loading a page.
     @Published var isBrowserLoading: Bool = false
+
+    /// [UI-261020-03] One browser action an agent is executing right now, for
+    /// the browser sheet's "what is Minis doing" label. Unlike `Tab.inUse`
+    /// (which lingers through a 15 s grace window) this is set exactly for the
+    /// duration of `execute(action:)`.
+    struct AgentActivity: Identifiable, Equatable {
+        let id: UInt64
+        let action: BrowserAction
+        /// Short, non-sensitive target: host, selector, coordinates or
+        /// direction. Typed text and scripts are never included.
+        let detail: String?
+        let tabId: Int?
+    }
+
+    /// Actions in flight, oldest first (concurrent tool calls can overlap).
+    @Published private(set) var agentActivities: [AgentActivity] = []
+    private var nextActivityId: UInt64 = 0
+
+    /// The most recently started action still in flight.
+    var currentAgentActivity: AgentActivity? { agentActivities.last }
+
+    private static func activityDetail(_ input: BrowserActionInput) -> String? {
+        switch input.action {
+        case .navigate, .fetch, .newTab:
+            guard let raw = input.url, !raw.isEmpty else { return nil }
+            return URL(string: raw)?.host ?? String(raw.prefix(40))
+        case .click, .hover, .type, .findElements:
+            if let sel = input.selector, !sel.isEmpty { return String(sel.prefix(40)) }
+            if let x = input.coordinateX, let y = input.coordinateY { return "(\(x), \(y))" }
+            return nil
+        case .scroll:
+            return input.direction?.rawValue
+        default:
+            return nil
+        }
+    }
 
     /// Whether the agent is actively executing a browser action on any tab.
     var isAgentBrowsing: Bool {
@@ -426,6 +466,33 @@ final class BrowserTabPool: ObservableObject {
         return stopped
     }
 
+    /// [T-stop-scope] Whether `tabId`'s page load belongs to `owner`'s tool
+    /// calls. The pool is shared with every sub agent of the chat, so a
+    /// Stop from the chat (owner = the chat, or nil) must leave the agents'
+    /// tabs loading, and an agent's own stop must leave everyone else's.
+    private func loadBelongs(tabId: Int, to owner: String?) -> Bool {
+        let tagged = tabOwner[tabId]
+        if isPrivileged(owner) { return tagged == nil || tagged == sessionId }
+        return tagged == owner
+    }
+
+    /// `hasLoadingTab`, limited to the tabs `owner` drives.
+    func hasLoadingTab(owner: String?) -> Bool {
+        tabs.contains { $0.manager.isLoading && loadBelongs(tabId: $0.id, to: owner) }
+    }
+
+    /// `stopAllLoading()`, limited to the tabs `owner` drives. Returns the
+    /// number of tabs that were actually loading.
+    @discardableResult
+    func stopLoading(owner: String?) -> Int {
+        var stopped = 0
+        for tab in tabs where tab.manager.isLoading && loadBelongs(tabId: tab.id, to: owner) {
+            tab.manager.stopLoading()
+            stopped += 1
+        }
+        return stopped
+    }
+
     init() {
         // Restore the persisted UA preference and global custom viewport
         // (0 = not set → fall back to UA).
@@ -435,10 +502,18 @@ final class BrowserTabPool: ObservableObject {
         #if DEBUG
         Self.debugInstance = self
         #endif
+        #if os(iOS)
+        // [FEAT-261108-05] Keep this pool's tabs in a window (hidden anchor).
+        WebViewPlacement.shared.registerPool(self)
+        #endif
     }
 
     deinit {
         idleTimer?.invalidate()
+        #if os(iOS)
+        // [FEAT-261108-05] The anchor lets go of this pool's web views.
+        Task { @MainActor in WebViewPlacement.shared.poolDidDeinit() }
+        #endif
         // Registry holds a weak ref and lazily compacts stale entries on
         // every operation, so we don't need to unregister explicitly here
         // (deinit is nonisolated; hopping to MainActor isn't safe).
@@ -547,10 +622,25 @@ final class BrowserTabPool: ObservableObject {
             tabId: nextId)
     }
 
+    /// A tab the user opened (the browser's + button, a link opened from the
+    /// chat): `newTab()` marks every new tab `inUse`, which is right for the
+    /// agent (its implicit-tab requests must not land on a tab it just made)
+    /// but put the "Minis is browsing" cover over the user's own tab until
+    /// the turn ended. This one is idle at once, as Windows'
+    /// `new_tab_for_ui` (pool.rs).
+    func newTabForUI(url: String? = nil) -> BrowserActionResult {
+        let result = newTab(url: url)
+        if let id = result.tabId, let idx = tabs.firstIndex(where: { $0.id == id }) {
+            tabs[idx].inUse = false
+            tabs[idx].lastActivityDate = Date()
+        }
+        return result
+    }
+
     /// Open a URL in a new tab, or in the current tab if at max capacity.
     func openURL(_ url: URL) {
         if tabs.count < Self.maxTabs {
-            _ = newTab()
+            _ = newTabForUI()
             activeManager?.loadURL(url.absoluteString)
         } else {
             // At capacity — load in current tab
@@ -798,6 +888,11 @@ final class BrowserTabPool: ObservableObject {
             url: input.url,
             tabId: input.tabId
         )
+        nextActivityId += 1
+        let activityId = nextActivityId
+        agentActivities.append(AgentActivity(id: activityId, action: input.action,
+                                             detail: Self.activityDetail(input), tabId: input.tabId))
+        defer { agentActivities.removeAll { $0.id == activityId } }
         do {
             let result = try await executeInner(action: input, singleTab: singleTab, owner: owner)
             BrowserResourceMonitor.shared.actionDidFinish(
@@ -835,7 +930,10 @@ final class BrowserTabPool: ObservableObject {
             // Pass input.url through so the new tab actually loads it — Android
             // already does this (BrowserTabPool.kt NEW_TAB branch).
             // [T-ios-new-tab-url-dropped]
-            return newTab(url: input.url, owner: owner)
+            let created = newTab(url: input.url, owner: owner)
+            // [FEAT-261108-05] Anchor the new tab before its page loads.
+            anchorSyncNow()
+            return created
         case .closeTab:
             let tabId = input.tabId ?? implicitDefault
             if let owner, !mayUse(tabId: tabId, owner: owner) { return notYourTabError(tabId, owner: owner) }
@@ -1059,6 +1157,10 @@ final class BrowserTabPool: ObservableObject {
         if input.action == .setUserAgent, let profile = input.userAgent {
             return setUserAgent(profile, onTab: targetId, manager: manager)
         }
+        // [FEAT-261108-05] The tab is in a window (anchor or visible UI)
+        // before the action starts; log what WebKit thinks of it.
+        anchorSyncNow()
+        anchorProbe(manager: manager, tabId: targetId, phase: "before", action: input.action.rawValue)
         let managerStart = CFAbsoluteTimeGetCurrent()
         logger.info("[PoolTiming] manager_execute_start elapsed=\(Int((managerStart - poolStart) * 1000))ms tab=\(targetId) action=\(input.action.rawValue)")
         let result: BrowserActionResult
@@ -1081,6 +1183,7 @@ final class BrowserTabPool: ObservableObject {
             }
             let managerMs = Int((CFAbsoluteTimeGetCurrent() - managerStart) * 1000)
             logger.info("[PoolTiming] manager_execute_done elapsed=\(managerMs)ms tab=\(targetId) action=\(input.action.rawValue)")
+            anchorProbe(manager: manager, tabId: targetId, phase: "after", action: input.action.rawValue)
             // If the registry preempted this tab while we were awaiting,
             // surface the friendly retry hint instead of whatever WebKit
             // produced as the final state. Consume the flag so the agent's
@@ -1132,6 +1235,8 @@ final class BrowserTabPool: ObservableObject {
             // about the dialog explains the wedge, so this is the last chance to
             // tell the model — losing it here would be a silent, permanent drop.
             let deadTabDialogReport = manager.drainInterceptedDialogReport()
+            // [FEAT-261108-05] The state of the wedged tab, before it is dropped.
+            anchorProbe(manager: manager, tabId: targetId, phase: "dead", action: input.action.rawValue)
             let (newId, deadURL) = rebuildDeadTab(oldId: targetId)
             logger.warning("[PoolTiming] action_DEAD elapsed=\(elapsed)s tab=\(targetId) action=\(input.action.rawValue) abortedByCaller=\(dead.abortedByCaller) → rebuilt as tab \(newId)")
             let urlPart = deadURL.isEmpty ? "" : " while on \(deadURL)"
@@ -1634,6 +1739,7 @@ final class BrowserTabPool: ObservableObject {
             tab.manager.setViewport(width: vp.width, height: vp.height,
                                     profile: profile, customUA: tab.manager.effectiveUserAgent)
         }
+        anchorSyncNow()
     }
 
     /// Browser Settings: make `profile` the global default and persist it.
@@ -1675,6 +1781,9 @@ final class BrowserTabPool: ObservableObject {
         // rebuilds the WebView once.
         let vp = resolvedViewportSize(for: profile)
         manager.setViewport(width: vp.width, height: vp.height, profile: profile, customUA: ua)
+        // [FEAT-261108-05] The rebuild made a new WKWebView: anchor it, and
+        // let the old one go.
+        anchorSyncNow()
         // The panel's title icon follows the selected tab's profile, which
         // lives on the manager; tell the pool's observers it may have changed.
         objectWillChange.send()
@@ -1713,7 +1822,7 @@ final class BrowserTabPool: ObservableObject {
     }
 
     nonisolated private static func storeURL(for sessionId: String) -> URL {
-        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let dir = AppDirectories.applicationSupport
             .appendingPathComponent("MinisChat/browser_tabs", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("\(sessionId).json")
@@ -1783,6 +1892,23 @@ final class BrowserTabPool: ObservableObject {
         } catch {
             logger.error("Failed to load persisted tab URLs: \(error.localizedDescription)")
         }
+    }
+
+    // MARK: - Window anchor (FEAT-261108-05)
+
+    /// Place every tab's web view now (WebViewPlacement). No-op off iOS.
+    private func anchorSyncNow() {
+        #if os(iOS)
+        WebViewPlacement.shared.syncPools()
+        #endif
+    }
+
+    /// One `[WebAnchor] probe` log line around a browser action.
+    private func anchorProbe(manager: BrowserUseManager, tabId: Int, phase: String, action: String) {
+        #if os(iOS)
+        WebViewPlacement.shared.probe(webView: manager.webView, tabId: tabId, sessionId: sessionId,
+                                      phase: phase, action: action)
+        #endif
     }
 
     /// Delete persisted tab data for a session (called on session delete).

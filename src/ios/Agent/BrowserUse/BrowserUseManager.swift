@@ -1,6 +1,8 @@
 import Foundation
 import WebKit
+#if canImport(UIKit)
 import UIKit
+#endif
 import os.log
 
 private let logger = AppLogger(category: "BrowserUse")
@@ -23,7 +25,7 @@ final class BrowserUseManager: NSObject, ObservableObject {
     private var lastRequestedURL: URL?
     @Published var canGoBack: Bool = false
     @Published var canGoForward: Bool = false
-    @Published var lastScreenshot: UIImage?
+    @Published var lastScreenshot: PlatformImage?
 
     // MARK: - Internal
 
@@ -147,7 +149,19 @@ final class BrowserUseManager: NSObject, ObservableObject {
         self.currentProfile = profile
         let vp = Self.resolveViewport(profile: profile, width: viewportWidth, height: viewportHeight)
         self.currentViewport = vp
+        #if os(iOS)
+        // [FIX-261109-11] The popup's own preferences: WebKit hands over the
+        // opener's object, and the headless gate switches text interaction
+        // per tab.
+        if let prefs = configuration.preferences.copy() as? WKPreferences {
+            configuration.preferences = prefs
+        }
+        #endif
+        #if os(iOS)
+        let wv = AgentTabWebView(frame: CGRect(x: 0, y: 0, width: vp.width, height: vp.height), configuration: configuration)
+        #else
         let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: vp.width, height: vp.height), configuration: configuration)
+        #endif
         wv.customUserAgent = Self.resolveUA(profile: profile, customString: customString)
         wv.allowsBackForwardNavigationGestures = true
         self.webView = wv
@@ -195,6 +209,26 @@ final class BrowserUseManager: NSObject, ObservableObject {
         // print button works even if it fires before the page finishes loading.
         config.userContentController.addUserScript(printBridgeScript())
 
+        #if os(iOS)
+        // [FIX-261108-06] Agent tabs only (previews build their own config):
+        // no Picture in Picture, no media start without a user action, video
+        // stays inline (never the system full-screen player), no element full
+        // screen. The script keeps play() and full screen as no-ops while the
+        // tab is headless; WebViewPlacement switches it per container. A
+        // window.open popup gets a copy of this configuration from WebKit.
+        config.allowsPictureInPictureMediaPlayback = false
+        config.mediaTypesRequiringUserActionForPlayback = .all
+        config.allowsInlineMediaPlayback = true
+        config.preferences.isElementFullscreenEnabled = false
+        config.userContentController.addUserScript(headlessMediaScript())
+        // [FIX-261109-08] The script's "denied while headless" reports.
+        config.userContentController.add(HeadlessPermissionReporter.shared,
+                                         name: HeadlessPermissionReporter.handlerName)
+        // [FIX-261109-11] File picker / clipboard answered while headless.
+        config.userContentController.add(HeadlessUIReporter.shared,
+                                         name: HeadlessUIReporter.handlerName)
+        #endif
+
         let vp = resolveViewport(profile: profile, width: viewportWidth, height: viewportHeight)
 
         // Force a fixed CSS viewport width when:
@@ -214,7 +248,12 @@ final class BrowserUseManager: NSObject, ObservableObject {
         // overrides per-request as well.
         config.defaultWebpagePreferences.preferredContentMode = wantsDesktop ? .desktop : .mobile
 
+        #if os(iOS)
+        // [FIX-261109-11] No keyboard while headless.
+        let webView = AgentTabWebView(frame: CGRect(x: 0, y: 0, width: vp.width, height: vp.height), configuration: config)
+        #else
         let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: vp.width, height: vp.height), configuration: config)
+        #endif
         webView.customUserAgent = resolveUA(profile: profile, customString: customString)
         webView.allowsBackForwardNavigationGestures = true
         return webView
@@ -241,6 +280,235 @@ final class BrowserUseManager: NSObject, ObservableObject {
         """
         return WKUserScript(source: js, injectionTime: .atDocumentStart, forMainFrameOnly: false)
     }
+
+    #if os(iOS)
+    // MARK: - Headless media (FIX-261108-06)
+
+    /// Gates the page-world switch below, so page code that does not know it
+    /// cannot call it. WebKit's own media suspension is the real barrier; this
+    /// script is the fallback for what it does not cover (a play() promise,
+    /// full screen, autoplay attributes).
+    static let headlessMediaToken = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+
+    /// Starts headless in every frame. `window.__minisMediaSet(token, bool)`
+    /// switches it (from WebViewPlacement via evaluateJavaScript); the top
+    /// frame passes the state to its child frames by postMessage, and a new
+    /// child frame asks its parent. While headless: play() resolves without
+    /// playing, video/audio are muted and lose autoplay (also elements added
+    /// later, and any element that starts playing anyway), requestFullscreen /
+    /// webkitRequestFullscreen / webkitEnterFullscreen do nothing and never
+    /// throw. Reading the DOM, loading media and its events are untouched.
+    /// When lifted, elements this script muted are unmuted (not played).
+    ///
+    /// [FIX-261109-08] Permissions, same switch: while headless,
+    /// geolocation calls the page's error callback with PERMISSION_DENIED,
+    /// getUserMedia / getDisplayMedia reject with NotAllowedError, and
+    /// DeviceOrientationEvent / DeviceMotionEvent.requestPermission resolve
+    /// "denied" - each reported once to HeadlessPermissionReporter. Answering
+    /// here keeps the request away from WebKit, which would otherwise remember
+    /// a denial: WebCore's Geolocation keeps "denied" for the page's lifetime,
+    /// and the media-capture manager auto-denies the origin's later requests
+    /// without a user gesture until the next navigation. A page the user then
+    /// opens in the sheet can still ask normally. This is also the only hook
+    /// for geolocation before iOS 27 (no public delegate callback there).
+    ///
+    /// [FIX-261109-11] System UI, same switch: while headless a click on a
+    /// file input is cancelled in the capture phase and showPicker() on one
+    /// does nothing (no file / photo / camera menu over the app; the native
+    /// runOpenPanel delegate is not used, because implementing it replaces
+    /// Safari's picker in the visible sheet too), and clipboard read /
+    /// readText reject NotAllowedError - each reported to HeadlessUIReporter.
+    static let headlessMediaScriptSource = """
+    (function () {
+      if (window.__minisMediaSet) { return; }
+      var TOKEN = '__MINIS_MEDIA_TOKEN__';
+      var headless = true;
+      var MUTED = '__minisMutedWhileHeadless';
+      var MP = HTMLMediaElement.prototype;
+      var origPlay = MP.play;
+      var origPause = MP.pause;
+      function quiet(el) {
+        try {
+          if (!el.muted) { el.muted = true; el[MUTED] = true; }
+          if (el.autoplay) { el.autoplay = false; }
+          if (!el.paused) { origPause.call(el); }
+        } catch (e) {}
+      }
+      function quietTree(node) {
+        try {
+          if (node instanceof HTMLMediaElement) { quiet(node); return; }
+          if (!node.getElementsByTagName) { return; }
+          var v = node.getElementsByTagName('video');
+          for (var i = 0; i < v.length; i++) { quiet(v[i]); }
+          var a = node.getElementsByTagName('audio');
+          for (var j = 0; j < a.length; j++) { quiet(a[j]); }
+        } catch (e) {}
+      }
+      MP.play = function () {
+        if (headless) { quiet(this); return Promise.resolve(); }
+        return origPlay.apply(this, arguments);
+      };
+      function noFullscreen(proto, name, returnsPromise) {
+        var orig = proto && proto[name];
+        if (typeof orig !== 'function') { return; }
+        proto[name] = function () {
+          if (headless) { return returnsPromise ? Promise.resolve() : undefined; }
+          return orig.apply(this, arguments);
+        };
+      }
+      noFullscreen(Element.prototype, 'requestFullscreen', true);
+      noFullscreen(Element.prototype, 'webkitRequestFullscreen', false);
+      noFullscreen(Element.prototype, 'webkitRequestFullScreen', false);
+      if (window.HTMLVideoElement) {
+        noFullscreen(HTMLVideoElement.prototype, 'webkitEnterFullscreen', false);
+        noFullscreen(HTMLVideoElement.prototype, 'webkitEnterFullScreen', false);
+      }
+      function report(kind) {
+        try { window.webkit.messageHandlers.minisHeadlessPermission.postMessage(kind); } catch (e) {}
+      }
+      var GP = window.Geolocation && Geolocation.prototype;
+      if (GP) {
+        var origGet = GP.getCurrentPosition;
+        var origWatch = GP.watchPosition;
+        var origClear = GP.clearWatch;
+        var nextFakeWatch = -1;
+        var deniedError = function (error) {
+          if (typeof error !== 'function') { return; }
+          setTimeout(function () {
+            try {
+              error({ code: 1, message: 'User denied Geolocation',
+                      PERMISSION_DENIED: 1, POSITION_UNAVAILABLE: 2, TIMEOUT: 3 });
+            } catch (e) {}
+          }, 0);
+        };
+        GP.getCurrentPosition = function (success, error) {
+          if (headless) { report('geolocation'); deniedError(error); return; }
+          return origGet.apply(this, arguments);
+        };
+        GP.watchPosition = function (success, error) {
+          if (headless) { report('geolocation'); deniedError(error); return nextFakeWatch--; }
+          return origWatch.apply(this, arguments);
+        };
+        GP.clearWatch = function (id) {
+          if (typeof id === 'number' && id < 0) { return; }
+          return origClear.apply(this, arguments);
+        };
+      }
+      function notAllowed() {
+        var err;
+        try { err = new DOMException('Permission denied', 'NotAllowedError'); }
+        catch (e) { err = new Error('Permission denied'); err.name = 'NotAllowedError'; }
+        return Promise.reject(err);
+      }
+      var MDP = window.MediaDevices && MediaDevices.prototype;
+      ['getUserMedia', 'getDisplayMedia'].forEach(function (name) {
+        var orig = MDP && MDP[name];
+        if (typeof orig !== 'function') { return; }
+        MDP[name] = function () {
+          if (headless) { report('media'); return notAllowed(); }
+          return orig.apply(this, arguments);
+        };
+      });
+      ['DeviceOrientationEvent', 'DeviceMotionEvent'].forEach(function (name) {
+        var C = window[name];
+        var orig = C && C.requestPermission;
+        if (typeof orig !== 'function') { return; }
+        C.requestPermission = function () {
+          if (headless) { report('motion'); return Promise.resolve('denied'); }
+          return orig.apply(C, arguments);
+        };
+      });
+      function reportUI(kind) {
+        try { window.webkit.messageHandlers.minisHeadlessUI.postMessage(kind); } catch (e) {}
+      }
+      function isFileInput(el) {
+        return el instanceof HTMLInputElement && String(el.type).toLowerCase() === 'file';
+      }
+      window.addEventListener('click', function (e) {
+        if (headless && isFileInput(e.target)) { e.preventDefault(); reportUI('file_picker'); }
+      }, true);
+      var IP = window.HTMLInputElement && HTMLInputElement.prototype;
+      var origShowPicker = IP && IP.showPicker;
+      if (typeof origShowPicker === 'function') {
+        IP.showPicker = function () {
+          if (headless && isFileInput(this)) { reportUI('file_picker'); return; }
+          return origShowPicker.apply(this, arguments);
+        };
+      }
+      var CP = window.Clipboard && Clipboard.prototype;
+      ['read', 'readText'].forEach(function (name) {
+        var orig = CP && CP[name];
+        if (typeof orig !== 'function') { return; }
+        CP[name] = function () {
+          if (headless) { reportUI('clipboard'); return notAllowed(); }
+          return orig.apply(this, arguments);
+        };
+      });
+      document.addEventListener('play', function (e) {
+        if (headless && e.target instanceof HTMLMediaElement) { quiet(e.target); }
+      }, true);
+      try {
+        new MutationObserver(function (records) {
+          if (!headless) { return; }
+          for (var i = 0; i < records.length; i++) {
+            var added = records[i].addedNodes;
+            for (var j = 0; j < added.length; j++) {
+              if (added[j].nodeType === 1) { quietTree(added[j]); }
+            }
+          }
+        }).observe(document, { childList: true, subtree: true });
+      } catch (e) {}
+      function tellFrames() {
+        try {
+          for (var i = 0; i < window.frames.length; i++) {
+            try { window.frames[i].postMessage({ __minisMedia: TOKEN, headless: headless }, '*'); } catch (e) {}
+          }
+        } catch (e) {}
+      }
+      function set(on) {
+        headless = !!on;
+        if (headless) {
+          quietTree(document);
+        } else {
+          try {
+            var l = document.querySelectorAll('video,audio');
+            for (var i = 0; i < l.length; i++) {
+              if (l[i][MUTED]) { l[i].muted = false; delete l[i][MUTED]; }
+            }
+          } catch (e) {}
+        }
+        tellFrames();
+      }
+      Object.defineProperty(window, '__minisMediaSet', {
+        value: function (token, on) { if (token === TOKEN) { set(on); } },
+        enumerable: false, configurable: false, writable: false
+      });
+      window.addEventListener('message', function (e) {
+        var d = e.data;
+        if (!d || d.__minisMedia !== TOKEN) { return; }
+        e.stopImmediatePropagation();
+        if (d.ask) {
+          try { e.source.postMessage({ __minisMedia: TOKEN, headless: headless }, '*'); } catch (x) {}
+          return;
+        }
+        if (window !== window.top && e.source === window.parent) { set(d.headless); }
+      }, true);
+      if (window !== window.top) {
+        try { window.parent.postMessage({ __minisMedia: TOKEN, ask: 1 }, '*'); } catch (e) {}
+      }
+    })();
+    """
+
+    private static func headlessMediaScript() -> WKUserScript {
+        let js = headlessMediaScriptSource.replacingOccurrences(of: "__MINIS_MEDIA_TOKEN__", with: headlessMediaToken)
+        return WKUserScript(source: js, injectionTime: .atDocumentStart, forMainFrameOnly: false)
+    }
+
+    /// The page-world call that switches the script (true = headless).
+    static func headlessMediaCall(_ headless: Bool) -> String {
+        "window.__minisMediaSet && window.__minisMediaSet('\(headlessMediaToken)', \(headless)); undefined"
+    }
+    #endif
 
     // MARK: - Print Support
 
@@ -272,8 +540,16 @@ final class BrowserUseManager: NSObject, ObservableObject {
         controller.add(WeakScriptMessageHandler(self), name: Self.printMessageHandlerName)
     }
 
-    /// Present the iOS system print dialog for the current page contents.
+    /// Present the system print dialog for the current page contents.
     private func presentPrintDialog() {
+        #if os(macOS)
+        let printInfo = NSPrintInfo.shared.copy() as? NSPrintInfo ?? NSPrintInfo()
+        printInfo.jobDisposition = .spool
+        webView.printOperation(with: printInfo).runModal(for: webView.window ?? NSWindow(), delegate: nil,
+                                                         didRun: nil, contextInfo: nil)
+        #else
+        // [FIX-261109-11] Nobody can see a headless tab's page: no print sheet.
+        if HeadlessUIGate.suppress(.print, in: webView, host: webView.url?.host) { return }
         let printController = UIPrintInteractionController.shared
         let printInfo = UIPrintInfo.printInfo()
         printInfo.outputType = .general
@@ -287,6 +563,7 @@ final class BrowserUseManager: NSObject, ObservableObject {
                 logger.info("Print dialog completed=\(completed)")
             }
         }
+        #endif
     }
 
     // MARK: - Execute Action
@@ -396,8 +673,7 @@ final class BrowserUseManager: NSObject, ObservableObject {
                            abs(savedFrame.size.height - targetSize.height) > 0.5
         if shouldResize {
             webView.frame = CGRect(origin: savedFrame.origin, size: targetSize)
-            webView.setNeedsLayout()
-            webView.layoutIfNeeded()
+            webView.layoutNow()
             try? await Task.sleep(nanoseconds: 120_000_000)
         }
         do {
@@ -912,8 +1188,7 @@ final class BrowserUseManager: NSObject, ObservableObject {
                            abs(savedFrame.size.height - targetSize.height) > 0.5
         if shouldResize {
             webView.frame = CGRect(origin: savedFrame.origin, size: targetSize)
-            webView.setNeedsLayout()
-            webView.layoutIfNeeded()
+            webView.layoutNow()
             // Let the page re-flow at the new visual viewport before snapshotting.
             try? await Task.sleep(nanoseconds: 120_000_000) // 120ms
         }
@@ -985,7 +1260,7 @@ final class BrowserUseManager: NSObject, ObservableObject {
     // tests run the exact encoder setting and metadata line. No behaviour change.
 
     /// The JPEG the screenshot action returns and writes.
-    nonisolated static func screenshotJPEGData(_ image: UIImage) -> Data? {
+    nonisolated static func screenshotJPEGData(_ image: PlatformImage) -> Data? {
         image.jpegData(compressionQuality: 0.8)
     }
 
@@ -1942,8 +2217,7 @@ final class BrowserUseManager: NSObject, ObservableObject {
         guard needsResize else { return }
 
         webView.frame = CGRect(origin: webView.frame.origin, size: target)
-        webView.setNeedsLayout()
-        webView.layoutIfNeeded()
+        webView.layoutNow()
         // Force the page's CSS visual viewport to recompute at the restored
         // width — a frame change alone does not reliably reflow an
         // already-laid-out page.
@@ -1968,7 +2242,7 @@ final class BrowserUseManager: NSObject, ObservableObject {
         webView.evaluateJavaScript(
             "if (document.activeElement && document.activeElement.blur) { document.activeElement.blur(); }",
             completionHandler: nil)
-        webView.endEditing(true)
+        webView.endEditingNow()
     }
 
     // MARK: - User Navigation
@@ -2346,8 +2620,19 @@ final class BrowserUseManager: NSObject, ObservableObject {
 // MARK: - WKNavigationDelegate
 
 extension BrowserUseManager: WKNavigationDelegate {
+    /// [FIX-261108-06] A new document starts headless: re-send this tab's
+    /// media state (lifted while a visible container shows it).
+    nonisolated func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        #if os(iOS)
+        Task { @MainActor in WebViewPlacement.shared.mediaNavigated(webView) }
+        #endif
+    }
+
     nonisolated func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         Task { @MainActor in
+            #if os(iOS)
+            WebViewPlacement.shared.mediaNavigated(webView)
+            #endif
             self.isLoading = false
             self.loadError = nil  // [T-ios-webview-error-ui]
             self.currentURL = webView.url?.absoluteString ?? self.currentURL
@@ -2783,6 +3068,44 @@ extension BrowserUseManager: WKUIDelegate {
                                 defaultText: defaultText, defaultResponse: "null")
         completionHandler(nil)
     }
+
+    #if os(iOS)
+    // MARK: Permissions — prompt only where the user can see the page
+    //
+    // [FIX-261109-08] With none of these implemented WebKit behaves as if
+    // they returned .prompt, so a page in a headless agent tab (on the hidden
+    // anchor) put the system location prompt over the whole app. Headless:
+    // deny without a prompt. In a visible container the user opened (agent
+    // browser sheet / full screen / floating window): .prompt, WebKit's usual
+    // flow. The state is WebViewPlacement's headless switch, the one the media
+    // suspension uses. These are the backstop: while headless the agent-tab
+    // script answers first, so WebKit sees (and caches) no denial. There is no
+    // public "user gesture" flag; agent clicks only happen headless, where
+    // everything is denied, and the user's own taps happen in a visible one.
+
+    @available(iOS 27.0, *)
+    func webView(_ webView: WKWebView,
+                 requestGeolocationPermissionFor origin: WKSecurityOrigin,
+                 initiatedByFrame frame: WKFrameInfo,
+                 decisionHandler: @escaping @MainActor @Sendable (WKPermissionDecision) -> Void) {
+        decisionHandler(WebViewPlacement.shared.permissionDecision(kind: .geolocation, host: origin.host, webView: webView))
+    }
+
+    func webView(_ webView: WKWebView,
+                 requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+                 initiatedByFrame frame: WKFrameInfo,
+                 type: WKMediaCaptureType,
+                 decisionHandler: @escaping @MainActor @Sendable (WKPermissionDecision) -> Void) {
+        decisionHandler(WebViewPlacement.shared.permissionDecision(kind: .media, host: origin.host, webView: webView))
+    }
+
+    func webView(_ webView: WKWebView,
+                 requestDeviceOrientationAndMotionPermissionFor origin: WKSecurityOrigin,
+                 initiatedByFrame frame: WKFrameInfo,
+                 decisionHandler: @escaping @MainActor @Sendable (WKPermissionDecision) -> Void) {
+        decisionHandler(WebViewPlacement.shared.permissionDecision(kind: .motion, host: origin.host, webView: webView))
+    }
+    #endif
 }
 
 // MARK: - WeakScriptMessageHandler
