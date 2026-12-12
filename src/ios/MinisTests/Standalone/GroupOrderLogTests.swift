@@ -286,6 +286,8 @@ check("sync-inbound-legacy / restore-merge: same id, and both same-name collapse
       && engine.contains("detail: \"path=same-name winner=local collapsed=")
       && engine.contains("detail: \"path=same-name winner=remote collapsed="))
 check("restore-merge: the fallback restore path", backup.contains("store.applyConfig(local, orderReason: \"restore-merge\")"))
+check("restore-merge: the restore-only merge (iOS 16 and 17+) is applied with that reason",
+      backup.contains("store.applyConfig(outcome.config, orderReason: \"restore-merge\")"))
 check("entry-prune: removing an instance, removing an entry, a model list refresh",
       count(store, "GroupOrderLog.noteAll(reason: \"entry-prune\",") == 3
       && ["cause=remove-instance", "cause=remove-entry", "cause=replace-entries"].allSatisfy { store.contains($0) })
@@ -305,8 +307,12 @@ check("each whole-config line is written BEFORE the assignment it describes",
 
 print("\n2d. Nobody else writes a member list")
 let writer = try! NSRegularExpression(pattern: #"memberEntryIds\s*(=[^=]|\.(append|remove|insert|move|swapAt|sort|removeAll|replaceSubrange)\b)|memberEntryIds\[[^\]]+\]\s*="#)
+// [T-b01-restore-merge] BackupImporter+Categories.swift: the restore-only merge
+// (BackupProviderMerge) builds the restored groups' member lists; its result is
+// applied through applyConfig(orderReason: "restore-merge"), checked above.
 let known: Set<String> = ["ProviderConfigStore.swift", "ModelGroup.swift", "CloudSyncEngine.swift", "GroupsCollection.swift",
-                          "ModelGroupDetailView.swift", "UnifiedModelPicker.swift", "DebugRPCProviderChat.swift"]
+                          "ModelGroupDetailView.swift", "UnifiedModelPicker.swift", "DebugRPCProviderChat.swift",
+                          "BackupImporter+Categories.swift"]
 var writers = Set<String>()
 if let walker = FileManager.default.enumerator(at: iosRoot, includingPropertiesForKeys: nil) {
     for case let url as URL in walker where url.pathExtension == "swift" && !url.path.contains("/MinisTests/") {

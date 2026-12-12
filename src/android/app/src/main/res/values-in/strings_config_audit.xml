@@ -5,4 +5,22 @@
 <resources>
     <string name="config_audit_detail_status">Status</string>
     <string name="config_audit_detail_reverted">Dikembalikan</string>
+    <string name="config_audit_summary_header">Ringkasan perubahan yang disetujui</string>
+    <string name="config_audit_detail_title">Detail Perubahan</string>
+    <string name="config_audit_detail_changed_by">Diubah oleh</string>
+    <string name="config_audit_detail_requested">Diminta</string>
+    <string name="config_audit_detail_resolved">Diselesaikan</string>
+    <string name="config_audit_detail_note">Catatan dari asisten</string>
+    <string name="config_audit_detail_what_changed">Apa yang berubah</string>
+    <string name="config_audit_detail_predates">Catatan ini lebih lama dari deskripsi yang dapat dibaca, sehingga hanya perubahan mentah yang ditampilkan.</string>
+    <string name="config_audit_detail_raw">Perubahan mentah</string>
+    <string name="config_audit_detail_setting">Pengaturan</string>
+    <string name="config_audit_detail_before">Sebelum</string>
+    <string name="config_audit_detail_after">Sesudah</string>
+    <string name="config_audit_detail_revert">Batalkan Perubahan Ini</string>
+    <string name="config_audit_revert_undoes">Ini membatalkan:</string>
+    <string name="config_audit_actor_assistant">Asisten</string>
+    <string name="config_audit_actor_you">Anda</string>
+    <string name="config_audit_actor_assistant_revert">Asisten (pembatalan)</string>
+    <string name="config_audit_actor_you_revert">Anda (pembatalan)</string>
 </resources>

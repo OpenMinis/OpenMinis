@@ -25,17 +25,40 @@ object ToolTitleReminder {
     const val TEXT = "<system-reminder>$MARKER This is a soft reminder. " +
         "This tool call has no `tool_title`; please include a short one next time.</system-reminder>"
 
+    /**
+     * [FIX-261031-16] For a call that put its title under `title`. Same marker,
+     * so [stripForDisplay] removes it too. Mirrors iOS `wrongKeyText`.
+     */
+    const val WRONG_KEY_TEXT = "<system-reminder>$MARKER This tool call put its title in `title`, " +
+        "but the parameter is named `tool_title`. Please use `tool_title` next time.</system-reminder>"
+
     /** True when the call has no usable title: absent, not a string, or blank. */
-    fun isMissingTitle(args: JSONObject): Boolean {
-        val v = args.opt("tool_title") as? String ?: return true
-        return v.isBlank()
-    }
+    fun isMissingTitle(args: JSONObject): Boolean = nonBlank(args, "tool_title") == null
+
+    /**
+     * [FIX-261031-16] The title to show for a call: `tool_title`, else `title`.
+     * DeepSeek models write it under `title` on about half their calls (10-31
+     * tester data) and keep doing so once it is in the history; the card then
+     * fell back to the tool name although the model had written a title.
+     */
+    fun titleOf(args: JSONObject): String? = nonBlank(args, "tool_title") ?: nonBlank(args, "title")
+
+    /** [titleOf] for stored / raw arguments; null when they do not parse. */
+    fun titleOf(argsJson: String): String? =
+        runCatching { JSONObject(argsJson) }.getOrNull()?.let { titleOf(it) }
+
+    /** The call has no `tool_title` but carries one under `title`. */
+    fun usesWrongKey(args: JSONObject): Boolean = isMissingTitle(args) && nonBlank(args, "title") != null
+
+    private fun nonBlank(args: JSONObject, key: String): String? =
+        (args.opt(key) as? String)?.takeIf { it.isNotBlank() }
 
     /** Only tools whose schema asks for a title; MCP tools etc. are never "missing" one. */
     fun declaresTitle(parameterNames: Collection<String>): Boolean = "tool_title" in parameterNames
 
     /** Append the note after the real output. */
-    fun appending(content: String): String = if (content.isEmpty()) TEXT else content + "\n\n" + TEXT
+    fun appending(content: String, note: String = TEXT): String =
+        if (content.isEmpty()) note else content + "\n\n" + note
 
     private val displayRe = Regex("""\n*<system-reminder>\[minis:tool-title-reminder\][\s\S]*?</system-reminder>""")
 

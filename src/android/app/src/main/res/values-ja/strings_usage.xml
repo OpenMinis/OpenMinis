@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="usage_range_today">今日</string>
+    <string name="usage_range_7d">7日間</string>
+    <string name="usage_range_30d">30日間</string>
+    <string name="usage_range_all">すべて</string>
+    <string name="usage_range_caption_fmt">%1$s ・ 現地時間</string>
+    <string name="usage_total_tokens">合計トークン（キャッシュ含む）</string>
+    <string name="usage_non_cached_fmt">キャッシュ読み取りを除く %1$s</string>
+    <string name="usage_daily_avg_fmt">1日平均 %1$s</string>
+    <string name="usage_active_days_fmt">稼働 %1$d/%2$d 日</string>
+    <string name="usage_seg_input">入力</string>
+    <string name="usage_seg_cache_write">キャッシュ書き込み</string>
+    <string name="usage_seg_cache_read">キャッシュ読み取り</string>
+    <string name="usage_seg_output">出力</string>
+    <string name="usage_cache_hit">キャッシュヒット率</string>
+    <string name="usage_cache_basis_fmt">入力の %1$s に基づく</string>
+    <string name="usage_trend">推移</string>
+    <string name="usage_trend_peak_fmt">ピーク %1$s</string>
+    <string name="usage_today_short">今日</string>
+    <string name="usage_a11y_chart_fmt">使用量のグラフ。合計 %1$s トークン、最大は %3$s の %2$s</string>
+    <string name="usage_dim_provider">プロバイダー</string>
+    <string name="usage_dim_model">モデル</string>
+    <string name="usage_merge_models">同じモデルをまとめる</string>
+    <plurals name="usage_n_models">
+        <item quantity="other">%1$d 個のモデル</item>
+    </plurals>
+    <plurals name="usage_n_providers">
+        <item quantity="other">%1$d 個のプロバイダー</item>
+    </plurals>
+    <string name="usage_other_fmt">その他 (%1$d)</string>
+    <string name="usage_removed_instances">削除されたインスタンス</string>
+    <string name="usage_instance_unknown">インスタンス未記録</string>
+    <string name="usage_unknown_provider">不明</string>
+    <string name="usage_unknown_model">不明なモデル</string>
+    <string name="usage_raw_ids_fmt">元の ID: %1$s</string>
+    <string name="usage_detail_fresh_input">新規の入力</string>
+    <string name="usage_empty_all">使用データはまだありません。チャットをすると、ここにトークン使用量が表示されます。</string>
+    <string name="usage_empty_range">この期間の使用量はありません</string>
+    <string name="usage_show_all">全期間を表示</string>
+    <string name="usage_error">使用量を読み取れませんでした</string>
+    <string name="usage_retry">再試行</string>
+    <string name="usage_note_retained">現在残っているチャットに基づきます。削除したチャットは集計されません。</string>
+    <string name="usage_note_background">タイトル生成やコンテキスト圧縮などのバックグラウンド呼び出しは含みません。</string>
+    <string name="usage_counting_header">集計</string>
+    <string name="usage_counting_footer">使用量は、このページを開くたびにチャットから算出されます。ここでの選択は、このデバイスで集計する対象を変えるだけで、チャットや数値が削除されることはありません。</string>
+    <string name="usage_new_period">新しい期間を開始</string>
+    <string name="usage_new_period_hint">今から集計します。たとえば、請求サイクルの開始時に使います。</string>
+    <string name="usage_counting_since_fmt">%1$s から集計中。タップすると今から集計し直します。</string>
+    <string name="usage_count_all_again">すべての使用量を再び集計</string>
+    <string name="usage_hide_removed">削除したプロバイダーを非表示</string>
+    <string name="usage_hide_removed_hint">設定 → プロバイダーで削除したプロバイダーの使用量を除外します。</string>
+    <string name="usage_new_period_confirm_title">新しい期間を開始しますか？</string>
+    <string name="usage_new_period_confirm_body">現在より前の使用量は、このページで集計されなくなります。何も削除されません。「すべての使用量を再び集計」で元に戻せます。</string>
+    <string name="usage_new_period_confirm">開始</string>
+</resources>

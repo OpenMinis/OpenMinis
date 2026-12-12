@@ -136,14 +136,12 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.RadioButtonChecked
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import com.openminis.app.BuildConfig
 import com.openminis.app.R
 import com.openminis.app.data.FileMentionIndex
 import com.openminis.app.logging.AppLogger
 import com.openminis.app.ui.components.MinisAlertDialog
-import com.openminis.app.ui.components.MinisMenu
 import com.openminis.app.ui.components.MinisMenuDivider
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Surface
@@ -186,6 +184,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.boundsInWindow
@@ -230,6 +229,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -594,6 +595,10 @@ private fun ToolPreviewThumbnail(
                 (remember(block.content, block.toolStatus, block.toolTitle) { parseHelperBlock(block) }.phase as? HelperPhase.Running)?.tool != null
             )
     val subAgentGlow = helperAccent()
+    // [UI-261119-03] Fainter in light mode: there the violet is the darker,
+    // more saturated #734DED and file tiles are light, so the same alpha
+    // read as a heavy wash rather than a glow.
+    val subAgentGlowPeak = SubAgentTileGlow.peakAlpha(ChatColors.isDark)
     Box(
         modifier = Modifier
             .size(width = 100.dp, height = 65.dp)
@@ -642,7 +647,7 @@ private fun ToolPreviewThumbnail(
                 // band was opaque enough to hide it; a 22dp one is not.
                 //
                 // Overlapping doubles how much colour each pixel receives, so
-                // the peak alpha is halved to 0.11 to pay for it — the tuning
+                // the peak alpha is halved to 0.11 (SubAgentTileGlow) to pay for it — the tuning
                 // target is the INTEGRAL over the band, not the per-stroke
                 // value.
                 //
@@ -666,7 +671,7 @@ private fun ToolPreviewThumbnail(
                 while (inset < band) {
                     val t = inset / band
                     val fade = (1f - t)
-                    val alpha = 0.11f * fade * fade * fade
+                    val alpha = subAgentGlowPeak * fade * fade * fade
                     val w = size.width - inset * 2
                     val h = size.height - inset * 2
                     // Stop before the rect degenerates. A 32dp band just clears
@@ -1006,6 +1011,18 @@ private fun ToolPreviewThumbnail(
 // combinedClickable on the pager chevrons.
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 /**
+ * Peak per-stroke alpha of the inner glow on a sub agent's tool preview tile.
+ * [UI-261119-03] Light mode gets less: its violet is darker and more
+ * saturated, and it lies on light file tiles as well as dark ones.
+ */
+internal object SubAgentTileGlow {
+    const val PEAK_ALPHA_DARK = 0.11f
+    const val PEAK_ALPHA_LIGHT = 0.07f
+
+    fun peakAlpha(isDark: Boolean): Float = if (isDark) PEAK_ALPHA_DARK else PEAK_ALPHA_LIGHT
+}
+
+/**
  * [T-android-toolbar-gap] The floating tool bar's geometry, shared with the
  * chat list's bottom reserve so the two cannot drift apart.
  *
@@ -1024,6 +1041,10 @@ internal object FloatingToolBarMetrics {
      * reserve the preview-ON state always had (6 + 65 + 8 = 79dp).
      */
     val ROW_GAP = 8.dp
+    /** [FIX-261118-04] A pager chevron's touch target (the glyph stays 18dp). */
+    val PAGER_TOUCH_WIDTH = 28.dp
+    /** How much of that target is air on the glyph's outer side. */
+    val PAGER_TOUCH_AIR = 5.dp
 
     /** How far the bar's visible top (the thumbnail's, when shown) sits above the list's bottom edge. */
     fun visibleTop(previewEnabled: Boolean) =
@@ -1042,6 +1063,8 @@ internal fun FloatingToolStatusBar(
     // dueling local-remember sheets, no LaunchedEffect(lastIndex) page
     // jumps when a new tool starts mid-view).
     onOpenDetail: (String) -> Unit = {},
+    // [UI-261101-09] What the bar's glass samples; null keeps the plain fill.
+    backdrop: ChatBackdrop? = null,
 ) {
     var currentIndex by remember { mutableStateOf(toolBlocks.lastIndex.coerceAtLeast(0)) }
     val lastIndex = toolBlocks.lastIndex
@@ -1093,6 +1116,10 @@ internal fun FloatingToolStatusBar(
         block.toolStatus == ToolBlockStatus.PENDING
     val toolAccent = toolAccentColor(block.toolName)
     val previewEnabled = LocalToolPreviewEnabled.current
+    // [PAR-261101-09] The thumbnail on the trailing side, swapping places with
+    // the pager, so it covers less of the chat text, which runs along the
+    // leading side (iOS 2942cec42). Off the preview there is nothing to swap.
+    val previewTrailing = LocalToolPreviewTrailing.current && previewEnabled
     // [T-tool-preview-longpress-close] Long-press shortcuts for the Appearance
     // setting (port of iOS 277d5ce1b / b556ea8f8): the title area toggles the
     // preview window, the thumbnail closes it. The pager chevrons keep their
@@ -1109,6 +1136,10 @@ internal fun FloatingToolStatusBar(
             ).show()
         }
     }
+    fun setToolPreviewTrailing(trailing: Boolean) {
+        com.openminis.app.ui.settings.getAppearancePrefs(context).edit()
+            .putBoolean(com.openminis.app.ui.settings.KEY_TOOL_PREVIEW_TRAILING, trailing).apply()
+    }
 
     // iOS layout: ZStack(alignment: .bottomLeading)
     // Thumbnail (100×65dp) floats ABOVE the status bar (38dp tall)
@@ -1117,7 +1148,103 @@ internal fun FloatingToolStatusBar(
     val barHeight = FloatingToolBarMetrics.BAR_HEIGHT
     val thumbnailOverhang = thumbnailHeight - barHeight  // 27dp above bar
     val thumbnailInset = 10.dp
-    val barStartPadding = if (previewEnabled) thumbnailWidth + thumbnailInset + 8.dp else 12.dp
+    val thumbnailRoom = thumbnailWidth + thumbnailInset + 8.dp
+    // [FIX-261118-04] The pager's chevrons carry 5dp of air on their outer
+    // side now (their touch target); the side the pager is on gives that
+    // much of its 12dp back, so the glyph is where it was.
+    val hasPager = toolBlocks.size > 1
+    val pagerAir = if (hasPager) FloatingToolBarMetrics.PAGER_TOUCH_AIR else 0.dp
+    val barStartPadding = when {
+        previewEnabled && !previewTrailing -> thumbnailRoom
+        previewTrailing -> 12.dp - pagerAir
+        else -> 12.dp
+    }
+    val barEndPadding = if (previewTrailing) thumbnailRoom else 12.dp - pagerAir
+
+    @Composable
+    fun Pager() {
+        if (toolBlocks.size > 1) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(0.dp),
+            ) {
+                // [FIX-261118-04] The chevron is drawn at 18dp as before, in
+                // a touch target of 28dp by the bar's height: 18dp alone was
+                // hard to hit.
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(width = FloatingToolBarMetrics.PAGER_TOUCH_WIDTH, height = barHeight)
+                        // [T-android-tool-pager-longpress] Long-press jumps
+                        // to the first call. A turn can carry 60+ tool
+                        // calls, and stepping back one at a time is the
+                        // only way to reach the start otherwise. The
+                        // enabled guard already blocks both gestures at
+                        // index 0, so neither can move out of range.
+                        .combinedClickable(
+                            enabled = currentIndex > 0,
+                            indication = null,
+                            interactionSource = remember { MutableInteractionSource() },
+                            onLongClick = { currentIndex = 0 },
+                            onClick = { if (currentIndex > 0) currentIndex-- },
+                        ),
+                ) {
+                    Icon(
+                        Icons.Default.ChevronLeft,
+                        contentDescription = "Previous",
+                        tint = if (currentIndex > 0) MaterialTheme.colorScheme.onSurface
+                               else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f),
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                val positionLabel = stringResource(
+                    R.string.tool_pager_position,
+                    currentIndex + 1,
+                    toolBlocks.size,
+                )
+                // [FIX-261118-04] One line at any count: a four-digit counter
+                // used to be able to wrap; see ToolPagerCounterRules.
+                ToolPagerCounter(
+                    current = currentIndex + 1,
+                    total = toolBlocks.size,
+                    // [T-android-tool-pager-a11y] Say what this counts.
+                    // It sits immediately right of the tool TITLE, so when
+                    // that title belongs to a sub agent the bare "3/12"
+                    // reads as that agent's progress. It is neither — it
+                    // pages the whole conversation's tool calls. Sighted
+                    // users can infer this by paging; a screen reader
+                    // otherwise announces only two numbers.
+                    modifier = Modifier.semantics {
+                        contentDescription = positionLabel
+                    },
+                )
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(width = FloatingToolBarMetrics.PAGER_TOUCH_WIDTH, height = barHeight)
+                        // [T-android-tool-pager-longpress] Long-press jumps
+                        // to the last call — the live one while a turn is
+                        // still running, which is the position this bar
+                        // resets to on its own.
+                        .combinedClickable(
+                            enabled = currentIndex < toolBlocks.lastIndex,
+                            indication = null,
+                            interactionSource = remember { MutableInteractionSource() },
+                            onLongClick = { currentIndex = toolBlocks.lastIndex },
+                            onClick = { if (currentIndex < toolBlocks.lastIndex) currentIndex++ },
+                        ),
+                ) {
+                    Icon(
+                        Icons.Default.ChevronRight,
+                        contentDescription = "Next",
+                        tint = if (currentIndex < toolBlocks.lastIndex) MaterialTheme.colorScheme.onSurface
+                               else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f),
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        }
+    }
 
     Box(
         modifier = modifier
@@ -1130,12 +1257,14 @@ internal fun FloatingToolStatusBar(
                 .fillMaxWidth()
                 .height(barHeight)
                 .align(Alignment.BottomCenter)
-                .shadow(elevation = 8.dp, shape = RoundedCornerShape(10.dp), ambientColor = Color.Black.copy(alpha = 0.06f), spotColor = Color.Black.copy(alpha = 0.12f))
-                .background(ChatColors.inputBg, RoundedCornerShape(10.dp))
-                .border(0.5.dp, ChatColors.toolBorder, RoundedCornerShape(10.dp))
-                .padding(start = barStartPadding, end = 12.dp),
+                .chatGlass(backdrop, RoundedCornerShape(10.dp), GLASS_BAR)
+                .padding(start = barStartPadding, end = barEndPadding),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (previewTrailing) {
+                Pager()
+                Spacer(modifier = Modifier.width(6.dp))
+            }
             // Status icon
             if (isRunning) {
                 // [T-android-decorative-anim-perf] Clock-driven arc, not
@@ -1183,7 +1312,7 @@ internal fun FloatingToolStatusBar(
                         ) { onOpenCurrentDetail() },
                     overflow = TextOverflow.Ellipsis,
                 )
-                DropdownMenu(expanded = showBarMenu, onDismissRequest = { showBarMenu = false }) {
+                com.openminis.app.ui.components.GlassOrMaterialMenu(expanded = showBarMenu, onDismissRequest = { showBarMenu = false }) {
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.appearance_tool_preview_title)) },
                         trailingIcon = { if (previewEnabled) Icon(Icons.Default.Check, contentDescription = null) },
@@ -1196,75 +1325,7 @@ internal fun FloatingToolStatusBar(
             }
 
             // Pagination
-            if (toolBlocks.size > 1) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(0.dp),
-                ) {
-                    Icon(
-                        Icons.Default.ChevronLeft,
-                        contentDescription = "Previous",
-                        tint = if (currentIndex > 0) MaterialTheme.colorScheme.onSurface
-                               else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f),
-                        modifier = Modifier
-                            .size(18.dp)
-                            // [T-android-tool-pager-longpress] Long-press jumps
-                            // to the first call. A turn can carry 60+ tool
-                            // calls, and stepping back one at a time is the
-                            // only way to reach the start otherwise. The
-                            // enabled guard already blocks both gestures at
-                            // index 0, so neither can move out of range.
-                            .combinedClickable(
-                                enabled = currentIndex > 0,
-                                indication = null,
-                                interactionSource = remember { MutableInteractionSource() },
-                                onLongClick = { currentIndex = 0 },
-                                onClick = { if (currentIndex > 0) currentIndex-- },
-                            ),
-                    )
-                    val positionLabel = stringResource(
-                        R.string.tool_pager_position,
-                        currentIndex + 1,
-                        toolBlocks.size,
-                    )
-                    Text(
-                        "${currentIndex + 1}/${toolBlocks.size}",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        fontFamily = FontFamily.Monospace,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        // [T-android-tool-pager-a11y] Say what this counts.
-                        // It sits immediately right of the tool TITLE, so when
-                        // that title belongs to a sub agent the bare "3/12"
-                        // reads as that agent's progress. It is neither — it
-                        // pages the whole conversation's tool calls. Sighted
-                        // users can infer this by paging; a screen reader
-                        // otherwise announces only two numbers.
-                        modifier = Modifier.semantics {
-                            contentDescription = positionLabel
-                        },
-                    )
-                    Icon(
-                        Icons.Default.ChevronRight,
-                        contentDescription = "Next",
-                        tint = if (currentIndex < toolBlocks.lastIndex) MaterialTheme.colorScheme.onSurface
-                               else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f),
-                        modifier = Modifier
-                            .size(18.dp)
-                            // [T-android-tool-pager-longpress] Long-press jumps
-                            // to the last call — the live one while a turn is
-                            // still running, which is the position this bar
-                            // resets to on its own.
-                            .combinedClickable(
-                                enabled = currentIndex < toolBlocks.lastIndex,
-                                indication = null,
-                                interactionSource = remember { MutableInteractionSource() },
-                                onLongClick = { currentIndex = toolBlocks.lastIndex },
-                                onClick = { if (currentIndex < toolBlocks.lastIndex) currentIndex++ },
-                            ),
-                    )
-                }
-            }
+            if (!previewTrailing) Pager()
             // T170: stop button removed from the floating bar — only the
             // in-list ToolCallPill keeps the red square. Two stop affordances
             // on the same active tool felt redundant on tight screens.
@@ -1272,10 +1333,34 @@ internal fun FloatingToolStatusBar(
 
         // Layer 2: Thumbnail floating above the bar (iOS: ZStack overlay)
         if (previewEnabled) {
+            // [PAR-261101-09] Dragged across, it follows the finger towards the
+            // other side (16dp of give the wrong way) and moves when its
+            // travel passes 80dp; otherwise it goes back.
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            val towardsOtherSide = ToolPreviewDrag.towardsOtherSide(
+                trailing = previewTrailing,
+                rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl,
+            )
+            var dragPx by remember { mutableStateOf(0f) }
             Box(
                 modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(start = thumbnailInset),
+                    .align(if (previewTrailing) Alignment.TopEnd else Alignment.TopStart)
+                    .padding(start = if (previewTrailing) 0.dp else thumbnailInset, end = if (previewTrailing) thumbnailInset else 0.dp)
+                    // Absolute: the drag is in screen pixels, in RTL too.
+                    .absoluteOffset { androidx.compose.ui.unit.IntOffset(dragPx.toInt(), 0) }
+                    .pointerInput(previewTrailing, towardsOtherSide) {
+                        detectHorizontalDragGestures(
+                            onDragEnd = {
+                                val travel = with(density) { (dragPx * towardsOtherSide).toDp() }
+                                dragPx = 0f
+                                if (ToolPreviewDrag.moves(travel)) setToolPreviewTrailing(!previewTrailing)
+                            },
+                            onDragCancel = { dragPx = 0f },
+                        ) { change, delta ->
+                            change.consume()
+                            dragPx = ToolPreviewDrag.clamp(dragPx + delta, towardsOtherSide, with(density) { 16.dp.toPx() })
+                        }
+                    },
             ) {
                 // [T-android-browser-preview-thumb] Resolve the previous
                 // browser_use screenshot fallback here (toolBlocks is in
@@ -1292,14 +1377,43 @@ internal fun FloatingToolStatusBar(
                         }
                     }
                 }
-                ToolPreviewThumbnail(
-                    block = block,
-                    toolAccent = toolAccent,
-                    onClick = { onOpenCurrentDetail() },
-                    fallbackImagePath = fallbackImagePath,
-                    onLongClick = { showThumbMenu = true },
-                )
-                DropdownMenu(expanded = showThumbMenu, onDismissRequest = { showThumbMenu = false }) {
+                val previewTuck = LocalPreviewTuck.current
+                Box(
+                    if (previewTrailing && previewTuck != null) {
+                        Modifier.onGloballyPositioned {
+                            val bounds = it.boundsInRoot()
+                            previewTuck.thumbnailLeft = bounds.left
+                            // [PAR-261115-01] Which capsules it covers (toolCapsuleCap).
+                            previewTuck.thumbnailTop = bounds.top
+                            previewTuck.thumbnailBottom = bounds.bottom
+                        }
+                    } else {
+                        Modifier
+                    },
+                ) {
+                    ToolPreviewThumbnail(
+                        block = block,
+                        toolAccent = toolAccent,
+                        onClick = { onOpenCurrentDetail() },
+                        fallbackImagePath = fallbackImagePath,
+                        onLongClick = { showThumbMenu = true },
+                    )
+                }
+                com.openminis.app.ui.components.GlassOrMaterialMenu(expanded = showThumbMenu, onDismissRequest = { showThumbMenu = false }) {
+                    // [PAR-261101-09] Only the opposite side, named by where it lands.
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                stringResource(
+                                    if (towardsOtherSide > 0) R.string.tool_preview_move_right else R.string.tool_preview_move_left,
+                                ),
+                            )
+                        },
+                        onClick = {
+                            showThumbMenu = false
+                            setToolPreviewTrailing(!previewTrailing)
+                        },
+                    )
                     DropdownMenuItem(
                         text = {
                             Text(stringResource(R.string.tool_preview_close_menu), color = MaterialTheme.colorScheme.error)
@@ -1313,6 +1427,21 @@ internal fun FloatingToolStatusBar(
             }
         }
     }
+}
+
+/** [PAR-261101-09] The tool preview's drag to the other side of the bar. */
+internal object ToolPreviewDrag {
+    /** Travel past which a released thumbnail moves across. */
+    val MOVE_TRAVEL = 80.dp
+
+    /** +1 when the other side is to the right on screen, -1 when to the left. */
+    fun towardsOtherSide(trailing: Boolean, rtl: Boolean): Int = if (trailing != rtl) -1 else 1
+
+    fun moves(travel: androidx.compose.ui.unit.Dp): Boolean = travel > MOVE_TRAVEL
+
+    /** Free towards the other side, [give] pixels the wrong way. */
+    fun clamp(px: Float, towardsOtherSide: Int, give: Float): Float =
+        if (towardsOtherSide > 0) px.coerceAtLeast(-give) else px.coerceAtMost(give)
 }
 
 /**

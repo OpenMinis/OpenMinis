@@ -42,8 +42,13 @@ class RcloneConfigSyncRaceTest {
     @Test
     fun `the sync is serialised and skips remotes that are already synced`() {
         val src = ProductionSources.read("backup/remote/RcloneRemoteStore.kt")
-        assertTrue(src.contains("fun syncToRclone() = synchronized(syncLock) {"))
-        val body = src.substringAfter("fun syncToRclone()").substringBefore("private fun obscureViaRclone")
+        // [FIX-261030-61] The lock is bounded: a sync stuck on an unreachable
+        // server must not block every later create and delete for ever.
+        assertTrue(src.contains("fun syncToRclone(lockTimeoutMs: Long)"))
+        assertTrue(src.contains("syncLock.tryLock(lockTimeoutMs"))
+        assertTrue("gives up with a readable error", src.contains("throw StoreException("))
+        assertTrue(src.contains("private val syncLock = java.util.concurrent.locks.ReentrantLock()"))
+        val body = src.substringAfter("private fun syncToRcloneLocked()").substringBefore("private fun obscureViaRclone")
         assertTrue(body.contains("if (syncedFingerprints[r.name] == fp) continue"))
         assertTrue("recorded only after a successful create",
             body.indexOf("syncedFingerprints[r.name] = fp") > body.indexOf("\"config/create\""))

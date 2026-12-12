@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="usage_range_today">Dnes</string>
+    <string name="usage_range_7d">7 dní</string>
+    <string name="usage_range_30d">30 dní</string>
+    <string name="usage_range_all">Vše</string>
+    <string name="usage_range_caption_fmt">%1$s · místní čas</string>
+    <string name="usage_total_tokens">Celkem tokenů (včetně cache)</string>
+    <string name="usage_non_cached_fmt">Bez čtení cache %1$s</string>
+    <string name="usage_daily_avg_fmt">Denní průměr %1$s</string>
+    <string name="usage_active_days_fmt">Aktivní %1$d/%2$d dní</string>
+    <string name="usage_seg_input">Vstup</string>
+    <string name="usage_seg_cache_write">Zápis do cache</string>
+    <string name="usage_seg_cache_read">Čtení z cache</string>
+    <string name="usage_seg_output">Výstup</string>
+    <string name="usage_cache_hit">Míra zásahů cache</string>
+    <string name="usage_cache_basis_fmt">Z %1$s vstupu</string>
+    <string name="usage_trend">Trend</string>
+    <string name="usage_trend_peak_fmt">Maximum %1$s</string>
+    <string name="usage_today_short">Dnes</string>
+    <string name="usage_a11y_chart_fmt">Graf využití. Celkem %1$s tokenů, nejvíce %2$s dne %3$s</string>
+    <string name="usage_dim_provider">Poskytovatelé</string>
+    <string name="usage_dim_model">Modely</string>
+    <string name="usage_merge_models">Sloučit stejný model</string>
+    <plurals name="usage_n_models">
+        <item quantity="one">%1$d model</item>
+        <item quantity="few">%1$d modely</item>
+        <item quantity="many">%1$d modelu</item>
+        <item quantity="other">%1$d modelů</item>
+    </plurals>
+    <plurals name="usage_n_providers">
+        <item quantity="one">%1$d poskytovatel</item>
+        <item quantity="few">%1$d poskytovatelé</item>
+        <item quantity="many">%1$d poskytovatele</item>
+        <item quantity="other">%1$d poskytovatelů</item>
+    </plurals>
+    <string name="usage_other_fmt">Ostatní (%1$d)</string>
+    <string name="usage_removed_instances">Odebrané instance</string>
+    <string name="usage_instance_unknown">Instance není zaznamenána</string>
+    <string name="usage_unknown_provider">Neznámé</string>
+    <string name="usage_unknown_model">Neznámý model</string>
+    <string name="usage_raw_ids_fmt">Surová ID: %1$s</string>
+    <string name="usage_detail_fresh_input">Nový vstup</string>
+    <string name="usage_empty_all">Zatím žádná data o využití. Využití tokenů se zde zobrazí po konverzaci v chatu.</string>
+    <string name="usage_empty_range">V tomto období žádné využití</string>
+    <string name="usage_show_all">Zobrazit celé období</string>
+    <string name="usage_error">Využití se nepodařilo přečíst</string>
+    <string name="usage_retry">Zkusit znovu</string>
+    <string name="usage_note_retained">Vychází z chatů, které ještě máš; smazané chaty se nezapočítávají.</string>
+    <string name="usage_note_background">Nezahrnuje volání na pozadí, například generování názvů a kompaktování kontextu.</string>
+    <string name="usage_counting_header">Počítání</string>
+    <string name="usage_counting_footer">Využití se počítá z tvých chatů při každém otevření této stránky. Tyto volby mění jen to, co se počítá na tomto zařízení; žádný chat ani údaj se nemaže.</string>
+    <string name="usage_new_period">Začít nové období</string>
+    <string name="usage_new_period_hint">Počítat od nynějška, např. od začátku fakturačního cyklu.</string>
+    <string name="usage_counting_since_fmt">Počítáno od %1$s. Klepnutím začneš znovu od teď.</string>
+    <string name="usage_count_all_again">Znovu počítat veškeré využití</string>
+    <string name="usage_hide_removed">Skrýt smazané poskytovatele</string>
+    <string name="usage_hide_removed_hint">Vynechat využití poskytovatelů, které jsi odebral(a) v Nastavení → Poskytovatelé.</string>
+    <string name="usage_new_period_confirm_title">Začít nové období?</string>
+    <string name="usage_new_period_confirm_body">Využití před touto chvílí se na této stránce už nebude počítat. Nic se nemaže: „Znovu počítat veškeré využití“ ho vrátí.</string>
+    <string name="usage_new_period_confirm">Spustit</string>
+</resources>

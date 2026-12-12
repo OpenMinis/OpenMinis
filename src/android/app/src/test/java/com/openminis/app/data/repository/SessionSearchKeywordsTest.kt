@@ -163,16 +163,17 @@ class SessionSearchKeywordsTest {
 
     @Test fun `a session holding ANY keyword in any visible field is a result`() {
         val found = ids("apple banana cherry durian")
-        assertEquals(setOf("text", "output", "input", "title", "both", "reversed"), found)
-        // OR, not AND: "text" holds only apple, "output" only banana.
-        assertTrue("text" in found && "output" in found)
+        // [FIX-261112-11] "output" holds banana only in a tool's output: not searched.
+        assertEquals(setOf("text", "input", "title", "both", "reversed"), found)
+        // OR, not AND: "text" holds only apple, "input" only cherry.
+        assertTrue("text" in found && "input" in found)
     }
 
     @Test fun `the old whole-string pattern found none of those`() {
         assertEquals(emptySet<String>(), oldIds("apple banana cherry durian"))
         // Not even the adjacent pair in the other order.
         assertEquals(emptySet<String>(), oldIds("apple banana"))
-        assertEquals(setOf("text", "both", "reversed", "output"), ids("apple banana"))
+        assertEquals(setOf("text", "both", "reversed"), ids("apple banana"))
     }
 
     @Test fun `one keyword gives what the whole-string search gave`() {
@@ -223,7 +224,7 @@ class SessionSearchKeywordsTest {
 
     @Test fun `an oversized row is cut around the first keyword typed that it holds`() {
         val filler = "x".repeat(SessionSearch.MAX_HIT_JSON_CHARS)
-        session("huge", "Big output", listOf(listOf(toolResult("t9", filler + "\nfound the BANANA here\n" + filler))))
+        session("huge", "Big text", listOf(listOf(text(filler + "\nfound the BANANA here\n" + filler))))
         for (legacy in listOf(false, true)) {
             val terms = SessionSearch.searchTerms("apple banana")
             val sql = if (legacy) SessionSearch.legacySearchSql(2) else SessionSearch.visibleSearchSql(2)

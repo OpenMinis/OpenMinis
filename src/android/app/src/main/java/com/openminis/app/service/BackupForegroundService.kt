@@ -63,6 +63,9 @@ class BackupForegroundService : Service() {
     @Volatile private var observing = false
     private var lastPostedAt = 0L
 
+    /** [FIX-261113-12] The newest start delivered; see [finish]. */
+    private var lastStartId = 0
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -73,7 +76,8 @@ class BackupForegroundService : Service() {
         }
         // startForegroundService() must be answered with startForeground()
         // within ~5 s or the system kills the app — do it before anything else.
-        goForeground(BackupRunController.statusText.value)
+        lastStartId = startId
+        if (!goForeground(BackupRunController.statusText.value, startId)) return START_NOT_STICKY
         acquireLocks()
         if (!observing) {
             observing = true
@@ -98,10 +102,11 @@ class BackupForegroundService : Service() {
         }
     }
 
-    private fun goForeground(status: String?) {
+    /** True when the service is now in the foreground. */
+    private fun goForeground(status: String?, startId: Int): Boolean {
         ensureChannel(this)
         val n = progressNotification(status)
-        runCatching {
+        return runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(PROGRESS_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
             } else {
@@ -112,8 +117,8 @@ class BackupForegroundService : Service() {
             // The backup still runs on the controller's scope; it just has no
             // background protection. Stop rather than linger unpromoted.
             AppLogger.error(TAG, "[BackupFGS] startForeground refused: ${it.message}")
-            stopSelf()
-        }
+            stopSelf(startId)
+        }.isSuccess
     }
 
     /**
@@ -135,7 +140,11 @@ class BackupForegroundService : Service() {
         postOutcome()
         releaseLocks()
         stopForegroundCompat()
-        stopSelf()
+        // [FIX-261113-12] Only if no newer start is on its way (a second run
+        // begun as this one ends): stopping under an unanswered
+        // startForegroundService() crashes the process. That start answers
+        // for itself and the observer finishes its run.
+        stopSelfResult(lastStartId)
     }
 
     /**

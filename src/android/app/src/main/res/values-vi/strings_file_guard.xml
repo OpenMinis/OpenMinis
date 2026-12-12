@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261121-06] Delete confirmation for protected folders: the dialog,
+     its notification, and the switches in Settings. -->
+<resources>
+    <string name="file_guard_title_delete">Minis muốn xóa tệp</string>
+    <string name="file_guard_title_replace">Minis muốn thay thế tệp</string>
+    <string name="file_guard_row_folder">Thư mục</string>
+    <string name="file_guard_row_files">Tệp</string>
+    <string name="file_guard_row_asked_by">Được yêu cầu bởi</string>
+    <string name="file_guard_asker_terminal">Terminal</string>
+    <string name="file_guard_asker_untitled_chat">Cuộc trò chuyện chưa đặt tên</string>
+    <string name="file_guard_more_waiting">và %1$d yêu cầu khác đang chờ</string>
+    <string name="file_guard_consequence_delete">Nếu bạn cho phép, các tệp sẽ bị xóa vĩnh viễn và không thể khôi phục. Lệnh sẽ chờ cho đến khi bạn trả lời.</string>
+    <string name="file_guard_consequence_replace">Nếu bạn cho phép, các tệp hiện có sẽ bị thay thế và không thể khôi phục nội dung hiện tại. Lệnh sẽ chờ cho đến khi bạn trả lời.</string>
+    <string name="file_guard_other_requests">%1$d yêu cầu khác đang chờ</string>
+    <string name="file_guard_allow_once">Cho phép một lần</string>
+    <string name="file_guard_allow_session">Cho phép thư mục này cho cuộc trò chuyện này</string>
+    <string name="file_guard_allow_terminal">Cho phép thư mục này đến khi khởi động lại</string>
+    <string name="file_guard_deny">Không cho phép</string>
+    <string name="file_guard_stop_command">Dừng lệnh này</string>
+    <string name="file_guard_notif_channel">Yêu cầu xóa tệp</string>
+    <string name="file_guard_notif_title">Minis đang chờ câu trả lời của bạn</string>
+    <string name="file_guard_notif_body_delete">Một lệnh muốn xóa tệp trong %1$s. Mở Minis để cho phép hoặc từ chối.</string>
+    <string name="file_guard_notif_body_replace">Một lệnh muốn thay thế tệp trong %1$s. Mở Minis để cho phép hoặc từ chối.</string>
+    <string name="file_guard_settings_header">Bảo vệ khi xóa</string>
+    <string name="file_guard_settings_footer">Minis sẽ hỏi trước khi các lệnh shell của trợ lý xóa hoặc thay thế tệp trong các thư mục này. Không bao gồm: tệp bị ghi đè tại chỗ, công cụ ghi tệp của trợ lý và tệp do chính bạn xóa trong ứng dụng. Thư mục ngoài có công tắc riêng trên trang của từng thư mục.</string>
+    <string name="file_guard_settings_shared">Thư mục dùng chung</string>
+    <string name="file_guard_settings_memory">Bộ nhớ</string>
+    <string name="file_guard_settings_skills">Kỹ năng</string>
+    <string name="file_guard_settings_mcp_servers">Máy chủ MCP</string>
+    <string name="file_guard_settings_workspace">Không gian làm việc của trò chuyện</string>
+    <string name="file_guard_settings_workspace_desc">Mặc định tắt: các lệnh tạo và xóa rất nhiều tệp ở đó.</string>
+    <string name="file_guard_mount_confirm">Hỏi trước khi xóa</string>
+    <string name="file_guard_mount_confirm_desc">Hỏi trước khi các lệnh shell của trợ lý xóa hoặc thay thế tệp trong thư mục này.</string>
+</resources>

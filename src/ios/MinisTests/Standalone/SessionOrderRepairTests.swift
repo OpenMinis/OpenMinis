@@ -158,7 +158,9 @@ final class Store {
     @discardableResult
     func repair() -> Int {
         var st: OpaquePointer?; var rows: [(String, Int)] = []
-        sqlite3_prepare_v2(db, "SELECT id, sort_order FROM messages WHERE session_id = ? ORDER BY created_at ASC, id ASC", -1, &st, nil)
+        sqlite3_prepare_v2(db, newRules ? SessionOrderRules.repairSelectSQL
+                                        : "SELECT id, sort_order FROM messages WHERE session_id = ? ORDER BY created_at ASC, id ASC",
+                           -1, &st, nil)
         sqlite3_bind_text(st, 1, sid, -1, SQLITE_TRANSIENT)
         while sqlite3_step(st) == SQLITE_ROW {
             rows.append((String(cString: sqlite3_column_text(st, 0)), Int(sqlite3_column_int64(st, 1))))
@@ -255,6 +257,25 @@ do {
     R("inv.cleanAfter", !s.needsRepair())
 }
 
+// [FIX-261105-09] Rows that share created_at (a backup restores whole
+// seconds) keep their sort_order: ids that run against it are not an
+// inversion, and a repair for another reason keeps them in place.
+do {
+    for rules in [false, true] {
+        let s = Store(newRules: rules)
+        let kinds = ["user", "toolUse", "toolResult", "reply"]
+        for (i, k) in kinds.enumerated() {
+            s.run("INSERT INTO messages (id, session_id, role, created_at, sort_order, text) VALUES (?, ?, ?, ?, ?, ?)",
+                  ["\(String(repeating: String(UnicodeScalar(UInt8(68 - i))), count: 8))-tie", sid, "x", 1_800_000_000.0, i, k])
+        }
+        let tag = rules ? "tie.new" : "tie.old"
+        R("\(tag).needsRepair", s.needsRepair())
+        s.repair()
+        let order = (0..<4).map { s.text("SELECT text FROM messages ORDER BY sort_order LIMIT 1 OFFSET \($0)") ?? "?" }
+        R("\(tag).order", order.joined(separator: ","))
+    }
+}
+
 // Gaps are healthy: middle deletions do not trigger a rewrite.
 do {
     let s = Store(newRules: true)
@@ -346,6 +367,10 @@ check("…and repaired into canonical order", v("inv.canonical") == "true" && v(
 check("…dense, ending at or above the old maximum (never moved down)",
       v("inv.maxNotLowered") == "true" && v("inv.dense") == "true")
 check("…and the preview is recomputed after a repair", v("inv.previewIsLast") == "true")
+check("same-second rows with ids against sort_order: the old probe reports an inversion and the old repair reverses them",
+      v("tie.old.needsRepair") == "true" && v("tie.old.order") == "reply,toolResult,toolUse,user")
+check("…the new probe does not, and a repair keeps their sort_order",
+      v("tie.new.needsRepair") == "false" && v("tie.new.order") == "user,toolUse,toolResult,reply")
 check("gaps in the middle are not an anomaly", v("gap.needsRepair") == "false")
 check("duplicates are repaired to 0..n-1 (base 0, max n-1)",
       v("dup.needsRepair") == "true" && v("dup.min") == "0" && v("dup.max") == "9" && v("dup.canonical") == "true")

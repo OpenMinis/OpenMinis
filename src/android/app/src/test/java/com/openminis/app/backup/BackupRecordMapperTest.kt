@@ -10,6 +10,7 @@ import com.openminis.app.data.db.FolderEntity
 import com.openminis.app.data.db.MessageEntity
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -169,6 +170,8 @@ class BackupRecordMapperTest {
         id = "F-1", name = "Work", icon = "briefcase", color = "blue",
         origin = FolderEntity.ORIGIN_AI, sortIndex = 3, pinnedAt = at(1),
         description = "Office stuff", createdAt = at(0), updatedAt = at(2),
+        // [FEAT-261104-02] Set, so the round trip covers it; null exports as false.
+        autoAssign = true,
     )
 
     @Test
@@ -219,6 +222,25 @@ class BackupRecordMapperTest {
         assertEquals(message.copy(partsJson = back.partsJson, tokenUsage = back.tokenUsage), back)
         assertEquals("parts compare as JSON, unknown type kept", parsed(message.partsJson), parsed(back.partsJson))
         assertEquals(parsed(message.tokenUsage!!), parsed(back.tokenUsage!!))
+    }
+
+    // [FIX-261105-09] (INV-261105-03 F7)
+    @Test
+    fun `a message's sub-second time survives the round trip`() {
+        val precise = message.copy(createdAt = 1_800_000_000_123L, updatedAt = 1_800_000_000_123L)
+        val rec = BackupExporter.messageRecord(precise).jsonObject
+        assertEquals("2027-01-15T08:00:00Z", rec["createdAt"]!!.jsonPrimitive.content)
+        assertEquals("1800000000123", rec["createdAtMs"]!!.jsonPrimitive.content)
+        assertEquals(1_800_000_000_123L, BackupRecordMapper.message(rec)!!.createdAt)
+    }
+
+    @Test
+    fun `a package without createdAtMs, or with a bad one, falls back to createdAt`() {
+        val rec = BackupExporter.messageRecord(message.copy(createdAt = 1_800_000_000_123L)).jsonObject
+        val legacy = kotlinx.serialization.json.JsonObject(rec - "createdAtMs")
+        assertEquals(1_800_000_000_000L, BackupRecordMapper.message(legacy)!!.createdAt)
+        val bad = kotlinx.serialization.json.JsonObject(rec + ("createdAtMs" to kotlinx.serialization.json.JsonPrimitive("x")))
+        assertEquals(1_800_000_000_000L, BackupRecordMapper.message(bad)!!.createdAt)
     }
 
     @Test

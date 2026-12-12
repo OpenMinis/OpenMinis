@@ -1,0 +1,20 @@
+import json, re, sys; from datetime import datetime; from zoneinfo import ZoneInfo  # usage: python3 check_vectors.py usage_test_vectors.json
+def mk(s): s = re.sub(r'^[a-z]{2,3}:(?=[a-z][a-z0-9.]*-)', '', s.strip().lower().rsplit('/', 1)[-1]); s = re.sub(r'(-20\d{6}|-20\d\d-\d\d-\d\d|@20\d{6}|-(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01]))$', '', s); return re.sub(r'(?<=\d)\.(?=\d)', '-', re.sub(r'-latest$', '', s))
+n = lambda v: int(v) if type(v) in (int, float) and 0 <= v <= 2**53 - 1 else 0; t = lambda s: datetime.fromisoformat(s.replace('Z', '+00:00')); F = 'input cacheRead cacheWrite output'.split(); bad = 0; C = json.load(open(sys.argv[1]))['cases']
+def P(u):  # lenient stored-usage parse (spec 4); returns None when the row is invalid
+    try: o = json.loads(u) if isinstance(u, str) else u
+    except ValueError: return None
+    if not isinstance(o, dict): return None
+    g = lambda *k: next((n(o[x]) for x in k if x in o), 0); r = dict(zip(F, (g('inputTokens'), g('cacheReadTokens', 'cacheReadInputTokens'), g('cacheCreationTokens', 'cacheCreationInputTokens'), g('outputTokens'))))
+    return dict(r, valid=True, reasoning=min(n(o['reasoningTokens']), r['output']) if 'reasoningTokens' in o else None, cacheReported=o.get('cacheReported') if type(o.get('cacheReported')) is bool else None, copied=o.get('copied') is True)
+hr = lambda x: x.get('hitRate') == (round(x['hitNum'] / x['hitDen'], 6) if x['hitDen'] else None) and all(hr(c) for c in x.get('children', []) if 'hitDen' in c)
+for c, e, k in ((c, c['expected'], c['kind']) for c in C):
+    if k == 'model_key': ok = all(mk(x['id']) == x['key'] and x['id'].strip() == x['exactKey'] for x in e['keys'])
+    elif k == 'parse_stored': ok = all((P(r) or {'valid': False}) == x for r, x in zip(c['records'], e['results'])) and len(c['records']) == len(e['results'])
+    elif k == 'parse_provider': ok = all(e[f] >= 0 for f in F) and (e['reasoning'] or 0) <= e['output']
+    else:
+        R = [(t(r['at']), r, P(r['usage'])) for r in c['records'] if r.get('usage') is not None]; V = [x for x in R if x[2] and not x[2]['copied']]; a, b = (t(e['range']['start']), t(e['range']['end'])) if e['range'] else (None, None); I = [x for x in V if a and a <= x[0] < b]; s = {f: sum(u[f] for _, _, u in I) for f in F}; T = sum(s.values()); z = ZoneInfo(c['options']['timezone']); nz = [x for x in I if sum(x[2][f] for f in F)]; coh = {((r.get('providerType') or '').strip(), mk(r.get('modelId') or r.get('sessionModelId') or '')) for _, r, u in I if u['cacheRead'] + u['cacheWrite']}
+        cap = [u for _, r, u in I if u['cacheReported'] is True or u['cacheRead'] + u['cacheWrite'] or (u['cacheReported'] is None and ((r.get('providerType') or '').strip(), mk(r.get('modelId') or r.get('sessionModelId') or '')) in coh)]; S = e['series']; ends = [t(x['start']) for x in S[1:]] + ([t(e['seriesEnd'])] if S else [])
+        ok = all(e['totals'][f] == s[f] for f in F) and e['totals']['total'] == T and e['totals']['nonCached'] == T - s['cacheRead'] and e['totals']['hitNum'] == sum(u['cacheRead'] for u in cap) and e['totals']['hitDen'] == sum(u['input'] + u['cacheRead'] + u['cacheWrite'] for u in cap) and hr(e['totals']) and all(hr(g) for g in e['groups']) and sum(g['total'] for g in e['groups']) == T and all(sum(x['total'] for x in g['children']) == g['total'] for g in e['groups'] if 'children' in g) and e['activeDays'] == len({w.astimezone(z).date() for w, _, _ in nz}) and e['sessions'] == len({r['session'] for _, r, _ in nz}) and e['skipped']['copied'] == sum(1 for x in R if x[2] and x[2]['copied']) and e['skipped']['invalid'] == sum(1 for x in R if not x[2]) and all(x['total'] == sum(sum(u[f] for f in F) for w, _, u in I if t(x['start']) <= w < en) and t(x['start']).utcoffset() == t(x['start']).astimezone(z).utcoffset() for x, en in zip(S, ends)) and sum(x['total'] for x in S) == T and e['dailyAvg'] == (round(T / e['calendarDays'], 6) if e['calendarDays'] else None)
+    bad += not ok; print(('PASS ' if ok else 'FAIL ') + c['name'])
+print(f"{bad} failed of {len(C)}"); sys.exit(1 if bad else 0)

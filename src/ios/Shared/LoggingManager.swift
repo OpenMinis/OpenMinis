@@ -15,7 +15,7 @@ final class LoggingManager: ObservableObject {
     }
 
     let logDirectory: URL = {
-        let lib = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first!
+        let lib = AppDirectories.library
         let dir = lib.appendingPathComponent("Logs", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
@@ -101,6 +101,19 @@ final class LoggingManager: ObservableObject {
     private init() {
         isEnabled = UserDefaults.standard.bool(forKey: "loggingEnabled")
         level = AppLogger.level
+        // [FIX-261019-19] Before the first unlock after a reboot UserDefaults
+        // reads as empty, so the switch read as off and the whole process
+        // ran without a log. Read it again once it can be read; assigning
+        // starts capture through didSet when it is on.
+        if !ProtectedDataGate.isAvailable {
+            ProtectedDataGate.whenAvailable("logging switch") { [weak self] in
+                guard let self else { return }
+                let stored = UserDefaults.standard.bool(forKey: "loggingEnabled")
+                if stored != self.isEnabled { self.isEnabled = stored }
+                AppLogger.reloadLevelFromDefaults()
+                if self.level != AppLogger.level { self.level = AppLogger.level }
+            }
+        }
         // The kernel flag defaults to false, so it only needs pushing when the
         // stored level is verbose — but set it unconditionally so the two can
         // never drift after a restart.
@@ -171,10 +184,17 @@ final class LoggingManager: ObservableObject {
         thread.qualityOfService = .utility
         readerThread = thread
         thread.start()
+
+        // [T-soul-diag] The Soul diagnostics logged before this point (the
+        // App.init cache refresh runs before capture) go into the log now.
+        SoulDiag.captureDidStart { [weak self] level, message in
+            self?.writeRawLine(category: "Soul", level: level, message: message)
+        }
     }
 
     private func stopCapture() {
         guard origStdout != -1 else { return }
+        SoulDiag.captureDidStop()
 
         // [T-log-tee-nonblocking] Back to blocking before stdout/stderr own them again.
         Self.setNonBlocking(origStdout, false)

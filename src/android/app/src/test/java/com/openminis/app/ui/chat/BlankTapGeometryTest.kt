@@ -139,7 +139,8 @@ class BlankTapGeometryTest {
 
     @Test fun `paragraphs and headings span the width, so taps beside short ones reach the rule`() {
         val src = ProductionSources.read("ui/chat/StreamingMarkdownText.kt")
-        assertTrue(src.contains("modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),"))
-        assertTrue(src.contains("modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp),"))
+        // [UI-261103-03] The gaps carry the tablet factor; the width is what this pins.
+        assertTrue(src.contains("modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp * PadLayout.gapFactor),"))
+        assertTrue(src.contains("modifier = Modifier.fillMaxWidth().padding(top = 8.dp * PadLayout.gapFactor, bottom = 4.dp * PadLayout.gapFactor),"))
     }
 }

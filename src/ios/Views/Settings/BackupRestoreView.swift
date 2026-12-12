@@ -20,6 +20,10 @@ struct BackupRestoreView: View {
     var initialPackageURL: URL?
     /// True when hosted inside `BackupAndRestoreView`, which owns the title.
     var embedded = false
+    /// Whether this tab is the one on screen. `BackupAndRestoreView` keeps
+    /// both tabs alive in a ZStack, so `onAppear` fires once when the screen
+    /// opens and never again on a tab switch.
+    var isVisible = true
 
     @State private var packageURL: URL?
     /// A copy we own. A URL from the document picker is security-scoped and
@@ -122,11 +126,23 @@ struct BackupRestoreView: View {
             Button("Restore") { Task { await runImport() } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Items from the backup are merged into your existing data. Nothing is deleted, and anything you've changed more recently is kept.")
+            // [T-b01-restore-merge] Providers, models, groups and API keys now
+            // take the backup's settings; other categories still keep the newer
+            // copy. Say both, and that local-only items stay.
+            Text("Items from the backup are merged into your existing data. Providers, models and model groups that also exist here, including a group with the same name, take the backup's settings, so an older backup can overwrite newer settings, including API keys. Nothing that exists only on this device is deleted.")
         }
         .onAppear {
             remotes = RcloneRemoteStore.remotes
             if let initialPackageURL, packageURL == nil { load(initialPackageURL) }
+        }
+        // [FIX-261104-24] A destination added on the Backup tab has to be here
+        // when the user switches over. `onAppear` above already ran when the
+        // screen opened, so without this the new server was missing (and with
+        // no other destination the list was empty) until the user left the
+        // screen and came back. The change of input also re-runs `body`, which
+        // re-reads the folder destinations computed there.
+        .onChange(of: isVisible) { visible in
+            if visible { remotes = RcloneRemoteStore.remotes }
         }
     }
 
@@ -462,7 +478,7 @@ struct BackupRestoreView: View {
         } header: {
             Text("Restore")
         } footer: {
-            Text("Merge: items are matched by id. Existing items are only replaced when the backup's copy is newer. Nothing is deleted.")
+            Text("Merge: providers, models and model groups (matched by id, and groups also by name) and API keys take the backup's settings, so restoring an older backup can overwrite newer settings here. Other items are only replaced when the backup's copy is newer. Nothing that exists only on this device is deleted.")
         }
     }
 
@@ -537,6 +553,14 @@ struct BackupRestoreView: View {
             // "Skipped" is the expected outcome for anything already present,
             // so it is labelled as such rather than looking like a failure.
             LabeledContent("Already up to date", value: "\(r.totalSkipped)")
+            // [FIX-261106-05] Told apart from "Already up to date": these were
+            // not restored, for a reason the user may want to act on.
+            if r.totalKeptNewerLocal > 0 {
+                LabeledContent("Kept, newer on this device", value: "\(r.totalKeptNewerLocal)")
+            }
+            if r.totalSkippedRunning > 0 {
+                LabeledContent("Skipped, chat was running", value: "\(r.totalSkippedRunning)")
+            }
             if r.totalUnreadable > 0 {
                 LabeledContent("Unreadable", value: "\(r.totalUnreadable)")
             }
@@ -583,20 +607,41 @@ struct BackupRestoreView: View {
                     if c.missingBlobs > 0 {
                         restoreNotice(Text("\(displayNameRaw(c.category)): \(c.missingBlobs) file(s) were listed in the backup but missing from it"))
                     }
+                    // [FIX-261030-02] Paths the restore refused as unsafe, and
+                    // why ("contains "..": 1"); the paths are in the log.
+                    if c.rejectedCount > 0 {
+                        let why = BackupImporter.rejectionSummary(c.rejectedReasons.compactMap(BackupPath.Rejection.init(rawValue:)))
+                        restoreNotice(Text("\(displayNameRaw(c.category)): \(c.rejectedCount) file(s) weren't restored (unsafe path: \(why))"))
+                    }
                 }
             }
             if !r.rolledBack.isEmpty {
                 restoreNotice(Text("Rolled back: \(r.rolledBack.joined(separator: ", "))"))
             }
+            // [FIX-261030-04] Lines of the package's file index that could not
+            // be read: what they describe was not restored.
+            if r.indexLinesRejected > 0 {
+                restoreNotice(Text("\(r.indexLinesRejected) line(s) of the backup's file list could not be read (\(BackupFileIndexEntry.summary(r.indexLineReasons)))"))
+            }
         } header: {
             Text("Restore Complete")
         } footer: {
             if let prov = r.categories.first(where: { $0.category == BackupCategory.providers.rawValue }) {
-                if prov.credentialsRestored > 0 {
+                switch RestoreProvidersFooter(prov) {
+                case .unreadable:
+                    // [T-b01-xplat-decode] The package's provider settings did
+                    // not decode, so no provider arrived; the key advice below
+                    // would send the user looking for providers that are not
+                    // there. The reason is in the log and the result's warnings.
+                    Text("The provider settings in this backup could not be read, so no providers were restored.")
+                case .credentialsRestored(let count):
                     // Credentials now always travel with Providers, so this is
                     // the normal outcome rather than a bonus.
-                    Text("API keys were restored for \(prov.credentialsRestored) provider(s) along with their settings. Existing keys on this device were kept. OAuth logins may still need to be renewed if their tokens have expired.")
-                } else if prov.credentialsKept > 0 {
+                    // [T-backup-credentials-footer-replaced] Since f8c71c13f a
+                    // restore REPLACES a key that differs; this footer still
+                    // said keys on this device were kept.
+                    Text("API keys were restored for \(count) provider(s) along with their settings. Where a key in the backup differed, it replaced the key on this device. OAuth logins may still need to be renewed if their tokens have expired.")
+                case .credentialsKept:
                     // [T-backup-credentials-message-inverted] Nothing was
                     // WRITTEN, but only because every key in the package is
                     // already on this device — `credentialsRestored` counts
@@ -612,7 +657,7 @@ struct BackupRestoreView: View {
                     // `credentialsKept` was already being computed for this and
                     // simply never read by any view.
                     Text("Your existing API keys were kept — the backup's keys matched credentials already on this device, so nothing needed to be overwritten.")
-                } else {
+                case .noCredentialsInBackup:
                     // Reachable for OLDER packages: exports used to offer a
                     // credential-free "share copy", and those must keep
                     // restoring. Says why nothing arrived instead of implying
@@ -1692,5 +1737,27 @@ struct ServerPackageListView: View {
     /// from then on.
     private static func discardScratch(_ fileURL: URL) {
         try? FileManager.default.removeItem(at: fileURL.deletingLastPathComponent())
+    }
+}
+
+/// [T-b01-xplat-decode] Which footer the restore page shows for Providers.
+enum RestoreProvidersFooter: Equatable {
+    /// Nothing restored and the package's provider settings did not decode.
+    case unreadable
+    case credentialsRestored(Int)
+    case credentialsKept
+    /// Providers arrived without keys (an older credential-free package).
+    case noCredentialsInBackup
+
+    init(_ c: BackupImporter.CategoryReport) {
+        if c.imported + c.updated + c.skipped == 0 && c.unreadable > 0 {
+            self = .unreadable
+        } else if c.credentialsRestored > 0 {
+            self = .credentialsRestored(c.credentialsRestored)
+        } else if c.credentialsKept > 0 {
+            self = .credentialsKept
+        } else {
+            self = .noCredentialsInBackup
+        }
     }
 }

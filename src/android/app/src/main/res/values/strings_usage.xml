@@ -46,4 +46,15 @@
     <string name="usage_retry">Retry</string>
     <string name="usage_note_retained">Based on the chats you still have; deleted chats are not counted.</string>
     <string name="usage_note_background">Excludes background calls such as title generation and context compaction.</string>
+    <string name="usage_counting_header">Counting</string>
+    <string name="usage_counting_footer">Usage is worked out from your chats each time this page opens. These choices only change what is counted on this device; no chat or figure is deleted.</string>
+    <string name="usage_new_period">Start a new period</string>
+    <string name="usage_new_period_hint">Count from now on, e.g. at the start of a billing cycle.</string>
+    <string name="usage_counting_since_fmt">Counting since %1$s. Tap to start again from now.</string>
+    <string name="usage_count_all_again">Count all usage again</string>
+    <string name="usage_hide_removed">Hide deleted providers</string>
+    <string name="usage_hide_removed_hint">Leave out usage of providers you removed in Settings → Providers.</string>
+    <string name="usage_new_period_confirm_title">Start a new period?</string>
+    <string name="usage_new_period_confirm_body">Usage before now will no longer be counted on this page. Nothing is deleted: “Count all usage again” brings it back.</string>
+    <string name="usage_new_period_confirm">Start</string>
 </resources>

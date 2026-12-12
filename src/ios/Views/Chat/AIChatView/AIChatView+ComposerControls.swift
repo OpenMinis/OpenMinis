@@ -12,7 +12,6 @@
 import AVFoundation
 import AVKit
 import Combine
-import GameController
 import PhotosUI
 import QuickLook
 import QuickLook
@@ -69,15 +68,42 @@ extension AIChatView {
             slashMenuButton
             if vm.editingMessageIndex != nil { editExitButton }
             Spacer()
+                // [FIX-261030-14] VoiceOver-only "Message field" strip over the
+                // gap between the leading and trailing buttons. An overlay, so
+                // the spacer still does all the layout; absent without VoiceOver.
+                .overlay {
+                    // Captures the focus binding and `vm`, never this view
+                    // ([T-ios-crash-objectdestroy-composer-uaf]).
+                    ComposerLandingStrip(minHeight: Self.composerRowControlSize) { [focus = $inputFocused, vm] in
+                        focus.wrappedValue = true
+                        ComposerVoiceOverFocus.request(sessionId: vm.sessionId, activation: true)
+                    }
+                    // Read right after the text field, before + and /.
+                    .accessibilitySortPriority(Self.landingStripSortPriority)
+                }
             // Mutually exclusive with editExitButton: while editing a past
             // message the exit capsule owns this row — showing both capsules
             // overflows the row and they render overlapped.
-            if voiceInputActive, vm.editingMessageIndex == nil {
+            // [UI-261025-03] In the vertical bar read replies is a bar item.
+            // [FIX-261027-04] Not while the voice transcript is edited: the
+            // row is then +, /, keyboard / mic and send.
+            if voiceInputActive, vm.editingMessageIndex == nil, !chatUsesVerticalBar, !voiceVM.isEditingTranscript {
                 readAloudToolbarToggle
                 Spacer()
             }
             micButtonContainer
             sendButton
+        }
+        // [FEAT-261108-05] The hidden window anchor for this chat's browser
+        // tabs, in the gap under "+" and "/": 1x1, clipped, alpha 0.01, no
+        // touches, not accessible. A background, so it adds nothing to the
+        // row's layout. See WebViewPlacement.
+        .background(alignment: .bottomLeading) {
+            BrowserTabAnchorSlot(pool: vm.browserTabPool)
+                .frame(width: WebViewAnchorHostView.side, height: WebViewAnchorHostView.side)
+                .offset(x: Self.composerRowControlSize / 2, y: 6)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
         }
         return AnyView(row)
     }
@@ -86,7 +112,15 @@ extension AIChatView {
     /// leading buttons, the 34pt mic and the 34pt send button, plus the four
     /// 12pt HStack gaps between them. Everything left over is what the
     /// read-aloud capsule may use.
-    private static let readAloudRowFixedWidth: CGFloat = 34 * 4 + 12 * 4
+    private static let readAloudRowFixedWidth: CGFloat = composerRowControlSize * 4 + 12 * 4
+
+    /// Side of the row's round controls (+, /, mic, send's 34pt glyph).
+    static let composerRowControlSize: CGFloat = 34
+
+    /// [FIX-261030-14] VoiceOver order inside the composer: text field, then
+    /// the landing strip, then the row's buttons (default priority 0).
+    static let composerFieldSortPriority: Double = 3
+    static let landingStripSortPriority: Double = 2
 
     /// Free width below which the toggle drops its text and becomes icon-only.
     ///
@@ -301,8 +335,11 @@ extension AIChatView {
                        canSend: canSend,
                        canEnqueue: canEnqueue,
                        isWaitingToSendVoice: isWaitingToSendVoice,
-                       onSend: { performSend() },
-                       onEnqueue: { performEnqueue() })
+                       // [T-ios-crash-objectdestroy-sendbutton-uaf] Through the
+                       // channel: a closure calling performSend() captures the
+                       // whole AIChatView and the button stores it.
+                       onSend: { [composerActions] in _ = composerActions.send(.send) },
+                       onEnqueue: { [composerActions] in _ = composerActions.send(.enqueue) })
     }
 
     /// Either the multi-line text field or the audio waveform, depending on
@@ -333,7 +370,11 @@ extension AIChatView {
                     },
                     // [T-ios-context-usage-hint] Same request the text composer
                     // gets; the voice panel renders it in its status line.
-                    contextUsageHint: vm.contextUsageHint
+                    contextUsageHint: vm.contextUsageHint,
+                    // [FIX-261025-25] Caps the panel to the visible area.
+                    room: composerRoom,
+                    // [FIX-261025-25] Shared with swipe-to-send.
+                    transcriptScroll: voiceTranscriptScroll
                 )
             )
         }
@@ -452,7 +493,10 @@ extension AIChatView {
             // 120pt inside a taller box and the extra space would be dead.
             maxHeightOverride: composerTextHeight
         )
-        return AnyView(composerBody(field: field, topPadding: topPadding))
+        // [FIX-261030-14] Read first in the composer, with the landing strip
+        // (`landingStripSortPriority`) straight after it, ahead of the row's buttons.
+        return AnyView(composerBody(field: field, topPadding: topPadding)
+            .accessibilitySortPriority(Self.composerFieldSortPriority))
     }
 
     /// [T-ipad-composer-resize] Wraps the text field with its (optional) fixed
@@ -460,15 +504,35 @@ extension AIChatView {
     ///
     /// `.fixedSize(vertical:)` and an explicit `.frame(height:)` are mutually
     /// exclusive: fixedSize asks the view for its intrinsic height, which is
-    /// exactly what we're overriding once the user has resized. So the two
-    /// modes are separate branches rather than modifiers stacked on one view.
+    /// exactly what we're overriding once the user has resized. So only one of
+    /// them is ever in effect.
+    ///
+    /// [FIX-261105-07] One view with both modifiers switched by their
+    /// arguments, not an if/else. The branches were two different views: the
+    /// first drag from a never-resized composer flips nil -> a height, SwiftUI
+    /// swapped the text view, and the handle's drag was cancelled mid-gesture
+    /// without onEnded - the composer stopped at the default height while the
+    /// finger kept going, and nothing was saved.
     private func composerBody(field: PastableTextView, topPadding: CGFloat) -> some View {
-        Group {
-            if let height = composerTextHeight {
-                field.frame(height: height)
-            } else {
-                field.fixedSize(horizontal: false, vertical: true)
-            }
+        field
+            .fixedSize(horizontal: false, vertical: composerTextHeight == nil)
+            .frame(height: composerTextHeight)
+            // [FIX-261105-18] The text view's real height, the origin of the next drag.
+            .background(GeometryReader { geo in
+                Color.clear
+                    .onAppear { composerFieldProbe.height = geo.size.height }
+                    .onChange(of: geo.size.height) { composerFieldProbe.height = $0 }
+            })
+        // [FIX-261026-01] Re-capped whenever the visible area changes
+        // (keyboard, rotation, window size, the iPhone Duo's screens).
+        .onReceive(composerRoom.$visible) { visible in
+            guard abs(visible.height - composerVisibleHeight) > 0.5 else { return }
+            IOS16TxnProbe.tag(.composerHeight)
+            withAnimation(.easeOut(duration: 0.2)) { composerVisibleHeight = visible.height }
+        }
+        .onChange(of: Int(composerMaxHeight)) { cap in
+            guard composerResizeEnabled else { return }
+            AppLogger(category: "InputBarLayout").info("[composer-cap] max=\(cap) visible=\(Int(composerVisibleHeight)) chrome=\(Int(composerChromeHeight)) toolBar=\(Int(floatingBarHeight)) text=\(composerTextHeight.map { String(Int($0)) } ?? "auto")")
         }
         .padding(.horizontal, 16)
         .padding(.top, topPadding)
@@ -486,20 +550,45 @@ extension AIChatView {
             .frame(width: 36, height: 5)
             .padding(.top, 4)
             .contentShape(Rectangle().inset(by: -12))  // enlarge the hit area
-            // Order matters: the double-tap must be registered BEFORE the drag,
-            // otherwise the drag (minimumDistance 2) claims the touch sequence
-            // first and the second tap never forms.
             .onTapGesture(count: 2) { toggleComposerHeight() }
-            .gesture(
-                DragGesture(minimumDistance: 2)
-                    .onChanged { value in composerDragOffset = -value.translation.height }
+            // [FIX-261104-34] `.global`, not the default `.local`. The handle
+            // rides on the composer's top edge, so it moves up exactly as far
+            // as the composer grows. Measured in its own (moving) space, each
+            // reading was finger travel minus the growth the previous reading
+            // caused, so the composer stood still on every other event and
+            // moved at about half the finger's speed: a handle that lags and
+            // stutters (iPad, Mac).
+            // [FIX-261105-07] Simultaneous with the double-tap, not exclusive.
+            // As a plain .gesture the drag waited for the double-tap to fail
+            // (~0.35 s on the iPad VM) and then measured from where the finger
+            // was by then, so the first ~50-100 pt of every drag were lost.
+            // A double-tap that stays within 2 pt never starts the drag, and a
+            // drag is never two taps, so the two do not fight.
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 2, coordinateSpace: .global)
+                    // [FIX-261105-18] The origin is the height the text view had when
+                    // the drag began (its measured height when it was sizing
+                    // itself), not the default height: starting from the
+                    // default made a one-line composer jump ~100 pt and run
+                    // that far ahead of the finger.
+                    .updating($composerDrag) { value, drag, _ in
+                        if drag == nil {
+                            let origin = dragOriginHeight
+                            composerFieldProbe.dragOrigin = origin
+                            drag = ComposerDrag(origin: origin, up: 0)
+                        }
+                        drag?.up = -value.translation.height
+                    }
                     .onEnded { value in
-                        let resolved = min(
-                            max(currentComposerHeight - value.translation.height,
-                                Self.composerDefaultHeight),
-                            composerMaxHeight)
-                        composerDragOffset = 0
-                        persistComposerHeight(resolved)
+                        let origin = composerFieldProbe.dragOrigin ?? dragOriginHeight
+                        composerFieldProbe.dragOrigin = nil
+                        // Released at or below the default height: back to
+                        // auto-grow, the same state double-tap collapses to
+                        // (persistComposerHeight clears the fraction).
+                        persistComposerHeight(ComposerResizeMath.dragHeight(
+                            origin: origin, dragUp: -value.translation.height,
+                            defaultHeight: Self.composerDefaultHeight,
+                            maxHeight: composerMaxHeight))
                     }
             )
             .accessibilityLabel(AppLocalized("Resize input box"))
@@ -522,14 +611,52 @@ extension AIChatView {
     private func persistComposerHeight(_ height: CGFloat) {
         composerHeightFraction = height <= Self.composerDefaultHeight + 0.5
             ? 0
-            : height / UIScreen.main.bounds.height
+            : height / SceneMetrics.bounds.height
     }
 
-    /// The composer's height right now, used as the drag's starting point.
+    /// [FIX-261105-18] Where a drag starts: the pinned height if there is one, else the
+    /// height the self-sizing text view was measured at (the default height
+    /// only if it has not been laid out yet).
+    private var dragOriginHeight: CGFloat {
+        if let pinned = composerTextHeight { return pinned }
+        let measured = composerFieldProbe.height
+        return measured > 0 ? measured : Self.composerDefaultHeight
+    }
+
+    /// The composer's height right now, used by the double-tap toggle.
     private var currentComposerHeight: CGFloat {
         composerHeightFraction > 0
-            ? min(max(UIScreen.main.bounds.height * composerHeightFraction,
+            ? min(max(SceneMetrics.bounds.height * composerHeightFraction,
                       Self.composerDefaultHeight), composerMaxHeight)
             : Self.composerDefaultHeight
+    }
+}
+
+/// [FIX-261105-18] A drag of the composer's resize handle in flight.
+struct ComposerDrag: Equatable {
+    /// The text view's height when the drag began, in points.
+    var origin: CGFloat
+    /// How far the finger has moved up since then, in points.
+    var up: CGFloat
+}
+
+/// [FIX-261105-18] Layout writes the text view's height here; a drag reads it as its
+/// origin. A class held in @State, so these writes never trigger a render.
+final class ComposerFieldProbe {
+    var height: CGFloat = 0
+    var dragOrigin: CGFloat?
+}
+
+/// [FIX-261105-18] The resize drag's arithmetic, kept pure for the Standalone test.
+enum ComposerResizeMath {
+    /// The text view's height during a drag: the origin plus the finger's
+    /// travel, so the handle stays under the finger. It never goes above the
+    /// cap, and never below the default height - or below the origin, when
+    /// the composer started out smaller than that (a one-line composer
+    /// dragged down stays as it is instead of jumping up).
+    static func dragHeight(origin: CGFloat, dragUp: CGFloat,
+                           defaultHeight: CGFloat, maxHeight: CGFloat) -> CGFloat {
+        let floor = min(origin, defaultHeight)
+        return min(max(origin + dragUp, floor), max(maxHeight, floor))
     }
 }

@@ -198,7 +198,7 @@ final class ImageAttachment: NSTextAttachment {
             let boxWidth = min(min(width, img.size.width + Self.imageShadowInset * 2), Self.maxImageWidth)
             let imgWidth = max(boxWidth - Self.imageShadowInset * 2, 40)
             let aspect = img.size.height / max(img.size.width, 1)
-            let maxH = UIScreen.main.bounds.height / 2
+            let maxH = SceneMetrics.bounds.height / 2
             let h = min(imgWidth * aspect, maxH)
 
             // [T-ios-image-single-writer] attachmentBounds is PURE now — it
@@ -251,7 +251,7 @@ final class ImageAttachment: NSTextAttachment {
             let boxWidth = min(min(width, knownSize.width + Self.imageShadowInset * 2), Self.maxImageWidth)
             let imgWidth = max(boxWidth - Self.imageShadowInset * 2, 40)
             let aspect = knownSize.height / max(knownSize.width, 1)
-            let maxH = UIScreen.main.bounds.height / 2
+            let maxH = SceneMetrics.bounds.height / 2
             let h = min(imgWidth * aspect, maxH)
             return CGRect(x: 0, y: 0, width: imgWidth + Self.imageShadowInset * 2,
                           height: h + Self.imageShadowInset * 2)
@@ -445,7 +445,7 @@ final class ImageAttachment: NSTextAttachment {
         imgLogger.info("[MinisImage][Load] dispatching async load src=\(src) isMinisURL=\(isMinisURL)")
         // [T-ios-image-single-writer] Captured on the caller's (main) thread;
         // `displayTargetPixels` needs it off-main where UIScreen is off-limits.
-        let screenScale = UIScreen.main.scale
+        let screenScale = SceneMetrics.displayScale
         Task.detached(priority: .userInitiated) {
             var fileURL: URL?
             let img: UIImage?
@@ -591,7 +591,7 @@ final class ImageAttachment: NSTextAttachment {
         let boxWidth = min(min(width, img.size.width + Self.imageShadowInset * 2), Self.maxImageWidth)
         let imgWidth = max(boxWidth - Self.imageShadowInset * 2, 40)
         let aspect = img.size.height / max(img.size.width, 1)
-        let maxH = UIScreen.main.bounds.height / 2
+        let maxH = SceneMetrics.bounds.height / 2
         let h = min(imgWidth * aspect, maxH)
         imgLogger.info("[MinisImage][MakeView] layout src=\(self.source) displayWidth=\(imgWidth) displayHeight=\(h) aspect=\(aspect) maxImageWidth=\(Self.maxImageWidth)")
 

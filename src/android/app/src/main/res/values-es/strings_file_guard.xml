@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261121-06] Delete confirmation for protected folders: the dialog,
+     its notification, and the switches in Settings. -->
+<resources>
+    <string name="file_guard_title_delete">Minis quiere eliminar archivos</string>
+    <string name="file_guard_title_replace">Minis quiere reemplazar archivos</string>
+    <string name="file_guard_row_folder">Carpeta</string>
+    <string name="file_guard_row_files">Archivos</string>
+    <string name="file_guard_row_asked_by">Solicitado por</string>
+    <string name="file_guard_asker_terminal">Terminal</string>
+    <string name="file_guard_asker_untitled_chat">Chat sin título</string>
+    <string name="file_guard_more_waiting">y %1$d más en espera</string>
+    <string name="file_guard_consequence_delete">Si lo permites, los archivos se eliminarán definitivamente y no se podrán recuperar. El comando espera hasta que respondas.</string>
+    <string name="file_guard_consequence_replace">Si lo permites, los archivos existentes se reemplazarán y no se podrá recuperar su contenido actual. El comando espera hasta que respondas.</string>
+    <string name="file_guard_other_requests">%1$d solicitudes más en espera</string>
+    <string name="file_guard_allow_once">Permitir una vez</string>
+    <string name="file_guard_allow_session">Permitir esta carpeta en este chat</string>
+    <string name="file_guard_allow_terminal">Permitir para esta carpeta hasta reiniciar</string>
+    <string name="file_guard_deny">No permitir</string>
+    <string name="file_guard_stop_command">Detener este comando</string>
+    <string name="file_guard_notif_channel">Solicitudes de eliminación de archivos</string>
+    <string name="file_guard_notif_title">Minis espera tu respuesta</string>
+    <string name="file_guard_notif_body_delete">Un comando quiere eliminar archivos en %1$s. Abre Minis para permitir o rechazar.</string>
+    <string name="file_guard_notif_body_replace">Un comando quiere reemplazar archivos en %1$s. Abre Minis para permitir o rechazar.</string>
+    <string name="file_guard_settings_header">Protección contra eliminación</string>
+    <string name="file_guard_settings_footer">Minis pregunta antes de que los comandos de shell del asistente eliminen o reemplacen archivos en estas carpetas. No se incluyen: los archivos sobrescritos en el mismo lugar, las herramientas de escritura de archivos del asistente ni los archivos que eliminas tú mismo en la app. Las carpetas externas tienen su propio interruptor en la página de cada carpeta.</string>
+    <string name="file_guard_settings_shared">Carpeta compartida</string>
+    <string name="file_guard_settings_memory">Memoria</string>
+    <string name="file_guard_settings_skills">Skills</string>
+    <string name="file_guard_settings_mcp_servers">Servidores MCP</string>
+    <string name="file_guard_settings_workspace">Espacios de trabajo de chats</string>
+    <string name="file_guard_settings_workspace_desc">Desactivado por defecto: los comandos crean y eliminan muchos archivos allí.</string>
+    <string name="file_guard_mount_confirm">Preguntar antes de eliminar</string>
+    <string name="file_guard_mount_confirm_desc">Preguntar antes de que los comandos de shell del asistente eliminen o reemplacen archivos en esta carpeta.</string>
+</resources>

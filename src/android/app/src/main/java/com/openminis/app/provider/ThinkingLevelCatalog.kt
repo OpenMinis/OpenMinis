@@ -41,6 +41,25 @@ object ThinkingLevelCatalog {
         // The dash spelling covers relays that normalise dots to dashes (same
         // pair iOS ThinkingLevelCatalog.swift matches).
         Rule({ it.startsWith("gpt-6.1-sol") || it.startsWith("gpt-6-1-sol") }, ThinkingLevel.MAX),
+        // [FIX-261030-06] gpt-6.1-terra: models.dev declares effort
+        // none/low/medium/high/xhigh/max, so MAX like 6.1-sol; without it the
+        // id fell through to the XHIGH default (the "max is missing" report).
+        Rule({ it.startsWith("gpt-6.1-terra") || it.startsWith("gpt-6-1-terra") }, ThinkingLevel.MAX),
+        // [FEAT-261118-02] gpt-6.2-astra / gpt-6.2-sol: declared tiers
+        // low/medium/high/xhigh/max/ultra, so MAX ("ultra" is not a wire value
+        // here, see above). Own rule for the same reason as 6.1: neither id
+        // starts with "gpt-6-astra" / "gpt-6-sol". Dash spelling for relays.
+        Rule(
+            {
+                it.startsWith("gpt-6.2-astra") || it.startsWith("gpt-6-2-astra") ||
+                    it.startsWith("gpt-6.2-sol") || it.startsWith("gpt-6-2-sol")
+            },
+            ThinkingLevel.MAX,
+        ),
+        // [PAR-261212-01] gpt-6.3-astra: same ladder on the wire (low...max);
+        // its own rule because no earlier prefix matches a 6.3 id, and without
+        // one the ceiling fell to XHIGH and Max was hidden (iOS a9f665b01).
+        Rule({ it.startsWith("gpt-6.3-astra") || it.startsWith("gpt-6-3-astra") }, ThinkingLevel.MAX),
         Rule({ it.startsWith("gpt-5.6-sol") || it.startsWith("gpt-5.6-terra") }, ThinkingLevel.MAX),
         Rule({ it.startsWith("gpt-5.6-luna") }, ThinkingLevel.MAX),
         Rule({ it.startsWith("gpt-5.5") }, ThinkingLevel.XHIGH),
@@ -55,6 +74,13 @@ object ThinkingLevelCatalog {
         // "bytedance-seed/…"): rejects xhigh with "Invalid reasoning_effort:
         // xhigh". Ark's ladder tops out at high.
         Rule({ it.contains("seed-") || it.contains("bytedance-seed") }, ThinkingLevel.HIGH),
+        // [FIX-261114-12] Gemini 4 Carbon / Argon: thinkingLevel is low, medium
+        // or high (Google's thinking guide; models.dev google-vertex). Neither is
+        // in the bundled snapshot, and a relay often lists them with no tiers,
+        // so the XHIGH default below offered an "xhigh" the model does not have.
+        // `contains`, for relay prefixes (google/, models/, gemini/). Named ids
+        // only: gemini-4-hydrogen declares xhigh upstream.
+        Rule({ it.contains("gemini-4-carbon") || it.contains("gemini-4-argon") }, ThinkingLevel.HIGH),
         // [T-android-deepseek-flash-scope] (GH#356, iOS 466b00f9b) DeepSeek's
         // ladder tops out at max and it rejects xhigh.
         //
@@ -97,6 +123,12 @@ object ThinkingLevelCatalog {
         // above declared tiers, and those relays speak their own ladder.
         // Same rule as iOS ThinkingLevelCatalog.swift (965ff194d).
         Rule({ normalizedHasPrefix(it, "claude-sonnet-5-5") }, ThinkingLevel.MAX),
+        // [PAR-261110-01] Claude Fable 5.2 declares low…max (CLIProxyAPI
+        // registry 19a0a854) and is not in the bundled models.dev snapshot yet,
+        // so without this rule its ceiling would fall to the XHIGH default and
+        // Max would be missing from the picker. Same scoping as the Sonnet 5.5
+        // rule: direct ids only, hyphen or dotted.
+        Rule({ normalizedHasPrefix(it, "claude-fable-5-2") }, ThinkingLevel.MAX),
     )
 
     /** Prefix match that treats "." and "-" interchangeably in the version
@@ -212,5 +244,13 @@ val LLMModel.selectableThinkingLevels: List<ThinkingLevel>
  * the catalog/default. `entry.model` already folds ModelOverrides into the base
  * model, so read the ceiling off the resolved model there.
  */
+/**
+ * [FIX-261126-02] The ceiling a request is clamped to: the entry's override
+ * when one rides on this (effective) model, else the catalog's. Equal to
+ * [effectiveMaxThinkingLevel] for `entry.model`. Port of iOS 8cc76bb25.
+ */
+val LLMModel.requestMaxThinkingLevel: ThinkingLevel
+    get() = thinkingCeilingOverride ?: catalogMaxThinkingLevel
+
 val ModelEntry.effectiveMaxThinkingLevel: ThinkingLevel
     get() = overrides.maxThinkingLevel ?: model.catalogMaxThinkingLevel

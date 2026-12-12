@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="usage_range_today">오늘</string>
+    <string name="usage_range_7d">7일</string>
+    <string name="usage_range_30d">30일</string>
+    <string name="usage_range_all">전체</string>
+    <string name="usage_range_caption_fmt">%1$s · 현지 시간</string>
+    <string name="usage_total_tokens">총 토큰 (캐시 포함)</string>
+    <string name="usage_non_cached_fmt">캐시 읽기 제외 %1$s</string>
+    <string name="usage_daily_avg_fmt">일평균 %1$s</string>
+    <string name="usage_active_days_fmt">활동 %1$d/%2$d일</string>
+    <string name="usage_seg_input">입력</string>
+    <string name="usage_seg_cache_write">캐시 쓰기</string>
+    <string name="usage_seg_cache_read">캐시 읽기</string>
+    <string name="usage_seg_output">출력</string>
+    <string name="usage_cache_hit">캐시 적중률</string>
+    <string name="usage_cache_basis_fmt">입력 %1$s 기준</string>
+    <string name="usage_trend">추세</string>
+    <string name="usage_trend_peak_fmt">최고 %1$s</string>
+    <string name="usage_today_short">오늘</string>
+    <string name="usage_a11y_chart_fmt">사용량 차트. 총 %1$s 토큰, %3$s에 최고 %2$s</string>
+    <string name="usage_dim_provider">제공자</string>
+    <string name="usage_dim_model">모델</string>
+    <string name="usage_merge_models">같은 모델 합치기</string>
+    <plurals name="usage_n_models">
+        <item quantity="other">모델 %1$d개</item>
+    </plurals>
+    <plurals name="usage_n_providers">
+        <item quantity="other">제공자 %1$d개</item>
+    </plurals>
+    <string name="usage_other_fmt">기타 (%1$d)</string>
+    <string name="usage_removed_instances">삭제된 인스턴스</string>
+    <string name="usage_instance_unknown">인스턴스 기록 없음</string>
+    <string name="usage_unknown_provider">알 수 없음</string>
+    <string name="usage_unknown_model">알 수 없는 모델</string>
+    <string name="usage_raw_ids_fmt">원본 ID: %1$s</string>
+    <string name="usage_detail_fresh_input">새 입력</string>
+    <string name="usage_empty_all">아직 사용량 데이터가 없습니다. 채팅하면 토큰 사용량이 여기에 표시됩니다.</string>
+    <string name="usage_empty_range">이 기간의 사용량 없음</string>
+    <string name="usage_show_all">전체 기간 표시</string>
+    <string name="usage_error">사용량을 읽을 수 없습니다</string>
+    <string name="usage_retry">재시도</string>
+    <string name="usage_note_retained">현재 남아 있는 채팅 기준이며, 삭제된 채팅은 집계되지 않습니다.</string>
+    <string name="usage_note_background">제목 생성, 컨텍스트 압축 같은 백그라운드 호출은 제외됩니다.</string>
+    <string name="usage_counting_header">집계</string>
+    <string name="usage_counting_footer">사용량은 이 페이지를 열 때마다 채팅에서 계산됩니다. 이 설정은 이 기기에서 집계되는 항목만 바꾸며, 채팅이나 수치는 삭제되지 않습니다.</string>
+    <string name="usage_new_period">새 기간 시작</string>
+    <string name="usage_new_period_hint">지금부터 집계합니다. 예: 결제 주기가 시작될 때.</string>
+    <string name="usage_counting_since_fmt">%1$s부터 집계 중. 탭하면 지금부터 다시 시작합니다.</string>
+    <string name="usage_count_all_again">모든 사용량 다시 집계</string>
+    <string name="usage_hide_removed">삭제된 제공자 숨기기</string>
+    <string name="usage_hide_removed_hint">설정 → 제공자에서 제거한 제공자의 사용량을 제외합니다.</string>
+    <string name="usage_new_period_confirm_title">새 기간을 시작할까요?</string>
+    <string name="usage_new_period_confirm_body">지금 이전의 사용량은 이 페이지에서 더 이상 집계되지 않습니다. 삭제되는 것은 없으며, “모든 사용량 다시 집계”를 누르면 다시 표시됩니다.</string>
+    <string name="usage_new_period_confirm">시작</string>
+</resources>

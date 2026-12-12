@@ -84,7 +84,7 @@ class ConcurrentSessionStartTest {
         val send = vm.substringAfter("private fun sendMessage(").substringAfter("viewModelScope.launch {")
         val gate = send.indexOf("sessionLoaded.first { it }")
         assertTrue("gate present", gate > 0)
-        assertTrue("before the session row is ensured", gate < send.indexOf("val activeSessionId = ensureSession()"))
+        assertTrue("before the session row is ensured", gate < send.indexOf("val activeSessionId = ensureSession(SessionCreationReason.SEND)"))
         assertTrue("before the user message is persisted", gate < send.indexOf("chatRepository.appendMessage(activeSessionId, \"user\""))
         assertTrue("before it reaches the screen", gate < send.indexOf("_messages.value = _messages.value + userMsg"))
         assertTrue("safe mode skips the load, so it must not wait",

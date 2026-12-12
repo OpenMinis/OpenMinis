@@ -12,11 +12,16 @@ struct ShadowVoiceProviderDetailView: View {
     let instanceId: String
     @ObservedObject private var store = ProviderConfigStore.shared
     @State private var quickTestEntry: ModelEntry?
+    /// [FEAT-261105-05] Add Custom Voice sheet.
+    @State private var showAddCustomVoice = false
 
     private var instance: ProviderInstance? { store.instance(for: instanceId) }
     private var shadow: ProviderConfigStore.ShadowVoiceProvider? {
         store.shadowVoiceProviders().first { $0.instanceId == instanceId }
     }
+    /// [FEAT-261105-05] Vendors that take a custom voice id get the entry.
+    private var customVoiceVendor: OpenAICompatibleVoiceVendor? { instance?.customVoiceVendor }
+    private var offersCustomVoice: Bool { CustomVoiceEntryPolicy.offersCustomVoice(customVoiceVendor) }
 
     var body: some View {
         List {
@@ -59,10 +64,32 @@ struct ShadowVoiceProviderDetailView: View {
                 }
             }
 
-            if let tts = shadow?.outputModels, !tts.isEmpty {
+            if let tts = shadow?.outputModels, !tts.isEmpty, !offersCustomVoice {
                 Section(AppLocalized("Text to Speech", comment: "TTS section")) {
                     ForEach(tts) { entry in
                         modelRow(entry, systemImage: "speaker.wave.2.fill", color: .green)
+                    }
+                }
+            }
+
+            // [FEAT-261105-05] Shown even with no TTS entry yet, so a vendor
+            // whose voices are all custom still has a way in.
+            if offersCustomVoice {
+                Section {
+                    ForEach(shadow?.outputModels ?? []) { entry in
+                        modelRow(entry, systemImage: "speaker.wave.2.fill", color: .green)
+                    }
+                    Button {
+                        showAddCustomVoice = true
+                    } label: {
+                        Label(AppLocalized("Add Custom Voice", comment: "Title of the form that adds a custom voice id"),
+                              systemImage: "plus.circle")
+                    }
+                } header: {
+                    Text(AppLocalized("Text to Speech", comment: "TTS section"))
+                } footer: {
+                    if let hint = CustomVoiceEntryPolicy.hint(for: customVoiceVendor) {
+                        Text(hint)
                     }
                 }
             }
@@ -81,6 +108,9 @@ struct ShadowVoiceProviderDetailView: View {
         }
         .navigationTitle(shadow?.displayName ?? instance?.label ?? AppLocalized("Voice Service"))
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showAddCustomVoice) {
+            AddCustomModelSheet(instanceId: instanceId, voiceMode: true)
+        }
         .sheet(item: $quickTestEntry) { entry in
             // [T-quicktest-stale-session] Fresh identity per model — see
             // UnifiedModelPicker: swipe-dismiss could reuse the previous
@@ -106,7 +136,7 @@ struct ShadowVoiceProviderDetailView: View {
             HStack(spacing: 10) {
                 styledIcon(systemImage, color: color)
                 Text(entry.baseModel.displayName)
-                    .foregroundStyle(ChatColors.primaryText)
+                    .foregroundStyle(Color(UIColor.label))
                 Spacer()
                 Image(systemName: "bolt.fill")
                     .font(.caption)

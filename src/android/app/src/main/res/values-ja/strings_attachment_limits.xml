@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="attachment_too_large">サイズが大きすぎるため送信されなかった添付ファイル：%1$d 件。画像は %2$d MB まで、その他のファイルは %3$d MB までです。</string>
+    <string name="attachment_image_as_file">画像として読み込めず、ファイルとして添付された画像：%1$d 件。</string>
+</resources>

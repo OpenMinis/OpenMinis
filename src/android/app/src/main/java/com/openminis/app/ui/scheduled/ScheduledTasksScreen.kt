@@ -61,6 +61,8 @@ import com.openminis.app.scheduled.ScheduledTask
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import com.openminis.app.ui.components.MenuSymbols
+import com.openminis.app.ui.components.MenuItemIcon
 
 /**
  * [T-android-scheduled-tasks-design / T-android-scheduled-tasks-run-records]
@@ -286,12 +288,12 @@ private fun ScheduledTaskRow(
         ) {
             androidx.compose.material3.DropdownMenuItem(
                 text = { Text(stringResource(R.string.scheduled_task_menu_edit)) },
-                leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
+                leadingIcon = { MenuItemIcon(MenuSymbols.Edit) },
                 onClick = { menuExpanded = false; onEdit() },
             )
             androidx.compose.material3.DropdownMenuItem(
                 text = { Text(stringResource(R.string.scheduled_task_menu_runs)) },
-                leadingIcon = { Icon(Icons.Outlined.History, contentDescription = null) },
+                leadingIcon = { MenuItemIcon(MenuSymbols.History) },
                 onClick = { menuExpanded = false; onViewRuns() },
             )
             androidx.compose.material3.DropdownMenuItem(
@@ -302,7 +304,7 @@ private fun ScheduledTaskRow(
                     )
                 },
                 leadingIcon = {
-                    Icon(Icons.Filled.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                    MenuItemIcon(MenuSymbols.Delete, tint = MaterialTheme.colorScheme.error)
                 },
                 onClick = { menuExpanded = false; onDelete() },
             )

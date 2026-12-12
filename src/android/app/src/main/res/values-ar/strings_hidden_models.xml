@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- العربية (ar). Generated from the English base; keep keys in base order. -->
+<resources>
+    <string name="provider_detail_hidden_models_group">النماذج المخفية (%1$d)</string>
+    <string name="provider_detail_delete_api_model_confirm">هل تريد حذف \"%1$s\"؟ إذا أدرجه المزوّد مجددًا، فقد يعيده تحديث قائمة النماذج.</string>
+</resources>

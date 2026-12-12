@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261121-07] The Trash for files the assistant deletes in a protected
+     folder: the dialog's extra wording, Settings > Storage > Trash, the page
+     that lists what is in it, and the confirmation for the `trash` command. -->
+<resources>
+    <string name="file_trash_title_cannot">Não é possível mover para a Lixeira</string>
+    <string name="file_trash_consequence_cannot">Estes arquivos não podem ser colocados na Lixeira (não há espaço, excedem os limites, são links físicos ou a cópia falhou). Se você permitir, eles serão excluídos permanentemente.</string>
+    <string name="file_trash_consequence_trash">Os arquivos permitidos vão para a Lixeira e ficam guardados por %1$s.</string>
+    <string name="file_trash_consequence_cross">Esta pasta fica fora do armazenamento do próprio app: os arquivos são copiados para a Lixeira, o que pode demorar um pouco.</string>
+    <string name="file_trash_move">Mover para a Lixeira</string>
+    <string name="file_trash_delete_permanently">Excluir permanentemente</string>
+    <plurals name="file_trash_days">
+        <item quantity="one">%d dia</item>
+        <item quantity="many">%d de dias</item>
+        <item quantity="other">%d dias</item>
+    </plurals>
+    <plurals name="file_trash_items">
+        <item quantity="one">%d item</item>
+        <item quantity="many">%d de itens</item>
+        <item quantity="other">%d itens</item>
+    </plurals>
+    <string name="file_trash_header">Lixeira</string>
+    <string name="file_trash_keep_for">Manter por</string>
+    <string name="file_trash_size_limit">Limite de tamanho</string>
+    <string name="file_trash_no_limit">Sem limite</string>
+    <string name="file_trash_in_trash">Na Lixeira</string>
+    <string name="file_trash_empty_state">Vazia</string>
+    <string name="file_trash_items_size">%1$s · %2$s</string>
+    <string name="file_trash_empty_button">Esvaziar a Lixeira</string>
+    <string name="file_trash_any_size">qualquer tamanho</string>
+    <string name="file_trash_footer">Quando ativada, os arquivos que o assistente exclui em uma pasta protegida são movidos para cá depois que você permite a exclusão e removidos de vez após o tempo acima ou quando a Lixeira ultrapassa o limite de tamanho. Os arquivos de uma pasta externa são copiados para o armazenamento do próprio app, o que leva tempo e espaço; o limite de tamanho também vale para eles, e um único arquivo acima de %1$s não é copiado - nesse caso você é perguntado se quer excluí-lo permanentemente. A Lixeira existe apenas neste dispositivo e não faz parte dos backups.</string>
+    <string name="file_trash_turn_off_title">Desativar a Lixeira?</string>
+    <string name="file_trash_turn_off_message">A Lixeira tem %1$s. Novas exclusões não serão mais guardadas.</string>
+    <string name="file_trash_turn_off_keep">Manter arquivos até expirarem</string>
+    <string name="file_trash_turn_off_empty">Esvaziar a Lixeira agora</string>
+    <string name="file_trash_empty_title">Esvaziar a Lixeira?</string>
+    <string name="file_trash_empty_message">%1$s serão excluídos permanentemente. Esta ação não pode ser desfeita.</string>
+    <string name="file_trash_group_time">Data</string>
+    <string name="file_trash_group_asker">Solicitado por</string>
+    <string name="file_trash_group_folder">Pasta</string>
+    <string name="file_trash_deleted_files">Arquivos excluídos</string>
+    <string name="file_trash_is_empty">A Lixeira está vazia.</string>
+    <string name="file_trash_ended_chat">Uma conversa encerrada</string>
+    <string name="file_trash_unknown">Desconhecido</string>
+    <string name="file_trash_batch_title">Exclusão</string>
+    <string name="file_trash_files">Arquivos</string>
+    <plurals name="file_trash_orphans">
+        <item quantity="one">%d arquivo sem registro (guardado até expirar)</item>
+        <item quantity="many">%d de arquivos sem registro (guardados até expirarem)</item>
+        <item quantity="other">%d arquivos sem registro (guardados até expirarem)</item>
+    </plurals>
+    <string name="file_trash_incomplete">Nem tudo o que este comando excluiu está aqui: alguns arquivos não puderam ser guardados.</string>
+    <string name="file_trash_restore">Restaurar</string>
+    <string name="file_trash_restore_all">Restaurar tudo</string>
+    <string name="file_trash_restore_to_shared">Restaurar na pasta compartilhada</string>
+    <string name="file_trash_batch_footer">Restaurar coloca os arquivos de volta onde estavam. Um arquivo cujo nome foi ocupado de novo volta com outro nome; nada é substituído. Restaurar na pasta compartilhada os coloca em /var/minis/shared/Restored from Trash.</string>
+    <string name="file_trash_delete_title">Excluir permanentemente?</string>
+    <string name="file_trash_cannot_undo">Esta ação não pode ser desfeita.</string>
+    <plurals name="file_trash_restored">
+        <item quantity="one">%d item restaurado.</item>
+        <item quantity="many">%d de itens restaurados.</item>
+        <item quantity="other">%d itens restaurados.</item>
+    </plurals>
+    <plurals name="file_trash_restored_renamed">
+        <item quantity="one">%d recebeu um novo nome porque o original está em uso.</item>
+        <item quantity="many">%d de itens receberam um novo nome porque os originais estão em uso.</item>
+        <item quantity="other">%d receberam um novo nome porque os originais estão em uso.</item>
+    </plurals>
+    <plurals name="file_trash_restore_failed">
+        <item quantity="one">%d não pôde ser restaurado: a pasta de origem não existe mais ou não tem espaço. Use Restaurar na pasta compartilhada.</item>
+        <item quantity="many">%d de itens não puderam ser restaurados: as pastas de origem não existem mais ou não têm espaço. Use Restaurar na pasta compartilhada.</item>
+        <item quantity="other">%d não puderam ser restaurados: as pastas de origem não existem mais ou não têm espaço. Use Restaurar na pasta compartilhada.</item>
+    </plurals>
+    <!-- [FEAT-261121-08] The offer to turn the Trash on, and a long copy's progress. -->
+    <string name="file_trash_turn_on_allow">Ativar a Lixeira e permitir</string>
+    <string name="file_trash_suggest_caption">Os arquivos excluídos são mantidos por %1$s e podem ser restaurados em Ajustes › Armazenamento › Lixeira.</string>
+    <string name="file_trash_allow_without">Permitir uma vez sem a Lixeira</string>
+    <string name="file_trash_dont_suggest">Não sugerir a Lixeira novamente</string>
+    <string name="file_trash_now_on">A Lixeira está ativada. Gerencie-a em Ajustes › Armazenamento › Lixeira.</string>
+    <string name="file_trash_moving">Movendo para a Lixeira</string>
+    <string name="file_trash_progress_now">%1$d concluídos · %2$s · agora %3$s (%4$s de %5$s)</string>
+    <string name="file_trash_progress">%1$d concluídos · %2$s</string>
+    <string name="file_trash_cli_title">Excluir da Lixeira?</string>
+    <string name="file_trash_cli_message">O assistente pediu para excluir permanentemente %1$s (%2$s) da Lixeira. Esta ação não pode ser desfeita.</string>
+</resources>

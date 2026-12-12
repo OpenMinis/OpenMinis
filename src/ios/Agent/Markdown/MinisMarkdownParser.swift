@@ -76,6 +76,15 @@ enum InlineNode: Hashable, Sendable {
     case link(destination: String, children: [InlineNode])
     case image(source: String, children: [InlineNode])
     case inlineMath(String)
+    /// `<u>` / `<sub>` / `<sup>` from the inline HTML whitelist
+    /// (`InlineHTMLTags`); the other whitelisted tags map onto the cases above.
+    case htmlStyle(InlineHTMLStyle, children: [InlineNode])
+}
+
+enum InlineHTMLStyle: Hashable, Sendable {
+    case underline
+    case `subscript`
+    case superscript
 }
 
 extension InlineNode {
@@ -87,6 +96,7 @@ extension InlineNode {
             case .strikethrough(let children): return children
             case .link(_, let children): return children
             case .image(_, let children): return children
+            case .htmlStyle(_, let children): return children
             case .inlineMath: return []
             default: return []
             }
@@ -98,11 +108,206 @@ extension InlineNode {
             case .strikethrough: self = .strikethrough(children: newValue)
             case .link(let destination, _): self = .link(destination: destination, children: newValue)
             case .image(let source, _): self = .image(source: source, children: newValue)
+            case .htmlStyle(let style, _): self = .htmlStyle(style, children: newValue)
             default: break
             }
         }
     }
 }
+
+// BEGIN InlineHTMLTags
+/// [FEAT-261019-02] A small whitelist of inline HTML that models put in
+/// markdown, mostly inside table cells, where plain markdown has no line break.
+/// Spec and test cases shared with Android / Windows:
+/// src/shared/markdown/html-tags.md.
+///
+/// cmark already splits inline HTML into `.html` nodes holding one tag each
+/// ("<br>", "<b>", "</b>"), siblings of the text around them. This pass works
+/// on those nodes only:
+/// - `<br>` `<br/>` `<br />` (any case) become `.lineBreak`.
+/// - An opening style tag with a matching closing tag in the SAME sibling list
+///   wraps what lies between them: b/strong -> strong, i/em -> emphasis,
+///   s/del/strike -> strikethrough, code -> code, u/sub/sup -> htmlStyle.
+/// - Everything else stays an `.html` node and is shown as written: an
+///   unclosed or stray tag (a stream cut after "<b>"), a tag with attributes,
+///   any tag outside the whitelist.
+/// Code spans and fenced code never produce `.html` nodes, so their text is
+/// untouched. No parsing happens for text without "<" (`MarkdownContent`
+/// checks before calling), and a sibling list without `.html` is returned as is.
+enum InlineHTMLTags {
+    enum Tag: Equatable {
+        case lineBreak
+        case open(String)
+        case close(String)
+    }
+
+    static let styleTags: Set<String> = ["b", "strong", "i", "em", "u", "s", "del", "strike", "code", "sub", "sup"]
+
+    /// Whether `markdown` has a "<" at all. memchr, not `utf8.contains`: the
+    /// byte-by-byte loop took 0.16 ms on a 60k-character reply, about 3% of
+    /// parsing it, for every reply with no tag in it.
+    static func mayContainTag(_ markdown: String) -> Bool {
+        var text = markdown
+        return text.withUTF8 { buf in
+            guard let base = buf.baseAddress else { return false }
+            return memchr(base, Int32(UInt8(ascii: "<")), buf.count) != nil
+        }
+    }
+
+    /// The whitelisted meaning of one inline HTML node, or nil to show it as is.
+    /// Only bare tags count: `<b class="x">` and `<b/>` are not whitelisted.
+    static func classify(_ raw: String) -> Tag? {
+        let b = Array(raw.utf8)
+        guard b.count >= 3, b.count <= 16, b[0] == UInt8(ascii: "<"), b[b.count - 1] == UInt8(ascii: ">") else { return nil }
+        let end = b.count - 1
+        var k = 1
+        let closing = b[k] == UInt8(ascii: "/")
+        if closing { k += 1 }
+        let nameStart = k
+        while k < end, (b[k] | 0x20) >= UInt8(ascii: "a"), (b[k] | 0x20) <= UInt8(ascii: "z") { k += 1 }
+        guard k > nameStart else { return nil }
+        let name = String(decoding: b[nameStart..<k], as: UTF8.self).lowercased()
+        while k < end, b[k] == UInt8(ascii: " ") || b[k] == UInt8(ascii: "\t") || b[k] == UInt8(ascii: "\n") { k += 1 }
+        let selfClosing = k < end && b[k] == UInt8(ascii: "/")
+        if selfClosing { k += 1 }
+        guard k == end else { return nil }
+        if name == "br" { return closing ? nil : .lineBreak }
+        guard styleTags.contains(name), !selfClosing else { return nil }
+        return closing ? .close(name) : .open(name)
+    }
+
+    static func apply(_ blocks: [BlockNode]) -> [BlockNode] {
+        blocks.map(apply)
+    }
+
+    static func apply(_ block: BlockNode) -> BlockNode {
+        switch block {
+        case .paragraph(let content): return .paragraph(content: apply(content))
+        case .heading(let level, let content): return .heading(level: level, content: apply(content))
+        case .blockquote(let children): return .blockquote(children: apply(children))
+        case .bulletedList(let isTight, let items):
+            return .bulletedList(isTight: isTight, items: items.map { RawListItem(children: apply($0.children)) })
+        case .numberedList(let isTight, let start, let items):
+            return .numberedList(isTight: isTight, start: start, items: items.map { RawListItem(children: apply($0.children)) })
+        case .taskList(let isTight, let items):
+            return .taskList(isTight: isTight, items: items.map {
+                RawTaskListItem(isCompleted: $0.isCompleted, children: apply($0.children))
+            })
+        case .table(let alignments, let rows):
+            return .table(columnAlignments: alignments, rows: rows.map { row in
+                RawTableRow(cells: row.cells.map { RawTableCell(content: apply($0.content)) })
+            })
+        case .codeBlock, .htmlBlock, .thematicBreak, .mathBlock:
+            return block
+        }
+    }
+
+    /// One sibling list, after the lists nested in it.
+    static func apply(_ inlines: [InlineNode]) -> [InlineNode] {
+        var nested = inlines
+        var changed = false
+        for i in nested.indices {
+            var node = nested[i]
+            let children = node.children
+            guard !children.isEmpty else { continue }
+            let applied = apply(children)
+            if applied != children {
+                node.children = applied
+                nested[i] = node
+                changed = true
+            }
+        }
+        let list = changed ? nested : inlines
+        guard list.contains(where: { if case .html = $0 { return true } else { return false } }) else { return list }
+        // Each node is classified once; pairing then compares tags only, so
+        // a run of unclosed openers costs no re-parsing.
+        let tags = list.map { node -> Tag? in
+            if case .html(let raw) = node { return classify(raw) }
+            return nil
+        }
+        return transform(list[...], tags)
+    }
+
+    /// `tags[i]` is the whitelisted meaning of `list[i]` (same indices).
+    private static func transform(_ list: ArraySlice<InlineNode>, _ tags: [Tag?]) -> [InlineNode] {
+        var out: [InlineNode] = []
+        out.reserveCapacity(list.count)
+        var i = list.startIndex
+        var afterBreak = false
+        while i < list.endIndex {
+            let node = list[i]
+            // cmark keeps the newline after "<br>" as a soft break, which
+            // would start the next line with a space.
+            if afterBreak, case .softBreak = node { afterBreak = false; i += 1; continue }
+            afterBreak = false
+            guard let tag = tags[i] else {
+                out.append(node); i += 1; continue
+            }
+            switch tag {
+            case .lineBreak:
+                out.append(.lineBreak)
+                afterBreak = true
+            case .close:
+                out.append(node)
+            case .open(let name):
+                if let close = matchingClose(name, in: list, tags, after: i) {
+                    out.append(wrap(name, list[(i + 1)..<close], tags))
+                    i = close + 1
+                    continue
+                }
+                out.append(node)
+            }
+            i += 1
+        }
+        return out
+    }
+
+    /// Index of the closing tag for the opener at `opener`, counting nested
+    /// openers of the same name.
+    private static func matchingClose(_ name: String, in list: ArraySlice<InlineNode>, _ tags: [Tag?], after opener: Int) -> Int? {
+        var depth = 0
+        var j = opener + 1
+        while j < list.endIndex {
+            if let tag = tags[j] {
+                if tag == .open(name) {
+                    depth += 1
+                } else if tag == .close(name) {
+                    if depth == 0 { return j }
+                    depth -= 1
+                }
+            }
+            j += 1
+        }
+        return nil
+    }
+
+    private static func wrap(_ name: String, _ inner: ArraySlice<InlineNode>, _ tags: [Tag?]) -> InlineNode {
+        switch name {
+        case "b", "strong": return .strong(children: transform(inner, tags))
+        case "i", "em": return .emphasis(children: transform(inner, tags))
+        case "s", "del", "strike": return .strikethrough(children: transform(inner, tags))
+        case "u": return .htmlStyle(.underline, children: transform(inner, tags))
+        case "sub": return .htmlStyle(.subscript, children: transform(inner, tags))
+        case "sup": return .htmlStyle(.superscript, children: transform(inner, tags))
+        // Code is literal: tags inside it stay as written.
+        default: return .code(literalText(inner))
+        }
+    }
+
+    private static func literalText<C: Collection>(_ nodes: C) -> String where C.Element == InlineNode {
+        nodes.map { node -> String in
+            switch node {
+            case .text(let t), .code(let t), .html(let t), .inlineMath(let t): return t
+            case .softBreak: return " "
+            case .lineBreak: return "\n"
+            case .emphasis(let ch), .strong(let ch), .strikethrough(let ch),
+                 .link(_, let ch), .image(_, let ch), .htmlStyle(_, let ch):
+                return literalText(ch)
+            }
+        }.joined()
+    }
+}
+// END InlineHTMLTags
 
 // MARK: - MarkdownContent (minimal replacement for MarkdownUI.MarkdownContent)
 
@@ -111,7 +316,12 @@ struct MarkdownContent: Hashable {
 
     init(_ markdown: String) {
         let (cleaned, mathSpans) = MarkdownMathExtractor.extract(from: markdown)
-        let parsed = [BlockNode](markdown: cleaned)
+        var parsed = [BlockNode](markdown: cleaned)
+        // [FEAT-261019-02] Whitelisted inline HTML. Text without "<" has no
+        // tag, and skips the pass entirely.
+        if InlineHTMLTags.mayContainTag(cleaned) {
+            parsed = InlineHTMLTags.apply(parsed)
+        }
         if mathSpans.isEmpty {
             self.blocks = parsed
         } else {
@@ -284,7 +494,10 @@ enum MarkdownMathExtractor {
             }
 
             // Check for $ ... $ (inline math)
-            if chars[i] == "$" && i + 1 < count && chars[i + 1] != "$" && chars[i + 1] != " " {
+            // [T-math-dollar-rules] `${NAME}` and `$NAME` are shell variables,
+            // not openers (rules 2 and 3 above `variableNameLength`).
+            if chars[i] == "$" && i + 1 < count && chars[i + 1] != "$" && chars[i + 1] != " "
+                && !opensVariable(chars: chars, at: i) {
                 if let end = findSingleDollar(chars: chars, from: i + 1, codeMask: codeMask) {
                     let latex = String(chars[(i + 1)..<end])
                     // Heuristic: skip plain currency like $5, $10.
@@ -473,11 +686,122 @@ enum MarkdownMathExtractor {
         var i = start
         while i < chars.count {
             if chars[i] == "\\" && i + 1 < chars.count { i += 2; continue } // skip escaped
+            // [T-math-dollar-rules] rule 1: the dollar of an amount or of a
+            // variable starts that, it does not end a formula
+            // (`$5-$10`, `$HOME/bin:$PATH`).
+            if chars[i] == "$" && !codeMask[i] && startsAmountOrVariable(chars: chars, at: i) { return nil }
             if chars[i] == "$" && (i == 0 || chars[i - 1] != " ") && !codeMask[i] { return i }
+            // Rule 4: after a blank it opens the next thing. What began with
+            // a digit ends there, as the amount it was: in "$10 and $x+1$"
+            // the formula is x+1.
+            if chars[i] == "$" && !codeMask[i] && start < chars.count && isASCIIDigit(chars[start]) { return nil }
             if chars[i] == "\n" { return nil } // single-line only
             i += 1
         }
         return nil
+    }
+
+    // MARK: Amounts and shell variables
+    //
+    // [T-math-dollar-rules] (user decision 2026-10-13; the Windows port has the
+    // same rules in minis-markdown/src/math.rs and both run one list of test
+    // vectors — MathExtractorDollarRulesTests.swift.)
+    //
+    // A dollar is also money and a shell's variable mark. Four rules keep those
+    // out of the formulas; everything else is the extraction as it was.
+    //  1. A `$` followed by a digit (`$10`), by `{NAME}` or by an upper-case
+    //     name (`$HOME`) never *closes* a formula - it begins something.
+    //  2. `${NAME}` never opens a formula.
+    //  3. `$NAME` (upper case, two characters or more) does not open one when
+    //     the name is followed by what follows a variable - the end of the
+    //     line, one of `/ : ; , . " ' ) ]`, or a blank and then a word. It
+    //     still does when a formula goes on: `$AB$`, `$PV = nRT$`,
+    //     `$AB \parallel CD$`.
+    //  4. What opens with `$` and a digit (`$2x+1=5$` is a formula, `$10` an
+    //     amount) does not reach past a later `$` that stands after a blank.
+    // A `$` followed by a digit may still open a formula: an amount on its own
+    // was never one (`looksLikeMath`).
+
+    private static func isASCIIDigit(_ ch: Character) -> Bool {
+        ch.isASCII && ch.isNumber
+    }
+
+    private static func isASCIIUpper(_ ch: Character) -> Bool {
+        ch.isASCII && ch.isUppercase
+    }
+
+    private static func isASCIILower(_ ch: Character) -> Bool {
+        ch.isASCII && ch.isLowercase
+    }
+
+    /// The length of an upper-case variable name at `from`, 0 when there is
+    /// none: two or more of `A-Z 0-9` starting with a letter, then any number
+    /// of `_WORD` parts that each start with a letter (`HOME`, `MY_VAR`,
+    /// `XDG_CONFIG_HOME`), with no lower-case letter after it (`$NaCl`).
+    ///
+    /// An underscore is also a subscript, so the name stops short of one that
+    /// is followed by a digit, and a single letter is no name:
+    /// `$X_1, X_2$`, `$H_0: \mu = 0$`, `$P_1 V_1 = P_2 V_2$` are formulas (the
+    /// first version counted `_` and digits into the name and took all three
+    /// for variables).
+    private static func variableNameLength(chars: [Character], from: Int) -> Int {
+        func upper(_ i: Int) -> Bool { i < chars.count && isASCIIUpper(chars[i]) }
+        func part(_ i: Int) -> Bool { i < chars.count && (isASCIIUpper(chars[i]) || isASCIIDigit(chars[i])) }
+        guard upper(from) else { return 0 }
+        var len = 1
+        while part(from + len) { len += 1 }
+        if len < 2 { return 0 }
+        while from + len < chars.count && chars[from + len] == "_" && upper(from + len + 1) {
+            len += 2
+            while part(from + len) { len += 1 }
+        }
+        // What follows continues the word (`NaCl`) or is a subscript (`AB_1`):
+        // a formula's, not a variable's.
+        let continued = from + len < chars.count && isASCIILower(chars[from + len])
+        let subscripted = from + len < chars.count && chars[from + len] == "_"
+        return (continued || subscripted) ? 0 : len
+    }
+
+    /// `{NAME}` at `from`, any case: `[A-Za-z_][A-Za-z0-9_]*` in braces - and
+    /// not followed by `^` or `_`, which make it a formula's group
+    /// (`${a}^{2}+{b}^{2}$`, `${x}^2$`).
+    private static func isBracedVariable(chars: [Character], from: Int) -> Bool {
+        guard from < chars.count, chars[from] == "{" else { return false }
+        var name = 0
+        while from + 1 + name < chars.count {
+            let ch = chars[from + 1 + name]
+            guard ch.isASCII && (ch.isLetter || ch.isNumber) || ch == "_" else { break }
+            name += 1
+        }
+        guard name > 0, !isASCIIDigit(chars[from + 1]) else { return false }
+        guard from + 1 + name < chars.count, chars[from + 1 + name] == "}" else { return false }
+        let after = from + 2 + name
+        return !(after < chars.count && (chars[after] == "^" || chars[after] == "_"))
+    }
+
+    /// Rule 1: the `$` at `at` begins an amount or a variable.
+    private static func startsAmountOrVariable(chars: [Character], at: Int) -> Bool {
+        if at + 1 < chars.count && isASCIIDigit(chars[at + 1]) { return true }
+        return isBracedVariable(chars: chars, from: at + 1) || variableNameLength(chars: chars, from: at + 1) > 0
+    }
+
+    /// Rules 2 and 3: the `$` at `at` is a variable's, not a formula's opener.
+    private static func opensVariable(chars: [Character], at: Int) -> Bool {
+        if isBracedVariable(chars: chars, from: at + 1) { return true }
+        let len = variableNameLength(chars: chars, from: at + 1)
+        if len == 0 { return false }
+        let after = at + 1 + len
+        guard after < chars.count else { return true }
+        let ch = chars[after]
+        if ch.isNewline { return true }
+        if ["/", ":", ";", ",", ".", "\"", "'", ")", "]"].contains(ch) { return true }
+        if ch == " " || ch == "\t" {
+            var k = after
+            while k < chars.count && (chars[k] == " " || chars[k] == "\t") { k += 1 }
+            guard k < chars.count else { return true }
+            return chars[k].isLetter || chars[k].isNumber || chars[k].isNewline
+        }
+        return false
     }
 
     /// [issue #117-3] Guard against a `$$` opener pairing with a far-away `$$`
@@ -523,13 +847,29 @@ enum MarkdownMathExtractor {
         for ch in content {
             if mathChars.contains(ch) { return true }
         }
-        // Currency heuristic: `$5`, `$5.99`, `$1,000` lead with a digit. Skip.
+        // Currency heuristic: `$5和$10`, `$1,000,$2,000` lead with a digit. Skip,
+        // unless the whole span is a number with an optional variable: `$2$`,
+        // `$0.5$`, `$2x$`. Paired dollars around exactly that are not money, and
+        // an amount in a sentence does not survive the check (`$5元`, `$5 or $6`).
         guard let first = content.first, let last = content.last else { return false }
-        if first.isNumber { return false }
+        if first.isNumber { return isNumberWithVariable(content) }
         if first.isWhitespace || last.isWhitespace { return false }
         // Short, unbroken alphanumeric runs are variables: `x`, `n`, `xy`, `R_0`.
         if content.count <= 30 && content.allSatisfy({ $0.isLetter || $0.isNumber }) { return true }
         return content.count > 2
+    }
+
+    /// `2`, `0.5`, `2x`, `3ab`: digits, at most one decimal part, ASCII letters.
+    private static func isNumberWithVariable(_ content: String) -> Bool {
+        let scalars = Array(content.unicodeScalars)
+        var i = 0
+        func skipDigits() { while i < scalars.count, ("0"..."9").contains(scalars[i]) { i += 1 } }
+        skipDigits()
+        if i < scalars.count, scalars[i] == ".", i + 1 < scalars.count, ("0"..."9").contains(scalars[i + 1]) {
+            i += 1
+            skipDigits()
+        }
+        return scalars[i...].allSatisfy { ("a"..."z").contains($0) || ("A"..."Z").contains($0) }
     }
 
     /// [T-ios-table-cell-katex-false-positive] True when a candidate inline-math
@@ -625,6 +965,8 @@ enum MarkdownMathExtractor {
             return [.link(destination: dest, children: children.flatMap { restoreInline($0, placeholderMap: placeholderMap) })]
         case .image(let src, let children):
             return [.image(source: src, children: children.flatMap { restoreInline($0, placeholderMap: placeholderMap) })]
+        case .htmlStyle(let style, let children):
+            return [.htmlStyle(style, children: children.flatMap { restoreInline($0, placeholderMap: placeholderMap) })]
         default:
             return [node]
         }

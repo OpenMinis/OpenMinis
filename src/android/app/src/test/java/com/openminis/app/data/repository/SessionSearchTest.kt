@@ -106,12 +106,15 @@ class SessionSearchTest {
         assertEquals("switch to GPT-5 please", SessionSearch.searchSnippet(json, "gpt"))
     }
 
-    @Test fun `tool input then tool output, marked with the wrench`() {
+    @Test fun `tool input then tool name, marked with the wrench - never a tool's output`() {
         assertEquals(
             "🔧 shell_execute: grep -r gpt-5 src",
             SessionSearch.searchSnippet(parts(toolUse("shell_execute", """{"command":"grep -r gpt-5 src"}"""), toolResult("gpt ok")), "gpt"),
         )
-        assertEquals("🔧 gpt-5.1-codex", SessionSearch.searchSnippet(parts(toolResult("gpt-5.1-codex\nclaude")), "gpt"))
+        assertEquals("🔧 gpt_lookup", SessionSearch.searchSnippet(parts(toolUse("gpt_lookup", """{"q":"x"}"""), toolResult("gpt ok")), "gpt"))
+        // [FIX-261112-11] memory_get's output holds whole memory files.
+        assertNull(SessionSearch.searchSnippet(parts(toolResult("gpt-5.1-codex\nclaude")), "gpt"))
+        assertNull(SessionSearch.searchSnippet(parts(toolUse("memory_get", """{"path":"notes.md"}"""), toolResult("2026-11-03 met about gpt")), "gpt"))
     }
 
     @Test fun `a hit only in a tool-call id or a reminder shows nothing`() {

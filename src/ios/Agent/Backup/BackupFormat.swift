@@ -121,6 +121,22 @@ struct BackupManifest: Codable {
     /// the passphrase is known (§5.3).
     var integrity: [String: String]
     var manifestMac: String?
+    /// [FIX-261030-03] What the export noticed but did not change. Optional
+    /// and absent when there is nothing to say; Android (ignoreUnknownKeys)
+    /// and Windows (serde ignores unknown fields) readers skip it, and both
+    /// verify the raw-bytes `manifest.mac`, so it never breaks a MAC.
+    var warnings: Warnings?
+    /// [FEAT-261105-15] A handoff package's block.
+    /// Older readers ignore it and restore the package as an ordinary backup.
+    var handoff: HandoffManifestBlock?
+    /// [FEAT-261105-15] A newer reader below this app version refuses the
+    /// package; older readers ignore it (the hard gates stay format + kdf.alg).
+    var minReader: String?
+
+    struct Warnings: Codable {
+        /// Names another platform cannot write as they are.
+        var portability: BackupPortability.Report?
+    }
 
     /// [review S2] snake_case on the wire, matching the design doc's §2.1
     /// contract — that document is what the Android implementation will be
@@ -141,6 +157,9 @@ struct BackupManifest: Codable {
         case encryption
         case integrity
         case manifestMac = "manifest_mac"
+        case warnings
+        case handoff
+        case minReader = "min_reader"
     }
 
     /// [review S1] Hand-written so the tolerance §2.2 rule 2 promises is real.
@@ -165,6 +184,10 @@ struct BackupManifest: Codable {
         encryption = try c.decodeIfPresent(Encryption.self, forKey: .encryption)
         integrity = try c.decodeIfPresent([String: String].self, forKey: .integrity) ?? [:]
         manifestMac = try c.decodeIfPresent(String.self, forKey: .manifestMac)
+        warnings = try? c.decodeIfPresent(Warnings.self, forKey: .warnings)
+        // A block this build cannot parse reads as absent: ordinary restore.
+        handoff = try? c.decodeIfPresent(HandoffManifestBlock.self, forKey: .handoff)
+        minReader = try? c.decodeIfPresent(String.self, forKey: .minReader)
     }
 
     init(createdAt: Date, app: AppInfo, deviceName: String, backupId: String,
@@ -295,9 +318,16 @@ struct BackupManifest: Codable {
             var p: Int?
             var iterations: Int?
             var salt: String
+            /// [FEAT-261105-15] `handoff-ecies/1` only:
+            /// the sender's one-off key (base64 SPKI DER), the recipient EK's
+            /// hex SHA-256, and the wrapped bundle key (base64 nonce‖ct‖tag).
+            /// Older readers ignore them and refuse the unknown `alg`.
+            var eph: String?
+            var rcpt: String?
+            var wrapped: String?
 
             enum CodingKeys: String, CodingKey {
-                case alg, t, p, iterations, salt
+                case alg, t, p, iterations, salt, eph, rcpt, wrapped
                 case mKib = "m_kib"
             }
 
@@ -316,6 +346,9 @@ struct BackupManifest: Codable {
                 t = try c.decodeIfPresent(Int.self, forKey: .t)
                 p = try c.decodeIfPresent(Int.self, forKey: .p)
                 iterations = try c.decodeIfPresent(Int.self, forKey: .iterations)
+                eph = try? c.decodeIfPresent(String.self, forKey: .eph)
+                rcpt = try? c.decodeIfPresent(String.self, forKey: .rcpt)
+                wrapped = try? c.decodeIfPresent(String.self, forKey: .wrapped)
             }
         }
     }
@@ -349,10 +382,22 @@ struct BackupFileIndexEntry: Codable {
     /// - `"unreadable"` — the file could not be read at all.
     var skipped: String?
     var isDirectory: Bool?
+    /// [FIX-261029-11] The file's permission bits as the guest saw them
+    /// (e.g. 493 = 0o755 for a skill's script), so a restore can bring back
+    /// the executable bit. Skills only; absent elsewhere and in packages made
+    /// before this field existed, which readers treat as "not known". Other
+    /// platforms' readers ignore keys they do not know.
+    var mode: Int? = nil
+    /// The file's modification time (Unix ms) when the writer recorded it -
+    /// handoff packages do, so a merge can keep the newer of two versions of
+    /// one file. Absent elsewhere and in
+    /// older packages; readers that do not know it ignore it.
+    var mtimeMs: Int64? = nil
 
-    static func file(path: String, size: Int64, sha256: String, category: BackupCategory) -> Self {
+    static func file(path: String, size: Int64, sha256: String, category: BackupCategory,
+                     mode: Int? = nil, mtimeMs: Int64? = nil) -> Self {
         .init(path: path, size: size, sha256: sha256, category: category.rawValue,
-              skipped: nil, isDirectory: nil)
+              skipped: nil, isDirectory: nil, mode: mode, mtimeMs: mtimeMs)
     }
 
     /// A file the size cap excluded. Carries no sha256 (the bytes aren't in the
@@ -389,6 +434,95 @@ struct BackupFileIndexEntry: Codable {
     }
 }
 
+// BEGIN BackupFileIndexEntryDecoding
+/// [FIX-261030-04] Hand-written so §2.2's tolerance is real for index lines
+/// written elsewhere. Android leaves a field out when it holds its Kotlin
+/// default (`size = 0` on every directory and empty file, the optionals when
+/// null); Windows does the same for its optionals. The synthesized decoder
+/// required `size`, so those lines failed, `try?` dropped them, and a restore
+/// from Android lost every empty directory and empty file - four skills that
+/// held nothing else never came back - while reporting success.
+///
+/// What may be absent, and why (Android default / Windows serde):
+/// - `size` → 0 (`Long = 0` / `#[serde(default)]`)
+/// - `sha256`, `skipped`, `isDirectory`, `mode` → nil (`= null` /
+///   `default, skip_serializing_if`; `mode` is iOS-only)
+/// - `path` and `category` are required and must not be empty: a line without
+///   them cannot be placed (Android and Windows give `category` a default of
+///   "", which no category matches). Such a line is refused with its reason.
+extension BackupFileIndexEntry {
+    enum CodingKeys: String, CodingKey {
+        case path, size, sha256, category, skipped, isDirectory, mode
+        case mtimeMs = "mtime_ms"
+    }
+
+    /// Why an index line was not used. Raw values are what the restore
+    /// report and the log show.
+    enum LineRejection: String, Error, CaseIterable {
+        case notJSON = "not a JSON object"
+        case missingPath = "no path"
+        case missingCategory = "no category"
+        case wrongType = "a field has the wrong type"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        guard let path = try c.decodeIfPresent(String.self, forKey: .path), !path.isEmpty else {
+            throw LineRejection.missingPath
+        }
+        guard let category = try c.decodeIfPresent(String.self, forKey: .category), !category.isEmpty else {
+            throw LineRejection.missingCategory
+        }
+        self.init(path: path,
+                  size: try c.decodeIfPresent(Int64.self, forKey: .size) ?? 0,
+                  sha256: try c.decodeIfPresent(String.self, forKey: .sha256),
+                  category: category,
+                  skipped: try c.decodeIfPresent(String.self, forKey: .skipped),
+                  isDirectory: try c.decodeIfPresent(Bool.self, forKey: .isDirectory),
+                  mode: try c.decodeIfPresent(Int.self, forKey: .mode),
+                  mtimeMs: try? c.decodeIfPresent(Int64.self, forKey: .mtimeMs))
+    }
+
+    /// "no path: 2, no category: 1": each reason once, in the enum's order.
+    static func summary(_ reasons: [String]) -> String {
+        LineRejection.allCases.compactMap { r in
+            let n = reasons.filter { $0 == r.rawValue }.count
+            return n == 0 ? nil : "\(r.rawValue): \(n)"
+        }.joined(separator: ", ")
+    }
+
+    /// The reason to report for a line that did not decode.
+    static func rejection(for error: Error) -> LineRejection {
+        if let r = error as? LineRejection { return r }
+        switch error as? DecodingError {
+        // An empty coding path means the line itself is not an object ([1,2]).
+        case .typeMismatch(_, let ctx)?, .valueNotFound(_, let ctx)?:
+            return ctx.codingPath.isEmpty ? .notJSON : .wrongType
+        default: return .notJSON
+        }
+    }
+
+    /// Every line of a files.index.jsonl: the entries, and each line that was
+    /// refused with its 1-based line number and why. Nothing is dropped
+    /// without being counted.
+    static func decodeLines(_ data: Data) -> (entries: [BackupFileIndexEntry],
+                                              rejected: [(line: Int, reason: LineRejection)]) {
+        let decoder = JSONDecoder()
+        var entries: [BackupFileIndexEntry] = []
+        var rejected: [(line: Int, reason: LineRejection)] = []
+        for (i, line) in data.split(separator: 0x0A, omittingEmptySubsequences: false).enumerated()
+        where !line.allSatisfy({ $0 == 0x20 || $0 == 0x0D || $0 == 0x09 }) {
+            do {
+                entries.append(try decoder.decode(BackupFileIndexEntry.self, from: Data(line)))
+            } catch {
+                rejected.append((i + 1, rejection(for: error)))
+            }
+        }
+        return (entries, rejected)
+    }
+}
+// END BackupFileIndexEntryDecoding
+
 /// One line of `blobs.index.jsonl` — content-addressed payload map (§2).
 struct BackupBlobIndexEntry: Codable {
     var sha256: String
@@ -413,6 +547,49 @@ struct BackupRecordEnvelope<Payload: Codable>: Codable {
         self.t = t
         self.v = v
         self.d = d
+    }
+}
+
+/// [FIX-261105-09] A `MessageV2` record: `RawMessage`'s own keys plus an
+/// optional `createdAtMs` (epoch milliseconds).
+///
+/// `createdAt` is ISO-8601 in whole seconds (`.iso8601` neither writes nor
+/// reads a fraction), so every message written within one second came back
+/// with the same time. Opening a session orders ties by id, and a restored
+/// same-second turn (user, toolUse, toolResult, reply) was renumbered in
+/// random-UUID order, putting a tool result before its call.
+///
+/// `createdAt` stays exactly as before, so older readers (and every build
+/// that ignores unknown keys) keep working; readers that know `createdAtMs`
+/// prefer it. Android `BackupExporter.messageRecord` and Windows `MessageJson`
+/// write the same key.
+struct BackupMessageRecord: Codable {
+    var message: RawMessage
+    /// nil in packages written before the field existed.
+    var createdAtMs: Int64?
+
+    private enum ExtraKeys: String, CodingKey { case createdAtMs }
+
+    init(_ message: RawMessage) {
+        self.message = message
+        createdAtMs = Int64((message.createdAt.timeIntervalSince1970 * 1000).rounded())
+    }
+
+    init(from decoder: Decoder) throws {
+        message = try RawMessage(from: decoder)
+        let c = try decoder.container(keyedBy: ExtraKeys.self)
+        createdAtMs = try? c.decodeIfPresent(Int64.self, forKey: .createdAtMs)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        try message.encode(to: encoder)
+        var c = encoder.container(keyedBy: ExtraKeys.self)
+        try c.encodeIfPresent(createdAtMs, forKey: .createdAtMs)
+    }
+
+    /// The message's time at the best precision the package has.
+    var createdAt: Date {
+        createdAtMs.map { Date(timeIntervalSince1970: Double($0) / 1000) } ?? message.createdAt
     }
 }
 

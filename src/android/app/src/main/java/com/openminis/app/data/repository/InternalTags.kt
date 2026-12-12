@@ -1,5 +1,7 @@
 package com.openminis.app.data.repository
 
+import com.openminis.app.util.ReusedRegex
+
 /**
  * [T-preview-scheduled-tag-leak] The app-authored envelopes that can sit in a
  * message's text, and how a one-line preview (session list, restore rebuild)
@@ -21,34 +23,52 @@ package com.openminis.app.data.repository
  */
 internal object InternalTags {
 
-    private val SYSTEM_REMINDER = Regex(
+    // [PERF-261107-01] ReusedRegex (one Matcher per thread) behind a literal
+    // pre-check: a preview runs these on a whole reply, and on Android every
+    // new Matcher holds a native copy of its input until a GC (GH #426 / #518 /
+    // #453). Each pre-check is a necessary condition for its pattern - the
+    // literal the pattern starts with, matched with ignoreCase at least as
+    // loosely - so a reply without the envelope never builds a Matcher, and
+    // one with it gets exactly the regex's result.
+    private val SYSTEM_REMINDER = ReusedRegex(
         """<system-reminder\b[^>]*>.*?(?:</system-reminder\s*>|\z)""",
         setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
     )
-    private val ATTACHED_FILES = Regex(
+    private val ATTACHED_FILES = ReusedRegex(
         """<user-attached-files\b[^>]*>.*?(?:</user-attached-files\s*>|\z)""",
         setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
     )
-    private val STRAY_CLOSERS = Regex(
+    private val STRAY_CLOSERS = ReusedRegex(
         """</(?:system-reminder|user-attached-files|scheduled_task)\s*>""",
-        RegexOption.IGNORE_CASE,
+        setOf(RegexOption.IGNORE_CASE),
     )
-    private val ATTACHMENT_MARKERS = listOf(
-        Regex("""\[attached [A-Za-z]+:[^\]]*]"""),
-        Regex("""\[image omitted to save context[^\]]*]"""),
-    )
-    private val SCHEDULED_OPENER = Regex("""^\s*<scheduled_task\b""", RegexOption.IGNORE_CASE)
+    private val ATTACHED_CAPTION = ReusedRegex("""\[attached [A-Za-z]+:[^\]]*]""")
+    private val IMAGE_OMITTED = ReusedRegex("""\[image omitted to save context[^\]]*]""")
+    private val SCHEDULED_OPENER = ReusedRegex("""^\s*<scheduled_task\b""", setOf(RegexOption.IGNORE_CASE))
+
+    private fun mayHoldReminder(s: String) = s.contains("<system-reminder", ignoreCase = true)
 
     fun stripSystemReminders(raw: String): String =
-        SYSTEM_REMINDER.replace(raw, "").trim()
+        (if (mayHoldReminder(raw)) SYSTEM_REMINDER.replaceAll(raw, "") else raw).trim()
 
     /** Every envelope a preview must not show, plus the attachment captions. */
     fun stripForPreview(raw: String): String {
-        var s = SYSTEM_REMINDER.replace(raw, "")
-        s = ATTACHED_FILES.replace(s, "")
-        s = STRAY_CLOSERS.replace(s, "")
-        if (s.contains('[')) for (re in ATTACHMENT_MARKERS) s = re.replace(s, "")
+        var s = raw
+        if (mayHoldReminder(s)) s = SYSTEM_REMINDER.replaceAll(s, "")
+        if (s.contains("<user-attached-files", ignoreCase = true)) s = ATTACHED_FILES.replaceAll(s, "")
+        if (s.contains("</system-reminder", ignoreCase = true) ||
+            s.contains("</user-attached-files", ignoreCase = true) ||
+            s.contains("</scheduled_task", ignoreCase = true)
+        ) s = STRAY_CLOSERS.replaceAll(s, "")
+        if (s.contains("[attached ")) s = ATTACHED_CAPTION.replaceAll(s, "")
+        if (s.contains("[image omitted to save context")) s = IMAGE_OMITTED.replaceAll(s, "")
         return s.trim()
+    }
+
+    /** True when [s] could start with `<scheduled_task` after whitespace; cheap, no Matcher. */
+    private fun mayOpenScheduled(s: String): Boolean {
+        val k = s.indexOfFirst { !it.isWhitespace() }
+        return k >= 0 && s.regionMatches(k, "<scheduled_task", 0, "<scheduled_task".length, ignoreCase = true)
     }
 
     /**
@@ -61,7 +81,7 @@ internal object InternalTags {
      */
     fun scheduledPreviewLine(text: String, noun: String, clean: (String) -> String): String? {
         val bare = stripSystemReminders(text)
-        if (!SCHEDULED_OPENER.containsMatchIn(bare)) return null
+        if (!mayOpenScheduled(bare) || !SCHEDULED_OPENER.containsMatchIn(bare)) return null
         val marker = com.openminis.app.scheduled.ScheduledTaskMarker.parse(bare)
             ?: return noun
         val name = marker.label.trim().ifEmpty { clean(marker.prompt) }.trim()

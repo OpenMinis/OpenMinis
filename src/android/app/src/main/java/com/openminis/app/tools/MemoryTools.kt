@@ -1,6 +1,8 @@
 package com.openminis.app.tools
 
+import com.openminis.app.data.ContextOffload
 import com.openminis.app.data.repository.MemoryRepository
+import com.openminis.app.ui.chat.ToolTitleReminder
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -107,10 +109,17 @@ object MemoryTools {
         return try {
             val obj = JSONObject(inputJson)
             val content = obj.optString("content", "")
-            val toolTitle = obj.optString("tool_title", "memory_write")
+            val toolTitle = ToolTitleReminder.titleOf(obj) ?: "memory_write"
 
+            // [FIX-261125-37] A trim notice the model copied into `content`
+            // would be saved in the daily memory. The dispatch gate refuses it
+            // first; this is the handler's own check, so no other caller can
+            // route around it.
+            val placeholder = ContextOffload.placeholderRefusal("memory_write", "content", content, "the daily memory")
             if (content.isBlank()) {
                 ToolResult("Error: Missing required 'content' parameter", false, toolTitle)
+            } else if (placeholder != null) {
+                ToolResult(placeholder, false, toolTitle)
             } else {
                 val result = repository.writeMemory(content)
                 val success = result.startsWith("Memory saved")
@@ -126,7 +135,7 @@ object MemoryTools {
             val obj = JSONObject(inputJson)
             val keywords = obj.optString("keywords", "")
             val scope = obj.optString("scope", "all")
-            val toolTitle = obj.optString("tool_title", "memory_get")
+            val toolTitle = ToolTitleReminder.titleOf(obj) ?: "memory_get"
 
             val result = repository.getMemory(keywords, scope)
             ToolResult(result, true, toolTitle)

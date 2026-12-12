@@ -122,7 +122,8 @@ class ShellExecutionStrategyTest {
         val body = freshSrc.substringAfter("if (collected == null)").substringBefore("Pair(output.toString()")
         assertTrue("must kill", body.contains("destroyForcibly()"))
         assertTrue("must report 124", body.contains("124"))
-        assertTrue("must keep what the command produced", body.contains("partial"))
+        // [FIX-261027-18] The partial output is the HeadTailCapture, notice appended.
+        assertTrue("must keep what the command produced", body.contains("output.append(\"\\n\$notice\").toString()"))
     }
 
     @Test
@@ -221,7 +222,8 @@ class ShellExecutionStrategyTest {
         val body = coordSrc.substringAfter("private suspend fun executeFresh").substringBefore("\n    }")
         assertTrue("same mounts", body.contains("buildSessionBindMounts("))
         assertTrue("same env repository", body.contains("envVarRepository?.allAsDict()"))
-        assertTrue("same sanitising", body.contains("TerminalSanitizer.sanitize("))
+        // [FIX-261027-18] Both paths sanitise the captured (pre-trimmed) text.
+        assertTrue("same sanitising", body.contains("TerminalSanitizer.sanitizeCaptured("))
         assertTrue("same truncation", body.contains("TerminalSanitizer.truncateIfNeeded("))
     }
 

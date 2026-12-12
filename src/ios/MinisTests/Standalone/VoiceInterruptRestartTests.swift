@@ -224,7 +224,7 @@ if !vadSrc.isEmpty {
 let speechSrc = source("Agent/Speech/SpeechRecognitionManager.swift")
 if !speechSrc.isEmpty {
     check("speech manager observes interruptions at all",
-          speechSrc.contains("AVAudioSession.interruptionNotification"))
+          speechSrc.contains("AudioSessionPlatform.interruptionNotification"))
     check("speech manager reconciles a stale recording state",
           speechSrc.contains("guard !audioEngine.isRunning else { return }"))
 }

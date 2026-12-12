@@ -239,6 +239,13 @@ object PRootKernel {
         // the execve before it runs.
         installHandlerStubs(rootfsManager.rootfsDir)
 
+        // [FEAT-261103-02] Bind targets for the global dirs. A fresh rootfs
+        // gets them from RootfsManager; one extracted by an older build has
+        // no /var/minis/docs, and PRoot drops a bind whose target is missing.
+        for (subdir in SessionMounts.GLOBAL_SUBDIRS) {
+            File(rootfsManager.rootfsDir, "var/minis/$subdir").mkdirs()
+        }
+
         // T219-6: now that rootfs is on disk, materialize /var/minis/mounts/<name>
         // placeholder dirs that PRoot's `-b` needs as bind targets. The earlier
         // applyMountedFoldersSnapshot in MinisApp.onCreate ran before boot and
@@ -282,10 +289,13 @@ object PRootKernel {
         // [T-mcp-integration-android] mcp-servers is global (like memory/skills):
         // binding it here makes the in-PRoot minis-mcp-cli read/write the SAME
         // servers.json the Android Settings UI does (host: minis-global/mcp-servers).
-        listOf("memory", "skills", "shared", "mcp-servers").forEach { subdir ->
+        // [FEAT-261103-02] docs (the Minis manual) rides the same list.
+        SessionMounts.GLOBAL_SUBDIRS.forEach { subdir ->
             val hostDir = File(globalBase, subdir).also { it.mkdirs() }
             bindMounts["/var/minis/$subdir"] = hostDir.absolutePath
         }
+        // [DOC-261106-05] /var/minis/docs is read-only inside PRoot too.
+        MinisManual.configureReadOnly(context.filesDir)
     }
 
     fun removeBindMount(linuxPath: String) {

@@ -49,6 +49,7 @@ internal object ConfigBuiltins {
         providerRepo: ProviderRepository,
         envVarRepo: EnvVarRepository,
         chatRepo: ChatRepository,
+        mcpRepo: com.openminis.app.data.repository.MCPRepository? = null,
     ) {
         installReadable(context, providerRepo)
         registerSelfMeta(r)
@@ -58,11 +59,13 @@ internal object ConfigBuiltins {
         registerBackground(r, context)
         registerLogs(r, context)
         registerProviderCollections(r, context, providerRepo, envVarRepo)
+        mcpRepo?.let { registerMcp(r, context, it) }
         registerDefaults(r, providerRepo)
         registerSoul(r, context)
         registerMemory(r, context)
         registerNetwork(r, context, envVarRepo)
         registerAgentTools(r, context)
+        registerFileProtection(r, context)
         registerSpeech(r, context)
         registerScheduled(r, context)
         registerUpdates(r, context)
@@ -126,6 +129,91 @@ internal object ConfigBuiltins {
     // -- [T-minis-config-coverage] Settings added to the app that the
     // registry did not cover yet. Each one binds to the store its Settings
     // row writes, so the UI and minis-config read one value. --
+
+    /**
+     * [FEAT-261121-06] `files.protect.*` - which folders the shell asks
+     * before deleting or replacing a file in (Settings > Storage > Delete
+     * Protection). Paths, defaults and risk are iOS's: turning protection off
+     * is the user's to confirm, so every one is SENSITIVE. The page and the
+     * guard read the same preferences.
+     */
+    private fun registerFileProtection(r: ConfigRegistry, context: Context) {
+        val prefs = com.openminis.app.fileguard.FileGuardSettings.prefs(context)
+        val fields = listOf(
+            Triple(com.openminis.app.fileguard.FileGuardSettings.KEY_SHARED, "Protect Shared", "Ask before deleting in /var/minis/shared. Default true."),
+            Triple(com.openminis.app.fileguard.FileGuardSettings.KEY_MEMORY, "Protect Memory & Soul", "Ask before deleting in /var/minis/memory (memory, daily logs, SOUL.md). Default true."),
+            Triple(com.openminis.app.fileguard.FileGuardSettings.KEY_SKILLS, "Protect Skills", "Ask before deleting in /var/minis/skills. Default true."),
+            Triple(com.openminis.app.fileguard.FileGuardSettings.KEY_MCP_SERVERS, "Protect MCP Servers", "Ask before deleting in /var/minis/mcp-servers. Default true."),
+            Triple(com.openminis.app.fileguard.FileGuardSettings.KEY_WORKSPACE, "Protect Workspace", "Ask before deleting in a chat's /var/minis/workspace. Default false: builds and git delete there often."),
+        )
+        for ((key, name, description) in fields) {
+            r.register(
+                PrefsBoolField(
+                    path = key,
+                    displayName = name,
+                    description = description,
+                    prefs = prefs,
+                    key = key,
+                    defaultValue = com.openminis.app.fileguard.FileGuardSettings.DEFAULTS.getValue(key),
+                    risk = ConfigRisk.SENSITIVE,
+                )
+            )
+        }
+        // [FEAT-261121-07] The Trash (Settings > Storage > Trash). Paths,
+        // defaults, ranges and risk are iOS's: every write goes through this
+        // tool's confirmation, and nothing bypasses it.
+        val trash = com.openminis.app.fileguard.TrashSettings
+        r.register(
+            PrefsBoolField(
+                path = trash.KEY_ENABLED,
+                displayName = "Trash",
+                description = "Keep files the assistant deletes in protected folders in Minis's Trash instead of deleting them. The user is still asked before each deletion. Default false. In the app: Settings > Storage > Trash.",
+                prefs = prefs,
+                key = trash.KEY_ENABLED,
+                defaultValue = trash.ENABLED_DEFAULT,
+                risk = ConfigRisk.SENSITIVE,
+            )
+        )
+        r.register(
+            PrefsIntField(
+                path = trash.KEY_RETENTION_DAYS,
+                displayName = "Trash: keep for (days)",
+                description = "Days a deleted file stays in the Trash before it is removed for good. Default 7.",
+                prefs = prefs,
+                key = trash.KEY_RETENTION_DAYS,
+                defaultValue = trash.RETENTION_DAYS_DEFAULT,
+                minValue = 1,
+                maxValue = 365,
+                risk = ConfigRisk.SENSITIVE,
+            )
+        )
+        r.register(
+            PrefsIntField(
+                path = trash.KEY_MAX_TOTAL_MB,
+                displayName = "Trash: size limit (MB)",
+                description = "When the Trash is larger than this, its oldest deletions are removed for good. 0 = no limit. Default 2048.",
+                prefs = prefs,
+                key = trash.KEY_MAX_TOTAL_MB,
+                defaultValue = trash.MAX_TOTAL_MB_DEFAULT,
+                minValue = 0,
+                maxValue = 1_048_576,
+                risk = ConfigRisk.SENSITIVE,
+            )
+        )
+        r.register(
+            PrefsIntField(
+                path = trash.KEY_MAX_ITEM_MB,
+                displayName = "Trash: largest copied file (MB)",
+                description = "Largest file that is copied into the Trash from an external folder (shared storage, an SD card). A larger one is not kept: the user is asked whether to delete it for good. 0 = no limit. Default 512.",
+                prefs = prefs,
+                key = trash.KEY_MAX_ITEM_MB,
+                defaultValue = trash.MAX_ITEM_MB_DEFAULT,
+                minValue = 0,
+                maxValue = 1_048_576,
+                risk = ConfigRisk.SENSITIVE,
+            )
+        )
+    }
 
     /**
      * `agentTools.userAsk.*` - the user_ask tool and its timeout /
@@ -560,6 +648,20 @@ internal object ConfigBuiltins {
                 defaultIndex = 0,
             )
         )
+        // [UI-261102-08] Android only: iOS uses the system's glass. A value this
+        // device cannot draw is kept and limited where it is read (resolveGlass).
+        r.register(
+            PrefsEnumField(
+                path = "appearance.glass_style",
+                displayName = "Glass Effect",
+                description = "Glass on the chat and home screens: off (solid surfaces), subtle, standard or strong. Needs Android 12, and Android 13 for strong; system settings can turn it off.",
+                prefs = prefs,
+                key = com.openminis.app.ui.settings.KEY_GLASS_STYLE,
+                cases = com.openminis.app.ui.chat.GlassLevel.TOKENS,
+                valueLabels = mapOf("off" to "Off", "subtle" to "Subtle", "standard" to "Standard", "strong" to "Strong"),
+                defaultValue = com.openminis.app.ui.chat.GlassLevel.DEFAULT.token,
+            )
+        )
         // T-chat-title-pill: sticky session-title pill on the chat screen.
         // Default ON; key string deliberately matches iOS so a future
         // cross-platform settings sync round-trips identically.
@@ -628,6 +730,22 @@ internal object ConfigBuiltins {
                 defaultIndex = 0,
             )
         )
+        // [PAR-261111-04] Settings › Appearance › Context › Auto Compact; the
+        // same key the chat menu and "Compact & Enable Auto-Compact" write
+        // (iOS ba25cc829 / Windows 0b2b25f8e chat.autoCompact). AutoCompactPrefs
+        // listens to this file, so a write here reaches every open chat.
+        r.register(
+            PrefsBoolField(
+                path = "chat.autoCompact",
+                displayName = "Auto-Compact",
+                description = "When a chat nears its model's context limit, compact older messages into a summary and send " +
+                    "without asking. false (default) = ask first (\"Context Near Capacity\" dialog); true = compact " +
+                    "automatically, in every chat. The dialog's \"Compact & Enable Auto-Compact\" button sets it to true.",
+                prefs = com.openminis.app.data.AutoCompactPrefs.prefs(context),
+                key = com.openminis.app.data.AutoCompactPrefs.KEY_ENABLED,
+                defaultValue = false,
+            )
+        )
         r.register(
             PrefsBoolField(
                 path = "chat.keepScreenAwake",
@@ -660,6 +778,17 @@ internal object ConfigBuiltins {
                 defaultValue = true,
             )
         )
+        // [PAR-261101-09] iOS chat.toolPreviewTrailing.
+        r.register(
+            PrefsBoolField(
+                path = "chat.toolPreviewTrailing",
+                displayName = "Tool preview on trailing side",
+                description = "Put the tool status bar's preview thumbnail (above the composer) on the trailing side and its N/M pager on the leading side, so the preview covers less of the transcript. Also set by dragging the thumbnail across or from its long-press menu.",
+                prefs = appearancePrefs,
+                key = com.openminis.app.ui.settings.KEY_TOOL_PREVIEW_TRAILING,
+                defaultValue = false,
+            )
+        )
         // [T-minis-config-coverage] Settings > Appearance > Expand Thinking
         // While Streaming; also toggled by long-pressing a thinking block.
         r.register(
@@ -672,15 +801,18 @@ internal object ConfigBuiltins {
                 defaultValue = true,
             )
         )
-        // [T-minis-config-coverage] Settings > Appearance > Auto-Grouping.
+        // [T-minis-config-coverage] [FIX-261108-02] The global auto-grouping
+        // switch: the same key as Settings > Appearance > Global Auto-Grouping
+        // and the first row of the group picker's Groups list. Text matches
+        // iOS ConfigRegistry+Builtins.
         r.register(
             PrefsBoolField(
                 path = "chat.autoGrouping",
-                displayName = "Auto-Grouping",
-                description = "When a chat's title is first generated, also file the chat into a matching existing group. Runs once per chat, only uses groups that already exist, and leaves the chat ungrouped when none fits. Default true.",
+                displayName = "Global Auto-Grouping",
+                description = "Global switch for auto-grouping. When on, a chat whose title is first generated is also filed into a matching existing group that has \"Include in Auto-Grouping\" on (set per group when creating or editing it). Runs once per chat, never moves a hand-filed chat, and leaves the chat ungrouped when nothing fits. Same setting as Settings → Appearance → Global Auto-Grouping and the first row of the Move-to-Group sheet. Default false.",
                 prefs = appearancePrefs,
                 key = com.openminis.app.ui.settings.KEY_AUTO_GROUPING,
-                defaultValue = true,
+                defaultValue = com.openminis.app.ui.settings.AUTO_GROUPING_DEFAULT,
             )
         )
         // [T-minis-config-coverage] The model menu's Speed setting (Standard /
@@ -911,8 +1043,18 @@ internal object ConfigBuiltins {
             } else {
                 UnavailableField(
                     dynamicIslandField,
-                    "Live Updates requires Android 16 or newer plus the per-app " +
-                        "Live Updates permission; this device doesn't support it.",
+                    // [FIX-261031-05, GH #238] Name the condition that failed.
+                    if (DynamicIslandSupport.unavailableReason(context) ==
+                        DynamicIslandSupport.Unavailable.OS_TOO_OLD
+                    ) {
+                        "Live Updates requires Android 16 or newer; this device runs " +
+                            "Android ${android.os.Build.VERSION.RELEASE}."
+                    } else {
+                        "This is Android 16, but the system does not let Minis post " +
+                            "Live Updates: the per-app Live Updates switch is off, or this " +
+                            "system does not offer Live Updates to apps. The user can check " +
+                            "it in Settings > Background > Open Live Updates settings."
+                    },
                 )
             }
         )
@@ -965,6 +1107,21 @@ internal object ConfigBuiltins {
                 },
             )
         )
+    }
+
+    // -- MCP servers --
+
+    /**
+     * [FEAT-261129-01] (OpenMinis#629) `mcp` topic: the summary list as the
+     * flat `mcp` field, entries as `mcp.<id>.<field>`. Revert snapshots live
+     * in no_backup, outside the guest's bind mounts.
+     */
+    internal fun registerMcp(r: ConfigRegistry, context: Context, mcpRepo: com.openminis.app.data.repository.MCPRepository) {
+        val vault = com.openminis.app.config.collections.McpCollection.RevertVault(
+            java.io.File(context.noBackupFilesDir, "mcp-config-revert"),
+        )
+        r.register(com.openminis.app.config.collections.McpCollection(mcpRepo, vault))
+        r.register(com.openminis.app.config.collections.McpCollection.summaryField(mcpRepo))
     }
 
     // -- Provider / Models / Groups / EnvVars collections + aggregates --
@@ -1376,7 +1533,7 @@ internal object ConfigBuiltins {
         }
     }
 
-    private fun registerSoul(r: ConfigRegistry, context: Context) {
+    internal fun registerSoul(r: ConfigRegistry, context: Context) {
         // Length cap is language-aware now (Chinese ≤ 800 chars OR
         // English ≤ 500 words); see [com.openminis.app.agent.SoulStore.isOverLimit].
         // No schema-level maxLength — a fixed char count would be wrong
@@ -1463,10 +1620,10 @@ internal object ConfigBuiltins {
                     "then pass its path.\n" +
                     "\n" +
                     "TRANSPARENCY — not required. Opaque images (a JPEG, a flattened PNG) are fine; " +
-                    "the icon renders with rounded corners, so it still reads as a normal small avatar. " +
+                    "the icon is displayed as a circle, so it still reads as a normal small avatar. " +
                     "Transparency is preserved when the source has it.\n" +
                     "\n" +
-                    "PROCESSING — identical to picking an image in Settings → Soul: centre-cropped to a " +
+                    "PROCESSING — the same encoding as picking an image in Settings → Soul (where the user also chooses the square): centre-cropped to a " +
                     "square, downscaled to ${com.openminis.app.agent.SoulIcon.STORED_PIXELS}×" +
                     "${com.openminis.app.agent.SoulIcon.STORED_PIXELS}, re-encoded as PNG and stored inline.\n" +
                     "\n" +
@@ -1505,6 +1662,140 @@ internal object ConfigBuiltins {
                         else -> resolveSoulIconImage(context, trimmed)
                     }
                     saveCurrent(cur.copy(metadata = cur.metadata.copy(icon = next)))
+                },
+            )
+        )
+
+        // [PAR-261116-01] The user's own profile ("You" in Settings > Soul):
+        // user_name / user_call / user_icon, each with its own change time.
+        // Port of iOS FEAT-261115-05 with the same three paths. Every write
+        // goes through the SAME path as the Settings page - the profile as it
+        // is on disk now, then SoulUserProfile.applySettingsEdits: the field's
+        // time moves only when its value changes, "" is a clear (a tombstone),
+        // a field never set and given "" writes nothing. Only the one field
+        // changes; the persona and the other two user fields are untouched.
+        val userScrub: (String) -> String = com.openminis.app.agent.SystemPromptBuilder::scrubForStorage
+
+        // A name or call as it will be stored, BEFORE the confirmation dialog,
+        // so the dialog shows what is saved. A value that was nothing but
+        // invisible characters is refused rather than saved as an empty name.
+        fun normalizedUserText(v: ConfigValue, limit: Int): ConfigValue {
+            val raw = (v as? ConfigValue.Str)?.value ?: throw ConfigError.TypeMismatch("string")
+            if (raw.isEmpty()) return v
+            val cleaned = com.openminis.app.agent.SoulUserRules.cleanText(raw, limit, userScrub)
+            if (cleaned.isEmpty()) {
+                throw ConfigError.InvalidValue(
+                    "nothing visible is left once line breaks, invisible characters and lines that look " +
+                        "like instructions are removed; use \"\" to clear the field",
+                )
+            }
+            return ConfigValue.Str(cleaned)
+        }
+
+        fun updateUserField(key: String, value: String) {
+            val cur = loadCurrent()
+            val user = cur.metadata.user
+            val next = user.applySettingsEdits(user, mapOf(key to value), System.currentTimeMillis(), userScrub)
+            if (next == user) return
+            saveCurrent(cur.copy(metadata = cur.metadata.copy(user = next)))
+        }
+
+        val maxName = com.openminis.app.agent.SoulUserRules.MAX_NAME_CHARS
+        val maxCall = com.openminis.app.agent.SoulUserRules.MAX_CALL_CHARS
+
+        r.register(
+            ClosureField(
+                path = "soul.userName",
+                displayName = "Your display name",
+                description = "The USER's own display name (Settings → Soul → You → Display Name), shown in the app's UI. " +
+                    "It is NOT sent to the model. Not the assistant's name - that is soul.name. " +
+                    "An empty string \"\" clears it. Line breaks become spaces, invisible characters are removed, " +
+                    "longer than $maxName characters is cut to $maxName; " +
+                    "a value with nothing visible left is refused.\n" +
+                    "  minis-config set soul.userName '\"Mia Rossi\"'",
+                valueSchema = ConfigSchema.Str(maxLength = 400),
+                risk = ConfigRisk.NORMAL,
+                revertable = true,
+                readable = ConfigReadable(ConfigValueFormatter.Text()),
+                reader = {
+                    ConfigValue.Str(loadCurrent().metadata.user.shownValue(com.openminis.app.agent.SoulUserProfile.KEY_NAME))
+                },
+                writer = { v ->
+                    val raw = (v as? ConfigValue.Str)?.value ?: throw ConfigError.TypeMismatch("string")
+                    updateUserField(com.openminis.app.agent.SoulUserProfile.KEY_NAME, raw)
+                },
+                normalizer = { v -> normalizedUserText(v, maxName) },
+            )
+        )
+
+        r.register(
+            ClosureField(
+                path = "soul.userCall",
+                displayName = "What the assistant calls you",
+                description = "How the assistant addresses the USER (Settings → Soul → You → Call Me) - the user's " +
+                    "nickname / form of address (中文：称谓 / 昵称 / 怎么称呼我). " +
+                    "This is the one profile field that reaches the model: the system prompt gets the line " +
+                    "\"The user's name is <this>.\" after the identity sentence; when it is empty soul.userName " +
+                    "is used instead, and with both empty nothing is added. It applies from the next message. " +
+                    "An empty string \"\" clears it. Lines that look like a prompt injection are dropped, line " +
+                    "breaks become spaces, invisible characters are removed, longer than " +
+                    "$maxCall characters is cut to $maxCall; a value with nothing visible left is refused.\n" +
+                    "  minis-config set soul.userCall '\"Mi\"'",
+                valueSchema = ConfigSchema.Str(maxLength = 400),
+                risk = ConfigRisk.NORMAL,
+                revertable = true,
+                readable = ConfigReadable(ConfigValueFormatter.Text()),
+                reader = {
+                    ConfigValue.Str(loadCurrent().metadata.user.shownValue(com.openminis.app.agent.SoulUserProfile.KEY_CALL))
+                },
+                writer = { v ->
+                    val raw = (v as? ConfigValue.Str)?.value ?: throw ConfigError.TypeMismatch("string")
+                    updateUserField(com.openminis.app.agent.SoulUserProfile.KEY_CALL, raw)
+                },
+                normalizer = { v -> normalizedUserText(v, maxCall) },
+            )
+        )
+
+        // Same accepted forms and the same processing as soul.icon on this
+        // platform (resolveSoulIconImage, i.e. SoulIcon.encode). On disk the
+        // image goes to SOUL.user.icon.png, never inline. SENSITIVE and not
+        // revertable for soul.icon's reasons: the audit log keeps "<image>",
+        // not the bytes, so an image write cannot be restored from it.
+        r.register(
+            ClosureField(
+                path = "soul.userIcon",
+                displayName = "Your picture",
+                description = "The USER's own picture / avatar (Settings → Soul → You → Picture; 中文：用户头像), shown " +
+                    "beside the user's messages in the chat. Not the assistant's icon - that is soul.icon. It is " +
+                    "never sent to the model. Accepts exactly what soul.icon accepts here: a single emoji, or an " +
+                    "image as a data URI, bare base64, a minis:// resource, or a path inside the minis " +
+                    "directories. Remote http(s) URLs are NOT supported on Android - download the file first, " +
+                    "then pass its path. An image is centre-cropped, downscaled to " +
+                    "${com.openminis.app.agent.SoulIcon.STORED_PIXELS}×${com.openminis.app.agent.SoulIcon.STORED_PIXELS} " +
+                    "and stored as PNG; the address is only an import source. " +
+                    "An empty string \"\" removes the picture.\n" +
+                    "READING — `get soul.userIcon` returns \"<image>\" for an image, never the base64.\n" +
+                    "  minis-config set soul.userIcon '\"🦊\"'\n" +
+                    "  minis-config set soul.userIcon '\"minis://attachments/me.png\"'\n" +
+                    "  minis-config set soul.userIcon '\"\"'    # remove the picture",
+                valueSchema = ConfigSchema.Str(),
+                risk = ConfigRisk.SENSITIVE,
+                revertable = false,
+                readable = ConfigReadable(ConfigValueFormatter.Image),
+                reader = {
+                    val raw = loadCurrent().metadata.user.shownValue(com.openminis.app.agent.SoulUserProfile.KEY_ICON)
+                    ConfigValue.Str(if (com.openminis.app.agent.SoulIcon.isDataUri(raw)) "<image>" else raw)
+                },
+                writer = { v ->
+                    val raw = (v as? ConfigValue.Str)?.value ?: throw ConfigError.TypeMismatch("string")
+                    val trimmed = raw.trim()
+                    val next = when {
+                        trimmed.isEmpty() -> ""
+                        com.openminis.app.agent.SoulIcon.graphemeClusters(trimmed).size == 1 &&
+                            com.openminis.app.agent.SoulIcon.isEmojiGlyph(trimmed) -> trimmed
+                        else -> resolveSoulIconImage(context, trimmed)
+                    }
+                    updateUserField(com.openminis.app.agent.SoulUserProfile.KEY_ICON, next)
                 },
             )
         )
@@ -1568,10 +1859,11 @@ internal object ConfigBuiltins {
             ClosureField(
                 path = "soul.body",
                 displayName = "Soul personality prompt",
-                description = "Personality / voice instructions injected as a block in the system prompt. Length cap is language-aware: Chinese ≤ ${com.openminis.app.agent.SoulStore.CHINESE_CHAR_LIMIT} chars OR English ≤ ${com.openminis.app.agent.SoulStore.ENGLISH_WORD_LIMIT} words (rule picked by the majority language). The writer also rejects prompt-injection patterns (\"ignore previous instructions\" etc.) — keep this to genuine character / tone guidance.",
-                // No schema maxLength because either character or word
-                // count is wrong for the *other* language. Both checks
-                // (length + injection) run in the writer below.
+                description = "Personality / voice instructions injected as a block in the system prompt. Length cap: ${com.openminis.app.agent.SoulStore.BODY_TOKEN_LIMIT} units by the app's own count (not the model's tokens; Settings labels them \"tokens\"). CJK glyphs and CJK punctuation count one each; non-CJK text counts whitespace-delimited words. Mixed-language bodies add both kinds together. The writer also rejects prompt-injection patterns (\"ignore previous instructions\" etc.) — keep this to genuine character / tone guidance.",
+                // No schema maxLength: a fixed character count would be wrong
+                // for non-ASCII text. Both checks (token length + injection)
+                // run in the writer below. [FEAT-261107-02] Same token rule
+                // and TEMPORARY cap as iOS / Windows.
                 valueSchema = ConfigSchema.Str(),
                 risk = ConfigRisk.SENSITIVE,
                 revertable = true,
@@ -1590,16 +1882,10 @@ internal object ConfigBuiltins {
                         )
                     }
                     val check = com.openminis.app.agent.SoulStore.isOverLimit(raw)
-                    when (check) {
-                        is com.openminis.app.agent.SoulBodyLimitCheck.Ok -> Unit
-                        is com.openminis.app.agent.SoulBodyLimitCheck.OverLimitChinese ->
-                            throw ConfigError.InvalidValue(
-                                "Over limit: ${check.chars} Chinese chars exceeds cap of ${check.cap}. Either trim to ≤ ${check.cap} chars, or rewrite mostly in English to use the ≤ ${com.openminis.app.agent.SoulStore.ENGLISH_WORD_LIMIT}-word cap."
-                            )
-                        is com.openminis.app.agent.SoulBodyLimitCheck.OverLimitEnglish ->
-                            throw ConfigError.InvalidValue(
-                                "Over limit: ${check.words} English words exceeds cap of ${check.cap}. Either trim to ≤ ${check.cap} words, or rewrite mostly in Chinese to use the ≤ ${com.openminis.app.agent.SoulStore.CHINESE_CHAR_LIMIT}-char cap."
-                            )
+                    if (check is com.openminis.app.agent.SoulBodyLimitCheck.OverLimit) {
+                        throw ConfigError.InvalidValue(
+                            "Over limit: ${check.count} tokens exceeds cap of ${check.cap}. Each CJK character or CJK punctuation mark counts 1, each other word counts 1. Trim the body to ≤ ${check.cap}."
+                        )
                     }
                     val cur = loadCurrent()
                     saveCurrent(cur.copy(body = raw))

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-WIDGET-V2-ANDROID] Running: a ring in the accent colour, so it does not read as "unread". -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval">
+    <solid android:color="@android:color/transparent" />
+    <stroke android:width="2dp" android:color="@color/widget_accent" />
+</shape>

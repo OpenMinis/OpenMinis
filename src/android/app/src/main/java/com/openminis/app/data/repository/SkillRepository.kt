@@ -47,7 +47,6 @@ class SkillRepository(private val context: Context) {
         private const val DB_NAME = "skills.db"
         private const val DB_VERSION = 3
         private const val MAX_SKILLS_IN_PROMPT = 20
-        private const val MAX_SKILL_DESC_LENGTH = 200
         private const val RECENT_WINDOW_MS = 7L * 24 * 3600 * 1000
         private const val RECENT_SLOTS = 10
         private const val NORMALIZE_THRESHOLD = 1000.0
@@ -56,6 +55,56 @@ class SkillRepository(private val context: Context) {
          *  before the next export sweeps it. 24h matches iOS — long enough that
          *  any Save-to-Files / AirDrop / upload consumer has finished. */
         private const val EXPORT_TTL_MS = 24L * 3600 * 1000
+
+        /**
+         * [FIX-261031-06, GH #267] The name and description a stored row should
+         * take from its SKILL.md, or null when the row already matches. A
+         * null [parsed] (missing, malformed or mid-edit file) changes nothing,
+         * and a blank parsed value never replaces a stored one.
+         */
+        internal fun editedFrontmatter(
+            storedName: String,
+            storedDescription: String,
+            parsed: ParsedSkill?,
+        ): Pair<String, String>? {
+            if (parsed == null) return null
+            val name = parsed.name.takeIf { it.isNotBlank() } ?: storedName
+            val description = parsed.description.takeIf { it.isNotBlank() } ?: storedDescription
+            if (name == storedName && description == storedDescription) return null
+            return name to description
+        }
+
+        /**
+         * [FIX-261117-05] The body of a SKILL.md that has no frontmatter: the
+         * whole file, as iOS reads it. null for a file that opens a
+         * frontmatter block ([parseSkillMd] decides about that one), so a
+         * half-written header is never shown as body text.
+         */
+        internal fun headlessBody(content: String): String? {
+            val text = content.removePrefix("\uFEFF")
+            if (text.isBlank() || text.trimStart().startsWith("---")) return null
+            return text.trim('\n')
+        }
+
+        /**
+         * [FIX-261119-A] What the directory scan registers a skill as. A
+         * SKILL.md with frontmatter is itself; one with no frontmatter block
+         * at all is a skill named after its directory, with the whole file as
+         * its body - iOS lists such a skill too (SkillStore.reconcileOrphanSkill
+         * asks only for a non-empty SKILL.md), and a restore from an iPhone
+         * leaves many. The scan used to pass them over, so a skill a restore
+         * had registered was lost again whenever skills.db was rebuilt.
+         *
+         * Narrower than iOS in two places, on purpose: a blank file is not a
+         * skill, and a file that opens a frontmatter block which does not
+         * parse yet (no closing fence, no name) is left for a later scan, so a
+         * SKILL.md the agent is still writing is not listed under a
+         * placeholder name.
+         */
+        internal fun discoveredSkill(dirName: String, content: String): ParsedSkill? =
+            parseSkillMd(content) ?: headlessBody(content)?.let { body ->
+                ParsedSkill(name = dirName, description = "", body = body)
+            }
 
         /** Pure SKILL.md frontmatter parser; lives on the companion so JVM unit
          *  tests can drive it without a Context. */
@@ -81,6 +130,7 @@ class SkillRepository(private val context: Context) {
             var name = ""
             var description = ""
             var version = "1.0.0"
+            var triggers = emptyList<String>()
 
             var i = 1
             while (i < frontmatterEndLine) {
@@ -89,6 +139,29 @@ class SkillRepository(private val context: Context) {
                 if (colonIdx < 0) { i++; continue }
                 val key = line.substring(0, colonIdx).trim().lowercase()
                 val rawValue = line.substring(colonIdx + 1).trim()
+
+                // [PAR-261111-04] `triggers:` written as a YAML block list:
+                //   triggers:
+                //     - 发票
+                //     - invoice
+                // The other keys never take a list, so only this one reads it,
+                // and a bare "triggers:" with no items does not eat the next key.
+                if (key == "triggers" && rawValue.isEmpty()) {
+                    val items = mutableListOf<String>()
+                    var j = i + 1
+                    while (j < frontmatterEndLine) {
+                        val t = lines[j].trim()
+                        if (t.isEmpty()) { j++; continue }
+                        if (!t.startsWith("-")) break
+                        items.add(t.substring(1))
+                        j++
+                    }
+                    if (items.isNotEmpty()) {
+                        triggers = SkillPromptText.parseTriggerItems(items)
+                        i = j
+                        continue
+                    }
+                }
 
                 // YAML block scalar: `|` keeps newlines, `>` folds them into spaces.
                 // Body lines continue while they are indented (or empty); a
@@ -128,6 +201,7 @@ class SkillRepository(private val context: Context) {
                     "name" -> name = resolved
                     "description" -> description = resolved
                     "version" -> version = resolved
+                    "triggers" -> triggers = SkillPromptText.parseTriggers(resolved)
                 }
             }
 
@@ -138,7 +212,7 @@ class SkillRepository(private val context: Context) {
                 lines.subList(bodyStartLine, lines.size).joinToString("\n").trim('\n')
             } else ""
 
-            return ParsedSkill(name, description, version, body)
+            return ParsedSkill(name, description, version, body, triggers)
         }
     }
 
@@ -187,6 +261,12 @@ class SkillRepository(private val context: Context) {
         val sourceURL: String? = null,
         /** Cumulative read count of this skill's SKILL.md; normalized to 0–100 after exceeding 1000. */
         val useCount: Double = 0.0,
+        /**
+         * [PAR-261111-04] `triggers:` from SKILL.md. Read from the file on every
+         * load, like [body], never stored in skills.db, so an edit to it can
+         * never be hidden by a stale database row.
+         */
+        val triggers: List<String> = emptyList(),
     )
 
     enum class UsageFrequency { NEVER, LOW, REGULAR, HIGH }
@@ -240,7 +320,7 @@ class SkillRepository(private val context: Context) {
 
     // -- CRUD --
 
-    fun add(name: String, description: String, body: String, version: String = "1.0.0", source: ImportSource = ImportSource.FILE, sourceURL: String? = null): Skill? {
+    fun add(name: String, description: String, body: String, version: String = "1.0.0", source: ImportSource = ImportSource.FILE, sourceURL: String? = null, triggers: List<String> = emptyList()): Skill? {
         val id = slugify(name)
         if (id.isBlank()) return null
         if (_skills.value.any { it.id == id }) return null
@@ -253,6 +333,7 @@ class SkillRepository(private val context: Context) {
             importSource = source,
             body = body,
             sourceURL = sourceURL,
+            triggers = triggers,
         )
 
         insertDb(skill)
@@ -262,12 +343,13 @@ class SkillRepository(private val context: Context) {
         return skill
     }
 
-    fun update(id: String, name: String? = null, description: String? = null, body: String? = null): Boolean {
+    fun update(id: String, name: String? = null, description: String? = null, body: String? = null, triggers: List<String>? = null): Boolean {
         val current = _skills.value.find { it.id == id } ?: return false
         val updated = current.copy(
             name = name ?: current.name,
             description = description ?: current.description,
             body = body ?: current.body,
+            triggers = triggers ?: current.triggers,
             updatedAt = System.currentTimeMillis(),
         )
 
@@ -386,13 +468,13 @@ class SkillRepository(private val context: Context) {
         val xml = buildString {
             append("<available_skills>\n")
             for (skill in selected) {
-                var desc = skill.description
-                if (desc.length > MAX_SKILL_DESC_LENGTH) {
-                    desc = desc.substring(0, MAX_SKILL_DESC_LENGTH) + "…"
-                }
+                // [PAR-261111-04] 300 characters, cut on a separator (was a hard 200).
+                val desc = SkillPromptText.truncate(skill.description, SkillPromptText.DESCRIPTION_LIMIT)
+                val triggers = SkillPromptText.triggersText(skill.triggers)
                 append("  <skill>\n")
                 append("    <name>").append(escapeXml(skill.name)).append("</name>\n")
                 append("    <description>").append(escapeXml(desc)).append("</description>\n")
+                if (triggers.isNotEmpty()) append("    <triggers>").append(escapeXml(triggers)).append("</triggers>\n")
                 append("    <path>/var/minis/skills/").append(skill.id).append("/SKILL.md</path>\n")
                 append("  </skill>\n")
             }
@@ -401,7 +483,7 @@ class SkillRepository(private val context: Context) {
 
         return buildString {
             append("Skills:\n")
-            append("Reusable instruction sets stored at /var/minis/skills/<name>/SKILL.md. Read the SKILL.md file to load full instructions before using a skill.\n\n")
+            append("Reusable instruction sets stored at /var/minis/skills/<name>/SKILL.md. Read the SKILL.md file to load full instructions before using a skill. If no installed skill fits the task, try finding an official skill in the GitHub repo https://github.com/OpenMinis/MinisSkills.\n\n")
             append(xml)
             if (hasMore) {
                 val selectedIds = selected.mapTo(HashSet(selected.size)) { it.id }
@@ -423,6 +505,8 @@ class SkillRepository(private val context: Context) {
      */
     fun recordSkillUse(skillId: String) {
         val current = _skills.value.find { it.id == skillId } ?: return
+        // [FEAT-261115-03] The feature name only, never which skill.
+        com.openminis.app.ext.AppEvents.featureUsed(com.openminis.app.ext.AppFeature.SKILL)
         val bumped = current.copy(useCount = current.useCount + 1.0)
         db.execSQL(
             "UPDATE skills SET use_count = use_count + 1 WHERE id=?",
@@ -501,6 +585,7 @@ class SkillRepository(private val context: Context) {
                 version = parsed.version,
                 importSource = source,
                 body = parsed.body,
+                triggers = parsed.triggers,
                 updatedAt = System.currentTimeMillis(),
                 sourceURL = sourceURL ?: current.sourceURL,
             )
@@ -520,6 +605,7 @@ class SkillRepository(private val context: Context) {
             name = parsed.name,
             description = parsed.description,
             body = parsed.body,
+            triggers = parsed.triggers,
             version = parsed.version,
             source = source,
             sourceURL = sourceURL,
@@ -713,6 +799,7 @@ class SkillRepository(private val context: Context) {
             name = parsed.name,
             description = parsed.description,
             body = parsed.body,
+            triggers = parsed.triggers,
         )
         if (!ok) return@withContext UpdateResult.Failure("Failed to write updated skill")
 
@@ -894,6 +981,7 @@ class SkillRepository(private val context: Context) {
             description = parsed.description,
             version = parsed.version,
             body = parsed.body,
+            triggers = parsed.triggers,
             updatedAt = System.currentTimeMillis(),
         )
         db.execSQL(
@@ -1237,7 +1325,7 @@ class SkillRepository(private val context: Context) {
 
     private fun installBundledSkills() {
         val bundledId = "skill-creator"
-        val bundledVersion = "2.0.0"
+        val bundledVersion = "2.1.0"   // [PAR-261111-04] triggers + the 300 / 50 limits
         val existing = _skills.value.find { it.id == bundledId }
 
         // Skip if local version is same or newer
@@ -1250,6 +1338,7 @@ class SkillRepository(private val context: Context) {
                 description = parsed.description,
                 version = bundledVersion,
                 body = parsed.body,
+                triggers = parsed.triggers,
                 updatedAt = System.currentTimeMillis(),
             )
             db.execSQL(
@@ -1265,6 +1354,7 @@ class SkillRepository(private val context: Context) {
                 name = parsed.name,
                 description = parsed.description,
                 body = parsed.body,
+                triggers = parsed.triggers,
                 source = ImportSource.BUNDLED,
             )
             Log.i(TAG, "Installed bundled skill: $bundledId (v$bundledVersion)")
@@ -1326,6 +1416,153 @@ class SkillRepository(private val context: Context) {
         }
     }
 
+    /** [FIX-261117-05] What [registerRestoredSkills] did with each skill of a package. */
+    data class RestoreRegistration(
+        /** Not in the list before the restore, in it now. */
+        val added: List<String>,
+        /** Already in the list; the restore wrote its files. */
+        val alreadyKnown: List<String>,
+        /** Skill id and reason: its files are on disk and it is still not in the list. */
+        val notRegistered: List<Pair<String, String>>,
+        /** [FIX-261119-A] Where each added skill's name came from; see [NameSource]. */
+        val nameSources: Map<String, NameSource> = emptyMap(),
+        /**
+         * [FIX-261119-A2] Of [alreadyKnown], the skills whose row the backup's
+         * record changed, with the fields it changed. One with a record and no
+         * entry here already said what the backup says.
+         */
+        val overwritten: Map<String, List<String>> = emptyMap(),
+    )
+
+    /** [FIX-261119-A] Where a restored skill's name was taken from. */
+    enum class NameSource(val label: String) {
+        FRONTMATTER("name from its SKILL.md frontmatter"),
+        BACKUP_RECORD("name from the backup's record"),
+        DIRECTORY("named after its directory"),
+    }
+
+    /**
+     * [FIX-261119-A] Set by a restore while it writes skill files and
+     * registers them. A scan that runs in between would otherwise register a
+     * SKILL.md without frontmatter under its directory name, and the restore
+     * would then keep that row instead of the name, enabled state and source
+     * the package recorded.
+     */
+    @Volatile internal var restoreInProgress = false
+
+    /**
+     * [FIX-261117-05] Put the skills a restore just wrote in the list, on the
+     * calling thread, and say which ones made it.
+     *
+     * The restore used to queue a rescan and return. The scan only adds a
+     * directory whose SKILL.md has a frontmatter block with a name, and says
+     * nothing about the ones it leaves out - so a package from an iPhone, where
+     * a SKILL.md without frontmatter is a normal listed skill, restored as
+     * "done" with most of its skills missing. Here a skill that is not in
+     * skills.db yet gets its row from the file's frontmatter, else from what
+     * the package recorded about it, else from its directory name.
+     *
+     * A skill already in the list keeps its row (name, enabled state, use
+     * count); the usual load then takes any name its new SKILL.md declares.
+     */
+    internal fun registerRestoredSkills(
+        ids: Collection<String>,
+        recorded: Map<String, com.openminis.app.backup.BackupRestoreSkills.Recorded>,
+    ): RestoreRegistration {
+        val before = HashSet<String>()
+        db.rawQuery("SELECT id FROM skills", null).use { c ->
+            while (c.moveToNext()) before.add(c.getString(0))
+        }
+        val reasons = LinkedHashMap<String, String>()
+        val nameSources = HashMap<String, NameSource>()
+        val overwritten = LinkedHashMap<String, List<String>>()
+        for (id in ids) {
+            if (id in before) {
+                // [FIX-261119-A2] The backup wins a skill it has a record for.
+                // An UPDATE of the one row: nothing is inserted (the id is the
+                // directory name on both platforms, so there is no second row
+                // to make) and nothing is deleted, so the rows the load keeps
+                // for skills whose files are gone are not touched.
+                recorded[id]?.let { record -> overwriteFromBackup(id, record)?.let { overwritten[id] = it } }
+                continue
+            }
+            val text = runCatching { File(skillsDir, "$id/SKILL.md").readText() }.getOrNull()
+            if (text == null) {
+                reasons[id] = "its SKILL.md could not be read after the restore"
+                continue
+            }
+            val parsed = parseSkillMd(text)
+            val record = recorded[id]
+            val identity = com.openminis.app.backup.BackupRestoreSkills.identity(
+                id, parsed?.name, parsed?.description, parsed?.version, record,
+            )
+            runCatching {
+                insertDb(
+                    Skill(
+                        id = id,
+                        name = identity.name,
+                        description = identity.description,
+                        version = identity.version,
+                        importSource = ImportSource.FILE,
+                        isEnabled = record?.isEnabled ?: true,
+                        sourceURL = record?.sourceURL,
+                    )
+                )
+                nameSources[id] = when {
+                    !parsed?.name.isNullOrBlank() -> NameSource.FRONTMATTER
+                    identity.name != id || record?.name?.trim() == id -> NameSource.BACKUP_RECORD
+                    else -> NameSource.DIRECTORY
+                }
+                if (parsed == null) Log.i(TAG, "Registered restored skill without frontmatter: $id as \"${identity.name}\"")
+            }.onFailure {
+                reasons[id] = "skills.db refused it: ${it.message}"
+                Log.e(TAG, "registerRestoredSkills: $id: ${it.message}", it)
+            }
+        }
+        loadAllCommitted()
+        val listed = _skills.value.mapTo(HashSet()) { it.id }
+        Log.i(TAG, "reload reason=backup_restore force=true skills=${listed.size} package=${ids.size}")
+        return RestoreRegistration(
+            added = ids.filter { it !in before && it in listed },
+            alreadyKnown = ids.filter { it in before && it in listed },
+            notRegistered = ids.filter { it !in listed }
+                .map { it to (reasons[it] ?: "it is not in the skill list after the rescan") },
+            nameSources = nameSources,
+            overwritten = overwritten.filterKeys { it in listed },
+        )
+    }
+
+    /**
+     * [FIX-261119-A2] Bring one existing row in line with the backup's record
+     * (BackupRestoreSkills.overwritten). Returns the fields changed, or null
+     * when the row already matched or could not be read.
+     */
+    private fun overwriteFromBackup(id: String, record: com.openminis.app.backup.BackupRestoreSkills.Recorded): List<String>? = runCatching {
+        val current = db.rawQuery(
+            "SELECT name, description, version, is_enabled, source_url FROM skills WHERE id=?", arrayOf(id),
+        ).use { c ->
+            if (!c.moveToFirst()) return@runCatching null
+            com.openminis.app.backup.BackupRestoreSkills.Row(
+                name = c.getString(0).orEmpty(), description = c.getString(1).orEmpty(), version = c.getString(2).orEmpty(),
+                isEnabled = c.getInt(3) == 1, sourceURL = if (c.isNull(4)) null else c.getString(4),
+            )
+        }
+        val parsed = runCatching { File(skillsDir, "$id/SKILL.md").readText() }.getOrNull()?.let { parseSkillMd(it) }
+        val (target, changed) = com.openminis.app.backup.BackupRestoreSkills.overwritten(
+            current, parsed?.name, parsed?.description, parsed?.version, record,
+        )
+        if (changed.isEmpty()) return@runCatching null
+        db.execSQL(
+            "UPDATE skills SET name=?, description=?, version=?, is_enabled=?, source_url=?, updated_at=? WHERE id=?",
+            arrayOf<Any?>(
+                target.name, target.description, target.version, if (target.isEnabled) 1 else 0,
+                target.sourceURL, System.currentTimeMillis(), id,
+            ),
+        )
+        Log.i(TAG, "Restore overwrote $id from the backup's record: ${changed.joinToString(", ")}")
+        changed
+    }.onFailure { Log.e(TAG, "overwriteFromBackup: $id: ${it.message}", it) }.getOrNull()
+
     // -- Internal --
 
     private inline fun mutateSkills(transform: (List<Skill>) -> List<Skill>) {
@@ -1347,6 +1584,10 @@ class SkillRepository(private val context: Context) {
         loadAll(requireSeq = false)
     }
 
+    /** Rescan on the calling thread. Tests only; the app reloads through [requestReload]. */
+    @androidx.annotation.VisibleForTesting
+    internal fun reloadBlocking() = loadAllCommitted()
+
     private fun loadAll(requireSeq: Boolean = false): Boolean {
         val seqAtStart = synchronized(skillsLock) { mutationSeq }
         // Load from DB
@@ -1357,8 +1598,11 @@ class SkillRepository(private val context: Context) {
         // with 283 of 490 skills missing paid ~139k stat() calls plus 283
         // Log.e lines per load, about two seconds, and that ran on the main
         // thread on every send.
-        val storageReady = skillsDir.isDirectory
-        val onDisk = SkillDiskSignature.skillIdsOnDisk(skillsDir)
+        // [FB-261112-02] A directory that cannot be listed is not ready, even
+        // when it exists: no listing means no evidence that anything was deleted.
+        val listed = SkillDiskSignature.skillIdsOnDiskOrNull(skillsDir)
+        val storageReady = listed != null
+        val onDisk = listed ?: emptySet()
         val customIds = mutableListOf<String>()
         db.rawQuery("SELECT id, import_source FROM skills", null).use { c ->
             while (c.moveToNext()) {
@@ -1371,7 +1615,7 @@ class SkillRepository(private val context: Context) {
             if (!storageReady) {
                 Log.w(TAG, "skillsDir unready, skipping orphan pruning for $missingCustom skill(s)")
             } else {
-                Log.e(TAG, "Circuit breaker tripped ($missingCustom / ${customIds.size} missing). Keeping all orphan rows to prevent mass data wipe.")
+                Log.w(TAG, "Circuit breaker tripped ($missingCustom / ${customIds.size} missing). Keeping the orphan rows, hiding their skills.")
             }
         }
         // [T-android-safemode-lateinit-crash-147] `use` so the cursor is closed
@@ -1411,13 +1655,30 @@ class SkillRepository(private val context: Context) {
             // [T-android-skill-circuit-breaker] Pruning is decided once per load
             // (pruneAllowed above), never when storage is unready or when a
             // large share of custom skills is missing at once.
-            if (importSource != ImportSource.BUNDLED && id !in onDisk && pruneAllowed) {
-                db.execSQL("DELETE FROM skills WHERE id=?", arrayOf(id))
-                db.execSQL("DELETE FROM session_skill_overrides WHERE skill_id=?", arrayOf(id))
-                Log.i(TAG, "Pruned orphan skill row (no SKILL.md on disk): $id")
+            //
+            // [FB-261112-02] A tripped breaker keeps the ROW, but the skill is
+            // still left out of the list. It used to stay published: the agent
+            // imported several skills, removed them again with `rm -rf`, and
+            // because three or more skills making up 40% of the library were
+            // missing at once, every one of them stayed on the Skills page and
+            // in the system prompt, across restarts, until deleted by hand one
+            // at a time. What is not on disk cannot be used, so it is not
+            // shown; only an unreadable skills directory keeps the old list.
+            if (importSource != ImportSource.BUNDLED && id !in onDisk && storageReady) {
+                if (pruneAllowed) {
+                    db.execSQL("DELETE FROM skills WHERE id=?", arrayOf(id))
+                    db.execSQL("DELETE FROM session_skill_overrides WHERE skill_id=?", arrayOf(id))
+                    Log.i(TAG, "Pruned orphan skill row (no SKILL.md on disk): $id")
+                }
                 continue
             }
-            val body = readSkillMdBody(id)
+            // [FIX-261031-06, GH #267] Parsed once: the body, and the
+            // frontmatter that wins over the row below.
+            val onDiskSkill = readSkillMd(id)
+            // [FIX-261117-05] A registered skill whose SKILL.md has no
+            // frontmatter (a restore from an iPhone) had an empty body here,
+            // so the skill page showed nothing for it.
+            val body = onDiskSkill?.body ?: readHeadlessBody(id)
             val sourceUrlIdx = cursor.getColumnIndex("source_url")
             val useCountIdx = cursor.getColumnIndex("use_count")
             var description = cursor.getString(cursor.getColumnIndexOrThrow("description"))
@@ -1505,6 +1766,25 @@ class SkillRepository(private val context: Context) {
                     }
                 }
             }
+            // [FIX-261031-06, GH #267] A name or description edited in
+            // SKILL.md itself (from the shell, an editor or the agent) wins
+            // over the row. The healing above only fills a BLANK name, so a
+            // user who changed `name:` to a Chinese title kept seeing the old
+            // English one in every list. Every write path in this class
+            // (add / update / rename / import / rescan) writes the file and
+            // the row together, so the file is the source of truth here.
+            // Same guards as above: a malformed or mid-edit file parses to
+            // null and changes nothing, and a blank value never replaces a
+            // real one.
+            editedFrontmatter(name, description, onDiskSkill)?.let { (editedName, editedDesc) ->
+                name = editedName
+                description = editedDesc
+                db.execSQL(
+                    "UPDATE skills SET name=?, description=?, updated_at=? WHERE id=?",
+                    arrayOf<Any>(name, description, System.currentTimeMillis(), id),
+                )
+                Log.i(TAG, "Took edited SKILL.md name/description for $id")
+            }
             dbSkills.add(Skill(
                 id = id,
                 name = name,
@@ -1517,6 +1797,7 @@ class SkillRepository(private val context: Context) {
                 body = body,
                 sourceURL = if (sourceUrlIdx >= 0 && !cursor.isNull(sourceUrlIdx)) cursor.getString(sourceUrlIdx) else null,
                 useCount = if (useCountIdx >= 0) cursor.getDouble(useCountIdx) else 0.0,
+                triggers = onDiskSkill?.triggers.orEmpty(),
             ))
             } catch (t: Throwable) {
                 Log.e(TAG, "skipping unreadable skill row: ${t.message}", t)
@@ -1533,7 +1814,16 @@ class SkillRepository(private val context: Context) {
                 // The listing was taken at the top of loadAll; on the background
                 // worker a shell `rm -rf` can land in between, so a vanished
                 // file skips this entry instead of aborting the whole reload.
-                val parsed = runCatching { parseSkillMd(skillMd.readText()) }.getOrNull()
+                // [FIX-261119-A] A SKILL.md without frontmatter is a skill too
+                // (see discoveredSkill) - except while a restore is writing
+                // files, which registers its skills itself with the names the
+                // package recorded.
+                val text = runCatching { skillMd.readText() }.getOrNull()
+                val parsed = when {
+                    text == null -> null
+                    restoreInProgress -> parseSkillMd(text)
+                    else -> discoveredSkill(dirName, text)
+                }
                 if (parsed != null) {
                     val skill = Skill(
                         id = dir.name,
@@ -1541,6 +1831,7 @@ class SkillRepository(private val context: Context) {
                         description = parsed.description,
                         importSource = ImportSource.SESSION,
                         body = parsed.body,
+                        triggers = parsed.triggers,
                     )
                     insertDb(skill)
                     dbSkills.add(skill)
@@ -1577,17 +1868,23 @@ class SkillRepository(private val context: Context) {
             appendLine("name: ${skill.name}")
             appendLine("description: ${skill.description}")
             appendLine("version: ${skill.version}")
+            // [PAR-261111-04] The frontmatter is rebuilt here, so the triggers
+            // must be written back or an import / edit would drop them.
+            if (skill.triggers.isNotEmpty()) appendLine("triggers: ${skill.triggers.joinToString(", ")}")
             appendLine("---")
             append(skill.body)
         }
         File(dir, "SKILL.md").writeText(content)
     }
 
-    private fun readSkillMdBody(id: String): String {
+    private fun readHeadlessBody(id: String): String =
+        runCatching { File(skillsDir, "$id/SKILL.md").takeIf { it.isFile }?.readText() }
+            .getOrNull()?.let { headlessBody(it) }.orEmpty()
+
+    private fun readSkillMd(id: String): ParsedSkill? {
         val file = File(skillsDir, "$id/SKILL.md")
-        if (!file.exists()) return ""
-        val parsed = parseSkillMd(file.readText())
-        return parsed?.body ?: ""
+        if (!file.exists()) return null
+        return parseSkillMd(file.readText())
     }
 
     data class ParsedSkill(
@@ -1595,6 +1892,8 @@ class SkillRepository(private val context: Context) {
         val description: String,
         val version: String = "1.0.0",
         val body: String,
+        /** [PAR-261111-04] `triggers:` (string, flow list or block list). */
+        val triggers: List<String> = emptyList(),
     )
 
     /**
@@ -1687,7 +1986,7 @@ class SkillRepository(private val context: Context) {
 private val SKILL_CREATOR_CONTENT = """
 ---
 name: skill-creator
-version: 2.0.0
+version: 2.1.0
 description: Guide for creating effective skills. This skill should be used when users want to create a new skill (or update an existing skill) that extends Claude's capabilities with specialized knowledge, workflows, or tool integrations.
 ---
 
@@ -1734,7 +2033,7 @@ Every skill consists of a required SKILL.md file and optional bundled resources:
 ```
 skill-name/
 ├── SKILL.md (required)
-│   ├── YAML frontmatter (name + description required)
+│   ├── YAML frontmatter (name + description required, triggers optional)
 │   └── Markdown instructions
 └── Bundled Resources (optional)
     ├── scripts/       - Executable code
@@ -1745,7 +2044,16 @@ skill-name/
 #### SKILL.md Frontmatter
 
 - `name` (required): The skill name
-- `description` (required): What the skill does and when to trigger it. Be comprehensive—this is the primary triggering mechanism.
+- `description` (required): What the skill does and when to trigger it. Be comprehensive—this is the primary triggering mechanism. Only the first **300 characters** reach the model's skill list (cut at a punctuation mark where possible), so put the most important "when to use" words first.
+- `triggers` (optional): Short trigger words or scenarios shown to the model next to the description, at most **50 characters** in total (extra items are dropped). Write it as a comma-separated string or a YAML list:
+
+```yaml
+triggers: invoice, receipt, 发票, 报销
+# or
+triggers:
+  - invoice
+  - 发票
+```
 
 #### SKILL.md Body
 
@@ -1769,7 +2077,7 @@ Skills use three loading levels:
 ### Writing the SKILL.md
 
 - Use imperative/infinitive form
-- `description` field should include all "when to use" triggers (body is loaded after triggering)
+- `description` field should include all "when to use" triggers (body is loaded after triggering); keep it within 300 characters and move short keywords into `triggers` (≤ 50 characters)
 - Only add context Claude doesn't already have
 - Prefer concise examples over verbose explanations
 - Keep essential workflow in SKILL.md; move detailed reference material to separate files

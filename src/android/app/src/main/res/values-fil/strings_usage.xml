@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="usage_range_today">Ngayon</string>
+    <string name="usage_range_7d">7 Araw</string>
+    <string name="usage_range_30d">30 Araw</string>
+    <string name="usage_range_all">Lahat</string>
+    <string name="usage_range_caption_fmt">%1$s · lokal na oras</string>
+    <string name="usage_total_tokens">Kabuuang token (kasama ang cache)</string>
+    <string name="usage_non_cached_fmt">Hindi kasama ang cache read %1$s</string>
+    <string name="usage_daily_avg_fmt">Arawang avg %1$s</string>
+    <string name="usage_active_days_fmt">Aktibo %1$d/%2$d araw</string>
+    <string name="usage_seg_input">Input</string>
+    <string name="usage_seg_cache_write">Cache write</string>
+    <string name="usage_seg_cache_read">Cache read</string>
+    <string name="usage_seg_output">Output</string>
+    <string name="usage_cache_hit">Cache hit rate</string>
+    <string name="usage_cache_basis_fmt">Batay sa %1$s ng input</string>
+    <string name="usage_trend">Trend</string>
+    <string name="usage_trend_peak_fmt">Peak %1$s</string>
+    <string name="usage_today_short">Ngayon</string>
+    <string name="usage_a11y_chart_fmt">Chart ng paggamit. Kabuuang %1$s token, pinakamataas na %2$s noong %3$s</string>
+    <string name="usage_dim_provider">Mga Provider</string>
+    <string name="usage_dim_model">Mga Model</string>
+    <string name="usage_merge_models">Pagsamahin ang parehong model</string>
+    <plurals name="usage_n_models">
+        <item quantity="one">%1$d model</item>
+        <item quantity="other">%1$d na model</item>
+    </plurals>
+    <plurals name="usage_n_providers">
+        <item quantity="one">%1$d provider</item>
+        <item quantity="other">%1$d na provider</item>
+    </plurals>
+    <string name="usage_other_fmt">Iba pa (%1$d)</string>
+    <string name="usage_removed_instances">Mga inalis na instance</string>
+    <string name="usage_instance_unknown">Hindi naitala ang instance</string>
+    <string name="usage_unknown_provider">Hindi alam</string>
+    <string name="usage_unknown_model">Hindi kilalang model</string>
+    <string name="usage_raw_ids_fmt">Mga raw ID: %1$s</string>
+    <string name="usage_detail_fresh_input">Bagong input</string>
+    <string name="usage_empty_all">Wala pang data ng paggamit. Lalabas dito ang paggamit ng token pagkatapos mong makipag-chat.</string>
+    <string name="usage_empty_range">Walang paggamit sa panahong ito</string>
+    <string name="usage_show_all">Ipakita ang lahat ng panahon</string>
+    <string name="usage_error">Hindi mabasa ang paggamit</string>
+    <string name="usage_retry">Subukan Ulit</string>
+    <string name="usage_note_retained">Batay sa mga chat na mayroon ka pa; hindi binibilang ang mga naburang chat.</string>
+    <string name="usage_note_background">Hindi kasama ang mga background call gaya ng paggawa ng pamagat at context compaction.</string>
+    <string name="usage_counting_header">Pagbibilang</string>
+    <string name="usage_counting_footer">Kinukuwenta ang paggamit mula sa mga chat mo sa bawat pagbukas ng page na ito. Binabago lang ng mga pagpipiliang ito ang binibilang sa device na ito; walang chat o numerong buburahin.</string>
+    <string name="usage_new_period">Magsimula ng bagong panahon</string>
+    <string name="usage_new_period_hint">Magbilang mula ngayon, hal. sa simula ng billing cycle.</string>
+    <string name="usage_counting_since_fmt">Nagbibilang mula %1$s. I-tap para magsimulang muli mula ngayon.</string>
+    <string name="usage_count_all_again">Bilangin muli ang lahat ng paggamit</string>
+    <string name="usage_hide_removed">Itago ang mga naburang provider</string>
+    <string name="usage_hide_removed_hint">Huwag isama ang paggamit ng mga provider na inalis mo sa Settings → Mga Provider.</string>
+    <string name="usage_new_period_confirm_title">Magsimula ng bagong panahon?</string>
+    <string name="usage_new_period_confirm_body">Hindi na bibilangin sa page na ito ang paggamit bago ngayon. Walang buburahin: ibabalik ito ng “Bilangin muli ang lahat ng paggamit”.</string>
+    <string name="usage_new_period_confirm">Simulan</string>
+</resources>

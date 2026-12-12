@@ -1,7 +1,6 @@
 import CryptoKit
 import Foundation
 import Security
-import UIKit
 import os.log
 
 private let logger = AppLogger(category: "ProviderConfigStore")
@@ -124,8 +123,11 @@ struct ProviderConfig: Codable, Equatable {
     // Backwards-compatible decode: newer fields may be absent in old data.
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        instances = try container.decode([ProviderInstance].self, forKey: .instances)
-        modelEntries = try container.decode([ModelEntry].self, forKey: .modelEntries)
+        // [T-b01-xplat-decode] Android leaves out an empty list or map, so a
+        // backup from it may lack any of these. iOS always writes them, which
+        // is why absent never occurs in this device's own file or in sync.
+        instances = try container.decodeIfPresent([ProviderInstance].self, forKey: .instances) ?? []
+        modelEntries = try container.decodeIfPresent([ModelEntry].self, forKey: .modelEntries) ?? []
         if let groups = try? container.decode([ModelGroup].self, forKey: .modelGroups) {
             modelGroups = groups
         } else {
@@ -133,7 +135,7 @@ struct ProviderConfig: Codable, Equatable {
         }
         defaultPrimaryGroupId = try container.decodeIfPresent(String.self, forKey: .defaultPrimaryGroupId)
         defaultSubGroupId = try container.decodeIfPresent(String.self, forKey: .defaultSubGroupId)
-        sessionBindings = try container.decode([String: SessionModelBinding].self, forKey: .sessionBindings)
+        sessionBindings = try container.decodeIfPresent([String: SessionModelBinding].self, forKey: .sessionBindings) ?? [:]
         agentLoopModelEntryIds = try container.decodeIfPresent([String].self, forKey: .agentLoopModelEntryIds) ?? []
         agentLoopGroupIds = try container.decodeIfPresent([String].self, forKey: .agentLoopGroupIds) ?? []
         voiceInputGroupId = try container.decodeIfPresent(String.self, forKey: .voiceInputGroupId)
@@ -157,12 +159,24 @@ struct ProviderConfig: Codable, Equatable {
     ) -> [ModelGroup] {
         struct Failable<T: Decodable>: Decodable {
             let value: T?
+            let error: Error?
             init(from decoder: Decoder) throws {
-                value = try? T(from: decoder)
+                do {
+                    value = try T(from: decoder)
+                    error = nil
+                } catch {
+                    value = nil
+                    self.error = error
+                }
             }
         }
         guard let wrappers = try? container.decode([Failable<ModelGroup>].self, forKey: key) else {
             return []
+        }
+        // [T-b01-xplat-decode] A dropped group used to leave no trace at all.
+        let errors = wrappers.compactMap(\.error)
+        if let first = errors.first {
+            logger.error("[ProviderConfig] dropped \(errors.count) of \(wrappers.count) model group(s) that failed to decode; first: \(first)")
         }
         return wrappers.compactMap(\.value)
     }
@@ -238,7 +252,7 @@ final class ProviderConfigStore: ObservableObject {
     /// snapshot it before a restore. Read-only accessor — the file itself is
     /// still written exclusively through `save()`.
     nonisolated static var configFileURLForBackup: URL {
-        let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
+        let library = AppDirectories.library
         return library.appendingPathComponent("MinisChat/provider-config.json")
     }
 
@@ -272,7 +286,7 @@ final class ProviderConfigStore: ObservableObject {
     private(set) var compositeKeyMigrationInFlight = false
 
     init() {
-        let libraryURL = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first!
+        let libraryURL = AppDirectories.library
         let baseURL = libraryURL.appendingPathComponent("MinisChat", isDirectory: true)
         try? FileManager.default.createDirectory(at: baseURL, withIntermediateDirectories: true)
         self.fileURL = baseURL.appendingPathComponent("provider-config.json")
@@ -311,7 +325,7 @@ final class ProviderConfigStore: ObservableObject {
         // activations so applyMergedConfigFromSync can hold its whole-store
         // publish out of the fragile post-foreground rebuild window.
         syncApplyForegroundObserver = NotificationCenter.default.addObserver(
-            forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
+            forName: AppLifecycle.didBecomeActive, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.lastDidBecomeActiveAt = Date() }
         }
@@ -471,8 +485,8 @@ final class ProviderConfigStore: ObservableObject {
     /// (covers the race where unlock happened between load and registration).
     private func registerDegradedRecovery() {
         let names: [Notification.Name] = [
-            UIApplication.protectedDataDidBecomeAvailableNotification,
-            UIApplication.didBecomeActiveNotification,
+            AppLifecycle.protectedDataDidBecomeAvailable,
+            AppLifecycle.didBecomeActive,
         ]
         for name in names {
             degradedRecoveryObservers.append(NotificationCenter.default.addObserver(
@@ -503,7 +517,7 @@ final class ProviderConfigStore: ObservableObject {
             // again and rely on the V3 DB's authoritative dump (adoptDB below)
             // to restore the real config; the corrupt JSON gets rewritten by
             // the next legitimate save().
-            guard UIApplication.shared.isProtectedDataAvailable else { return }
+            guard AppLifecycle.isProtectedDataAvailable else { return }
             loadDegradation = .none
             logger.error("[RebootGuard] provider-config.json is corrupt (readable but undecodable while unlocked) — exiting degraded mode; V3 DB dump will restore state if present")
         }
@@ -569,25 +583,15 @@ final class ProviderConfigStore: ObservableObject {
     /// file with nothing repeated only costs one extra JSONSerialization pass.
     static let bloatedConfigThreshold = 4 * 1024 * 1024
 
-    /// One entry per (instance, uuid), in first-seen order. The copies the old
-    /// refresh produced are the same entry and differ only in `absentSince`:
-    /// every refresh stamped the still-unstamped copies with its own time, so
-    /// they drifted apart. Keep the EARLIEST stamp - when the provider first
-    /// stopped listing the model, which is what the grace window counts from.
+    /// One entry per (instance, uuid), in first-seen order.
     static func collapsingRepeatedEntries(_ entries: [ModelEntry]) -> [ModelEntry] {
-        var indexByKey: [String: Int] = [:]
+        var seen = Set<String>()
         var unique: [ModelEntry] = []
         unique.reserveCapacity(entries.count)
         for entry in entries {
             let key = "\(entry.providerInstanceId)/\(entry.uuid)"
-            guard let i = indexByKey[key] else {
-                indexByKey[key] = unique.count
-                unique.append(entry)
-                continue
-            }
-            if let since = entry.absentSince, unique[i].absentSince.map({ since < $0 }) ?? true {
-                unique[i].absentSince = since
-            }
+            guard seen.insert(key).inserted else { continue }
+            unique.append(entry)
         }
         return unique
     }
@@ -599,21 +603,14 @@ final class ProviderConfigStore: ObservableObject {
     static func collapsingDuplicateModelEntries(in data: Data) -> Data? {
         guard var root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let entries = root["modelEntries"] as? [[String: Any]] else { return nil }
-        var indexByKey: [String: Int] = [:]
+        var seen = Set<String>()
         var unique: [[String: Any]] = []
         unique.reserveCapacity(entries.count)
         for entry in entries {
             guard let uuid = entry["uuid"] as? String else { unique.append(entry); continue }
             let key = "\(entry["providerInstanceId"] as? String ?? "")/\(uuid)"
-            guard let i = indexByKey[key] else {
-                indexByKey[key] = unique.count
-                unique.append(entry)
-                continue
-            }
-            if let since = entry["absentSince"] as? Double,
-               (unique[i]["absentSince"] as? Double).map({ since < $0 }) ?? true {
-                unique[i]["absentSince"] = since
-            }
+            guard seen.insert(key).inserted else { continue }
+            unique.append(entry)
         }
         guard unique.count != entries.count else { return nil }
         root["modelEntries"] = unique
@@ -1842,18 +1839,32 @@ final class ProviderConfigStore: ObservableObject {
         Task { await ChatStore.shared.markDirty(recordType: "ProviderModelEntryV3", recordId: entryId, operation: "delete") }
     }
 
-    /// Replace model entries for an instance with fresh ones (e.g. after API fetch).
-    /// Reuses existing entry UUIDs by model ID so that group memberEntryIds remain valid.
-    /// Preserves user state across refreshes:
-    ///   - `overrides` (user edits like displayName / maxOutputTokens) carries forward
-    ///   - `isHidden` carries forward
-    /// When a built-in model matches a previously custom entry, the custom entry's UUID and
-    /// overrides are preserved and the entry is converted to non-custom (so the user's
-    /// selected model keeps working after refresh).
+    /// Merge a fetched model list into an instance's entries.
+    ///
+    /// [FIX-261103-02] A listed model is added or has its `baseModel` replaced;
+    /// `uuid`, `overrides`, `isHidden`, `userModifiedAt` and `isCustom` carry
+    /// forward. What happens to a stored model the list does not name is up to
+    /// `authority` (see `ModelListReconcile`): with `.complete` it is deleted,
+    /// overrides included, with a V3 tombstone, and references to it are
+    /// cleared; with `.partial` it is left alone. User-added models and voice
+    /// template seeds are never deleted.
+    ///
+    /// A listed user-added model stays `isCustom`. It used to turn into a
+    /// catalog entry here, which is harmless while nothing is deleted but would
+    /// now cost the user a model they typed in the first time the vendor stopped
+    /// listing it.
     /// - Returns: [T-ios-model-refresh-visible] what this call did to the
     ///   instance's list, for the Refresh row and the outcome log line.
     @discardableResult
-    func replaceEntries(for instanceId: String, models rawModels: [LLMModel], caller: String = #function) -> ModelListDiff {
+    func replaceEntries(for instanceId: String, models rawModels: [LLMModel],
+                        authority: ModelListAuthority = .partial,
+                        caller: String = #function) -> ModelListDiff {
+        // [FIX-261103-02] An instance deleted while its list was on the way
+        // would otherwise come back as entries nothing owns.
+        guard let instance = config.instances.first(where: { $0.id == instanceId }) else {
+            logger.info("[ModelList] replaceEntries caller=\(caller) instance=\(instanceId.prefix(8)) is gone, list dropped")
+            return ModelListDiff()
+        }
         // [T-icloud-provider-sync-consistency] Deduplicate the incoming model
         // list by id BEFORE building entries. Some provider /v1/models
         // endpoints (notably the OpenAI-compatible OAuth path) can return the
@@ -1866,23 +1877,17 @@ final class ProviderConfigStore: ObservableObject {
             logger.warning("[ModelList] replaceEntries caller=\(caller) instance=\(instanceId.prefix(8)) — provider returned \(rawModels.count - models.count) duplicate model id(s); deduped to \(models.count)")
         }
         // [T-model-entry-voice-seed-doubling] One entry per uuid. Builds since
-        // 974c19cbf appended an absent voice-template seed twice per refresh
-        // (see `preservedVoice` below), so a store can hold the same entry
-        // 2^n times; collapsing the copies here heals it on the next refresh.
+        // 974c19cbf appended an absent voice-template seed twice per refresh, so
+        // a store can hold the same entry 2^n times; collapsing the copies here
+        // heals it on the next refresh.
         let existing = Self.collapsingRepeatedEntries(
             config.modelEntries.filter { $0.providerInstanceId == instanceId })
-        // Capture UUIDs that existed before the refresh. Any that are absent afterward
-        // must be pruned from groups / agent-loop list so stale references don't linger.
         let existingEntryIds = Set(existing.map(\.id))
-        let beforeIds = existing.map { $0.baseModel.id }.sorted()
-        let afterIds = models.map { $0.id }.sorted()
-        let beforeSet = Set(beforeIds)
-        let afterSet = Set(afterIds)
+        let beforeSet = Set(existing.map { $0.baseModel.id })
+        let afterSet = Set(models.map(\.id))
         let added = afterSet.subtracting(beforeSet).sorted()
-        let removed = beforeSet.subtracting(afterSet).sorted()
-        let kept = beforeSet.intersection(afterSet).count
-        let instanceLabel = config.instances.first(where: { $0.id == instanceId })?.label ?? "?"
-        logger.info("[ModelList] replaceEntries caller=\(caller) instance=\(instanceLabel)(\(instanceId.prefix(8))) before=\(beforeIds.count) after=\(afterIds.count) kept=\(kept) added=\(added.count)[\(added.prefix(10).joined(separator: ","))] removed=\(removed.count)[\(removed.prefix(10).joined(separator: ","))]")
+        let instanceLabel = instance.label
+        logger.info("[ModelList] replaceEntries caller=\(caller) instance=\(instanceLabel)(\(instanceId.prefix(8))) authority=\(authority) before=\(beforeSet.count) after=\(afterSet.count) kept=\(beforeSet.intersection(afterSet).count) added=\(added.count)[\(added.prefix(10).joined(separator: ","))]")
 
         // Build a single lookup: baseModel.id → existing entry (prefer non-custom if both exist).
         // Read baseModel.id here so lookup keys align with API-reported ids, not overridden names.
@@ -1895,22 +1900,16 @@ final class ProviderConfigStore: ObservableObject {
             existingByModelId[entry.baseModel.id] = entry
         }
 
-        config.modelEntries.removeAll { $0.providerInstanceId == instanceId }
-
-        let refreshedModelIds = Set(models.map(\.id))
         // Template-sourced voice models have authoritative modalityOverride that
         // must never be overwritten by API-inferred modality (which typically lacks
         // audio bits). Build a lookup: model.id → template's modalityOverride.
-        let templateModalityById: [String: ModelModality] = {
-            guard let tpl = VoiceProviderTemplate.template(forBaseURL: config.instances.first(where: { $0.id == instanceId })?.effectiveCustomBaseURL) else { return [:] }
-            var dict: [String: ModelModality] = [:]
-            for m in tpl.mockModels {
-                if let mod = m.modalityOverride, mod.contains(.audioInput) || mod.contains(.audioOutput) {
-                    dict[m.id] = mod
-                }
+        let voiceTemplate = VoiceProviderTemplate.template(forBaseURL: instance.effectiveCustomBaseURL)
+        var templateModalityById: [String: ModelModality] = [:]
+        for m in voiceTemplate?.mockModels ?? [] {
+            if let mod = m.modalityOverride, mod.contains(.audioInput) || mod.contains(.audioOutput) {
+                templateModalityById[m.id] = mod
             }
-            return dict
-        }()
+        }
         let newEntries = models.map { model -> ModelEntry in
             let prior = existingByModelId[model.id]
             var resolved = model.withInferredModality()
@@ -1922,175 +1921,151 @@ final class ProviderConfigStore: ObservableObject {
                 providerInstanceId: instanceId,
                 model: resolved,
                 overrides: prior?.overrides ?? ModelOverrides(),
-                isCustom: false,
+                isCustom: prior?.isCustom ?? false,
                 isHidden: prior?.isHidden ?? false,
-                userModifiedAt: prior?.userModifiedAt,
-                // [T-model-absence-grace] Listed again ⇒ clear any absence
-                // mark. A model that comes back is indistinguishable from one
-                // that never left, overrides included.
-                absentSince: nil
+                userModifiedAt: prior?.userModifiedAt
             )
         }
+
+        // What stays of the entries the list did not name.
+        //
+        // [T-mimo-shadow-voice] Vendors like MiMo ride their ASR/TTS on
+        // /v1/chat/completions and never expose those models via /v1/models, so
+        // voice-template seeds are kept. Only members of this instance's
+        // template count, not stray audio entries.
+        let deletedModelIds = ModelListReconcile.modelIdsToDelete(
+            stored: existing.map { ModelListReconcile.Stored(modelId: $0.baseModel.id, isCustom: $0.isCustom) },
+            listed: afterSet,
+            seeds: Set(templateModalityById.keys),
+            authority: authority)
+        let unnamed = existing.filter { !afterSet.contains($0.baseModel.id) && !deletedModelIds.contains($0.baseModel.id) }
+        let keptEntries = unnamed.map { entry -> ModelEntry in
+            guard entry.isCustom else { return entry }
+            return ModelEntry(uuid: entry.uuid, providerInstanceId: entry.providerInstanceId,
+                              model: entry.baseModel.withInferredModality(), overrides: entry.overrides,
+                              isCustom: true, isHidden: entry.isHidden, userModifiedAt: entry.userModifiedAt)
+        }
+        config.modelEntries.removeAll { $0.providerInstanceId == instanceId }
         config.modelEntries.append(contentsOf: newEntries)
+        config.modelEntries.append(contentsOf: keptEntries)
 
-        // [T-model-absence-grace] Catalog entries the provider did NOT list this
-        // time are KEPT, marked unavailable, and only deleted once the absence
-        // has outlived `modelAbsenceGracePeriod`.
-        //
-        // Previously they were deleted on the spot, which conflated two
-        // different facts: "this response did not mention the model" and "this
-        // model is gone". Relay/aggregator endpoints drop a model from
-        // /v1/models transiently (upstream quota, backend rotation, a partial
-        // outage) and list it again minutes later — and the deletion took the
-        // user's `overrides` with it, permanently. That is the reported case:
-        // `gemini-3.8-flash-high` vanished from CPA-Mini2, and a context-window
-        // override "reverted" on a later refresh, which was the same deletion
-        // seen from the other side.
-        //
-        // `isCustom` entries already had this protection (they are kept
-        // unconditionally below); this extends the same courtesy to entries the
-        // provider itself gave us, which is where user overrides actually live.
-        //
-        // The two existing guards do not cover this: `fetchModelsWithFallback`
-        // only rescues an EMPTY list or an unreachable endpoint, and
-        // `suspiciousShrink` needs the list to roughly halve — losing one model
-        // out of twelve trips neither, and `suspiciousShrink` protects only
-        // group references, never the entry.
-        let now = Date()
-        let absentCatalog = existing.filter { !$0.isCustom && !refreshedModelIds.contains($0.baseModel.id) }
-        var keptAbsent: [ModelEntry] = []
-        var expiredAbsent: [ModelEntry] = []
-        for entry in absentCatalog {
-            let since = entry.absentSince ?? now
-            if now.timeIntervalSince(since) > Self.modelAbsenceGracePeriod {
-                expiredAbsent.append(entry)
-            } else {
-                var kept = entry
-                kept.absentSince = since   // first miss stamps the clock; later misses keep it
-                keptAbsent.append(kept)
-            }
-        }
-        config.modelEntries.append(contentsOf: keptAbsent)
-        if !keptAbsent.isEmpty {
-            let newlyAbsent = keptAbsent.filter { $0.absentSince == now }.count
-            logger.info("[ModelList] replaceEntries caller=\(caller) instance=\(instanceLabel)(\(instanceId.prefix(8))) kept \(keptAbsent.count) unlisted catalog entr(ies) within the \(Int(Self.modelAbsenceGracePeriod / 3600))h grace window (\(newlyAbsent) newly absent): [\(keptAbsent.map { $0.baseModel.id }.prefix(10).joined(separator: ","))]")
-        }
-        if !expiredAbsent.isEmpty {
-            logger.info("[ModelList] replaceEntries caller=\(caller) instance=\(instanceLabel)(\(instanceId.prefix(8))) dropped \(expiredAbsent.count) catalog entr(ies) absent for more than the grace window: [\(expiredAbsent.map { $0.baseModel.id }.prefix(10).joined(separator: ","))]")
-        }
-
-        // Keep custom entries whose model ID was NOT covered by the refreshed list — enrich them too
-        let remainingCustom = existing.filter { $0.isCustom && !refreshedModelIds.contains($0.baseModel.id) }
-        let enrichedCustom = remainingCustom.map { entry in
-            ModelEntry(
-                uuid: entry.uuid,
-                providerInstanceId: entry.providerInstanceId,
-                model: entry.baseModel.withInferredModality(),
-                overrides: entry.overrides,
-                isCustom: true,
-                isHidden: entry.isHidden,
-                userModifiedAt: entry.userModifiedAt,
-                // Custom entries were never deleted for being unlisted, so they
-                // carry no absence state; preserve whatever they had rather than
-                // silently resetting it.
-                absentSince: entry.absentSince
-            )
-        }
-        config.modelEntries.append(contentsOf: enrichedCustom)
-        if !enrichedCustom.isEmpty {
-            logger.info("[ModelList] replaceEntries caller=\(caller) instance=\(instanceLabel)(\(instanceId.prefix(8))) preserved \(enrichedCustom.count) custom entries: [\(enrichedCustom.map { $0.baseModel.id }.prefix(10).joined(separator: ","))]")
-        }
-
-        // [T-mimo-shadow-voice] Preserve AUDIO-modality template seed entries that
-        // the real /models list didn't return. Vendors like MiMo ride their ASR/TTS
-        // on /v1/chat/completions and never expose those models via /v1/models, so
-        // the voice seed entries (from VoiceProviderTemplate.mockModels) aren't in
-        // `refreshedModelIds` — without this they'd be wiped on every refresh (the
-        // dual-purpose DashScope bug), breaking the Voice Services shadow view. Keep
-        // any non-custom (custom already handled above) existing entry that is (a)
-        // absent from the refreshed list, (b) audio-modality, and (c) a member of
-        // this instance's voice template mockModels — so we only protect genuine
-        // template seeds, not stray audio entries.
-        if let tpl = VoiceProviderTemplate.template(forBaseURL: config.instances.first(where: { $0.id == instanceId })?.effectiveCustomBaseURL) {
-            let templateVoiceIds = Set(tpl.mockModels
-                .filter { ($0.modalityOverride ?? []).contains(.audioInput) || ($0.modalityOverride ?? []).contains(.audioOutput) }
-                .map { $0.id })
-            // [T-model-entry-voice-seed-doubling] Skip seeds the absence-grace
-            // pass above already re-added: a non-custom entry missing from the
-            // list is in `keptAbsent` too, and appending it here as well put
-            // two copies back on every refresh - each copy was then preserved
-            // twice on the next one (2^n; 1,048,574 copies of two MiniMax
-            // speech seeds and a 303 MB provider-config.json after ~20
-            // refreshes, so launch blew the 19 s scene-create watchdog).
-            let keptAbsentUUIDs = Set(keptAbsent.map(\.uuid))
-            let preservedVoice = existing.filter { e in
-                !e.isCustom
-                && !refreshedModelIds.contains(e.baseModel.id)
-                && templateVoiceIds.contains(e.baseModel.id)
-                && !keptAbsentUUIDs.contains(e.uuid)
-            }
-            if !preservedVoice.isEmpty {
-                config.modelEntries.append(contentsOf: preservedVoice)
-                logger.info("[ModelList] replaceEntries caller=\(caller) instance=\(instanceLabel)(\(instanceId.prefix(8))) preserved \(preservedVoice.count) voice-template seed entries: [\(preservedVoice.map { $0.baseModel.id }.prefix(10).joined(separator: ","))]")
-            }
-        }
-
-        // Prune dangling references: any entry UUID that was for this instance before the
-        // refresh but is no longer present (because the provider dropped the model from its
-        // list and it wasn't a custom entry) is a candidate for removal from groups and the
-        // agent-loop list.
-        //
-        // SAFETY GUARD against API degradation (e.g. provider returns a temporarily shrunk
-        // list during an outage): if the new list is less than half the size of the old one
-        // AND the old list had at least 4 models, we skip the group/agent-loop prune. The
-        // now-stale entries are still removed from `modelEntries` (API is authoritative for
-        // what the provider exposes), so the router won't try to use them; but group and
-        // agent-loop references are left dangling so the UI can surface them as
-        // `staleMemberRow` and the user can decide. If the next refresh confirms the drop,
-        // the references remain visible until the user clears them or the model returns.
-        //
-        // Why this is safe with iCloud sync:
-        //   - `replaceEntries` is a local-only side effect of a device's own refresh; iCloud
-        //     merge never calls into it. So the skip decision is per-device and the guard
-        //     can't create cross-device reverberation.
-        //   - `memberEntryIds` IS synced. When device A prunes on a healthy refresh, device B
-        //     will also prune on its next healthy refresh (both APIs agree) — they converge
-        //     without needing to coordinate. When device A skips-prune on a degraded refresh,
-        //     it uploads unchanged memberEntryIds; device B also uploads unchanged on its own
-        //     skip — no flip-flop. The merge's union-of-members semantics means a member
-        //     removal only fully propagates when both devices have done a healthy refresh and
-        //     pruned the same UUIDs in their own local state, which is exactly the convergent
-        //     outcome we want.
-        //   - We never "un-prune" a reference we already removed: skip happens before removal,
-        //     not after. So a genuine local removal, once uploaded, is final.
+        let deletedEntries = existing.filter { deletedModelIds.contains($0.baseModel.id) }
         let survivingEntryIds = Set(config.modelEntries.map(\.id))
         let prunedEntryIds = existingEntryIds.subtracting(survivingEntryIds)
-        let suspiciousShrink = existing.count >= 4 && models.count * 2 < existing.count
+        // A model that came back is not deleted any more, here or on a peer.
+        config.deletedModelEntries.removeAll { survivingEntryIds.contains($0.id) }
+
+        if !deletedEntries.isEmpty {
+            logger.info("[ModelList] replaceEntries caller=\(caller) instance=\(instanceLabel)(\(instanceId.prefix(8))) deleted \(deletedEntries.count) unlisted entr(ies): [\(deletedEntries.map { $0.baseModel.id }.prefix(20).joined(separator: ","))]")
+            // [FIX-261103-02] save() infers no deletes, so without these the
+            // cloud keeps the record and a peer can bring the model back.
+            Self.recordTombstone(in: &config.deletedModelEntries, ids: Array(prunedEntryIds))
+        }
+
+        // SAFETY GUARD against a degraded answer that still reads as a success:
+        // when the list has more than halved, group and agent-loop references
+        // stay (shown as `staleMemberRow`), so a list that recovers finds the
+        // user's groups intact: an entry's id is the same when it returns. The
+        // list itself still follows the provider. Per device: sync never calls
+        // this, and a reference skipped here simply stays as it was.
         if !prunedEntryIds.isEmpty {
-            if suspiciousShrink {
-                logger.warning("[ModelList] replaceEntries caller=\(caller) instance=\(instanceLabel)(\(instanceId.prefix(8))) SUSPICIOUS SHRINK before=\(existing.count) after=\(models.count) — stale entries removed from modelEntries but group/agent-loop references PRESERVED as stale (user will see them as unavailable)")
+            if ModelListReconcile.isSuspiciousShrink(existingCount: existing.count, listedCount: models.count) {
+                logger.warning("[ModelList] replaceEntries caller=\(caller) instance=\(instanceLabel)(\(instanceId.prefix(8))) SUSPICIOUS SHRINK before=\(existing.count) after=\(models.count) — entries removed, group/agent-loop references PRESERVED as stale")
             } else {
-                var affectedGroups: [String] = []
-                let groupsBeforePrune = config.modelGroups   // [T-group-order-log]
-                for i in config.modelGroups.indices {
-                    let before = config.modelGroups[i].memberEntryIds.count
-                    config.modelGroups[i].memberEntryIds.removeAll { prunedEntryIds.contains($0) }
-                    if config.modelGroups[i].memberEntryIds.count != before {
-                        affectedGroups.append(config.modelGroups[i].name)
-                    }
-                }
-                GroupOrderLog.noteAll(reason: "entry-prune", before: groupsBeforePrune, after: config.modelGroups,
-                                      detail: "cause=replace-entries instance=\(instanceId.prefix(8)) caller=\(caller)")
-                config.agentLoopModelEntryIds.removeAll { prunedEntryIds.contains($0) }
-                logger.info("[ModelList] replaceEntries caller=\(caller) instance=\(instanceLabel)(\(instanceId.prefix(8))) pruned \(prunedEntryIds.count) stale entries from groups=[\(affectedGroups.joined(separator: ","))]")
+                removeEntryReferences(prunedEntryIds, deletedFrom: instanceId, reason: "replace-entries caller=\(caller)")
             }
         }
 
         save()
-        // `removed` is what really left the list now; a model the provider
-        // merely stopped listing stays for the grace window and is `unlisted`.
-        return ModelListDiff(total: models.count, added: added.count,
-                             removed: expiredAbsent.count, unlisted: keptAbsent.count)
+        if !deletedEntries.isEmpty { Self.markEntriesDeleted(deletedEntries) }
+        return ModelListDiff(total: models.count, added: added.count, removed: deletedEntries.count)
+    }
+
+    /// V3 delete records for `entries`. Cloud records exist under both ids: the
+    /// composite key, and the uuid `save()` uploads under.
+    private static func markEntriesDeleted(_ entries: [ModelEntry]) {
+        Task {
+            for entry in entries {
+                await ChatStore.shared.markDirty(recordType: "ProviderModelEntryV3", recordId: entry.id, operation: "delete")
+                if entry.uuid != entry.id {
+                    await ChatStore.shared.markDirty(recordType: "ProviderModelEntryV3", recordId: entry.uuid, operation: "delete")
+                }
+            }
+        }
+    }
+
+    /// [FIX-261103-02] Clear references to deleted entries from groups and the
+    /// agent loop, then repair the group pointers that left pointing at an empty
+    /// group (rules in `ModelListReconcile.pointerRepair`). A session bound to
+    /// one of these re-resolves through its group or the default at send time.
+    private func removeEntryReferences(_ ids: Set<String>, deletedFrom instanceId: String, reason: String) {
+        let now = Date()
+        let groupsBeforePrune = config.modelGroups   // [T-group-order-log]
+        var emptied = Set<String>()
+        for i in config.modelGroups.indices where config.modelGroups[i].memberEntryIds.contains(where: ids.contains) {
+            config.modelGroups[i].memberEntryIds.removeAll { ids.contains($0) }
+            // Same member tombstone as removeEntry, or the union merge on a peer
+            // puts the member back.
+            for id in ids {
+                config.modelGroups[i].removedMembers[id] = now
+                config.modelGroups[i].addedMembers[id] = nil
+            }
+            if config.modelGroups[i].memberEntryIds.isEmpty { emptied.insert(config.modelGroups[i].id) }
+        }
+        GroupOrderLog.noteAll(reason: "entry-prune", before: groupsBeforePrune, after: config.modelGroups,
+                              detail: "cause=\(reason) instance=\(instanceId.prefix(8))")
+        config.agentLoopModelEntryIds.removeAll { ids.contains($0) }
+        guard !emptied.isEmpty else { return }
+        config.agentLoopGroupIds.removeAll { emptied.contains($0) }
+
+        func candidates(_ include: (ModelEntry) -> Bool) -> [String] {
+            Self.sortedByReleaseRank(config.modelEntries.filter {
+                $0.providerInstanceId == instanceId && !$0.isHidden && include($0)
+            }).map(\.id)
+        }
+        func refill(_ groupId: String, with entryId: String) {
+            guard let i = config.modelGroups.firstIndex(where: { $0.id == groupId }) else { return }
+            config.modelGroups[i].memberEntryIds = [entryId]
+            config.modelGroups[i].addedMembers[entryId] = now
+            config.modelGroups[i].removedMembers[entryId] = nil
+        }
+        let chat = candidates { $0.model.capabilities.supportedModalities.contains(.textOutput) }
+        let vision = candidates {
+            let m = $0.model.capabilities.supportedModalities
+            return m.contains(.textOutput) && m.contains(.imageInput)
+        }
+        let otherGroups = config.modelGroups.filter { !$0.memberEntryIds.isEmpty }.map(\.id)
+        func apply(_ groupId: String?, _ repair: ModelListReconcile.PointerRepair, set: (String?) -> Void) {
+            switch repair {
+            case .keep: break
+            case .refill(let entryId):
+                if let groupId { refill(groupId, with: entryId) }
+            case .repoint(let other): set(other)
+            case .clear: set(nil)
+            }
+            if let groupId, repair != .keep {
+                logger.info("[ModelList] group \(groupId.prefix(8)) lost its last member: \(repair)")
+            }
+        }
+        apply(config.defaultPrimaryGroupId, ModelListReconcile.pointerRepair(
+            .main, pointsAt: config.defaultPrimaryGroupId, emptied: emptied,
+            candidates: chat, otherGroups: otherGroups)) { config.defaultPrimaryGroupId = $0 }
+        apply(config.visionGroupId, ModelListReconcile.pointerRepair(
+            .vision, pointsAt: config.visionGroupId, emptied: emptied,
+            candidates: vision, otherGroups: otherGroups)) { config.visionGroupId = $0 }
+        apply(config.defaultSubGroupId, ModelListReconcile.pointerRepair(
+            .light, pointsAt: config.defaultSubGroupId, emptied: emptied,
+            candidates: chat, otherGroups: otherGroups)) { config.defaultSubGroupId = $0 }
+        apply(config.voiceInputGroupId, ModelListReconcile.pointerRepair(
+            .voice, pointsAt: config.voiceInputGroupId, emptied: emptied,
+            candidates: [], otherGroups: otherGroups)) { config.voiceInputGroupId = $0 }
+        apply(config.voiceOutputGroupId, ModelListReconcile.pointerRepair(
+            .voice, pointsAt: config.voiceOutputGroupId, emptied: emptied,
+            candidates: [], otherGroups: otherGroups)) { config.voiceOutputGroupId = $0 }
+        for gid in emptied where config.modelGroups.first(where: { $0.id == gid })?.memberEntryIds.isEmpty == true {
+            // A sub agent pinned to the group goes back to "chosen per task".
+            SubAgentStore.shared.clearModelGroup(gid)
+        }
     }
 
     // MARK: - Model Groups
@@ -2402,20 +2377,20 @@ final class ProviderConfigStore: ObservableObject {
         // Backgrounded: apply immediately as before. Rendering is suspended
         // (no async-render race), and a long-running background agent must
         // keep reading fresh provider config for routing.
-        guard UIApplication.shared.applicationState == .active else { return false }
+        guard AppLifecycle.isActive else { return false }
         if Date().timeIntervalSince(lastDidBecomeActiveAt) < Self.postForegroundSettleSeconds {
             return true
         }
         // Any UIKit scroll drag/deceleration puts the main runloop into
         // tracking mode — a global signal that covers every scrollable
         // surface, including the provider instance and model picker lists.
-        if RunLoop.main.currentMode == .tracking { return true }
+        if RunLoop.main.currentMode == .userTracking { return true }
         return false
     }
 
     private func armSyncApplyRetry() {
         guard syncApplyRetryTimer == nil else { return }
-        logger.info("[v3sync] applyMergedConfigFromSync DEFERRED (settleWindow=\(Date().timeIntervalSince(self.lastDidBecomeActiveAt) < Self.postForegroundSettleSeconds) tracking=\(RunLoop.main.currentMode == .tracking)) — will retry on quiet")
+        logger.info("[v3sync] applyMergedConfigFromSync DEFERRED (settleWindow=\(Date().timeIntervalSince(self.lastDidBecomeActiveAt) < Self.postForegroundSettleSeconds) tracking=\(RunLoop.main.currentMode == .userTracking)) — will retry on quiet")
         // .default runloop mode only: while a scroll keeps the runloop in
         // tracking mode the timer stays parked, and it fires on the first
         // idle frame after the interaction ends — exactly the quiet moment
@@ -2932,8 +2907,8 @@ final class ProviderConfigStore: ObservableObject {
 
     // MARK: - Model Refresh
 
-    /// Manual refresh: fetch models from the API (with models.dev fallback) and merge into entries.
-    /// Appends new models without removing user-added custom entries.
+    /// Manual refresh: fetch the provider's list and merge it into the entries.
+    /// Only a real answer changes anything (see `fetchModelsWithFallback`).
     /// Errors are logged but not thrown (fire-and-forget friendly).
     ///
     /// - Returns: [T-ios-model-refresh-visible] what the refresh did - where the
@@ -2950,11 +2925,14 @@ final class ProviderConfigStore: ObservableObject {
         logger.info("[ModelList] \(caller): instance=\(instance.label) starting fetch")
         let outcome: ModelRefreshOutcome
         do {
-            let result = try await Self.fetchModelsWithFallback(instance, forceRefresh: true)
-            let diff = replaceEntries(for: instance.id, models: result.models, caller: caller)
+            let held = config.modelEntries.filter { $0.providerInstanceId == instance.id }.count
+            let result = try await Self.fetchModelsWithFallback(instance, forceRefresh: true, localEntryCount: held)
+            let diff = replaceEntries(for: instance.id, models: result.models,
+                                      authority: result.authority, caller: caller)
             for w in result.warnings { logger.warning("⚠️ \(w)") }
             outcome = ModelRefreshOutcome(source: ModelRefreshSource(fetchSource: result.source),
-                                          diff: diff, vendorError: result.vendorError)
+                                          diff: diff, vendorError: result.vendorError,
+                                          listIncomplete: result.source == "api" && result.authority == .partial)
         } catch {
             // Nothing was replaced: the list on screen is the list from before.
             let kept = config.modelEntries.filter { $0.providerInstanceId == instance.id }.count
@@ -2985,15 +2963,18 @@ final class ProviderConfigStore: ObservableObject {
         return "could not read the model list: \(error.localizedDescription)"
     }
 
-    /// Auto-refresh: fetch models for a single instance, skipping if user has custom models.
+    /// Auto-refresh: fetch models for a single instance.
+    ///
+    /// [FIX-261106-07] No longer skipped when the provider has user-added
+    /// models. The skip dates from when a refresh rebuilt the list and could
+    /// lose them; replaceEntries now keeps every isCustom entry (listed or
+    /// not: ModelListReconcile.modelIdsToDelete never deletes one, an unnamed
+    /// custom entry is carried over, a listed one stays isCustom). Keeping the
+    /// skip meant one custom model froze the provider's list for good - no
+    /// new models, no removals. Android dropped the same skip in 2ec8b65f9.
+    /// [T-mimo-shadow-voice] Not skipped for "voice-only" providers either:
+    /// audio-modality template seed entries survive replaceEntries.
     private func autoRefreshModels(for instance: ProviderInstance) async {
-        // [T-mimo-shadow-voice] No longer skipped for "voice-only" providers —
-        // audio-modality template seed entries survive replaceEntries.
-        let hasCustomModels = config.modelEntries.contains { $0.providerInstanceId == instance.id && $0.isCustom }
-        if hasCustomModels {
-            logger.info("[ModelList] autoRefreshModels (DAILY): instance=\(instance.label) SKIP — user has custom models")
-            return
-        }
         await refreshModels(for: instance, caller: "autoRefreshModels(daily)")
     }
 
@@ -3044,18 +3025,6 @@ final class ProviderConfigStore: ObservableObject {
     /// [T-copilot-models-refresh-window] Minimum interval between automatic
     /// all-provider model-list refreshes.
     static let modelsRefreshWindow: TimeInterval = 6 * 60 * 60
-
-    /// [T-model-absence-grace] How long a catalog model may stay unlisted by its
-    /// provider before the entry (and its overrides) is really deleted.
-    ///
-    /// 7 days, chosen against `modelsRefreshWindow` above: automatic refreshes
-    /// are at most every 6h, so this spans roughly 28 of them. A model has to be
-    /// missing from many consecutive responses — not one unlucky one — before
-    /// anything is lost, which is the whole point. Deliberately generous: the
-    /// cost of keeping a dead entry a few days too long is one greyed-out row,
-    /// while the cost of deleting a live one is the user's overrides, silently
-    /// and permanently.
-    static let modelAbsenceGracePeriod: TimeInterval = 7 * 24 * 60 * 60
 
     func refreshAllModelsIfNeeded() {
         let key = "lastModelsRefreshDate"
@@ -3168,7 +3137,15 @@ final class ProviderConfigStore: ObservableObject {
     }
 
     /// Fetch the model list from a provider's API for the given instance.
-    static func fetchModelsForInstance(_ instance: ProviderInstance, forceRefresh: Bool = false) async throws -> [LLMModel] {
+    /// [FEAT-261021-14] Through the instance's route (Settings > Network), as
+    /// its chat requests: where only a proxy reaches the API, so must this.
+    static func fetchModelsForInstance(_ instance: ProviderInstance, forceRefresh: Bool = false) async throws -> FetchedModelList {
+        try await NetworkSessionFactory.withProvider(instance.id) {
+            try await fetchModelsForInstanceUnrouted(instance, forceRefresh: forceRefresh)
+        }
+    }
+
+    private static func fetchModelsForInstanceUnrouted(_ instance: ProviderInstance, forceRefresh: Bool) async throws -> FetchedModelList {
         let customBase = instance.effectiveCustomBaseURL
         let appendV1 = instance.appendV1Suffix
         // Custom UA only for custom-base OpenAI/Anthropic-compat instances (proxy/relay);
@@ -3198,7 +3175,7 @@ final class ProviderConfigStore: ObservableObject {
             }
             let token = try await GeminiOAuthManager.shared.validAccessToken(instanceId: instance.id)
             let projectID = GeminiOAuthManager.shared.gcpProjectID(instanceId: instance.id)
-            return try await GeminiModelsAPI.fetchModels(oauthToken: token, gcpProjectID: projectID ?? "", customBaseURL: customBase)
+            return try await GeminiModelsAPI.fetchModels(oauthToken: token, gcpProjectID: projectID ?? "", customBaseURL: customBase, forceRefresh: forceRefresh)
         case (.openAI, .apiKey):
             guard let key = modelFetchAPIKey(for: instance) else {
                 throw ModelRefreshError.noCredential
@@ -3217,7 +3194,7 @@ final class ProviderConfigStore: ObservableObject {
                 instanceId: instance.id, forceRefresh: forceRefresh)
         case (.antigravity, .apiKey):
             // Antigravity only supports OAuth
-            return ModelsDevAPI.enrichModels(AntigravityModelsAPI.fetchModelsBuiltIn())
+            return FetchedModelList(models: ModelsDevAPI.enrichModels(AntigravityModelsAPI.fetchModelsBuiltIn()), kind: .staticList)
         case (.antigravity, .oauth):
             let token = try await AntigravityOAuthManager.shared.validAccessToken(instanceId: instance.id)
             let projectID = AntigravityOAuthManager.shared.projectID(instanceId: instance.id) ?? ""
@@ -3243,7 +3220,7 @@ final class ProviderConfigStore: ObservableObject {
             return try await OpenAIModelsAPI.fetchModels(apiKey: key, baseURL: customBase, appendV1Suffix: appendV1, forceRefresh: forceRefresh, userAgent: ua)
         case (.openAIResponses, .oauth):
             // Responses API provider type only supports API key auth
-            return ModelsDevAPI.enrichModels(ProviderType.openAIResponses.builtInModels)
+            return FetchedModelList(models: ModelsDevAPI.enrichModels(ProviderType.openAIResponses.builtInModels), kind: .staticList)
         case (.xAI, .apiKey):
             guard let key = ProviderKeychainHelper.loadAPIKey(instanceId: instance.id) else {
                 throw ModelRefreshError.noCredential
@@ -3294,10 +3271,10 @@ final class ProviderConfigStore: ObservableObject {
             // form of Copilot. The session token is minted on demand, so a
             // refresh right after sign-in works without any extra priming.
             let token = try await CopilotOAuthManager.shared.validSessionToken(instanceId: instance.id)
-            return try await CopilotModelsAPI.fetchModels(sessionToken: token)
+            return FetchedModelList(models: try await CopilotModelsAPI.fetchModels(sessionToken: token))
         case (.unsupported, _):
             // Synced from a newer build — can't fetch; keep whatever's stored.
-            return []
+            return FetchedModelList(models: [])
         }
     }
 
@@ -3309,6 +3286,9 @@ final class ProviderConfigStore: ObservableObject {
         /// [T-ios-model-refresh-visible] Why the provider's own list was not
         /// used, when `source` is a fallback; nil for a list from the provider.
         var vendorError: String? = nil
+        /// [FIX-261103-02] Whether `models` may delete what it does not name.
+        /// Only a complete answer from the provider may.
+        var authority: ModelListAuthority = .partial
     }
 
     /// Whether the instance uses a third-party (non-official) OpenAI-compatible base URL
@@ -3324,13 +3304,10 @@ final class ProviderConfigStore: ObservableObject {
         let refreshToken = json["refresh_token"] as? String
         let idToken = json["id_token"] as? String
         let expireDate = expireDateFromRawOAuth(json)
-        var accountId: String?
-        var planType: String?
-        if let idToken, let payload = CodexOAuthManager.decodeJWTPayload(idToken) {
-            let auth = payload["https://api.openai.com/auth"] as? [String: Any]
-            accountId = auth?["chatgpt_account_id"] as? String
-            planType = auth?["chatgpt_plan_type"] as? String
-        }
+        // Same extraction as a sign-in (nested claim object first).
+        let claims = CodexAccountClaims.extract(idToken: idToken, accessToken: accessToken)
+        let accountId = claims.accountId
+        let planType = claims.planType
         return CodexTokenStorage(
             accessToken: accessToken,
             refreshToken: refreshToken,
@@ -3395,26 +3372,52 @@ final class ProviderConfigStore: ObservableObject {
         return !officialHosts.contains(where: { custom.contains($0) })
     }
 
-    /// Fetch models from the provider API, falling back to models.dev when the API
-    /// returns an empty list or fails (e.g. custom base URL without /v1/models support).
-    static func fetchModelsWithFallback(_ instance: ProviderInstance, forceRefresh: Bool = false) async throws -> ModelFetchResult {
+    /// Fetch the provider's list.
+    ///
+    /// [FIX-261103-02] Only a non-empty answer from the provider itself is
+    /// "the remote list". When that is missing (401, timeout, an unreadable
+    /// body, an empty list, a provider API that fell back on its own) the
+    /// stored list stays as it is: this throws and the Refresh row says why. A
+    /// substitute list only fills an instance that holds nothing, and never
+    /// deletes. Before this a failure on an official endpoint replaced the
+    /// list with the built-in one, so an expired Codex sign-in turned into the
+    /// API-key catalog, and a 401 read as a change of models.
+    ///
+    /// - Parameter localEntryCount: entries the instance holds now.
+    static func fetchModelsWithFallback(_ instance: ProviderInstance, forceRefresh: Bool = false,
+                                        localEntryCount: Int) async throws -> ModelFetchResult {
         var warnings: [String] = []
         let isThirdParty = isThirdPartyOpenAICompat(instance)
         // [T-ios-model-refresh-visible] Why the provider's own list is not
         // being used, in words the Refresh row can show.
         var vendorError: String?
         var vendorThrew = false
+        var degraded: [LLMModel] = []
 
-        // Step 1: Try /v1/models API
         do {
-            let models = try await fetchModelsForInstance(instance, forceRefresh: forceRefresh)
-            if !models.isEmpty {
-                return ModelFetchResult(models: models, source: "api", warnings: [])
+            let list = try await fetchModelsForInstance(instance, forceRefresh: forceRefresh)
+            switch list.kind {
+            case .vendor(let complete):
+                if !list.models.isEmpty {
+                    return ModelFetchResult(models: list.models, source: "api", warnings: [],
+                                            authority: complete ? .complete : .partial)
+                }
+                vendorError = "the provider listed no models"
+                warnings.append("API returned empty model list")
+                logger.info("API returned empty model list for \(instance.label)")
+            case .staticList:
+                // Nothing to ask (Gemini sign-in, no /models): the build's own
+                // list, adding what is new to this build. It says nothing about
+                // what the account lost.
+                return ModelFetchResult(models: list.models, source: "built-in", warnings: [],
+                                        vendorError: "this provider has no model list to ask")
+            case .degraded(let reason):
+                vendorThrew = true
+                vendorError = reason
+                degraded = list.models
+                warnings.append("API fetch failed: \(reason)")
+                logger.info("API fetch failed for \(instance.label): \(reason)")
             }
-            vendorError = "the provider listed no models"
-            let msg = "API returned empty model list"
-            warnings.append(msg)
-            logger.info("\(msg) for \(instance.label)")
         } catch let error as ModelRefreshError {
             throw error  // No credential — don't attempt fallback
         } catch {
@@ -3425,14 +3428,16 @@ final class ProviderConfigStore: ObservableObject {
             logger.info("\(msg) for \(instance.label)")
         }
 
-        // Step 2: models.dev, matched by base URL. Step 3: the provider's
-        // built-in list. Which one applies is `ModelRefreshFallback.decide`:
-        // a third-party endpoint (vLLM, Ollama, a relay) that FAILED keeps its
-        // previously fetched list, and never gets the built-in GPT models.
+        // Which substitute applies is `ModelRefreshFallback.decide`. models.dev
+        // lists the whole Copilot catalogue, not what this account may use.
         let baseURL = modelsDevBaseURL(for: instance)
         var catalog: [LLMModel] = []
-        if vendorThrew && isThirdParty {
-            logger.info("Third-party endpoint unreachable, preserving existing models for \(instance.label)")
+        if localEntryCount > 0 {
+            logger.info("Keeping the \(localEntryCount) stored models of \(instance.label)")
+        } else if vendorThrew && isThirdParty {
+            logger.info("Third-party endpoint unreachable, nothing to fill \(instance.label) with")
+        } else if instance.providerType == .githubCopilot {
+            logger.info("Copilot lists per account; no catalog stands in for \(instance.label)")
         } else if let baseURL {
             logger.info("models.dev fallback: matching baseURL=\(baseURL) for \(instance.label)")
             catalog = ModelsDevAPI.fetchModels(forBaseURL: baseURL)
@@ -3446,10 +3451,17 @@ final class ProviderConfigStore: ObservableObject {
             warnings.append(msg)
             logger.info("\(msg) for \(instance.label)")
         }
-        let builtIn = (catalog.isEmpty && !isThirdParty)
-            ? ModelsDevAPI.enrichModels(instance.providerType.builtInModels) : []
+        let builtIn: [LLMModel]
+        if !degraded.isEmpty {
+            builtIn = degraded
+        } else if catalog.isEmpty && !isThirdParty {
+            builtIn = ModelsDevAPI.enrichModels(substituteBuiltIn(for: instance))
+        } else {
+            builtIn = []
+        }
 
         switch ModelRefreshFallback.decide(vendorThrew: vendorThrew, isThirdParty: isThirdParty,
+                                           localEntryCount: localEntryCount,
                                            catalogCount: catalog.count, builtInCount: builtIn.count) {
         case .modelsDev:
             logger.info("models.dev fallback returned \(catalog.count) models for \(instance.label)")
@@ -3458,11 +3470,16 @@ final class ProviderConfigStore: ObservableObject {
             logger.info("Using \(builtIn.count) built-in models for \(instance.label)")
             return ModelFetchResult(models: builtIn, source: "built-in", warnings: warnings, vendorError: vendorError)
         case .kept, .vendor:
-            if isThirdParty {
-                logger.info("Third-party endpoint, skipping built-in fallback for \(instance.label)")
-            }
             throw ModelRefreshError.modelsDevNoMatch(warnings: warnings, vendorError: vendorError)
         }
+    }
+
+    /// The compiled-in list that describes this instance. A ChatGPT sign-in
+    /// reaches a different set of models than an OpenAI API key.
+    private static func substituteBuiltIn(for instance: ProviderInstance) -> [LLMModel] {
+        let codex = instance.providerType == .openAI && instance.credentialType == .oauth
+            && ProviderKeychainHelper.loadOAuthString(instanceId: instance.id, account: "manual-oauth-token") == nil
+        return codex ? LLMModel.allOpenAICodexOAuth : instance.providerType.builtInModels
     }
 
     /// Resolve the effective API base URL for an instance (for models.dev matching).
@@ -3624,15 +3641,18 @@ enum ProviderKeychainHelper {
         var syncDelete = deleteQuery
         syncDelete[kSecAttrSynchronizable as String] = true
         SecItemDelete(syncDelete as CFDictionary)
-        // Save with iCloud Keychain sync enabled
+        // Save with iCloud Keychain sync enabled - except the key of a provider
+        // kept on this device (MinisMac --dev-provider), which must not reach
+        // iCloud Keychain either.
+        let synchronizable = LocalOnlyProviders.rules.keySynchronizable(instanceID: instanceId)
         var addQuery = deleteQuery
         addQuery[kSecValueData as String] = Data(key.utf8)
         addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-        addQuery[kSecAttrSynchronizable as String] = true
+        addQuery[kSecAttrSynchronizable as String] = synchronizable
         let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
         // Stamp the local save time for iCloud LWW conflict resolution.
         stampAPIKeySavedAt(Date(), instanceId: instanceId)
-        AppLogger(category: "Keychain").info("write apiKey instanceId=\(instanceId.prefix(8)) keyLen=\(key.count) addStatus=\(addStatus) caller=\(caller)")
+        AppLogger(category: "Keychain").info("write apiKey instanceId=\(instanceId.prefix(8)) keyLen=\(key.count) sync=\(synchronizable) addStatus=\(addStatus) caller=\(caller)")
         // Refresh credential-derived UI (provider list "configured" dot, etc).
         notifyAuthChanged(instanceId: instanceId)
     }
@@ -3687,6 +3707,7 @@ enum ProviderKeychainHelper {
         let legacyStatus = SecItemCopyMatching(legacyQuery as CFDictionary, &result)
         guard legacyStatus == errSecSuccess, let data = result as? Data else {
             AppLogger(category: "Keychain").info("read apiKey instanceId=\(instanceId.prefix(8)) hit=false syncStatus=\(syncStatus) legacyStatus=\(legacyStatus) caller=\(caller)")
+            noteLockedRead(syncStatus, legacyStatus)
             return nil
         }
         let s = String(data: data, encoding: .utf8)
@@ -3837,6 +3858,7 @@ enum ProviderKeychainHelper {
         let legacyStatus = SecItemCopyMatching(query as CFDictionary, &result)
         guard legacyStatus == errSecSuccess, let data = result as? Data else {
             AppLogger(category: "Keychain").info("read oauthToken instanceId=\(instanceId.prefix(8)) hit=false syncStatus=\(syncStatus) legacyStatus=\(legacyStatus) caller=\(caller)")
+            noteLockedRead(syncStatus, legacyStatus)
             return nil
         }
         let decoded = try? JSONDecoder().decode(type, from: data)
@@ -3881,6 +3903,36 @@ enum ProviderKeychainHelper {
     private static func oauthFingerprint(_ data: Data) -> String {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
+
+    /// [FIX-261019-19] A miss whose status is not errSecItemNotFound (above
+    /// all errSecInteractionNotAllowed, -25308, before the first unlock after
+    /// a reboot) is "cannot tell now", not "no credential". The callers keep
+    /// returning nil - there is nothing to use yet - but the credential caches
+    /// that may now hold that nil are dropped when protected data opens, so
+    /// a provider does not stay "not signed in" until the next foreground.
+    /// (markOAuthNeedsReauth needs the stored token's bytes, so a locked read
+    /// cannot mark an account.)
+    private static func noteLockedRead(_ statuses: OSStatus...) {
+        guard statuses.contains(where: { ProtectedKeychain.classify(status: $0, data: nil).isUnreadable }) else { return }
+        // Only for the pre-first-unlock window. With the gate open (e.g. a
+        // WhenUnlocked item read on a locked phone) dropping the caches on
+        // every refused read would make each reader read again at once - the
+        // foreground invalidation already covers that case.
+        guard !ProtectedDataGate.isAvailable else { return }
+        lockedReadLock.lock()
+        let first = !lockedReadNoted
+        lockedReadNoted = true
+        lockedReadLock.unlock()
+        guard first else { return }
+        AppLogger(category: "Keychain").warning("read refused by the Keychain (statuses \(statuses)) - treated as not readable yet, not as missing; credential caches drop when protected data opens")
+        ProtectedDataGate.whenAvailable("provider credentials") {
+            lockedReadLock.lock(); lockedReadNoted = false; lockedReadLock.unlock()
+            ProviderCredentialCache.shared.invalidateAll()
+            ProviderRowCredentialCache.shared.invalidateAll()
+        }
+    }
+    private static let lockedReadLock = NSLock()
+    nonisolated(unsafe) private static var lockedReadNoted = false
 
     static func markOAuthNeedsReauth(instanceId: String, caller: String = #function) {
         guard let data = loadRawOAuthToken(instanceId: instanceId) else { return }
@@ -3975,6 +4027,7 @@ enum ProviderKeychainHelper {
         let legacyStatus = SecItemCopyMatching(query as CFDictionary, &result)
         guard legacyStatus == errSecSuccess, let data = result as? Data else {
             AppLogger(category: "Keychain").info("read oauthString instanceId=\(instanceId.prefix(8)) acct=\(account) hit=false syncStatus=\(syncStatus) legacyStatus=\(legacyStatus) caller=\(caller)")
+            noteLockedRead(syncStatus, legacyStatus)
             return nil
         }
         let s = String(data: data, encoding: .utf8)
@@ -4027,11 +4080,8 @@ struct ModelListDiff: Equatable {
     var total = 0
     /// Ids that were not in the list before.
     var added = 0
-    /// Entries deleted now: unlisted for longer than the grace window.
+    /// Entries deleted because the provider no longer lists them.
     var removed = 0
-    /// Entries the provider no longer lists, kept (marked "Not listed by
-    /// provider") until the grace window runs out.
-    var unlisted = 0
 }
 
 /// The result of one model-list refresh, for the Refresh row, the log and
@@ -4044,21 +4094,29 @@ struct ModelRefreshOutcome: Equatable {
     /// …", "no API key is set for this provider"; nil when the provider's own
     /// list was used.
     let vendorError: String?
+    /// [FIX-261103-02] The provider's answer does not cover its whole list, so
+    /// it added and updated but deleted nothing.
+    var listIncomplete = false
 
     var logLine: String {
-        "source=\(source.rawValue) total=\(diff.total) added=\(diff.added) removed=\(diff.removed) unlisted=\(diff.unlisted)"
+        "source=\(source.rawValue) total=\(diff.total) added=\(diff.added) removed=\(diff.removed)"
+            + (listIncomplete ? " incomplete" : "")
             + (vendorError.map { " vendorError=\($0)" } ?? "")
     }
 }
 
-/// Which list replaces the provider's own when that one failed or was empty.
+/// Which list stands in when the provider's own failed or was empty.
 enum ModelRefreshFallback {
     /// - vendorThrew: the /models call failed (as opposed to answering with
     ///   an empty list).
     /// - isThirdParty: a custom base URL that is not an official host.
-    static func decide(vendorThrew: Bool, isThirdParty: Bool, catalogCount: Int, builtInCount: Int) -> ModelRefreshSource {
-        // An unreachable relay keeps what it had: its models are its own, and
-        // neither the catalog nor the built-in GPT list describes them.
+    /// - localEntryCount: entries the instance already holds.
+    static func decide(vendorThrew: Bool, isThirdParty: Bool, localEntryCount: Int,
+                       catalogCount: Int, builtInCount: Int) -> ModelRefreshSource {
+        // [FIX-261103-02] A failure never touches a list that exists.
+        if localEntryCount > 0 { return .kept }
+        // An unreachable relay's models are its own: neither the catalog nor
+        // the built-in GPT list describes them.
         if vendorThrew && isThirdParty { return .kept }
         if catalogCount > 0 { return .modelsDev }
         if !isThirdParty && builtInCount > 0 { return .builtIn }
@@ -4066,3 +4124,91 @@ enum ModelRefreshFallback {
     }
 }
 // END ModelRefreshOutcome
+
+// BEGIN ModelListReconcile
+/// [FIX-261103-02] How far a fetched list may change the stored one.
+enum ModelListAuthority {
+    /// The provider's whole list: a stored model it does not name is gone.
+    case complete
+    /// Part of a list, or not the provider's: adds and updates, deletes nothing.
+    case partial
+}
+
+/// One provider's fetched list, and what it can be taken for.
+struct FetchedModelList {
+    enum Kind: Equatable {
+        /// The provider answered. `complete` is false when the answer says more
+        /// pages exist, or a required part of it failed.
+        case vendor(complete: Bool)
+        /// There is nothing to ask: the build's own list.
+        case staticList
+        /// The provider failed and the fetcher fell back on its own.
+        case degraded(String)
+    }
+    let models: [LLMModel]
+    var kind: Kind = .vendor(complete: true)
+}
+
+/// The rules of `ProviderConfigStore.replaceEntries`, free of the store.
+enum ModelListReconcile {
+    struct Stored {
+        let modelId: String
+        let isCustom: Bool
+    }
+
+    /// Stored models to delete: unnamed by a complete list, not added by the
+    /// user, not a voice template seed.
+    static func modelIdsToDelete(stored: [Stored], listed: Set<String>, seeds: Set<String>,
+                                 authority: ModelListAuthority) -> Set<String> {
+        guard authority == .complete, !listed.isEmpty else { return [] }
+        return Set(stored.filter {
+            !$0.isCustom && !listed.contains($0.modelId) && !seeds.contains($0.modelId)
+        }.map(\.modelId))
+    }
+
+    /// A list under half its size may be a degraded answer that looks like a
+    /// success. It still replaces the list; references wait for a healthy one.
+    static func isSuspiciousShrink(existingCount: Int, listedCount: Int) -> Bool {
+        existingCount >= 4 && listedCount * 2 < existingCount
+    }
+
+    enum Pointer { case main, vision, light, voice }
+
+    enum PointerRepair: Equatable {
+        /// The pointer's group still has members.
+        case keep
+        /// The group stays, with this entry as its only member.
+        case refill(String)
+        /// The pointer moves to this other group.
+        case repoint(String)
+        case clear
+    }
+
+    /// What a selector does when its group lost its last member.
+    ///
+    /// Main must keep working, so it takes the best model left on the same
+    /// provider, else moves to the first group with members, else clears.
+    /// Vision takes the best image-capable model left on the provider, else
+    /// clears, which turns the feature off. Light and voice clear: Light falls
+    /// back to the parent's model and voice to the system voice, either of which
+    /// beats quietly running on a model nobody chose for that job.
+    ///
+    /// - candidates: entry ids fit for the job, best first.
+    /// - otherGroups: ids of groups that still have members.
+    static func pointerRepair(_ pointer: Pointer, pointsAt groupId: String?, emptied: Set<String>,
+                              candidates: [String], otherGroups: [String]) -> PointerRepair {
+        guard let groupId, emptied.contains(groupId) else { return .keep }
+        switch pointer {
+        case .main:
+            if let best = candidates.first { return .refill(best) }
+            if let other = otherGroups.first { return .repoint(other) }
+            return .clear
+        case .vision:
+            if let best = candidates.first { return .refill(best) }
+            return .clear
+        case .light, .voice:
+            return .clear
+        }
+    }
+}
+// END ModelListReconcile

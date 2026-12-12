@@ -45,6 +45,8 @@ struct BackupDestinationPicker: View {
                     }
                 }
             }
+            // Mac: grouped, with a size of its own (iOS: unchanged).
+            .settingsSheetForm()
             .navigationTitle("Backup Destination")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -188,7 +190,9 @@ struct BackupDestinationPicker: View {
                         Text("Add Folder…").foregroundStyle(.primary)
                         // Names both cases, because "folder" alone reads as
                         // on-device only and hides the more useful half.
-                        Text("On this iPhone, iCloud Drive, or a server connected in Files")
+                        Text(DeviceInfo.isNativeMac
+                             ? AppLocalized("On this Mac, iCloud Drive, or a connected server")
+                             : AppLocalized("On this iPhone, iCloud Drive, or a server connected in Files"))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

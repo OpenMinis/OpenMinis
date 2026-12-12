@@ -171,37 +171,38 @@ class OffloadWriteIntegrityTest {
         )
         assertFalse("empty content is a truncation problem, not this one", ContextOffload.isOffloadPlaceholder(""))
 
-        // The refusal text must name the field and tell the model how to recover.
-        val refusal = ContextOffload.placeholderWriteRefusal("content", "/var/minis/workspace/app.py")
+        // [FIX-261125-37] The refusal names the field and says nothing ran; it
+        // no longer points at file_read (a copied notice names an invented file).
+        val refusal = ContextOffload.placeholderRefusal("file_write", "content", stub, "the file at /var/minis/workspace/app.py")!!
         assertTrue(refusal.startsWith("Error:"))
-        assertTrue(refusal.contains("'content'"))
-        assertTrue(refusal.contains("Nothing was written to /var/minis/workspace/app.py"))
-        assertTrue("must point at file_read to recover", refusal.contains("Use file_read on the path named inside the placeholder"))
+        assertTrue(refusal.contains("`content`"))
+        assertTrue(refusal.contains("the file at /var/minis/workspace/app.py is unchanged"))
+        assertFalse("no pointer to a file to read", refusal.contains("file_read"))
+        assertNull("real content is not refused", ContextOffload.placeholderRefusal("file_write", "content", "# real", ""))
 
-        // Both write tools consult it and RETURN — no write happens first.
+        // Both write tools consult it and RETURN - no write happens first.
         for (tool in listOf("tools/FileWriteTool.kt", "tools/FileEditTool.kt")) {
             val src = ProductionSources.read(tool)
-            assertTrue("$tool must consult the guard", src.contains("ContextOffload.isOffloadPlaceholder("))
-            assertTrue("$tool must refuse, not write", src.contains("ContextOffload.placeholderWriteRefusal("))
+            assertTrue("$tool must refuse, not write", src.contains("ContextOffload.placeholderRefusal("))
             // The guard must run before the file is opened/resolved, or a
             // partially-created file is left behind.
             assertTrue(
                 "$tool must check before resolving the host path",
-                src.indexOf("ContextOffload.isOffloadPlaceholder(") < src.indexOf("resolveSessionHostPath"),
+                src.indexOf("ContextOffload.placeholderRefusal(") < src.indexOf("resolveSessionHostPath"),
             )
         }
         // file_write guards `content`; file_edit guards only the REPLACEMENT
-        // text — a placeholder in `old_string` is just a search that will not
+        // text - a placeholder in `old_string` is just a search that will not
         // match, which the "old_string not found" path already reports.
         assertTrue(
             ProductionSources.read("tools/FileWriteTool.kt")
-                .contains("ContextOffload.isOffloadPlaceholder(content)"),
+                .contains("ContextOffload.placeholderRefusal(\"file_write\", \"content\", content,"),
         )
         val editSrc = ProductionSources.read("tools/FileEditTool.kt")
-        assertTrue(editSrc.contains("ContextOffload.isOffloadPlaceholder(newString)"))
+        assertTrue(editSrc.contains("ContextOffload.placeholderRefusal(\"file_edit\", \"new_string\", newString,"))
         assertFalse(
             "a stub in old_string must NOT be gated here",
-            editSrc.contains("ContextOffload.isOffloadPlaceholder(oldString)"),
+            editSrc.contains("\"old_string\", oldString"),
         )
     }
 
@@ -240,7 +241,7 @@ class OffloadWriteIntegrityTest {
     @Test
     fun `both the current notice and the legacy stub are refused`() {
         val path = "${ContextOffload.LINUX_OFFLOADS_DIR}/tools/file_write_c1.txt"
-        val notice = ContextOffload.prunedArgumentNotice(4406, 15220, path)
+        val notice = legacyPrunedArgumentNotice(4406, 15220, path)
         val legacy = ContextOffload.stub(4406, 15220, path)
 
         assertTrue("current notice must be refused", ContextOffload.isOffloadPlaceholder(notice))
@@ -335,10 +336,13 @@ class OffloadWriteIntegrityTest {
             "no bare legacy-prefix check may remain in the scan",
             vm.contains("part.content.startsWith(ContextOffload.OFFLOADED_PREFIX)"),
         )
+        // [FIX-261125-37 step A] A pruned ARGUMENT gets the neutral value (no
+        // notice in argument position), its note goes in front of the result.
         assertTrue(
-            "a pruned ARGUMENT gets the system-reminder notice and the provenance flag",
-            vm.contains("ContextOffload.prunedArgumentNotice(") &&
-                vm.contains("isOffloadedArgument = true"),
+            "a pruned ARGUMENT gets the neutral value and the provenance flag",
+            vm.contains("newInput.put(\"content\", ContextOffload.TRIMMED_ARGUMENT_VALUE)") &&
+                vm.contains("isOffloadedArgument = true") &&
+                vm.contains("noteOffloadedArgument("),
         )
         assertTrue(
             "the argument scanner carries both new guards",
@@ -347,7 +351,9 @@ class OffloadWriteIntegrityTest {
         )
         assertTrue(vm.contains("ContextOffload.offloadReadbackPath(part.content)"))
         val fw = ProductionSources.read("tools/FileWriteTool.kt")
-        assertTrue(fw.contains("val bytes = file.length()"))
+        // [FIX-261124-04] Measured inside the file's turn, by write().
+        assertTrue(fw.contains("val bytes = try {\n                write(file, path, content, append, createDirs)"))
+        assertTrue(fw.contains("            // Measured inside the turn, so it is this write's size.\n            file.length()"))
         assertTrue(fw.contains("ToolExecutionResult(\"Wrote to \$path (\$bytes bytes)\", true, toolTitle = toolTitle)"))
         val repair = ProductionSources.read("provider/ToolJsonRepair.kt")
         assertTrue(repair.contains("repairs.add(\"truncation+\" + if (suffix.isEmpty()) \"noop\" else suffix)"))

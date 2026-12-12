@@ -58,9 +58,11 @@ object UsageReportLoader {
             UsageRange.TODAY -> today
             UsageRange.LAST_7_DAYS -> today.minusDays(6)
             UsageRange.LAST_30_DAYS -> today.minusDays(29)
-            UsageRange.ALL -> return 0L
+            UsageRange.ALL -> return q.countFromMs ?: 0L
         }
-        return first.atStartOfDay(q.zone).toInstant().toEpochMilli()
+        val rangeStart = first.atStartOfDay(q.zone).toInstant().toEpochMilli()
+        // [FEAT-261031-03, GH #449] Nothing before a new period is counted.
+        return maxOf(rangeStart, q.countFromMs ?: 0L)
     }
 
     internal fun UsageRowRecord.toUsageRow() = UsageRow(

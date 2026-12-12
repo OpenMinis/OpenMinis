@@ -116,10 +116,18 @@ class ModelListRefreshTest {
     @Test
     fun `refresh returns an outcome and the Refresh row and the RPC show it`() {
         val repo = ProductionSources.read("data/repository/ProviderRepository.kt")
-        assertTrue(repo.contains("): ModelRefreshOutcome {"))
+        // The body is an expression (`= withContext(...)`, the IO hop added in
+        // FIX-261025-18), so the brace form never appears. Pin the return type
+        // across the parameter list instead - that is the contract the test is
+        // about, and it survives the body being rewritten again.
+        assertTrue(
+            "refreshModels returns a ModelRefreshOutcome",
+            Regex("""suspend fun refreshModels\([\s\S]*?\)\s*:\s*ModelRefreshOutcome""")
+                .containsMatchIn(repo),
+        )
         assertTrue("the openAI branch uses the detailed fetch",
             repo.contains("OpenAIModelsApi.fetchModelsDetailed(apiKey, baseURL, customUserAgent = instance.customUserAgent,"))
-        assertTrue(repo.contains("reportVendorError(\"the provider returned no models\")"))
+        assertTrue(repo.contains("reportVendorError(failure ?: \"the provider returned no models\")"))
         assertTrue(repo.contains("reportVendorError(\"no API key for this provider\")"))
         assertTrue(repo.contains("return ModelRefreshSource.KEPT"))
         val screen = ProductionSources.read("ui/settings/ProviderDetailScreen.kt")

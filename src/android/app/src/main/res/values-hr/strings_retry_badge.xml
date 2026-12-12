@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="retry_badge_a11y">Ponovni pokušaj, pokušaj %1$d od %2$d. Dodirnite za prikaz ponovnih pokušaja.</string>
+    <string name="retry_sheet_title">Automatski ponovni pokušaji</string>
+    <string name="retry_sheet_subtitle">Zahtjevi ponovljeni tijekom ovog zadatka. Popis se briše kad odgovor završi.</string>
+    <string name="retry_sheet_empty">Nema ponovnih pokušaja u ovom zadatku.</string>
+    <string name="retry_record_title">Ponovni pokušaj %1$d od %2$d</string>
+    <string name="retry_record_error">Pogreška: %1$s</string>
+    <string name="retry_record_model">Model: %1$s</string>
+    <string name="retry_record_endpoint">Endpoint: %1$s</string>
+    <string name="retry_record_delay">Čekano %1$d s prije ponovnog pokušaja</string>
+    <string name="retry_record_switched">Drugi model od prethodnog pokušaja</string>
+</resources>

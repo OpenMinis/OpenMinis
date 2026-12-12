@@ -88,16 +88,19 @@ object SessionSearch {
 
     /**
      * SQL condition: message `m` holds one of the patterns in a field the user
-     * can see — a text part, a tool call's input, or a tool's output. The plain
-     * LIKE stays first as the cheap prefilter; `json_each` only runs on its
+     * can see — a text part, or a tool call's name or input. The plain LIKE
+     * stays first as the cheap prefilter; `json_each` only runs on its
      * survivors. Identical to iOS `visibleHitClause(termCount:)`.
+     *
+     * [FIX-261112-11] A tool's output is not searched: it carries text the
+     * conversation never showed as such (memory_get returns whole memory
+     * files), so a keyword or a date found chats that were not about it.
      */
     fun visibleHitClause(termCount: Int): String = """
         ${anyLike("m.parts_json", termCount)} AND EXISTS (
             SELECT 1 FROM json_each(m.parts_json) p
             WHERE (json_extract(p.value, '$.type') = 'text' AND ${anyLike("json_extract(p.value, '$.value')", termCount)})
-               OR (json_extract(p.value, '$.type') = 'toolUse' AND ${anyLike("json_extract(p.value, '$.value.input')", termCount)})
-               OR (json_extract(p.value, '$.type') = 'toolResult' AND ${anyLike("json_extract(p.value, '$.value.output')", termCount)}))
+               OR (json_extract(p.value, '$.type') = 'toolUse' AND (${anyLike("json_extract(p.value, '$.value.name')", termCount)} OR ${anyLike("json_extract(p.value, '$.value.input')", termCount)})))
     """
 
     /**
@@ -308,8 +311,9 @@ object SessionSearch {
 
     /**
      * The display line for a matched message: the first hit in its visible
-     * text, then in its tool calls' inputs, then in their outputs. Tool hits
-     * are prefixed with 🔧 (and the tool name for an input). Each candidate
+     * text, then in its tool calls' inputs, then in their names. Tool hits
+     * are prefixed with 🔧 and the tool name. A tool's output is never a hit
+     * ([visibleHitClause]). Each candidate
      * text gives the line of the first keyword, in the order typed, that it
      * holds ([firstHit]). Null when no part shows any of [terms]. Port of iOS
      * `searchSnippet(fromPartsJSON:terms:)`.
@@ -331,7 +335,7 @@ object SessionSearch {
         }
         for (p in parts) {
             if (p.optString("type") != "text") continue
-            val t = stripAttachmentMarkers(stripAttachedFiles(ChatRepository.stripSystemReminders(p.optString("value"))))
+            val t = shownText(p.optString("value"))
             // [T-md-inline-html] The snippet reads like the preview: <br> → space,
             // style tags out, code untouched. A term only the raw text holds (a
             // search for "<b>") still finds its line there.
@@ -350,12 +354,20 @@ object SessionSearch {
             }
         }
         for (p in parts) {
-            if (p.optString("type") != "toolResult") continue
-            val output = p.optJSONObject("value")?.optString("output").orEmpty()
-            hitLine(output)?.let { return "🔧 ${it.first}" }
+            if (p.optString("type") != "toolUse") continue
+            val name = p.optJSONObject("value")?.optString("name").orEmpty()
+            if (firstHit(name, terms) != null) return "🔧 $name"
         }
         return null
     }
+
+    /**
+     * A text part as a result line may quote it: no `<system-reminder>` blocks,
+     * no attached-file list, no attachment markers. Also what
+     * [com.openminis.app.ui.chat.search.ChatSearchJump] matches a row by.
+     */
+    fun shownText(raw: String): String =
+        stripAttachmentMarkers(stripAttachedFiles(ChatRepository.stripSystemReminders(raw)))
 
     /** Markdown syntax stripped from the line, when that keeps the hit intact. */
     internal fun readable(line: String, query: String): String {

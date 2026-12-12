@@ -413,6 +413,18 @@ static int cmd_audit_revert(int argc, char **argv, int stdout_fd,
 
 // ── Main handler ──
 
+// BEGIN KnownOptions
+/// [FEAT-261030-05] Every option this tool reads, from its noff_find_arg /
+/// noff_has_flag call sites (helper wrappers and option tables included); "="
+/// marks one that takes a value. The handler rejects anything else
+/// (noff_reject_unknown_options): add an option here when the tool starts
+/// reading one.
+static NSArray<NSString *> *known_options(void) {
+    return @[@"--actor=", @"--caption=", @"--file=", @"--filter=", @"--limit=", @"--page=",
+        @"--page-size=", @"--scope=", @"--session=", @"-f=", @"-p=", @"-s="];
+}
+// END KnownOptions
+
 static int config_handler(int argc, char **argv,
                           int stdin_fd, int stdout_fd, int stderr_fd) {
     if (noff_has_flag(argc, argv, "--help") || noff_has_flag(argc, argv, "-h")) {
@@ -422,6 +434,12 @@ static int config_handler(int argc, char **argv,
 
     BOOL compact = noff_has_flag(argc, argv, "--compact");
     BOOL quiet = noff_has_flag(argc, argv, "-q") || noff_has_flag(argc, argv, "--quiet");
+    // [FEAT-261030-05] An option this tool does not read is an error, not ignored.
+    {
+        int bad = noff_reject_unknown_options(argc, argv, TOOL_NAME, noff_get_subcommand(argc, argv) ?: @"unknown",
+                                              known_options(), stdout_fd, compact, quiet);
+        if (bad >= 0) return bad;
+    }
 
     NSString *subcmd = noff_get_subcommand(argc, argv);
     if (!subcmd) {

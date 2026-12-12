@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="add_to_chat_input">添加到输入框</string>
+    <string name="add_to_chat_input_short">添加到输入框</string>
+    <string name="add_to_chat_input_already">已在输入框中</string>
+    <string name="add_to_chat_input_missing">文件已不存在</string>
+    <string name="add_to_chat_input_failed">无法将此文件添加到输入框</string>
+    <string name="add_to_chat_input_added">已添加到输入框</string>
+</resources>

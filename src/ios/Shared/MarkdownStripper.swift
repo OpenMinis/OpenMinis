@@ -110,6 +110,10 @@ enum MarkdownStripper {
             s = String(s.prefix(cap))
         }
 
+        // [FEAT-261019-05] Whitelisted inline HTML, while code spans still
+        // have their backticks (the next passes remove them).
+        s = stripInlineHTMLTags(s)
+
         for (re, template) in inlineRes {
             s = replacingAll(s, re, template)
         }
@@ -175,6 +179,237 @@ enum MarkdownStripper {
         result += ns.substring(from: last)
         return result
     }
+
+    // BEGIN PlainTextHTMLTags
+    // MARK: - Inline HTML tags  [FEAT-261019-05]
+
+    /// Plain-text form of the inline HTML whitelist the renderer applies
+    /// (`InlineHTMLTags`, src/shared/markdown/html-tags.md): `<br>` becomes
+    /// `lineBreak` (a space for one-line previews), a whitelisted style tag -
+    /// opening or closing - is dropped and its text kept, and anything else
+    /// stays as written (`<div>`, `<b class=x>`, `<b/>`, a lone `<`).
+    ///
+    /// Code is never touched: fenced blocks (``` and ~~~, closed or not),
+    /// indented code blocks and backtick code spans are copied byte for byte,
+    /// so `` `a<br>b` `` still reads `a<br>b`. The two ways to write a literal
+    /// tag outside code are honoured too, matching the renderer: `\<br>` gives
+    /// `<br>`, and `&lt;br&gt;` gives `<br>` (also `&gt;`, `&amp;`). Decoded
+    /// characters go straight to the output, so a tag can only ever come from
+    /// the source text, never from a decoded entity.
+    ///
+    /// Line-based, so it runs before the regex passes that remove backticks
+    /// and fences. Text with neither "<" nor "&" is returned as is.
+    static func stripInlineHTMLTags(_ text: String, lineBreak: String = " ") -> String {
+        guard containsByte(text, UInt8(ascii: "<")) || containsByte(text, UInt8(ascii: "&")) else { return text }
+        let b = Array(text.utf8)
+        let lb = Array(lineBreak.utf8)
+        var out: [UInt8] = []
+        out.reserveCapacity(b.count)
+        forEachLine(b) { start, end, isCode in
+            if isCode {
+                out.append(contentsOf: b[start..<end])
+            } else {
+                scanInlineHTML(b, start, end, lb, &out)
+            }
+            if end < b.count { out.append(UInt8(ascii: "\n")) }
+            return true
+        }
+        return String(decoding: out, as: UTF8.self)
+    }
+
+    /// Whether the line of `text` holding the UTF-8 offset `byteOffset` is in
+    /// a fenced or indented code block (fence lines included). Search snippets
+    /// show such a line as written instead of stripping it.
+    static func isInCodeBlock(_ text: String, byteOffset: Int) -> Bool {
+        let b = Array(text.utf8)
+        var result = false
+        forEachLine(b) { start, end, isCode in
+            guard byteOffset <= end else { return true }
+            if byteOffset >= start { result = isCode; return false }
+            return true
+        }
+        return result
+    }
+
+    /// Walks the lines of `b` (without their "\n"), telling for each whether
+    /// it is code: inside a ``` / ~~~ fence (closed or not), a fence line
+    /// itself, or an indented code line. `body` returns false to stop.
+    private static func forEachLine(_ b: [UInt8], _ body: (_ start: Int, _ end: Int, _ isCode: Bool) -> Bool) {
+        var fence: (marker: UInt8, length: Int)?
+        var previousBlank = true
+        var inIndentedCode = false
+        var i = 0
+        while i <= b.count {
+            var e = i
+            while e < b.count, b[e] != UInt8(ascii: "\n") { e += 1 }
+            let (indent, firstText) = leadingIndent(b, i, e)
+            let blank = firstText == e
+            let isCode: Bool
+            if let open = fence {
+                isCode = true
+                if isFenceClose(b, firstText, e, indent: indent, open) { fence = nil }
+            } else if let open = fenceOpen(b, firstText, e, indent: indent) {
+                fence = open
+                inIndentedCode = false
+                isCode = true
+            } else if !blank, indent >= 4, previousBlank || inIndentedCode {
+                inIndentedCode = true
+                isCode = true
+            } else {
+                if !blank { inIndentedCode = false }
+                isCode = false
+            }
+            previousBlank = blank
+            guard body(i, e, isCode) else { return }
+            i = e + 1
+        }
+    }
+
+    /// Whether `text` contains `byte` (memchr over the UTF-8 storage).
+    private static func containsByte(_ text: String, _ byte: UInt8) -> Bool {
+        var text = text
+        return text.withUTF8 { buf in
+            guard let base = buf.baseAddress else { return false }
+            return memchr(base, Int32(byte), buf.count) != nil
+        }
+    }
+
+    /// Columns of leading indentation (a tab counts as 4) and the index of the
+    /// first non-blank byte in `b[start..<end]`.
+    private static func leadingIndent(_ b: [UInt8], _ start: Int, _ end: Int) -> (Int, Int) {
+        var cols = 0
+        var k = start
+        while k < end, b[k] == UInt8(ascii: " ") || b[k] == UInt8(ascii: "\t") {
+            cols += b[k] == UInt8(ascii: "\t") ? 4 : 1
+            k += 1
+        }
+        return (cols, k)
+    }
+
+    private static func fenceOpen(_ b: [UInt8], _ start: Int, _ end: Int, indent: Int) -> (marker: UInt8, length: Int)? {
+        guard indent <= 3, start < end, b[start] == UInt8(ascii: "`") || b[start] == UInt8(ascii: "~") else { return nil }
+        let marker = b[start]
+        var k = start
+        while k < end, b[k] == marker { k += 1 }
+        guard k - start >= 3 else { return nil }
+        // A backtick fence's info string cannot contain a backtick.
+        if marker == UInt8(ascii: "`"), b[k..<end].contains(marker) { return nil }
+        return (marker, k - start)
+    }
+
+    private static func isFenceClose(_ b: [UInt8], _ start: Int, _ end: Int, indent: Int, _ open: (marker: UInt8, length: Int)) -> Bool {
+        guard indent <= 3 else { return false }
+        var k = start
+        while k < end, b[k] == open.marker { k += 1 }
+        guard k - start >= open.length else { return false }
+        while k < end, b[k] == UInt8(ascii: " ") || b[k] == UInt8(ascii: "\t") { k += 1 }
+        return k == end
+    }
+
+    /// One prose line: code spans copied as is, `\<` / `\&` and three entities
+    /// written out literally, whitelisted tags rewritten, the rest copied.
+    private static func scanInlineHTML(_ b: [UInt8], _ start: Int, _ end: Int, _ lineBreak: [UInt8], _ out: inout [UInt8]) {
+        let lt = UInt8(ascii: "<"), gt = UInt8(ascii: ">"), amp = UInt8(ascii: "&")
+        let tick = UInt8(ascii: "`"), backslash = UInt8(ascii: "\\")
+        var k = start
+        while k < end {
+            let c = b[k]
+            if c == backslash, k + 1 < end, b[k + 1] == backslash {
+                // "\\" is an escaped backslash: it escapes nothing after it, so
+                // a "<br>" that follows is still a tag (as in the renderer).
+                out.append(c)
+                out.append(c)
+                k += 2
+                continue
+            }
+            if c == backslash, k + 1 < end, b[k + 1] == lt || b[k + 1] == amp || b[k + 1] == tick {
+                // An escaped "<" / "&" is that character, as written; an
+                // escaped backtick opens no code span.
+                if b[k + 1] == tick { out.append(c) }
+                out.append(b[k + 1])
+                k += 2
+                continue
+            }
+            if c == tick {
+                var run = k
+                while run < end, b[run] == tick { run += 1 }
+                let n = run - k
+                var j = run
+                var close: Int?
+                while j < end {
+                    guard b[j] == tick else { j += 1; continue }
+                    var r = j
+                    while r < end, b[r] == tick { r += 1 }
+                    if r - j == n { close = r; break }
+                    j = r
+                }
+                let copyEnd = close ?? run
+                out.append(contentsOf: b[k..<copyEnd])
+                k = copyEnd
+                continue
+            }
+            if c == lt {
+                var g = k + 1
+                let limit = min(end, k + 17)
+                while g < limit, b[g] != gt, b[g] != lt { g += 1 }
+                if g < limit, b[g] == gt,
+                   let tag = InlineHTMLTags.classify(String(decoding: b[k...g], as: UTF8.self)) {
+                    if tag == .lineBreak { out.append(contentsOf: lineBreak) }
+                    // <code>…</code> is code, as in the renderer: its text is
+                    // kept as written, tags and all, and only the pair goes.
+                    if tag == .open("code"), let (innerEnd, closeEnd) = closingCodeTag(b, after: g + 1, end) {
+                        out.append(contentsOf: b[(g + 1)..<innerEnd])
+                        k = closeEnd
+                        continue
+                    }
+                    k = g + 1
+                    continue
+                }
+            }
+            if c == amp {
+                if let (decoded, length) = basicEntity(b, k, end) {
+                    out.append(decoded)
+                    k += length
+                    continue
+                }
+            }
+            out.append(c)
+            k += 1
+        }
+    }
+
+    /// The first `</code>` on the line after `from`: where the code text ends
+    /// and where the closing tag ends.
+    private static func closingCodeTag(_ b: [UInt8], after from: Int, _ end: Int) -> (Int, Int)? {
+        var j = from
+        while j < end {
+            if b[j] == UInt8(ascii: "<") {
+                var g = j + 1
+                let limit = min(end, j + 17)
+                while g < limit, b[g] != UInt8(ascii: ">"), b[g] != UInt8(ascii: "<") { g += 1 }
+                if g < limit, b[g] == UInt8(ascii: ">"),
+                   InlineHTMLTags.classify(String(decoding: b[j...g], as: UTF8.self)) == .close("code") {
+                    return (j, g + 1)
+                }
+            }
+            j += 1
+        }
+        return nil
+    }
+
+    private static let entities: [(name: [UInt8], char: UInt8)] = [
+        (Array("&lt;".utf8), UInt8(ascii: "<")),
+        (Array("&gt;".utf8), UInt8(ascii: ">")),
+        (Array("&amp;".utf8), UInt8(ascii: "&")),
+    ]
+
+    private static func basicEntity(_ b: [UInt8], _ at: Int, _ end: Int) -> (UInt8, Int)? {
+        for e in entities where at + e.name.count <= end && b[at..<(at + e.name.count)].elementsEqual(e.name) {
+            return (e.char, e.name.count)
+        }
+        return nil
+    }
+    // END PlainTextHTMLTags
 
     // MARK: - Preview slicing
 

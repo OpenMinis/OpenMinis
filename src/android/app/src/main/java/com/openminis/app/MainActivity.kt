@@ -8,12 +8,15 @@ import android.os.Build
 import android.os.Bundle
 import android.os.LocaleList
 import android.provider.Settings
+import androidx.lifecycle.withStarted
 import com.openminis.app.accessibility.AccessibilityRecoveryManager
+import com.openminis.app.accessibility.KeepOnlineNotifier
 import android.graphics.Color
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.core.view.WindowCompat
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import android.app.AlertDialog
@@ -29,6 +32,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.openminis.app.offload.OffloadPermissionManager
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.rememberNavController
@@ -66,6 +71,15 @@ class MainActivity : ComponentActivity() {
      */
     private var currentChatSessionId: String? = null
 
+    /** [FIX-261114-43] Between onStop and the next onStart: nothing is on screen. */
+    private var windowStopped = false
+
+    /**
+     * [FIX-261114-43] Presence for [currentChatSessionId] was not registered
+     * because the window was stopped; [onStart] registers it.
+     */
+    private var presenceWithheld = false
+
     /**
      * T166: id of the chat to re-open on first composition after a
      * process-death restart. Set in [onCreate] from the saved state
@@ -73,6 +87,14 @@ class MainActivity : ComponentActivity() {
      * synthesised deep-link.
      */
     private var restoredChatSessionId: String? = null
+
+    /**
+     * [FIX-261114-49] The link the first composition opens. A field, not a
+     * local of onCreate: a link can still arrive through [onNewIntent] between
+     * onCreate and the first composition, and has to replace it (see
+     * [handleDeepLink]).
+     */
+    private var launchDeepLink: DeepLinkAction = DeepLinkAction.Unknown
 
     /**
      * T293 / issue #10: tracks whether [onStart] has fired at least once, so
@@ -308,6 +330,12 @@ class MainActivity : ComponentActivity() {
                 com.openminis.app.crash.CrashFrequencyDetector.shouldForceHomeOnLaunch(this)
             }
 
+        // [PAR-261102-03] Weak: the manager outlives this Activity.
+        val rationaleOwner = java.lang.ref.WeakReference(this)
+        OffloadPermissionManager.rationaleProbe = { permission ->
+            rationaleOwner.get()?.let { ActivityCompat.shouldShowRequestPermissionRationale(it, permission) } == true
+        }
+
         permissionLauncher = registerForActivityResult(
             ActivityResultContracts.RequestMultiplePermissions()
         ) { results ->
@@ -406,54 +434,23 @@ class MainActivity : ComponentActivity() {
         // cancel and does not wedge the waiting agent turn. Every exit path —
         // button, back press, outside tap — resolves the continuation exactly
         // once (respond() no-ops if already resolved, e.g. after a timeout).
+        //
+        // The dialog follows pendingPrompt in both directions: when the state
+        // clears (the prompt timed out, or its caller was cancelled) the dialog
+        // closes too, so no button is left on screen that answers nobody.
         lifecycleScope.launch {
-            AccessibilityRecoveryManager.pendingPrompt
-                .filterNotNull()
-                .collect { prompt ->
-                    val b = AlertDialog.Builder(this@MainActivity)
-                        .setTitle(getString(R.string.a11y_repair_dialog_title))
-                        .setCancelable(true)
-                        .setOnCancelListener {
-                            AccessibilityRecoveryManager.respond(
-                                AccessibilityRecoveryManager.Decision.CANCEL
-                            )
-                        }
-                        .setNegativeButton(R.string.a11y_repair_cancel) { d, _ ->
-                            d.dismiss()
-                            AccessibilityRecoveryManager.respond(
-                                AccessibilityRecoveryManager.Decision.CANCEL
-                            )
-                        }
-                    if (prompt.shizukuAvailable) {
-                        b.setMessage(getString(R.string.a11y_repair_dialog_message_shizuku))
-                            .setPositiveButton(R.string.a11y_repair_action_repair) { d, _ ->
-                                d.dismiss()
-                                AccessibilityRecoveryManager.respond(
-                                    AccessibilityRecoveryManager.Decision.REPAIR
-                                )
-                            }
-                    } else {
-                        b.setMessage(getString(R.string.a11y_repair_dialog_message_manual))
-                            .setPositiveButton(R.string.a11y_repair_action_open_settings) { d, _ ->
-                                d.dismiss()
-                                try {
-                                    startActivity(
-                                        Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                        }
-                                    )
-                                } catch (_: Throwable) {
-                                    // Some OEMs hide this panel; the user can
-                                    // still reach it from Settings manually.
-                                }
-                                AccessibilityRecoveryManager.respond(
-                                    AccessibilityRecoveryManager.Decision.OPEN_SETTINGS
-                                )
-                            }
-                    }
-                    b.show()
+            var dialog: android.app.Dialog? = null
+            try {
+                AccessibilityRecoveryManager.pendingPrompt.collect { prompt ->
+                    dialog?.dismiss()
+                    dialog = prompt?.let(::showA11yRepairDialog)
                 }
+            } finally {
+                dialog?.dismiss()
+            }
         }
+
+        raiseA11yRepairPrompt(intent)
 
         // Apply saved language before composing UI
         applySavedLanguage()
@@ -509,7 +506,13 @@ class MainActivity : ComponentActivity() {
         // the navigation stack lands on that chat instead of the
         // sessions list. T166.
         val explicitDeepLink = DeepLinkHandler.parse(intent?.data)
-        val launchDeepLink = if (explicitDeepLink !is DeepLinkAction.Unknown) {
+        // [FIX-261126-03] A cold start from a link to a chat that is not
+        // stored still lands on that (empty) chat - the start destination is
+        // decided before the database can be asked - but says why it is empty.
+        (explicitDeepLink as? DeepLinkAction.OpenSession)?.let { link ->
+            if (savedInstanceState == null) ifSessionExists(link.sessionId) {}
+        }
+        launchDeepLink = if (explicitDeepLink !is DeepLinkAction.Unknown) {
             explicitDeepLink
         } else {
             restoredChatSessionId
@@ -561,6 +564,16 @@ class MainActivity : ComponentActivity() {
                     SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT)
                 }
                 enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
+                // [UI-261106-02] SystemBarStyle.auto picks the icon colour from
+                // the SYSTEM night mode, not from Minis's own theme setting. With
+                // the phone in dark mode and Minis set to Light, the status bar
+                // kept white icons on the white page and looked blank. Set the
+                // icon colour from the theme actually in use, after
+                // enableEdgeToEdge so it is not overwritten.
+                WindowCompat.getInsetsController(window, window.decorView).apply {
+                    isAppearanceLightStatusBars = !darkTheme
+                    isAppearanceLightNavigationBars = !darkTheme
+                }
             }
 
             MinisTheme(darkTheme = darkTheme, fontScale = fontScale) {
@@ -575,21 +588,54 @@ class MainActivity : ComponentActivity() {
                 // reclaim within a couple of minutes (see
                 // docs/parity/android-keep-alive-audit.md).
                 DisposableEffect(navController) {
-                    val job = lifecycleScope.launch {
-                        navController.currentBackStackEntryFlow.collect { entry ->
+                    val routeSessions = navController.currentBackStackEntryFlow
+                        .onEach { entry ->
                             // [T-android-hang-caller-attribution] Let a stall
                             // sample name the screen it happened on.
                             com.openminis.app.diagnostics.HangDetector.noteScreen(entry.destination.route)
                             com.openminis.app.diagnostics.JankDiag.setScreen(entry.destination.route)
+                        }
+                        .map { entry ->
                             val isChatRoute = entry.destination.route == Routes.CHAT
-                            val sid = entry.arguments?.getString("sessionId").takeIf { isChatRoute }
+                            entry.arguments?.getString("sessionId").takeIf { isChatRoute }
+                        }
+                    val job = lifecycleScope.launch {
+                        // [FIX-261030-51] The route alone is not what the user
+                        // sees: Back from a chat only pops the scaffold's pane,
+                        // so `chat/{id}` stays while the list is on screen and
+                        // presence (with the ongoing notification) never ended.
+                        // The scaffold reports what it shows; see ChatPresence.
+                        kotlinx.coroutines.flow.combine(
+                            routeSessions,
+                            com.openminis.app.service.ChatPresence.visible,
+                        ) { routeSid, visible ->
+                            com.openminis.app.service.ChatPresence.presentSession(routeSid, visible)
+                        }.collect { sid ->
                             val previous = currentChatSessionId
                             if (sid != previous) {
+                                val handover = previous != null && !presenceWithheld
                                 if (previous != null) {
                                     SessionActivityTracker.setAbsent(previous)
                                 }
-                                if (sid != null) {
-                                    SessionActivityTracker.setPresent(sid)
+                                presenceWithheld = false
+                                // [FIX-261113-12] Not on the way out: a
+                                // finishing Activity reported presence and
+                                // cleared it in onDestroy 8-33 ms later - a
+                                // service started only to be stopped.
+                                if (sid != null && !isFinishing && !isDestroyed) {
+                                    // [FIX-261114-43] Nor from nothing while
+                                    // the window is stopped; see mayRegister.
+                                    if (com.openminis.app.service.ChatPresence.mayRegister(windowStopped, handover)) {
+                                        SessionActivityTracker.setPresent(sid)
+                                    } else {
+                                        presenceWithheld = true
+                                        // Greppable in a field log: the
+                                        // phantom presence of #575, refused.
+                                        AppLogger.info(
+                                            "SessionTracker",
+                                            "[PresenceGate] presence withheld for $sid: the window is stopped",
+                                        )
+                                    }
                                 }
                                 currentChatSessionId = sid
                             }
@@ -618,9 +664,30 @@ class MainActivity : ComponentActivity() {
                 // root-level `.sheet(item: gate.pending)`.
                 com.openminis.app.ui.settings.ConfigConfirmDialogHost()
 
+                // [FEAT-261121-06] A shell command is about to delete or replace
+                // files in a protected folder: asked here, over any screen (the
+                // command may belong to a chat that is not on screen).
+                com.openminis.app.ui.fileguard.FileGuardPromptHost()
+                // [FEAT-261121-07] `trash empty` / `trash purge` wait for a yes here.
+                com.openminis.app.ui.fileguard.TrashConfirmHost()
+                // [FEAT-261121-08] A long copy into the Trash: a card at the
+                // top with Cancel, over every screen and under no dialog.
+                com.openminis.app.ui.fileguard.TrashCopyBannerHost()
+
                 // [FEAT-261021-05] A proxy or Tailscale that keeps failing:
                 // a floating banner over every screen (iOS ContentView).
                 com.openminis.app.ui.settings.NetworkAlertBannerHost(navController)
+
+                // [PAR-261101-17] A question waiting in a chat that is not on
+                // screen. Last, so it draws over the alert banner.
+                com.openminis.app.ui.chat.UserAskBannerHost(
+                    onOpenSession = { handleDeepLink(Uri.parse("minis://session/$it")) },
+                )
+
+                // [FEAT-261115-03] Notices another module registered to show at
+                // start (com.openminis.app.ext.StartupNotices). None in this
+                // repository: draws nothing.
+                com.openminis.app.ui.ext.StartupNoticeHost()
             }
         }
     }
@@ -658,6 +725,13 @@ class MainActivity : ComponentActivity() {
      */
     override fun onStart() {
         super.onStart()
+        // [FIX-261114-43] The window is coming back: the chat it shows may
+        // hold presence again, including one withheld while it was stopped.
+        windowStopped = false
+        if (presenceWithheld) {
+            presenceWithheld = false
+            currentChatSessionId?.let { SessionActivityTracker.setPresent(it) }
+        }
         if (!hasResumedFromBackground) {
             hasResumedFromBackground = true
             return
@@ -678,6 +752,15 @@ class MainActivity : ComponentActivity() {
      * trigger this — those are exactly the cases the FG service exists
      * to bias OOM through.
      */
+    /**
+     * [FIX-261114-43] Home, Back at the root, another app on top. Presence
+     * already held is kept (that is what it is for); see [windowStopped].
+     */
+    override fun onStop() {
+        windowStopped = true
+        super.onStop()
+    }
+
     override fun onDestroy() {
         currentChatSessionId?.let { SessionActivityTracker.setAbsent(it) }
         currentChatSessionId = null
@@ -734,27 +817,134 @@ class MainActivity : ComponentActivity() {
             com.openminis.app.share.ShareCoordinator.processPendingShare(this)
         }
         handleDeepLink(intent.data)
+        raiseA11yRepairPrompt(intent)
+    }
+
+    /** The failure notification's tap. Waits for STARTED: the prompt needs a visible app. */
+    private fun raiseA11yRepairPrompt(intent: Intent?) {
+        if (intent?.getBooleanExtra(KeepOnlineNotifier.EXTRA_PROMPT_REPAIR, false) != true) return
+        intent.removeExtra(KeepOnlineNotifier.EXTRA_PROMPT_REPAIR)
+        lifecycleScope.launch {
+            lifecycle.withStarted {}
+            AccessibilityRecoveryManager.promptFromUser(applicationContext)
+        }
+    }
+
+    private fun showA11yRepairDialog(
+        prompt: AccessibilityRecoveryManager.RepairPrompt,
+    ): android.app.Dialog {
+        val b = AlertDialog.Builder(this)
+            .setTitle(
+                getString(
+                    if (prompt.stuck) R.string.a11y_stuck_dialog_title
+                    else R.string.a11y_repair_dialog_title
+                )
+            )
+            .setCancelable(true)
+            .setOnCancelListener {
+                AccessibilityRecoveryManager.respond(
+                    AccessibilityRecoveryManager.Decision.CANCEL
+                )
+            }
+            .setNegativeButton(R.string.a11y_repair_cancel) { d, _ ->
+                d.dismiss()
+                AccessibilityRecoveryManager.respond(
+                    AccessibilityRecoveryManager.Decision.CANCEL
+                )
+            }
+        if (prompt.shizukuAvailable) {
+            b.setMessage(
+                getString(
+                    if (prompt.stuck) R.string.a11y_stuck_dialog_message
+                    else R.string.a11y_repair_dialog_message_shizuku
+                )
+            )
+                .setPositiveButton(R.string.a11y_repair_action_repair) { d, _ ->
+                    d.dismiss()
+                    AccessibilityRecoveryManager.respond(
+                        AccessibilityRecoveryManager.Decision.REPAIR
+                    )
+                }
+        } else {
+            b.setMessage(getString(R.string.a11y_repair_dialog_message_manual))
+                .setPositiveButton(R.string.a11y_repair_action_open_settings) { d, _ ->
+                    d.dismiss()
+                    try {
+                        startActivity(
+                            Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                        )
+                    } catch (_: Throwable) {
+                        // Some OEMs hide this panel; the user can
+                        // still reach it from Settings manually.
+                    }
+                    AccessibilityRecoveryManager.respond(
+                        AccessibilityRecoveryManager.Decision.OPEN_SETTINGS
+                    )
+                }
+        }
+        return b.show()
+    }
+
+    /**
+     * [FIX-261126-03] Open a chat a link names only when it is stored. A link
+     * in a reply can name a chat that was deleted (or never existed here);
+     * navigating anyway showed an empty chat under that id, with nothing
+     * saying the link was dead. Now a toast says so and the screen stays.
+     */
+    private fun ifSessionExists(sessionId: String, open: () -> Unit) {
+        lifecycleScope.launch {
+            val missing = com.openminis.app.deeplink.SessionLinkGuard.isMissing(sessionId) { id ->
+                (application as? MinisApp)?.chatRepository?.getSession(id)
+            }
+            if (missing) {
+                com.openminis.app.logging.AppLogger.info("DeepLink", "chat link names no stored chat; not opened")
+                android.widget.Toast.makeText(
+                    this@MainActivity, getString(R.string.chat_link_session_missing), android.widget.Toast.LENGTH_LONG,
+                ).show()
+            } else {
+                open()
+            }
+        }
     }
 
     private fun handleDeepLink(uri: Uri?) {
         val action = DeepLinkHandler.parse(uri)
-        val nav = navController ?: return
+        val nav = navController ?: run {
+            // [FIX-261114-49] No nav host yet. This is the activity being
+            // re-created for a task that outlived its process: the system
+            // starts it with the task's ORIGINAL intent and hands the link
+            // that was just tapped (a widget row, a notification) to
+            // onNewIntent, before the first composition. Returning here lost
+            // the link and the app opened whatever the launch setting said.
+            // Keep it as the launch link instead: the first composition reads
+            // the field and takes the cold-start path, which also skips the
+            // launch setting.
+            if (action !is DeepLinkAction.Unknown) {
+                launchDeepLink = action
+                com.openminis.app.logging.AppLogger.info(
+                    "DeepLink", "link arrived before the nav host; kept for the first composition",
+                )
+            }
+            return
+        }
         when (action) {
             is DeepLinkAction.OpenTerminal -> {
                 nav.navigate(Routes.terminal(action.initCommand))
             }
-            is DeepLinkAction.OpenSession -> {
+            is DeepLinkAction.OpenSession -> ifSessionExists(action.sessionId) {
                 // T-double-chat-fix (secondary): mirror AppNavigation's
                 // OpenSession options so a runtime deep-link (notification /
                 // shortcut / onNewIntent) can't stack a duplicate chat on
                 // top of the same chat that's already showing.
+                //
+                // [PAR-261101-17] No saveState / restoreState here, unlike the
+                // cold-start path: at runtime they restored the stack just
+                // saved, with Settings on top, so the open went nowhere.
                 nav.navigate(Routes.chat(action.sessionId)) {
-                    popUpTo(Routes.SESSION_LIST) {
-                        inclusive = false
-                        saveState = true
-                    }
+                    popUpTo(Routes.SESSION_LIST) { inclusive = false }
                     launchSingleTop = true
-                    restoreState = true
                 }
             }
             is DeepLinkAction.CreateEnvironmentVariable -> {
@@ -768,7 +958,7 @@ class MainActivity : ComponentActivity() {
             is DeepLinkAction.OpenPermissionSettings -> {
                 nav.navigate(Routes.PERMISSIONS)
             }
-            is DeepLinkAction.OpenHtmlPreview -> {
+            is DeepLinkAction.OpenHtmlPreview -> ifSessionExists(action.sessionId) {
                 DeepLinkCoordinator.setPendingHtmlPreview(
                     action.sessionId,
                     action.resourcePath,

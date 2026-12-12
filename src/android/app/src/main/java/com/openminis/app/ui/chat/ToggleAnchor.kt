@@ -10,6 +10,8 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.layout.layout
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -80,6 +82,18 @@ internal class ChatToggleAnchor(private val listState: LazyListState) {
     /** The LazyColumn's coordinates and the px hidden under its bottom reserve (composer / toolbar). */
     var listCoords: () -> LayoutCoordinates? = { null }
     var bottomInsetPx: Float = 0f
+
+    /** [UI-261101-08] The px of the list hidden behind the top bar. */
+    var topInsetPx: Float = 0f
+
+    /** Read when a card opens, not stored: it follows the composer's height. */
+    private var composerInset: ChatComposerInset? = null
+
+    fun setInsets(density: Density, top: Dp, bottom: Dp, composer: ChatComposerInset) {
+        topInsetPx = with(density) { top.toPx() }
+        bottomInsetPx = with(density) { bottom.toPx() }
+        composerInset = composer
+    }
     var scope: CoroutineScope? = null
 
     /**
@@ -154,7 +168,7 @@ internal class ChatToggleAnchor(private val listState: LazyListState) {
         val list = listCoords() ?: return
         if (card == null || !card.isAttached || !list.isAttached) return
         val box = list.localBoundingBoxOf(card, clipBounds = false)
-        val shift = ToggleAnchorMath.revealShift(box.top, box.bottom, 0f, list.size.height - bottomInsetPx)
+        val shift = ToggleAnchorMath.revealShift(box.top, box.bottom, topInsetPx, list.size.height - bottomInsetPx - (composerInset?.px ?: 0))
         if (shift > 0f) { markBusy(); listState.animateScrollBy(-shift) }
     }
 }

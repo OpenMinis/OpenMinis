@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [T-usage-step2] Usage page strings. Kept in their own file so the page's
+     keys never collide with concurrent edits to strings.xml. -->
+<resources>
+    <string name="usage_range_today">Hôm nay</string>
+    <string name="usage_range_7d">7 ngày</string>
+    <string name="usage_range_30d">30 ngày</string>
+    <string name="usage_range_all">Tất cả</string>
+    <string name="usage_range_caption_fmt">%1$s · giờ địa phương</string>
+    <string name="usage_total_tokens">Tổng token (gồm bộ nhớ đệm)</string>
+    <string name="usage_non_cached_fmt">Không gồm đọc bộ nhớ đệm %1$s</string>
+    <string name="usage_daily_avg_fmt">TB mỗi ngày %1$s</string>
+    <string name="usage_active_days_fmt">Hoạt động %1$d/%2$d ngày</string>
+    <string name="usage_seg_input">Đầu vào</string>
+    <string name="usage_seg_cache_write">Ghi bộ nhớ đệm</string>
+    <string name="usage_seg_cache_read">Đọc bộ nhớ đệm</string>
+    <string name="usage_seg_output">Đầu ra</string>
+    <string name="usage_cache_hit">Tỷ lệ trúng bộ nhớ đệm</string>
+    <string name="usage_cache_basis_fmt">Dựa trên %1$s đầu vào</string>
+    <string name="usage_trend">Xu hướng</string>
+    <string name="usage_trend_peak_fmt">Đỉnh %1$s</string>
+    <string name="usage_today_short">Hôm nay</string>
+    <string name="usage_a11y_chart_fmt">Biểu đồ mức sử dụng. Tổng %1$s token, cao nhất %2$s vào %3$s</string>
+    <string name="usage_dim_provider">Nhà cung cấp</string>
+    <string name="usage_dim_model">Mô hình</string>
+    <string name="usage_merge_models">Gộp mô hình giống nhau</string>
+    <plurals name="usage_n_models">
+        <item quantity="other">%1$d mô hình</item>
+    </plurals>
+    <plurals name="usage_n_providers">
+        <item quantity="other">%1$d nhà cung cấp</item>
+    </plurals>
+    <string name="usage_other_fmt">Khác (%1$d)</string>
+    <string name="usage_removed_instances">Thực thể đã gỡ</string>
+    <string name="usage_instance_unknown">Thực thể không được ghi lại</string>
+    <string name="usage_unknown_provider">Không xác định</string>
+    <string name="usage_unknown_model">Mô hình không xác định</string>
+    <string name="usage_raw_ids_fmt">ID gốc: %1$s</string>
+    <string name="usage_detail_fresh_input">Đầu vào mới</string>
+    <string name="usage_empty_all">Chưa có dữ liệu sử dụng. Mức sử dụng token sẽ hiện ở đây sau khi bạn trò chuyện.</string>
+    <string name="usage_empty_range">Không có mức sử dụng trong khoảng thời gian này</string>
+    <string name="usage_show_all">Hiện toàn bộ thời gian</string>
+    <string name="usage_error">Không đọc được mức sử dụng</string>
+    <string name="usage_retry">Thử lại</string>
+    <string name="usage_note_retained">Dựa trên các cuộc trò chuyện bạn còn giữ; cuộc trò chuyện đã xóa không được tính.</string>
+    <string name="usage_note_background">Không gồm các lệnh gọi nền như tạo tiêu đề và nén ngữ cảnh.</string>
+    <string name="usage_counting_header">Cách tính</string>
+    <string name="usage_counting_footer">Mức sử dụng được tính từ các cuộc trò chuyện của bạn mỗi lần mở trang này. Các lựa chọn này chỉ thay đổi những gì được tính trên thiết bị này; không cuộc trò chuyện hay số liệu nào bị xóa.</string>
+    <string name="usage_new_period">Bắt đầu kỳ mới</string>
+    <string name="usage_new_period_hint">Tính từ bây giờ, ví dụ khi bắt đầu một chu kỳ thanh toán.</string>
+    <string name="usage_counting_since_fmt">Đang tính từ %1$s. Nhấn để bắt đầu lại từ bây giờ.</string>
+    <string name="usage_count_all_again">Tính lại toàn bộ mức sử dụng</string>
+    <string name="usage_hide_removed">Ẩn nhà cung cấp đã xóa</string>
+    <string name="usage_hide_removed_hint">Bỏ qua mức sử dụng của các nhà cung cấp bạn đã gỡ trong Cài đặt → Nhà cung cấp.</string>
+    <string name="usage_new_period_confirm_title">Bắt đầu kỳ mới?</string>
+    <string name="usage_new_period_confirm_body">Mức sử dụng trước thời điểm này sẽ không còn được tính trên trang này. Không có gì bị xóa: “Tính lại toàn bộ mức sử dụng” sẽ đưa nó trở lại.</string>
+    <string name="usage_new_period_confirm">Bắt đầu</string>
+</resources>

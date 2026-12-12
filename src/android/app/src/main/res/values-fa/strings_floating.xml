@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261111-08] Chat floating windows. -->
+<resources>
+    <string name="floating_window">پنجره شناور</string>
+    <string name="floating_open">باز کردن</string>
+    <string name="floating_close">بستن</string>
+    <string name="floating_icon_label">%1$s، پنجره شناور</string>
+    <string name="floating_preview_action">پیش‌نمایش</string>
+    <string name="floating_settings_title">پنجره‌های شناور</string>
+    <string name="floating_settings_desc">پیش‌نمایش صفحه وب، تصویر، ویدیو، صدا یا سند را به یک نماد گرد روی گفتگو کوچک کنید. خاموش: پیش‌نمایش‌ها مثل قبل باز و بسته می‌شوند.</string>
+    <string name="floating_pending_badge">پنجره شناور در انتظار</string>
+</resources>

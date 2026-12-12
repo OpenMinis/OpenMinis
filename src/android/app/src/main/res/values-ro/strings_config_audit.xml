@@ -5,4 +5,22 @@
 <resources>
     <string name="config_audit_detail_status">Stare</string>
     <string name="config_audit_detail_reverted">Anulată</string>
+    <string name="config_audit_summary_header">Rezumatul modificărilor aprobate</string>
+    <string name="config_audit_detail_title">Detalii modificare</string>
+    <string name="config_audit_detail_changed_by">Modificat de</string>
+    <string name="config_audit_detail_requested">Solicitat</string>
+    <string name="config_audit_detail_resolved">Rezolvat</string>
+    <string name="config_audit_detail_note">Notă de la asistent</string>
+    <string name="config_audit_detail_what_changed">Ce s-a schimbat</string>
+    <string name="config_audit_detail_predates">Această înregistrare este anterioară descrierilor lizibile, așa că se afișează doar modificarea brută.</string>
+    <string name="config_audit_detail_raw">Modificare brută</string>
+    <string name="config_audit_detail_setting">Setare</string>
+    <string name="config_audit_detail_before">Înainte</string>
+    <string name="config_audit_detail_after">După</string>
+    <string name="config_audit_detail_revert">Anulează această modificare</string>
+    <string name="config_audit_revert_undoes">Aceasta anulează:</string>
+    <string name="config_audit_actor_assistant">Asistent</string>
+    <string name="config_audit_actor_you">Tu</string>
+    <string name="config_audit_actor_assistant_revert">Asistent (anulare)</string>
+    <string name="config_audit_actor_you_revert">Tu (anulare)</string>
 </resources>

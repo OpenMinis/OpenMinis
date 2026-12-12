@@ -92,8 +92,11 @@ struct ModelQuickTestSheet: View {
 
     private func playAudio(_ data: Data) {
         do {
+            #if os(iOS)
+            // macOS has no audio session to configure (AudioSessionPlatform).
             try AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
             try AVAudioSession.sharedInstance().setActive(true)
+            #endif
             let player = try AVAudioPlayer(data: data)
             player.volume = 1.0
             player.prepareToPlay()
@@ -433,8 +436,8 @@ private struct TestCard: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
 
         case .image(let data):
-            if let img = UIImage(data: data) {
-                Image(uiImage: img).resizable().scaledToFit()
+            if let img = PlatformImage(data: data) {
+                Image(platformImage: img).resizable().scaledToFit()
                     .frame(maxHeight: 220)
                     .clipShape(RoundedRectangle(cornerRadius: 8))
             } else {

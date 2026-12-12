@@ -1,12 +1,12 @@
 package com.openminis.app.ui.sandbox
 
+import androidx.compose.material.icons.outlined.PictureInPictureAlt
 import com.openminis.app.R
 import androidx.compose.ui.res.stringResource
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.Build
@@ -47,8 +47,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Android
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Print
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -69,6 +71,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.background
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -102,6 +106,14 @@ fun FilePreviewScreen(
     item: FileItem,
     onBack: () -> Unit,
     sessionId: String? = null,
+    /**
+     * [FEAT-261111-08] Non-null shows Floating Window for a text, code,
+     * Markdown, JSON, CSV or PDF file; gets the file on screen and where it is
+     * scrolled to.
+     */
+    onFloat: ((FileItem, com.openminis.app.ui.floating.DocScrollBridge) -> Unit)? = null,
+    /** [FEAT-261111-08] Scroll position to restore (a floating item reopened). */
+    docScroll: com.openminis.app.ui.floating.DocScrollBridge? = null,
 ) {
     // [T-md-preview-links] Files opened from links inside a previewed
     // markdown document replace the page; Back walks this history before it
@@ -156,8 +168,34 @@ fun FilePreviewScreen(
             }
         }
     }
-    androidx.compose.runtime.key(current.file.absolutePath) {
-        FilePreviewContent(item = current, onBack = back, onMarkdownLink = onMarkdownLink)
+    // [FIX-261116-B-Android] The file's date and size are part of the key: a
+    // preview read the file once, when opened, and went on showing the old
+    // text after the agent rewrote it. When either changes, everything below
+    // loads again (the stamp is re-read when the page returns to the front and
+    // when a writing tool finishes).
+    val fileStamp = com.openminis.app.sandbox.rememberFileStamp(current.file)
+    androidx.compose.runtime.key(current.file.absolutePath, fileStamp) {
+        // [FEAT-261111-08] The first file restores the floating item's position;
+        // a file reached through a link starts at its top.
+        val bridge = remember {
+            docScroll?.takeIf { current.file.absolutePath == item.file.absolutePath }
+                ?: com.openminis.app.ui.floating.DocScrollBridge()
+        }
+        val floatCurrent: (() -> Unit)? = onFloat
+            ?.takeIf { com.openminis.app.ui.floating.FloatingDocumentContent.floats(current) }
+            ?.let { f -> { f(current, bridge) } }
+        androidx.compose.runtime.CompositionLocalProvider(com.openminis.app.ui.floating.LocalDocScroll provides bridge) {
+            FilePreviewContent(
+                item = current,
+                onBack = back,
+                onMarkdownLink = onMarkdownLink,
+                onFloat = floatCurrent,
+                // [FEAT-261112-07] The file on screen goes back into its chat's
+                // composer; the whole preview closes (not one step of history).
+                onAddToChatInput = com.openminis.app.ui.chat.AddToChatInput.action(context, current.file, sessionId, current.name, close = onBack),
+                addToChatSessionId = sessionId,
+            )
+        }
     }
     webUrl?.let { url ->
         com.openminis.app.ui.components.UrlPreviewSheet(url = url, onDismiss = { webUrl = null })
@@ -170,6 +208,10 @@ private fun FilePreviewContent(
     item: FileItem,
     onBack: () -> Unit,
     onMarkdownLink: (String) -> Unit,
+    onFloat: (() -> Unit)? = null,
+    /** [FEAT-261112-07] Non-null shows "Add to Chat Input" in the More menu. */
+    onAddToChatInput: (() -> Unit)? = null,
+    addToChatSessionId: String? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -223,6 +265,7 @@ private fun FilePreviewContent(
             items = galleryState.first,
             startIndex = galleryState.second,
             onDismiss = onBack,
+            addToChatSessionId = addToChatSessionId,
         )
         return
     }
@@ -260,6 +303,15 @@ private fun FilePreviewContent(
     Scaffold(
         topBar = {
             TopAppBar(
+                // [UI-261115-19] A Markdown document runs behind the bar, as a
+                // chat does: the bar is see-through and GlassBarBody's scrim
+                // (blur, tint and the hairline) is its surface. The other
+                // file types end at the bar's edge and keep the solid bar.
+                colors = if (item.isMarkdownFile) {
+                    com.openminis.app.ui.components.glassTopBarColors()
+                } else {
+                    androidx.compose.material3.TopAppBarDefaults.topAppBarColors()
+                },
                 title = {
                     Text(
                         text = if (showFullPath) item.file.absolutePath else item.name,
@@ -275,22 +327,39 @@ private fun FilePreviewContent(
                     }
                 },
                 actions = {
+                    if (onFloat != null) {
+                        IconButton(onClick = onFloat) {
+                            Icon(
+                                androidx.compose.material.icons.Icons.Outlined.PictureInPictureAlt,
+                                contentDescription = stringResource(R.string.floating_window),
+                            )
+                        }
+                    }
+                    // [PAR-261028-02] One-tap Copy All for text-like files, left
+                    // of Share (iOS FEAT-261022-02): selecting a long file by
+                    // hand is impractical. A check shows for 1.5 s as the
+                    // confirmation.
+                    if (item.isMarkdownFile || item.isTextFile || item.isJsonFile || item.isCsvFile) {
+                        var copied by remember(item.file) { mutableStateOf(false) }
+                        IconButton(onClick = {
+                            scope.launch {
+                                if (copyWholeFile(context, item.file)) {
+                                    copied = true
+                                    kotlinx.coroutines.delay(1_500)
+                                    copied = false
+                                }
+                            }
+                        }) {
+                            Icon(
+                                if (copied) Icons.Default.Check else Icons.Default.ContentCopy,
+                                contentDescription = stringResource(if (copied) R.string.image_copied_toast else R.string.terminal_copy_all),
+                            )
+                        }
+                    }
                     // T142: Share works for any file — FileProvider URI +
                     // ACTION_SEND + FLAG_GRANT_READ_URI_PERMISSION. iOS parity.
                     IconButton(onClick = { shareFile(context, item) }) {
                         Icon(Icons.Default.Share, contentDescription = stringResource(R.string.filepreview_share))
-                    }
-                    // Print: HTML renders via WebView; markdown / plain text /
-                    // json / csv print their raw text wrapped in a WebView so we
-                    // reuse the single createPrintDocumentAdapter path (Android
-                    // has no UISimpleTextPrintFormatter equivalent). Image files
-                    // take the gallery route above and never reach this bar.
-                    if (item.isHtmlFile || item.isMarkdownFile || item.isTextFile ||
-                        item.isJsonFile || item.isCsvFile
-                    ) {
-                        IconButton(onClick = { printFile(context, item) }) {
-                            Icon(Icons.Default.Print, contentDescription = stringResource(R.string.action_print))
-                        }
                     }
                     if (item.isImageFile) {
                         // T142 image → MediaStore Save to Gallery.
@@ -312,19 +381,89 @@ private fun FilePreviewContent(
                             Icon(Icons.Default.Download, contentDescription = stringResource(R.string.filepreview_save_as))
                         }
                     }
+                    // [FEAT-261112-07] More menu: Add to Chat Input, and Print,
+                    // which moved here from the bar so the bar holds no more
+                    // buttons than before (the title keeps its room).
+                    // Print: HTML renders via WebView; markdown / plain text /
+                    // json / csv print their raw text wrapped in a WebView so we
+                    // reuse the single createPrintDocumentAdapter path (Android
+                    // has no UISimpleTextPrintFormatter equivalent). Image files
+                    // take the gallery route above and never reach this bar.
+                    val printable = item.isHtmlFile || item.isMarkdownFile || item.isTextFile ||
+                        item.isJsonFile || item.isCsvFile
+                    if (onAddToChatInput != null || printable) {
+                        var moreOpen by remember { mutableStateOf(false) }
+                        Box {
+                            IconButton(onClick = { moreOpen = true }) {
+                                Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.webpreview_more))
+                            }
+                            com.openminis.app.ui.components.MinisMenu(
+                                expanded = moreOpen,
+                                onDismissRequest = { moreOpen = false },
+                            ) {
+                                if (onAddToChatInput != null) {
+                                    androidx.compose.material3.DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.add_to_chat_input)) },
+                                        leadingIcon = {
+                                            com.openminis.app.ui.components.MenuItemIcon(
+                                                com.openminis.app.ui.components.MenuSymbols.AttachFileAdd,
+                                            )
+                                        },
+                                        onClick = {
+                                            moreOpen = false
+                                            onAddToChatInput()
+                                        },
+                                    )
+                                }
+                                if (printable) {
+                                    androidx.compose.material3.DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.action_print)) },
+                                        leadingIcon = {
+                                            com.openminis.app.ui.components.MenuItemIcon(
+                                                com.openminis.app.ui.components.MenuSymbols.Print,
+                                            )
+                                        },
+                                        onClick = {
+                                            moreOpen = false
+                                            printFile(context, item)
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
                 },
             )
         },
     ) { padding ->
-        Box(
+        // Order matters: markdown / html before generic text — both are
+        // technically text but warrant richer renderers.
+        if (item.isMarkdownFile) {
+            // [UI-261115-19] The chat's top bar for the document: its text
+            // scrolls under the bar and is blurred there, and a hairline
+            // marks the bar's edge once something is behind it. At the top
+            // of the document the bar is clear, as in a chat.
+            val listState = com.openminis.app.ui.floating.rememberDocLazyListState()
+            com.openminis.app.ui.components.GlassBarBody(
+                padding,
+                contentBehind = {
+                    com.openminis.app.ui.chat.chatTopBarContentBehind(
+                        listState.layoutInfo.totalItemsCount, listState.canScrollBackward,
+                    )
+                },
+            ) { bar ->
+                MarkdownPreview(
+                    item, onMarkdownLink, listState,
+                    listModifier = with(bar) { Modifier.fillMaxSize().behindTopBar() },
+                    barHeight = bar.top,
+                )
+            }
+        } else Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding),
         ) {
-            // Order matters: markdown / html before generic text — both are
-            // technically text but warrant richer renderers.
             when {
-                item.isMarkdownFile -> MarkdownPreview(item, onMarkdownLink)
                 item.isHtmlFile -> HtmlPreview(item)
                 item.isImageFile -> ImagePreview(item)
                 item.isAudioFile -> AudioPreview(item)
@@ -345,26 +484,47 @@ private fun FilePreviewContent(
     }
 }
 
+/**
+ * [FIX-261121-02] "Showing the first 512 KB of 150 MB". The size is the
+ * file's length now, formatted with a context (FIX-261121-04: every size on
+ * these screens was blank on a device for want of one).
+ */
+@Composable
+private fun truncatedNotice(item: FileItem): String = stringResource(
+    R.string.filepreview_truncated_notice,
+    MAX_TEXT_PREVIEW_BYTES / 1000,
+    FileSizeText.format(LocalContext.current, item.file.length()),
+)
+
 // ==================== Image Preview ====================
 
 // Also the file preview of the in-chat Skills sheet (SessionSkillsSheet).
 @Composable
 internal fun ImagePreview(item: FileItem) {
     var bitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    // The file's own pixel size: the bitmap may be a sampled-down copy.
+    var sourceSize by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     val ctx = androidx.compose.ui.platform.LocalContext.current
 
     LaunchedEffect(item.file) {
         withContext(Dispatchers.IO) {
             try {
-                val bmp = BitmapFactory.decodeFile(item.file.absolutePath)
-                if (bmp != null) {
-                    bitmap = bmp
+                // [FIX-261121-02] Bounded decode: a bare decodeFile allocated
+                // the image at full size (432 MB for a 12000x9000 photo).
+                val decoded = com.openminis.app.ui.DisplayBitmapLimits.decodeFileWithinPixels(item.file.absolutePath)
+                if (decoded != null) {
+                    sourceSize = Pair(decoded.sourceWidth, decoded.sourceHeight)
+                    bitmap = decoded.bitmap
                 } else {
                     error = ctx.getString(R.string.filepreview_image_decode_error)
                 }
             } catch (e: Exception) {
                 error = e.message ?: ctx.getString(R.string.filepreview_image_load_error)
+            } catch (e: OutOfMemoryError) {
+                // An Error, not an Exception: uncaught, it ended the app.
+                AppLogger.warning("FilePreview", "image preview out of memory for ${item.name} (${item.file.length()} bytes)")
+                error = ctx.getString(R.string.filepreview_image_load_error)
             }
         }
     }
@@ -407,7 +567,7 @@ internal fun ImagePreview(item: FileItem) {
                 Spacer(modifier = Modifier.height(8.dp))
                 // Image info
                 Text(
-                    text = "${bitmap!!.width} x ${bitmap!!.height} px  |  ${item.formattedSize}",
+                    text = "${sourceSize?.first ?: bitmap!!.width} x ${sourceSize?.second ?: bitmap!!.height} px  |  ${item.formattedSize(LocalContext.current)}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -438,16 +598,15 @@ internal fun TextPreview(item: FileItem) {
     LaunchedEffect(item.file) {
         withContext(Dispatchers.IO) {
             try {
-                val bytes = item.file.readBytes()
-                if (bytes.size > MAX_TEXT_PREVIEW_BYTES) {
-                    content = String(bytes, 0, MAX_TEXT_PREVIEW_BYTES, Charsets.UTF_8)
-                    truncated = true
-                } else {
-                    content = String(bytes, Charsets.UTF_8)
-                    truncated = false
-                }
+                // [FIX-261121-02] Only the part that is shown is read.
+                val head = BoundedTextRead.read(item.file, MAX_TEXT_PREVIEW_BYTES)
+                content = head.text
+                truncated = head.truncated
             } catch (e: Exception) {
                 error = e.message ?: "Failed to read file"
+            } catch (e: OutOfMemoryError) {
+                AppLogger.warning("FilePreview", "text preview out of memory for ${item.name}")
+                error = "Failed to read file"
             }
         }
     }
@@ -468,7 +627,7 @@ internal fun TextPreview(item: FileItem) {
             ) {
                 if (truncated) {
                     Text(
-                        text = "Showing first ${MAX_TEXT_PREVIEW_BYTES / 1000} KB of ${item.formattedSize}",
+                        text = truncatedNotice(item),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
@@ -479,7 +638,7 @@ internal fun TextPreview(item: FileItem) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .verticalScroll(rememberScrollState()),
+                        .verticalScroll(com.openminis.app.ui.floating.rememberDocScrollState()),
                 ) {
                     Box(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -517,19 +676,32 @@ internal fun TextPreview(item: FileItem) {
 // ==================== Markdown Preview ====================
 
 @Composable
-private fun MarkdownPreview(item: FileItem, onLink: (String) -> Unit) {
+private fun MarkdownPreview(
+    item: FileItem,
+    onLink: (String) -> Unit,
+    state: androidx.compose.foundation.lazy.LazyListState,
+    /** [UI-261115-19] The list's own modifier: it reaches up behind the top bar. */
+    listModifier: Modifier,
+    /** The bar's height, added above the first block so it starts under the bar. */
+    barHeight: androidx.compose.ui.unit.Dp,
+) {
     var content by remember { mutableStateOf<String?>(null) }
+    var truncated by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(item.file) {
         withContext(Dispatchers.IO) {
             try {
-                val bytes = item.file.readBytes()
-                val cap = if (bytes.size > MAX_TEXT_PREVIEW_BYTES) MAX_TEXT_PREVIEW_BYTES else bytes.size
-                content = String(bytes, 0, cap, Charsets.UTF_8)
+                // [FIX-261121-02] Only the part that is shown is read.
+                val head = BoundedTextRead.read(item.file, MAX_TEXT_PREVIEW_BYTES)
+                truncated = head.truncated
+                content = head.text
             } catch (e: Exception) {
                 error = e.message ?: "Failed to read file"
                 AppLogger.warning("FilePreview", "markdown read failed for ${item.name}: ${e.message}")
+            } catch (e: OutOfMemoryError) {
+                error = "Failed to read file"
+                AppLogger.warning("FilePreview", "markdown preview out of memory for ${item.name}")
             }
         }
     }
@@ -538,7 +710,7 @@ private fun MarkdownPreview(item: FileItem, onLink: (String) -> Unit) {
         error != null -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text(error!!, color = MaterialTheme.colorScheme.error)
         }
-        content != null -> androidx.compose.runtime.CompositionLocalProvider(
+        content != null -> Box(modifier = Modifier.fillMaxSize()) { androidx.compose.runtime.CompositionLocalProvider(
             // [T-md-preview-links] Without this the chat's handler is absent
             // here and every link in the document is a dead tap.
             com.openminis.app.ui.chat.LocalMarkdownUrlClickHandler provides onLink,
@@ -551,11 +723,28 @@ private fun MarkdownPreview(item: FileItem, onLink: (String) -> Unit) {
             // first frame — transition completes before the off-screen blocks
             // are touched.
             content = content!!,
-            modifier = Modifier.fillMaxSize(),
+            modifier = listModifier,
             contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                horizontal = 16.dp, vertical = 12.dp,
+                start = 16.dp, top = barHeight + 12.dp, end = 16.dp, bottom = 12.dp,
             ),
+            state = state,
         ) }
+            // [FIX-261121-02] The document goes on past what was read: say so,
+            // over the bottom edge, where the text stops.
+            if (truncated) {
+                Text(
+                    text = truncatedNotice(item),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 12.dp)
+                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                )
+            }
+        }
         else -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text("Loading...", color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -620,7 +809,7 @@ private fun AudioPreview(item: FileItem) {
         InlineAudioPlayer(filePath = item.file.absolutePath)
         Spacer(modifier = Modifier.height(12.dp))
         Text(
-            text = item.formattedSize,
+            text = item.formattedSize(LocalContext.current),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -639,7 +828,7 @@ private fun VideoPreview(item: FileItem) {
         InlineVideoPlayer(filePath = item.file.absolutePath)
         Spacer(modifier = Modifier.height(12.dp))
         Text(
-            text = item.formattedSize,
+            text = item.formattedSize(LocalContext.current),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -696,6 +885,8 @@ private fun PdfPreview(item: FileItem) {
             val rendered = pages!!
             LazyColumn(
                 modifier = Modifier.fillMaxSize().padding(8.dp),
+                // [FEAT-261111-08] A floating PDF reopens on the same page.
+                state = com.openminis.app.ui.floating.rememberDocLazyListState(),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 items(rendered.size) { idx ->
@@ -790,7 +981,7 @@ private fun CsvPreview(item: FileItem) {
             Column(Modifier.fillMaxSize()) {
                 if (truncated) {
                     Text(
-                        text = "Showing first 200 rows of ${item.formattedSize}",
+                        text = "Showing first 200 rows of ${item.formattedSize(LocalContext.current)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
@@ -854,11 +1045,10 @@ private fun JsonPreview(item: FileItem) {
     LaunchedEffect(item.file) {
         withContext(Dispatchers.IO) {
             try {
-                val bytes = item.file.readBytes()
-                val cap = if (bytes.size > MAX_TEXT_PREVIEW_BYTES) {
-                    truncated = true; MAX_TEXT_PREVIEW_BYTES
-                } else bytes.size
-                val raw = String(bytes, 0, cap, Charsets.UTF_8)
+                // [FIX-261121-02] Only the part that is shown is read.
+                val head = BoundedTextRead.read(item.file, MAX_TEXT_PREVIEW_BYTES)
+                truncated = head.truncated
+                val raw = head.text
                 pretty = try {
                     when (raw.trimStart().firstOrNull()) {
                         '{' -> org.json.JSONObject(raw).toString(2)
@@ -868,6 +1058,9 @@ private fun JsonPreview(item: FileItem) {
                 } catch (_: Exception) { raw }
             } catch (e: Exception) {
                 error = e.message ?: "Failed to read file"
+            } catch (e: OutOfMemoryError) {
+                AppLogger.warning("FilePreview", "json preview out of memory for ${item.name}")
+                error = "Failed to read file"
             }
         }
     }
@@ -882,7 +1075,7 @@ private fun JsonPreview(item: FileItem) {
         else -> Column(Modifier.fillMaxSize()) {
             if (truncated) {
                 Text(
-                    text = "Showing first ${MAX_TEXT_PREVIEW_BYTES / 1000} KB of ${item.formattedSize}",
+                    text = truncatedNotice(item),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
@@ -892,7 +1085,7 @@ private fun JsonPreview(item: FileItem) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .verticalScroll(rememberScrollState()),
+                    .verticalScroll(com.openminis.app.ui.floating.rememberDocScrollState()),
             ) {
                 Box(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -1050,7 +1243,7 @@ private fun ApkPreview(item: FileItem) {
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                text = item.formattedSize,
+                text = item.formattedSize(LocalContext.current),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1118,7 +1311,7 @@ private fun ArchivePreview(item: FileItem) {
             val list = entries!!
             Column(Modifier.fillMaxSize()) {
                 Text(
-                    text = "${list.size} entries  •  ${item.formattedSize}",
+                    text = "${list.size} entries  •  ${item.formattedSize(LocalContext.current)}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -1139,7 +1332,7 @@ private fun ArchivePreview(item: FileItem) {
                                 )
                             },
                             supportingContent = if (e.isDir) null else {
-                                { Text(android.text.format.Formatter.formatFileSize(null, e.size)) }
+                                { Text(FileSizeText.format(LocalContext.current, e.size)) }
                             },
                         )
                         HorizontalDivider()
@@ -1287,7 +1480,8 @@ private fun FileInfoView(item: FileItem) {
 @Composable
 private fun FileMetadataBlock(item: FileItem) {
     HorizontalDivider()
-    val attrs = remember(item) { buildFileAttributes(item) }
+    val attrsContext = LocalContext.current
+    val attrs = remember(item, attrsContext) { buildFileAttributes(item, attrsContext) }
     attrs.forEach { (key, value) ->
         ListItem(
             headlineContent = { Text(value) },
@@ -1296,10 +1490,10 @@ private fun FileMetadataBlock(item: FileItem) {
     }
 }
 
-private fun buildFileAttributes(item: FileItem): List<Pair<String, String>> {
+private fun buildFileAttributes(item: FileItem, context: android.content.Context): List<Pair<String, String>> {
     val attrs = mutableListOf<Pair<String, String>>()
     attrs.add("Name" to item.name)
-    attrs.add("Size" to item.formattedSize)
+    attrs.add("Size" to item.formattedSize(context))
 
     val ext = item.file.extension
     if (ext.isNotEmpty()) {
@@ -1404,10 +1598,8 @@ private fun printFile(context: Context, item: FileItem) {
         if (item.isHtmlFile) {
             webView.loadUrl("file://${item.file.absolutePath}")
         } else {
-            val raw = item.file.readBytes().let { bytes ->
-                val cap = if (bytes.size > MAX_TEXT_PREVIEW_BYTES) MAX_TEXT_PREVIEW_BYTES else bytes.size
-                String(bytes, 0, cap, Charsets.UTF_8)
-            }
+            // [FIX-261121-02] Only the part that is printed is read.
+            val raw = BoundedTextRead.read(item.file, MAX_TEXT_PREVIEW_BYTES).text
             val html = buildString {
                 append("<html><head><meta charset=\"utf-8\">")
                 append("<style>body{font-family:monospace;font-size:12px;white-space:pre-wrap;word-wrap:break-word;}</style>")
@@ -1529,6 +1721,37 @@ private fun filePreviewDialogWindow(view: android.view.View): android.view.Windo
         p = p.parent
     }
     return null
+}
+
+/**
+ * [PAR-261028-02] Puts the whole file's text (raw markdown for a .md) on the
+ * clipboard. Refuses past [SafeCopyClipboard.MAX_COPY_CHARS] with the same
+ * "use Share" hint as an oversize selection, and never crashes on a clipboard
+ * failure. Returns whether the text was copied.
+ */
+private suspend fun copyWholeFile(context: android.content.Context, file: java.io.File): Boolean {
+    val max = SafeCopyClipboard.MAX_COPY_CHARS
+    val text = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        // A UTF-8 char is at most 4 bytes: anything bigger is over the limit unread.
+        if (file.length() > max.toLong() * 4) null else runCatching { file.readText() }.getOrNull()
+    }
+    val refuse = {
+        Toast.makeText(context, context.getString(R.string.file_preview_copy_too_large), Toast.LENGTH_LONG).show()
+        false
+    }
+    if (text == null || text.length > max) {
+        com.openminis.app.logging.AppLogger.info("FilePreview", "copy all refused: ${file.length()} bytes")
+        return refuse()
+    }
+    if (text.isEmpty()) return false
+    return try {
+        val cm = context.getSystemService(android.content.ClipboardManager::class.java)
+        cm.setPrimaryClip(android.content.ClipData.newPlainText(file.name, text))
+        true
+    } catch (e: RuntimeException) {
+        com.openminis.app.logging.AppLogger.warning("FilePreview", "copy all failed: ${e.javaClass.simpleName}")
+        refuse()
+    }
 }
 
 /**

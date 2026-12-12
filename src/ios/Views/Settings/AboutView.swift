@@ -1,5 +1,7 @@
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#endif
 
 struct AboutView: View {
     private let appVersion: String = {
@@ -35,6 +37,10 @@ struct AboutView: View {
     private let environmentLine: String = {
         let osv = ProcessInfo.processInfo.operatingSystemVersion
         let os = "\(osv.majorVersion).\(osv.minorVersion).\(osv.patchVersion)"
+        #if os(macOS)
+        // The native Mac app (MinisMac), neither of the two iOS-on-Mac modes.
+        return "nativeMac · mac · OS \(os) · built:macos"
+        #else
         let idiom: String = switch UIDevice.current.userInterfaceIdiom {
         case .phone: "phone"
         case .pad: "pad"
@@ -54,6 +60,7 @@ struct AboutView: View {
         // isiOSAppOnMac is a true Catalyst run; otherwise a real device.
         let mode = onMac ? "iOSAppOnMac" : (built == "catalyst" ? "catalyst" : "device")
         return "\(mode) · \(idiom) · OS \(os) · built:\(built)"
+        #endif
     }()
 
     private let buildDate: String = {
@@ -73,8 +80,8 @@ struct AboutView: View {
             // MARK: - Project Info
             Section {
                 VStack(spacing: 8) {
-                    if let icon = UIImage(named: "AppIcon60x60") ?? UIImage(named: "AppIcon") {
-                        Image(uiImage: icon)
+                    if let icon = PlatformImage(named: "AppIcon60x60") ?? PlatformImage(named: "AppIcon") {
+                        Image(platformImage: icon)
                             .resizable()
                             .frame(width: 80, height: 80)
                             .clipShape(RoundedRectangle(cornerRadius: 18))
@@ -92,6 +99,13 @@ struct AboutView: View {
                         .font(.caption)
                         .foregroundStyle(.tertiary)
                         // Selectable so it can be copied into a bug report.
+                        .textSelection(.enabled)
+                    // [FIX-261106-07] TestFlight / App Store / direct install /
+                    // Debug: the first thing a bug report needs to say.
+                    let channel = DistributionChannel.current.label
+                    Text("Channel: \(channel)")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
                         .textSelection(.enabled)
                     // [T-env-diagnostic-line] Sits with the build date because
                     // it answers the same question — "what exactly is running?"

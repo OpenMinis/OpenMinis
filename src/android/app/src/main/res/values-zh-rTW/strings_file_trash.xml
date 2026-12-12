@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261121-07] The Trash for files the assistant deletes in a protected
+     folder: the dialog's extra wording, Settings > Storage > Trash, the page
+     that lists what is in it, and the confirmation for the `trash` command. -->
+<resources>
+    <string name="file_trash_title_cannot">無法移至回收桶</string>
+    <string name="file_trash_consequence_cannot">這些檔案無法放入回收桶（空間不足、超出限制、屬於硬連結，或複製失敗）。如果你允許，它們將被永久刪除。</string>
+    <string name="file_trash_consequence_trash">允許後，檔案會移至回收桶，並保留 %1$s。</string>
+    <string name="file_trash_consequence_cross">此資料夾位於 App 自身儲存空間之外：檔案會被複製到回收桶，可能需要一些時間。</string>
+    <string name="file_trash_move">移至回收桶</string>
+    <string name="file_trash_delete_permanently">永久刪除</string>
+    <plurals name="file_trash_days">
+        <item quantity="other">%d 天</item>
+    </plurals>
+    <plurals name="file_trash_items">
+        <item quantity="other">%d 個項目</item>
+    </plurals>
+    <string name="file_trash_header">回收桶</string>
+    <string name="file_trash_keep_for">保留時間</string>
+    <string name="file_trash_size_limit">大小上限</string>
+    <string name="file_trash_no_limit">無限制</string>
+    <string name="file_trash_in_trash">回收桶中</string>
+    <string name="file_trash_empty_state">空的</string>
+    <string name="file_trash_items_size">%1$s · %2$s</string>
+    <string name="file_trash_empty_button">清空回收桶</string>
+    <string name="file_trash_any_size">不限大小</string>
+    <string name="file_trash_footer">開啟後，助理在受保護資料夾中刪除的檔案會在你允許刪除後移到這裡，並在上述時間過後或回收桶超出大小上限時被徹底刪除。外部資料夾中的檔案會被複製到 App 自身儲存空間，這需要時間和空間；大小上限同樣適用於它們，單一超過 %1$s 的檔案不會被複製，此時會詢問你是否永久刪除。回收桶僅存在於此裝置，不包含在備份中。</string>
+    <string name="file_trash_turn_off_title">要關閉回收桶嗎？</string>
+    <string name="file_trash_turn_off_message">回收桶中有 %1$s。之後刪除的檔案將不再保留。</string>
+    <string name="file_trash_turn_off_keep">保留檔案直到過期</string>
+    <string name="file_trash_turn_off_empty">立即清空回收桶</string>
+    <string name="file_trash_empty_title">要清空回收桶嗎？</string>
+    <string name="file_trash_empty_message">%1$s 將被永久刪除。此操作無法復原。</string>
+    <string name="file_trash_group_time">時間</string>
+    <string name="file_trash_group_asker">請求來源</string>
+    <string name="file_trash_group_folder">資料夾</string>
+    <string name="file_trash_deleted_files">已刪除的檔案</string>
+    <string name="file_trash_is_empty">回收桶是空的。</string>
+    <string name="file_trash_ended_chat">已結束的聊天</string>
+    <string name="file_trash_unknown">未知</string>
+    <string name="file_trash_batch_title">刪除詳情</string>
+    <string name="file_trash_files">檔案</string>
+    <plurals name="file_trash_orphans">
+        <item quantity="other">%d 個檔案沒有記錄（保留到過期）</item>
+    </plurals>
+    <string name="file_trash_incomplete">此指令刪除的內容並未全部在這裡：有些檔案無法保留。</string>
+    <string name="file_trash_restore">還原</string>
+    <string name="file_trash_restore_all">全部還原</string>
+    <string name="file_trash_restore_to_shared">還原到共享資料夾</string>
+    <string name="file_trash_batch_footer">「還原」會將檔案放回原來的位置。如果原名稱已被占用，檔案會以新名稱放回，不會取代任何檔案。「還原到共享資料夾」會將它們放到 /var/minis/shared/Restored from Trash。</string>
+    <string name="file_trash_delete_title">要永久刪除嗎？</string>
+    <string name="file_trash_cannot_undo">此操作無法復原。</string>
+    <plurals name="file_trash_restored">
+        <item quantity="other">已還原 %d 個項目。</item>
+    </plurals>
+    <plurals name="file_trash_restored_renamed">
+        <item quantity="other">有 %d 個項目因原名稱已被占用而被重新命名。</item>
+    </plurals>
+    <plurals name="file_trash_restore_failed">
+        <item quantity="other">有 %d 個項目無法還原：原資料夾已不存在或沒有空間。請使用「還原到共享資料夾」。</item>
+    </plurals>
+    <!-- [FEAT-261121-08] The offer to turn the Trash on, and a long copy's progress. -->
+    <string name="file_trash_turn_on_allow">開啟回收桶並允許</string>
+    <string name="file_trash_suggest_caption">已刪除的檔案會保留 %1$s，可在設定 › 儲存空間 › 回收桶中還原。</string>
+    <string name="file_trash_allow_without">僅允許這一次，不使用回收桶</string>
+    <string name="file_trash_dont_suggest">不再建議使用回收桶</string>
+    <string name="file_trash_now_on">回收桶已開啟。可在設定 › 儲存空間 › 回收桶中管理。</string>
+    <string name="file_trash_moving">正在移至回收桶</string>
+    <string name="file_trash_progress_now">已完成 %1$d 個 · %2$s · 目前 %3$s（%4$s / %5$s）</string>
+    <string name="file_trash_progress">已完成 %1$d 個 · %2$s</string>
+    <string name="file_trash_cli_title">要從回收桶中刪除嗎？</string>
+    <string name="file_trash_cli_message">助理要求從回收桶中永久刪除 %1$s（%2$s）。此操作無法復原。</string>
+</resources>

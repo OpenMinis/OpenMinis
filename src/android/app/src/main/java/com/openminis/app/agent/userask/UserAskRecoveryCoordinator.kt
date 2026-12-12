@@ -442,7 +442,9 @@ object UserAskRecoveryCoordinator {
 
     private suspend fun deliverDeferredLocked(s: UserAskRecords, r: UserAskTranscript, ask: PendingAsk): UserAskDeferredDelivery? {
         if (!ask.deferred || !ask.state.isTerminal || ask.consumed) return null
-        val json = ask.resultJson ?: return null
+        // [FIX-261125-UA] Marked as a deferred card's late result (see
+        // UserAskDeferred.filledResult), in the store and in memory alike.
+        val json = UserAskDeferred.filledResult(ask.resultJson ?: return null, UserAskDeferred.sendsAnswer(ask))
         // Read before consuming: a consumed ask's record is removed at once.
         val rec = s.record(ask.requestId)
         // First caller wins: the live ask is marked consumed, a recovered one
@@ -457,7 +459,7 @@ object UserAskRecoveryCoordinator {
         if (!r.replaceToolResult(sid, ask.toolCallId, json)) {
             // Its `deferred` result never reached the store (killed before the
             // batch was written): write the answer as the call's result instead.
-            if (rec != null) deliverLocked(s, r, rec.copy(ask = ask.copy(consumed = false)))
+            if (rec != null) deliverLocked(s, r, rec.copy(ask = ask.copy(consumed = false, resultJson = json)))
         }
         val message = if (UserAskDeferred.sendsAnswer(ask)) UserAskDeferred.answerMessage(ask) else null
         AppLogger.info(

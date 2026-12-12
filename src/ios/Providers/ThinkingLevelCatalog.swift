@@ -23,6 +23,11 @@ enum ThinkingLevelCatalog {
         // same .max ceiling; the dash spelling covers relays that normalise
         // dots to dashes.
         ({ $0.hasPrefix("gpt-6.1-sol") || $0.hasPrefix("gpt-6-1-sol") }, .max),
+        // [FIX-261030-06] gpt-6.1-terra: models.dev (openai provider) declares
+        // effort none/low/medium/high/xhigh/max, so .max like 6.1-sol. Without
+        // the rule the id matched nothing ("gpt-5.6-terra" is not its prefix)
+        // and the ceiling fell to `ruleTop ?? .xhigh`, hiding Max.
+        ({ $0.hasPrefix("gpt-6.1-terra") || $0.hasPrefix("gpt-6-1-terra") }, .max),
         ({ $0.hasPrefix("gpt-5.6-sol") || $0.hasPrefix("gpt-5.6-terra") }, .max),
         ({ $0.hasPrefix("gpt-5.6-luna") }, .max),
         ({ $0.hasPrefix("gpt-5.5") }, .xhigh),
@@ -67,6 +72,9 @@ enum ThinkingLevelCatalog {
         // `anthropic/claude-sonnet-5.5`: a rule can RAISE a ceiling above a
         // model's declared tiers, and such relays speak their own ladder.
         ({ Self.normalizedHasPrefix($0, "claude-sonnet-5-5") }, .max),
+        // [FIX-261110-02] Claude Fable 5.2 declares low…max upstream and is not
+        // in models-dev-api.json either: the same trap as Sonnet 5.5 above.
+        ({ Self.normalizedHasPrefix($0, "claude-fable-5-2") }, .max),
         // [T-deepseek-flash-scope] GH#356. DeepSeek's ladder is
         // ["low","high","max"] — no xhigh, which it rejects the same way Ark's
         // seed models do.

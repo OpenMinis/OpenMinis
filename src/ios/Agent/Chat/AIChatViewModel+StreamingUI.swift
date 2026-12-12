@@ -17,7 +17,6 @@ import CryptoKit
 import Foundation
 import ImageIO
 import SQLite3
-import UIKit
 import os.log
 
 private let logger = AppLogger(category: "AIChatVM")
@@ -122,9 +121,13 @@ extension AIChatViewModel {
         // No extra work: we were already computing this MarkdownContent here.
         let content = block.cachedMarkdown ?? MarkdownContent(prepareMarkdownForRender(block.content))
         block.cachedMarkdown = content
+        // The pre-rendered attributed string feeds the iOS TextKit views; the
+        // Mac message list renders from `cachedMarkdown` itself.
+        #if os(iOS)
         block.cachedAttributedString = autoreleasepool {
             renderMarkdownBlocks(content.blocks)
         }
+        #endif
     }
 
     @MainActor
@@ -210,13 +213,15 @@ extension AIChatViewModel {
         // any main-thread stall that occurs during streaming is logged
         // together with the most recent on-screen content tail. Cheap: a
         // substring + struct push on a background queue. No-op when no
-        // streaming session is currently active.
+        // streaming session is currently active. iOS only (UIKit probes).
+        #if os(iOS)
         StreamingHangLogger.shared.recordStreamingFlush(
             messageId: message.id,
             blockId: block.id,
             text: text,
             finalFlush: shouldCacheAttributedString
         )
+        #endif
 
         if streamingUIUpdatesSuspended {
             // [DIAG-SUSPEND] UI updates are suspended (e.g. tool detail sheet is presented).

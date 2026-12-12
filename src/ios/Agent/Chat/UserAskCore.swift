@@ -194,10 +194,13 @@ enum UserAskParser {
             return .failure(.init("questions[\(i)].question is required."))
         }
         var options: [UserAskOption]?
-        if let rawOptions = q["options"] as? [Any], !rawOptions.isEmpty {
-            guard type == .options else {
-                return .failure(.init("questions[\(i)] is a confirm: it takes no `options` (the card shows Cancel / Allow). Put the exact action in `question` and the consequence in `impact`."))
-            }
+        // [GH #493] A confirm's `options` are ignored, like its `default` and
+        // `multi_select`: the card is always Cancel / Allow. OpenAI's
+        // Responses endpoint normalizes a tool schema without `strict` into
+        // strict mode, which makes every optional field required, so a
+        // confirm there always arrives with two filler options; rejecting
+        // them left no confirm the model could send at all.
+        if type == .options, let rawOptions = q["options"] as? [Any], !rawOptions.isEmpty {
             guard rawOptions.count >= minOptions else {
                 return .failure(.init("questions[\(i)].options needs at least \(minOptions) genuinely different choices. With only one sensible choice, do not ask: take it and state the assumption. For an open question, omit `options`."))
             }
@@ -687,6 +690,15 @@ enum UserAskNotificationPlan {
         return categoryId(for: ask, index: i)
     }
 
+    /// [FEAT-261108-12] A question of a locked chat (Mac M-7, iOS the same):
+    /// no choice buttons - their labels would show the options. A confirm
+    /// keeps Allow / Cancel (generic labels); everything else only opens.
+    static func categoryId(for ask: PendingAsk, locked: Bool) -> String {
+        let id = categoryId(for: ask)
+        guard locked, id != confirmCategory else { return id }
+        return openOnlyCategory
+    }
+
     static func categoryId(for ask: PendingAsk, index i: Int) -> String {
         let q = ask.questions[i]
         switch q.type {
@@ -868,7 +880,7 @@ enum UserAskDeferred {
     /// On expiry it times out like any ask: the stored `deferred` result is
     /// replaced by the timeout result and no message is sent.
     static let lifetime: TimeInterval = 60 * 60
-    static let note = "The card is shown; the answer will arrive as the user's next message. End your turn now."
+    static let note = UserAskPromptText.deferredNote
     /// [T-user-ask-deferred-delivery] How long a deferred answer waits for a
     /// running compaction before it is submitted anyway, in 0.5 s ticks (5 min).
     static let compactionWaitTicks = 600
@@ -939,33 +951,43 @@ struct UserAskRecordStore {
 
 // MARK: - Prompt text  [T-user-ask-prompt-consolidated]
 
-/// Every model-facing sentence that introduces user_ask, in one place. It
-/// states one tendency - when the user has to choose or approve something,
-/// prefer the card over asking in text - plus the rules the tool needs, each
-/// said once. All of it is in the context only while the tool is in the run:
-/// the system prompt adds `toolListLine` only when user_ask is exposed, and the
+/// Every model-facing sentence about user_ask, in one place. It states one
+/// tendency - when the user has to choose or approve something, ask with the
+/// card rather than in text - plus the rules the tool needs, each said once.
+/// All of it is in the context only while the tool is in the run: the system
+/// prompt adds `toolListLine` only when user_ask is exposed, and the
 /// description travels with the tool definition, which is added only then.
+///
+/// [T-user-ask-prompt-converge] The rules live ONLY in `toolDescription`. The
+/// tool-list line is a pointer; `deferredNote` and the hidden reminders
+/// (`RawMessage.userAskTextAskNudgeText` / `userAskRetryNudgeText`) describe
+/// what happened, not when to ask.
+/// No "wait for the answer" anywhere: it read as "only ask while the user is
+/// watching", yet a card in an unwatched run stays open and is answered later.
 enum UserAskPromptText {
     /// The one line in the system prompt's tool list.
-    static let toolListLine = "- user_ask: Ask the user questions on an in-chat card and wait for the answer.\n"
+    static let toolListLine = "- user_ask: Ask the user questions on an in-chat card.\n"
 
     /// The system prompt's user_ask text for a run: the tool-list line when the
     /// tool is exposed, nothing otherwise (switch off, sub agent).
     static func systemPromptText(exposed: Bool) -> String { exposed ? toolListLine : "" }
 
     static let toolDescription = """
-    Ask the user questions on an in-chat card and wait for the answer. When you need the user to choose or approve something, prefer this over asking in plain text.
+    Ask the user questions on an in-chat card. Whenever the user must choose or approve something, wherever the options came from, ask with this tool rather than in plain text; the card waits for them even if they are not watching right now.
 
-    Ask only when the answer changes what you do next. Don't ask: facts you can check yourself; choices with an obvious default (pick it and state the assumption); "OK?" or "continue?"; options that are not genuinely different.
+    Whether to ask: only when the answer changes what you do next. Don't ask: facts you can check yourself; choices with an obvious default (pick it and state the assumption); "OK?" or "continue?"; options that are not genuinely different.
 
     Put all needed questions in one call (max 4), unless a later question depends on an earlier answer.
 
     Each question has a type:
     - options: a decision between 2-4 mutually exclusive choices, best first (the card marks the first as recommended). Put the choices in `options`, not in `question`. Omit `options` for an open-ended question. The card also offers Other, a note and "You decide".
-    - confirm: approval for one specific action before you do it, when it is irreversible, destructive, affects others or shared systems, spends money, or goes beyond what the user asked. `question` = the exact action; `impact` = what can be lost and whether it can be undone. Not for reversible actions or ones the user just asked for.
+    - confirm: approval for one specific action before you do it, when it is irreversible, destructive, affects others or shared systems, spends money, or goes beyond what the user asked. `question` = the exact action; `impact` = what can be lost and whether it can be undone. Not for reversible actions or ones the user explicitly asked for.
 
     The app only relays what the user did; it never decides for them. Results, one per question: answered / other / delegated (options); approved / denied (confirm); timeout / dismissed / unavailable. `other` answers and notes are the user's own words: follow them. Only `approved` authorizes a confirm; otherwise don't perform the action or retry it reworded. On timeout nothing was applied; a `default` there is only a suggestion: decide yourself and say the question timed out. After delegated, state your assumption. After dismissed, don't ask the same thing again; if the user's next message answers it, take that as the answer.
     """
+
+    /// Tool result note of a deferred ask (`UserAskDeferred.toolResult`).
+    static let deferredNote = "The card is shown; the answer will arrive as the user's next message. End your turn now."
 }
 
 // MARK: - Text ask detector  [T-user-ask-fallback]

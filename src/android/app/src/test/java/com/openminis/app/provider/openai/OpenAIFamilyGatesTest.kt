@@ -614,7 +614,7 @@ class OpenAIFamilyGatesTest {
             "body.put(\"max_tokens\", maxTokens)",
             "body.put(\"max_completion_tokens\", maxTokens)",
             // DashScope is host-matched, like the other vendor predicates.
-            "basePath.contains(\"dashscope\")",
+            "BailianEndpoint.matches(basePath)",
         )) {
             assertTrue("gate literal is gone from OpenAIProvider: $needle", src.contains(needle))
         }

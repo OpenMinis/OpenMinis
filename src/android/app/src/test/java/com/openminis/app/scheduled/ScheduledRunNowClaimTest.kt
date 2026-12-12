@@ -192,7 +192,7 @@ class ScheduledRunNowClaimTest {
     @Test
     fun `wiring - the menu item is first and gated, and the alarm's calendar claim is atomic`() {
         val pill = ProductionSources.read("ui/chat/ScheduledTaskPill.kt")
-        val menu = pill.substringAfter("DropdownMenu(expanded = menuOpen").substringBefore("text = { Text(hideLabel) }")
+        val menu = pill.substringAfter("MinisMenu(expanded = menuOpen").substringBefore("text = { Text(hideLabel) }")
         assertTrue(menu.contains("if (offerRunNow) {"))
         assertTrue(menu.contains("onClick = { menuOpen = false; onRunNow() }"))
         assertTrue("the pill's own label, iOS's wording", pill.contains("val runNowLabel = stringResource(R.string.sched_pill_run_now)"))

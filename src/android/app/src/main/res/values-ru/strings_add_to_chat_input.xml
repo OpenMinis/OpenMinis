@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="add_to_chat_input">Добавить в поле ввода</string>
+    <string name="add_to_chat_input_short">В поле ввода</string>
+    <string name="add_to_chat_input_already">Уже в поле ввода</string>
+    <string name="add_to_chat_input_missing">Этот файл больше не существует</string>
+    <string name="add_to_chat_input_failed">Не удалось добавить файл в поле ввода</string>
+    <string name="add_to_chat_input_added">Добавлено в поле ввода</string>
+</resources>

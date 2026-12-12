@@ -90,7 +90,7 @@ object CodexModelsApi {
     /** Outcome of one discovery attempt. */
     sealed interface Result {
         /** The backend answered and we parsed at least one visible model. */
-        data class Success(val models: List<LLMModel>) : Result
+        data class Success(val models: List<LLMModel>, val fromCache: Boolean = false) : Result
 
         /**
           * The backend rejected the CREDENTIAL (401/403 JSON). Distinct from
@@ -145,7 +145,7 @@ object CodexModelsApi {
                 // missing" can be answered from the log.
                 AppLogger.info(TAG, "discovery cache hit (${it.size} models): ${it.joinToString { m -> m.id }}")
                 recordUltrafast(context, it)
-                return@withContext Result.Success(it)
+                return@withContext Result.Success(it, fromCache = true)
             }
         }
 
@@ -204,7 +204,10 @@ object CodexModelsApi {
      */
     private fun recordUltrafast(context: Context?, models: List<LLMModel>) {
         val ids = models.filter { m -> m.serviceTiers?.contains("ultrafast") == true }.map { it.id.lowercase() }
-        com.openminis.app.data.FastModePrefs.recordCatalogUltrafast(context, ids)
+        // [FIX-261118-02] Also which ids the catalogue described at all, so a
+        // model it lists without "ultrafast" is told apart from one it omits.
+        val tiered = models.filter { it.serviceTiers != null }.map { it.id.lowercase() }
+        com.openminis.app.data.FastModePrefs.recordCatalogUltrafast(context, ids, tiered)
         AppLogger.info(
             TAG,
             "Codex discovery: catalogue declares ultrafast for ${ids.size} model(s)" +

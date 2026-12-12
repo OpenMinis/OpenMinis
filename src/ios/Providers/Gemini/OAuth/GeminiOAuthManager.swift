@@ -1,6 +1,4 @@
 import Foundation
-import UIKit
-import SafariServices
 import CryptoKit
 import os.log
 
@@ -39,7 +37,7 @@ final class GeminiOAuthManager: NSObject, ObservableObject {
     // MARK: - Private
 
     private var callbackServer: OAuthCallbackServer?
-    private weak var safariVC: SFSafariViewController?
+    private let authBrowser = AuthBrowser()
 
     /// [T-oauth-refresh-race] Instance-level single-flight for token refresh.
     private let refreshSingleFlight = OAuthRefreshSingleFlight<GeminiTokenStorage>()
@@ -77,8 +75,7 @@ final class GeminiOAuthManager: NSObject, ObservableObject {
             isAuthenticating = false
             callbackServer?.stop()
             callbackServer = nil
-            safariVC?.dismiss(animated: true)
-            safariVC = nil
+            authBrowser.dismiss()
         }
 
         let state = generateState()
@@ -107,7 +104,7 @@ final class GeminiOAuthManager: NSObject, ObservableObject {
         logger.info("Authorization URL: \(authorizationURL.absoluteString)")
 
         // 3. Open in-app Safari
-        presentSafariViewController(url: authorizationURL)
+        authBrowser.present(authorizationURL)
 
         // 4. Wait for callback
         let result = try await server.waitForCallback(timeout: 300)
@@ -146,7 +143,16 @@ final class GeminiOAuthManager: NSObject, ObservableObject {
         ProviderKeychainHelper.deleteOAuthString(instanceId: instanceId, account: "oauth-gcp-project")
     }
 
+    /// [FEAT-261021-14] A refresh here serves this instance's requests, so it
+    /// follows the instance's route in Settings > Network. Sign-in does not
+    /// (it runs before the user picks a route): it stays on the default route.
     func validAccessToken(instanceId: String) async throws -> String {
+        try await NetworkSessionFactory.withProvider(instanceId) {
+            try await validAccessTokenUnrouted(instanceId: instanceId)
+        }
+    }
+
+    private func validAccessTokenUnrouted(instanceId: String) async throws -> String {
         guard var storage = ProviderKeychainHelper.loadOAuthToken(instanceId: instanceId, as: GeminiTokenStorage.self) else {
             throw LLMError.invalidAPIKey(detail: "Gemini: no OAuth token found for instance \(instanceId)")
         }
@@ -308,7 +314,7 @@ final class GeminiOAuthManager: NSObject, ObservableObject {
 
         logger.info("\(context) POST \(self.tokenURL)")
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await NetworkSessionFactory.plain().data(for: request)
         let http = response as? HTTPURLResponse
         let statusCode = http?.statusCode ?? -1
         let responseBody = String(data: data, encoding: .utf8) ?? "<binary>"
@@ -355,7 +361,7 @@ final class GeminiOAuthManager: NSObject, ObservableObject {
         var request = URLRequest(url: URL(string: userInfoURL)!)
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
 
-        let (data, _) = try await URLSession.shared.data(for: request)
+        let (data, _) = try await NetworkSessionFactory.plain().data(for: request)
         let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         return json?["email"] as? String
     }
@@ -399,7 +405,7 @@ final class GeminiOAuthManager: NSObject, ObservableObject {
         ]
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await NetworkSessionFactory.plain().data(for: request)
         let http = response as? HTTPURLResponse
         let statusCode = http?.statusCode ?? -1
         let responseBody = String(data: data, encoding: .utf8) ?? ""
@@ -447,7 +453,7 @@ final class GeminiOAuthManager: NSObject, ObservableObject {
         ]
         request.httpBody = try? JSONSerialization.data(withJSONObject: onboardBody)
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await NetworkSessionFactory.plain().data(for: request)
         let http = response as? HTTPURLResponse
         let statusCode = http?.statusCode ?? -1
 
@@ -498,7 +504,7 @@ final class GeminiOAuthManager: NSObject, ObservableObject {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
             request.setValue(cliUserAgent, forHTTPHeaderField: "User-Agent")
 
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await NetworkSessionFactory.plain().data(for: request)
             let http = response as? HTTPURLResponse
             guard (200..<300).contains(http?.statusCode ?? -1) else { continue }
 
@@ -534,7 +540,7 @@ final class GeminiOAuthManager: NSObject, ObservableObject {
         var request = URLRequest(url: URL(string: urlString)!)
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await NetworkSessionFactory.plain().data(for: request)
         let http = response as? HTTPURLResponse
         let statusCode = http?.statusCode ?? -1
 
@@ -551,19 +557,6 @@ final class GeminiOAuthManager: NSObject, ObservableObject {
         let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         let projects = json?["projects"] as? [[String: Any]] ?? []
         return projects.first?["projectId"] as? String
-    }
-
-    // MARK: - In-App Safari
-
-    private func presentSafariViewController(url: URL) {
-        guard let scene = UIApplication.shared.connectedScenes
-            .compactMap({ $0 as? UIWindowScene }).first,
-              let root = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController else { return }
-        var topVC = root
-        while let presented = topVC.presentedViewController { topVC = presented }
-        let vc = SFSafariViewController(url: url)
-        topVC.present(vc, animated: true)
-        self.safariVC = vc
     }
 }
 

@@ -22,6 +22,14 @@ class InlineLatexTest {
     }
 
     @Test
+    fun `a number between dollars is math and an amount is not`() {
+        assertEquals(listOf("2", "2x", "0.5"), collectInlineMathLatex("\$2\$ and \$2x\$ and \$0.5\$"))
+        assertEquals(emptyList<String>(), collectInlineMathLatex("\$5和\$10"))
+        assertEquals(emptyList<String>(), collectInlineMathLatex("\$1,000,\$2,000"))
+        assertEquals(emptyList<String>(), collectInlineMathLatex("\$100, \$200"))
+    }
+
+    @Test
     fun `bare multi-letter identifier inline math is recognized`() {
         assertEquals(listOf("pi"), collectInlineMathLatex("about \$pi\$ radians"))
         assertEquals(listOf("abc"), collectInlineMathLatex("var \$abc\$ end"))

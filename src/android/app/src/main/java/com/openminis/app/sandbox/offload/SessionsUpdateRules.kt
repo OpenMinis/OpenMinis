@@ -9,16 +9,12 @@ package com.openminis.app.sandbox.offload
 object SessionsUpdateRules {
 
     /**
-     * The session icon keys: the session's category, the 16 tiles of the Edit
-     * Session sheet (SessionListScreen.allCategories, iOS
-     * SessionEditSheet.categories). "" = the default icon. Matched after
+     * The session icon keys: the session's category, the tiles of the Edit
+     * Session sheet - [FEAT-261113-06] both read SessionCategoryCatalog (iOS
+     * SessionCategoryCatalog). "" = the default icon. Matched after
      * trimming and case-insensitively (src/shared/cli/sessions-update.md 2.1).
      */
-    val ICON_NAMES: List<String> = listOf(
-        "code", "writing", "research", "analysis", "creative", "chat",
-        "math", "translation", "health", "finance", "travel", "education",
-        "design", "productivity", "support", "other",
-    )
+    val ICON_NAMES: List<String> get() = com.openminis.app.data.SessionCategoryCatalog.keys
 
     const val INVALID_ARGUMENTS = "invalid_arguments"
     const val INVALID_ICON = "invalid_icon"
@@ -26,22 +22,31 @@ object SessionsUpdateRules {
     const val NOT_ALLOWED = "not_allowed"
     const val TITLE_AUTO_FAILED = "title_auto_failed"
 
+    /** [FEAT-261113-06] `--icon-auto`: no title model answered, or it timed out. */
+    const val ICON_AUTO_FAILED = "icon_auto_failed"
+
     data class Request(
         val title: String? = null,
         val titleAuto: Boolean = false,
         val group: String? = null,
         val icon: String? = null,
+        /** [FEAT-261113-06] --icon-auto: re-classify the icon alone. */
+        val iconAuto: Boolean = false,
     )
 
     data class Failure(val code: String, val message: String)
 
     /**
      * Argument errors, checked before the session is looked up, in this
-     * order: no field, --title with --title-auto, empty --title, bad --icon.
+     * order: no field, --icon with --icon-auto, --title with --title-auto,
+     * empty --title, bad --icon.
      */
     fun validate(r: Request): Failure? {
-        if (r.title == null && !r.titleAuto && r.group == null && r.icon == null) {
-            return Failure(INVALID_ARGUMENTS, "update needs at least one of --title, --title-auto, --group, --icon.")
+        if (r.title == null && !r.titleAuto && r.group == null && r.icon == null && !r.iconAuto) {
+            return Failure(INVALID_ARGUMENTS, "update needs at least one of --title, --title-auto, --group, --icon, --icon-auto.")
+        }
+        if (r.icon != null && r.iconAuto) {
+            return Failure(INVALID_ARGUMENTS, "--icon and --icon-auto cannot be used together.")
         }
         if (r.title != null && r.titleAuto) {
             return Failure(INVALID_ARGUMENTS, "--title and --title-auto cannot be used together.")
@@ -101,7 +106,8 @@ object SessionsUpdateRules {
     }
 
     sealed class Outcome {
-        data class Done(val after: Snapshot, val changed: List<String>) : Outcome()
+        /** [iconAuto]: the `icon_auto` value when --icon-auto ran, else null. */
+        data class Done(val after: Snapshot, val changed: List<String>, val iconAuto: String? = null) : Outcome()
         data class Failed(val code: String, val message: String) : Outcome()
     }
 }

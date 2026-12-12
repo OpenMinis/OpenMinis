@@ -208,7 +208,7 @@ check("both bridge unknown_path exits use the explanation",
 check("models.remove pre-check also accepts a legacy id",
       bridge.contains("|| !collection.fields(for: childId).isEmpty else {"))
 check("ModelsCollection paths carry the raw id",
-      models.components(separatedBy: "path: \"models.\\(id).").count - 1 == 12
+      models.components(separatedBy: "path: \"models.\\(id).").count - 1 == 14   // +2: temperatureOverride, topPOverride
         && !models.contains("pathSegment"))
 check("childIds and add() publish raw ids",
       models.contains("modelEntries.map(\\.id)") && models.contains("        return entry.id\n"))

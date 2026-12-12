@@ -184,18 +184,17 @@ class EmptyKeyRefreshTest {
     //
     // XAIDynamicCatalogTest drives the composed expression against a
     // MockWebServer. What is pinned here is that the composition is still the
-    // shape that test exercises, and that the built-in list is positioned as a
-    // FALLBACK rather than the answer.
+    // shape that test exercises, and that the built-in list is no longer the
+    // answer. [FIX-261103-01] It no longer stands in for a failed call either:
+    // a failure leaves the list alone, and only an empty instance is filled.
 
     @Test
-    fun `xAI refresh fetches live and falls back to the built-in list`() {
+    fun `xAI refresh fetches live and a failure does not bring in the built-in list`() {
         val repoSrc = src("data/repository/ProviderRepository.kt")
-        val branch = repoSrc.substringAfter("ProviderType.xAI -> OpenAIModelsApi.fetchModels(")
+        val branch = repoSrc.substringAfter("ProviderType.xAI -> openAIList(")
             .substringBefore("ProviderType.kimiCode")
-        assertTrue(
-            "the built-in list must be reachable only through ifEmpty {}",
-            branch.contains("ifEmpty") && branch.contains("XAIModelsApi.fetchModelsOAuth()"),
-        )
+        assertTrue("the live list is asked for", branch.contains("OpenAIModelsApi.fetchModelsDetailed("))
+        assertFalse("no stand-in inside the branch", branch.contains("ifEmpty"))
         // And it must not be the unconditional answer any more.
         assertFalse(
             "xAI must not return the built-in catalog directly",

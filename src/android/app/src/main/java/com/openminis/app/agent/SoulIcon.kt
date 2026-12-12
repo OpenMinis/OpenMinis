@@ -53,15 +53,6 @@ object SoulIcon {
     fun dataUri(png: ByteArray): String =
         DATA_URI_PREFIX + Base64.encodeToString(png, Base64.NO_WRAP)
 
-    /**
-     * Corner radius as a fraction of the icon's edge, matching iOS.
-     *
-     * Rounded, deliberately NOT a circle: at 18dp in the chat header a circle
-     * eats the corners of a small avatar. 22% is the platform app-icon
-     * proportion.
-     */
-    const val CORNER_RADIUS_FRACTION = 0.22f
-
     /** Why a picked image was refused. */
     enum class Rejection { UNREADABLE, TOO_LARGE }
 
@@ -71,14 +62,16 @@ object SoulIcon {
     }
 
     /**
-     * Normalize a picked bitmap into the stored form: centre-cropped to 1:1,
-     * downscaled to [STORED_PIXELS], PNG, base64 data URI.
+     * Normalize a bitmap into the stored form: centre-cropped to 1:1,
+     * downscaled to [STORED_PIXELS], PNG, base64 data URI. The Settings
+     * picker crops the square the user chose first ([SoulIconCropIO]), so
+     * this centre crop is then a no-op; `minis-config` sources use it as is.
      *
      * **Opaque images are accepted.** An earlier version refused anything
      * without an alpha channel, reasoning that an unframed opaque rectangle
      * reads as a broken tile. That reasoning was about PRESENTATION, so the
-     * fix belongs in the renderer — every image is now clipped to a rounded
-     * rectangle ([CORNER_RADIUS_FRACTION]) wherever it is drawn. With that in
+     * fix belongs in the renderer — every image is now clipped to a circle
+     * wherever it is drawn (FIX-261123-AVATAR-ANDROID; a rounded rectangle before). With that in
      * place the refusal only turned away most of the images a user might pick.
      * Follows iOS `fe2f3ae8b`, which reversed the same rule for the same
      * reason; the two platforms must agree, since the value syncs.

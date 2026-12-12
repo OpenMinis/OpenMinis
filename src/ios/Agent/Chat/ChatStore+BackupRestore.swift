@@ -12,7 +12,6 @@
 import Foundation
 import SQLite3
 import SwiftAnthropic
-import UIKit
 import os.log
 
 private let logger = AppLogger(category: "ChatStore")
@@ -78,12 +77,21 @@ extension ChatStore {
         }
         sqlite3_finalize(stmt)
 
+        // [FIX-261105-10] Lineage is COALESCE(incoming, local) whichever side
+        // wins the LWW: a package written before the field (nil) never erases
+        // it, and it never changes once set, so a local-newer row may still
+        // adopt it.
+        let incomingLineage = SessionLineage.normalized(session.lineage)
         if let local = localUpdatedAt {
-            guard incoming > local else { return .skippedLocalNewer }
+            guard incoming > local else {
+                if let incomingLineage { adoptLineageIfMissing(sessionId: session.id, lineage: incomingLineage) }
+                return .skippedLocalNewer
+            }
             let sql = """
                 UPDATE sessions SET title = ?, category = ?, model_id = ?, updated_at = ?,
                                     memory_enabled = ?, model_binding = ?, pinned_at = ?, folder_id = ?,
-                                    parent_session_id = ?, parent_tool_use_id = ?
+                                    parent_session_id = ?, parent_tool_use_id = ?, folder_source = ?,
+                                    lineage = COALESCE(?, lineage)
                 WHERE id = ?
                 """
             var up: OpaquePointer?
@@ -99,7 +107,10 @@ extension ChatStore {
                 bindText(up, 8, session.folderId)
                 bindText(up, 9, session.parentSessionId)
                 bindText(up, 10, session.parentToolUseId)
-                sqlite3_bind_text(up, 11, (session.id as NSString).utf8String, -1, nil)
+                // [FEAT-261104-01] nil for a package written before the field.
+                bindText(up, 11, session.folderId == nil ? nil : FolderSource.normalized(session.folderSource))
+                bindText(up, 12, incomingLineage)
+                sqlite3_bind_text(up, 13, (session.id as NSString).utf8String, -1, nil)
                 sqlite3_step(up)
             }
             sqlite3_finalize(up)
@@ -111,8 +122,8 @@ extension ChatStore {
         let sql = """
             INSERT INTO sessions (id, title, category, model_id, created_at, updated_at,
                                   memory_enabled, model_binding, pinned_at, folder_id,
-                                  parent_session_id, parent_tool_use_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                  parent_session_id, parent_tool_use_id, folder_source, lineage)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """
         var ins: OpaquePointer?
         if sqlite3_prepare_v2(db, sql, -1, &ins, nil) == SQLITE_OK {
@@ -129,10 +140,23 @@ extension ChatStore {
             bindText(ins, 10, session.folderId)
             bindText(ins, 11, session.parentSessionId)
             bindText(ins, 12, session.parentToolUseId)
+            bindText(ins, 13, session.folderId == nil ? nil : FolderSource.normalized(session.folderSource))
+            bindText(ins, 14, incomingLineage)
             sqlite3_step(ins)
         }
         sqlite3_finalize(ins)
         return .inserted
+    }
+
+    /// [FIX-261105-10] Fill a missing lineage; an existing one is kept.
+    private func adoptLineageIfMissing(sessionId: String, lineage: String) {
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, "UPDATE sessions SET lineage = ? WHERE id = ? AND lineage IS NULL", -1, &stmt, nil) == SQLITE_OK {
+            sqlite3_bind_text(stmt, 1, (lineage as NSString).utf8String, -1, nil)
+            sqlite3_bind_text(stmt, 2, (sessionId as NSString).utf8String, -1, nil)
+            sqlite3_step(stmt)
+        }
+        sqlite3_finalize(stmt)
     }
 
     // MARK: - Messages
@@ -151,7 +175,9 @@ extension ChatStore {
                         // restore so a restored package keeps its attribution.
                         // nil for packages written before the fields existed.
                         modelId: String? = nil, modelDisplayName: String? = nil,
-                        providerType: String? = nil, providerInstanceId: String? = nil) -> RestoreOutcome {
+                        providerType: String? = nil, providerInstanceId: String? = nil,
+                        // [FIX-261029-09] nil for packages written before it existed.
+                        sentTime: String? = nil) -> RestoreOutcome {
         var exists = false
         var stmt: OpaquePointer?
         if sqlite3_prepare_v2(db, "SELECT id FROM sessions WHERE id = ?", -1, &stmt, nil) == SQLITE_OK {
@@ -181,8 +207,8 @@ extension ChatStore {
             INSERT OR REPLACE INTO messages
               (id, session_id, role, parts_json, created_at, token_usage, sort_order,
                reasoning_content, stream_interrupt_count, updated_at, part_flags,
-               model_id, model_display_name, provider_type, provider_instance_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \(Self.partFlagsSQLExpr("?4")), ?, ?, ?, ?)
+               model_id, model_display_name, provider_type, provider_instance_id, sent_time)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \(Self.partFlagsSQLExpr("?4")), ?, ?, ?, ?, ?)
             """
         var ins: OpaquePointer?
         var outcome: RestoreOutcome = localUpdated == nil ? .inserted : .updated
@@ -201,6 +227,7 @@ extension ChatStore {
             bindText(ins, 12, modelDisplayName)
             bindText(ins, 13, providerType)
             bindText(ins, 14, providerInstanceId)
+            bindText(ins, 15, sentTime)
             if sqlite3_step(ins) != SQLITE_DONE {
                 logger.warning("[Restore] message insert failed id=\(id.prefix(8)): \(String(cString: sqlite3_errmsg(db)))")
                 outcome = .skippedNoParent

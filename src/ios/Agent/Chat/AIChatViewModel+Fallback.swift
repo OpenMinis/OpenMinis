@@ -40,6 +40,8 @@ extension AIChatViewModel {
         Self.retryDelaysFor(error: error, hasGroup: hasGroup)
     }
 
+    /// `afterAbandoned`: the request being re-sent was given up on after it
+    /// went out (a stall, a stream that broke) - see the parameter below.
     func streamWithAutoRetry(
         provider initialProvider: any AgentProvider,
         messages: [AgentMessage],
@@ -48,21 +50,29 @@ extension AIChatViewModel {
         maxTokens: Int,
         chatMessage: ChatMessage?,
         delays: [Int]? = nil,
-        entryId: String? = nil
+        entryId: String? = nil,
+        afterAbandoned: Error? = nil
     ) async throws -> AsyncThrowingStream<AgentStreamEvent, Error> {
-        var lastError: Error?
+        // [FIX-261029-08] A request given up on after it went out is re-sent
+        // after the ladder's first wait (3 s), not at once: the server may
+        // still be releasing it. GH #503: a 300k-token request cancelled by
+        // the 120 s watchdog was re-sent 70 ms later and a local server that
+        // runs one generation at a time answered 429. The re-send used to be
+        // immediate so it would hit the prompt cache; a 3 s wait keeps that.
+        var lastError: Error? = afterAbandoned
         var currentProvider = initialProvider
         // [T-provider-live-check] The entry `currentProvider` was built for,
         // so each attempt can ask whether its provider instance still exists.
         var checkedEntryId = entryId
         let retryDelays = delays ?? Self.retryDelays
-        for attempt in 0...retryDelays.count {
+        for attempt in (afterAbandoned == nil ? 0 : 1)...retryDelays.count {
             if attempt > 0 {
                 // [T-stop-queued-cancel-error] A stopped turn must not start a
                 // countdown: the failure it would show is most likely the
                 // Stop itself, and Stop has already reset the retry counters.
                 try Task.checkCancellation()
                 let delay = retryDelays[attempt - 1]
+                self.autoRetryMax = retryDelays.count
                 self.autoRetryAttempt = attempt
                 // Show the network error on the message during countdown
                 if let lastError {
@@ -124,18 +134,36 @@ extension AIChatViewModel {
                     logger.error("🔀ROUTE auto-retry: entry=\(checkedEntryId ?? "nil") \(String(describing: hit.problem)) instance=\(hit.identity.instanceId) — not sending")
                     throw LLMError.providerError(message: ProviderAvailabilityRules.message(hit.problem, identity: hit.identity))
                 }
-                let stream = try await currentProvider.streamAgentMessage(
-                    messages: messages,
-                    systemPrompt: systemPrompt,
-                    tools: tools,
-                    maxTokens: maxTokens,
-                    thinkingLevel: thinkLvl
-                )
+                // [FEAT-261031-01] Record only: the provider's pumps see this
+                // trace through the task-local; the agent loop claims it.
+                let trace = StreamTraceRecorder.start(owner: ObjectIdentifier(self))
+                let stream = try await StreamTraceRecorder.$current.withValue(trace) {
+                    do {
+                        return try await currentProvider.streamAgentMessage(
+                            messages: messages,
+                            systemPrompt: systemPrompt,
+                            tools: tools,
+                            maxTokens: maxTokens,
+                            thinkingLevel: thinkLvl
+                        )
+                    } catch {
+                        // [FEAT-261031-02] No stream to claim: end the trace.
+                        trace.abandon(error: error, userStopped: userDidCancel || Task.isCancelled)
+                        throw error
+                    }
+                }
                 if attempt > 0 {
                     RetryLogStore.shared.resolvePending(key: retryLogKey, outcome: .succeeded, kind: .autoRetry)
                 }
                 self.autoRetryAttempt = 0
                 return stream
+            } catch let error as LLMError where error.isRetryable
+                        && StopRouting.endsRun(taskCancelled: Task.isCancelled, userStopped: userDidCancel) {
+                // [FIX-261031-04] A user Stop is not a network error to retry:
+                // the run ends here.
+                logger.info("🔀ROUTE user stop: no auto-retry (\(error.localizedDescription))")
+                StreamTraceRegistry.shared.noteUserStop(fallback: "suppressed", at: "retry")
+                throw CancellationError()
             } catch let error as LLMError where error.isRetryable {
                 lastError = error
                 continue
@@ -152,6 +180,47 @@ extension AIChatViewModel {
         throw lastError!
     }
 
+
+    // MARK: - Same-model retry after HTTP 429
+
+    /// [FIX-261029-08] Whether the group still has a member to move to after
+    /// `entryId` (one not tried in this call). With none - no group at all,
+    /// a one-member group, everyone else tried - a 429 is answered by one
+    /// wait-and-retry on the same model instead of a fallback.
+    func hasUntriedFallback(groupId: String?, entryId: String?, tried: Set<String>) -> Bool {
+        guard let gid = groupId, let eid = entryId,
+              let group = ProviderConfigStore.shared.group(for: gid),
+              let next = ModelGroupRouter.nextFallback(group: group, currentEntryId: eid, store: ProviderConfigStore.shared)
+        else { return false }
+        return !tried.contains(next)
+    }
+
+    /// [FIX-261029-08] The countdown before the one same-model retry after a
+    /// 429 (`RateLimitInfo.sameModelRetryDelay`), shown like the auto-retry
+    /// countdown: the error on the row and "Retry in Ns".
+    func waitBeforeRateLimitRetry(seconds: Int, error: LLMError, chatMessage: ChatMessage?) async throws {
+        try Task.checkCancellation()
+        logger.info("🔁ROUTE HTTP 429, no other model to move to — retrying the same model in \(seconds)s")
+        self.autoRetryMax = 1
+        self.autoRetryAttempt = 1
+        chatMessage?.error = error.errorDescription
+        RetryLogStore.shared.record(RetryLogEvent(
+            kind: .autoRetry,
+            attempt: 1, maxAttempts: 1, delaySeconds: seconds,
+            reason: Self.retryLogReason(error),
+            model: retryLogModelLabel(entryId: resolveCurrentEntry()?.id)
+        ), key: retryLogKey)
+        defer {
+            self.autoRetryAttempt = 0
+            self.autoRetryCountdown = 0
+            chatMessage?.error = nil
+        }
+        for remaining in stride(from: seconds, through: 1, by: -1) {
+            self.autoRetryCountdown = remaining
+            try await Task.sleep(nanoseconds: 1_000_000_000)
+            try Task.checkCancellation()
+        }
+    }
 
     // MARK: - Exhausted-group error
 
@@ -197,17 +266,48 @@ extension AIChatViewModel {
         lastContextTokens: Int = 0,
         chatMessage: ChatMessage?,
         activeGroupId: inout String?,
-        activeEntryId: inout String?
+        activeEntryId: inout String?,
+        priorError: LLMError? = nil,
+        retryLadderSpent: Bool = false
     ) async throws -> AsyncThrowingStream<AgentStreamEvent, Error> {
         var currentProvider = initialProvider
+        // [FIX-261106-09] (INV-261106-03 P0) Whether this request already ran
+        // the auto-retry ladder - here, or before it was handed to us (a
+        // mid-stream break that spent the ladder). Under the Always strategy a
+        // member with nowhere to fall back to gets the ladder at most once, so
+        // always -> ladder -> always cannot repeat.
+        var alwaysLadderSpent = retryLadderSpent
         var currentSystemPrompt = initialSystemPrompt
         var currentEntryId = activeEntryId
         var triedEntries: Set<String> = []
         if let eid = currentEntryId { triedEntries.insert(eid) }
+        // [FIX-261029-04] What is sent; fewer image bytes after a too-large
+        // refusal (rebudgetAfterTooLarge). A stream that broke with one comes
+        // back here as `priorError`, so this request is already the smaller one.
+        var requestMessages = messages
+        if let prior = priorError, let rebuilt = try rebudgetAfterTooLarge(prior, messages: requestMessages) {
+            requestMessages = rebuilt
+        }
+
+        // [FIX-261029-08] `priorError` is why the caller is asking again. When
+        // it is a 429 and there is no other member to move to, this request is
+        // the one same-model retry, so it waits first (Retry-After, or the
+        // short default) - it used to go out at once and meet the same 429
+        // (GH #503: 1.6 s later). A Retry-After over the limit ends here.
+        var sameModelRateLimitRetried = false
+        /// What started this call's re-sends, kept for a 429 that ends them.
+        var carriedCause: Error? = priorError
+        if let prior = priorError, let info = prior.rateLimitInfo,
+           !hasUntriedFallback(groupId: activeGroupId, entryId: currentEntryId, tried: triedEntries) {
+            guard let delay = info.sameModelRetryDelay else { throw prior }
+            sameModelRateLimitRetried = true
+            try await waitBeforeRateLimitRetry(seconds: delay, error: prior, chatMessage: chatMessage)
+        }
 
         do {
             let _aeid = activeEntryId; let _agid = activeGroupId
-            logger.info("🔀ROUTE start: activeEntryId=\(_aeid ?? "nil") activeGroupId=\(_agid ?? "nil") provider=\(initialProvider.name)")
+            let _strategy = _agid.flatMap { ProviderConfigStore.shared.group(for: $0) }?.fallbackStrategy.rawValue ?? "none"
+            logger.info("🔀ROUTE start: activeEntryId=\(_aeid ?? "nil") activeGroupId=\(_agid ?? "nil") strategy=\(_strategy) provider=\(initialProvider.name)")
         }
 
         while true {
@@ -280,7 +380,7 @@ extension AIChatViewModel {
                 }
             }
             do {
-                logger.info("🔀ROUTE trying entry=\(currentEntryId ?? "nil") provider=\(currentProvider.name) tried=\(triedEntries)")
+                logger.info("🔀ROUTE trying entry=\(currentEntryId ?? "nil") strategy=\(activeGroupId.flatMap { ProviderConfigStore.shared.group(for: $0) }?.fallbackStrategy.rawValue ?? "none") provider=\(currentProvider.name) tried=\(triedEntries)")
                 // First attempt: call provider directly (no auto-retry) so we can
                 // distinguish fallbackable errors from network errors.
                 let currentModel = currentEntryId.flatMap { ProviderConfigStore.shared.entry(for: $0)?.model } ?? model
@@ -297,13 +397,23 @@ extension AIChatViewModel {
                 if let eid = currentEntryId, let entry = ProviderConfigStore.shared.entry(for: eid) {
                     thinkLvl = min(thinkLvl, entry.effectiveMaxThinkingLevel)
                 }
-                let stream = try await currentProvider.streamAgentMessage(
-                    messages: messages,
-                    systemPrompt: currentSystemPrompt,
-                    tools: tools,
-                    maxTokens: maxTok,
-                    thinkingLevel: thinkLvl
-                )
+                // [FEAT-261031-01] As in streamWithAutoRetry: record only.
+                let trace = StreamTraceRecorder.start(owner: ObjectIdentifier(self))
+                let stream = try await StreamTraceRecorder.$current.withValue(trace) {
+                    do {
+                        return try await currentProvider.streamAgentMessage(
+                            messages: requestMessages,
+                            systemPrompt: currentSystemPrompt,
+                            tools: tools,
+                            maxTokens: maxTok,
+                            thinkingLevel: thinkLvl
+                        )
+                    } catch {
+                        // [FEAT-261031-02] No stream to claim: end the trace.
+                        trace.abandon(error: error, userStopped: userDidCancel || Task.isCancelled)
+                        throw error
+                    }
+                }
                 // Success — update binding if we fell back to a different entry
                 let prevEntryId = activeEntryId
                 if currentEntryId != activeEntryId, let currentEntryId,
@@ -341,7 +451,35 @@ extension AIChatViewModel {
                     logger.info("🔀ROUTE success with original entry=\(currentEntryId ?? "nil")")
                 }
                 return stream
-            } catch let error as LLMError where error.isFallbackable {
+            } catch let rawError as LLMError where rawError.isFallbackable {
+                // [FIX-261029-08] A 429 that answered a re-send keeps what made
+                // the re-send necessary, for the message.
+                let error = rawError.withRateLimitCause(carriedCause)
+                if StopRouting.endsRun(taskCancelled: Task.isCancelled, userStopped: userDidCancel) {
+                    // [FIX-261031-04] Stopped by the user: no next member.
+                    logger.info("🔀ROUTE user stop: no fallback (\(error.localizedDescription))")
+                    StreamTraceRegistry.shared.noteUserStop(fallback: "suppressed", at: "route")
+                    throw CancellationError()
+                }
+                // [FIX-261029-04] (OpenMinis#485) Refused for its byte size:
+                // the same model gets the request again with fewer image
+                // bytes. No fallback - the other members sit behind the same
+                // body cap, and the unchanged request is what wedged the
+                // session. Throws the final error once no image is left.
+                if let rebuilt = try rebudgetAfterTooLarge(error, messages: requestMessages) {
+                    requestMessages = rebuilt
+                    continue
+                }
+                // [FIX-261029-08] A 429 with no other member to move to: wait
+                // and retry this model once, instead of failing - or, as the
+                // limited strategy's "fallback" with no group did, re-sending
+                // at once.
+                if let delay = error.rateLimitInfo?.sameModelRetryDelay, !sameModelRateLimitRetried,
+                   !hasUntriedFallback(groupId: activeGroupId, entryId: currentEntryId, tried: triedEntries) {
+                    sameModelRateLimitRetried = true
+                    try await waitBeforeRateLimitRetry(seconds: delay, error: error, chatMessage: chatMessage)
+                    continue
+                }
                 // Provider-level error (rate limit, invalid key, provider rejection):
                 // immediately try next model in group without retry countdown.
                 logger.error("🔀ROUTE entry=\(currentEntryId ?? "nil") fallbackable error: \(error.localizedDescription)")
@@ -367,7 +505,7 @@ extension AIChatViewModel {
                 guard let nextEntryId,
                       !triedEntries.contains(nextEntryId),
                       let nextEntry = ProviderConfigStore.shared.entry(for: nextEntryId) else {
-                    logger.error("🔀ROUTE exhausted: nextEntryId=\(nextEntryId ?? "nil") alreadyTried=\(nextEntryId.map { triedEntries.contains($0) } ?? false)")
+                    logger.error("🔀ROUTE strategy=\(group.fallbackStrategy.rawValue) exhausted: nextEntryId=\(nextEntryId ?? "nil") alreadyTried=\(nextEntryId.map { triedEntries.contains($0) } ?? false)")
                     let skipped = ModelGroupRouter.unavailableMembers(group: group, store: ProviderConfigStore.shared)
                     fallbackReasons.append(contentsOf: skipped)
                     throw groupExhaustedError(fallbackTrail: fallbackReasons, finalError: error)
@@ -388,12 +526,46 @@ extension AIChatViewModel {
                 currentSystemPrompt = rebuiltPrompt
                 // continue loop — will try next entry immediately
             } catch {
+                if StopRouting.endsRun(taskCancelled: Task.isCancelled, userStopped: userDidCancel) {
+                    // [FIX-261031-04] A Stop cancels the request, and its
+                    // "Request was cancelled" used to read as an error here:
+                    // the always strategy walked the whole group (each member
+                    // failing at once, cancelled too), the limited one went
+                    // to the retry ladder. The run ends instead.
+                    logger.info("🔀ROUTE user stop: no fallback, no retry (\(error.localizedDescription))")
+                    StreamTraceRegistry.shared.noteUserStop(fallback: "suppressed", at: "route")
+                    throw CancellationError()
+                }
                 // Check if group uses "always" fallback strategy — if so, treat all
                 // errors as immediately fallbackable (skip auto-retry on current model).
                 let groupFallbackStrategy = activeGroupId
                     .flatMap { ProviderConfigStore.shared.group(for: $0) }?.fallbackStrategy ?? .limited
-                if groupFallbackStrategy == .always {
-                    logger.error("🔀ROUTE entry=\(currentEntryId ?? "nil") always-strategy, immediate fallback for: \(error.localizedDescription)")
+                // [FIX-261106-09] (INV-261106-03 P0) Always with nowhere to go
+                // (a one-member group, or every other member unusable or
+                // already tried): a network-type error takes the same retry
+                // ladder as the limited strategy, once, instead of failing at
+                // once. A member to move to still gets the request right away.
+                let alwaysStep: AlwaysStrategyRetryRule.Step = {
+                    guard groupFallbackStrategy == .always else { return .advance }
+                    let store = ProviderConfigStore.shared
+                    let hasUntriedNext: Bool = {
+                        guard let gid = activeGroupId, let eid = currentEntryId,
+                              let group = store.group(for: gid),
+                              let next = ModelGroupRouter.nextFallback(group: group, currentEntryId: eid, store: store),
+                              !triedEntries.contains(next), store.entry(for: next) != nil else { return false }
+                        return true
+                    }()
+                    return AlwaysStrategyRetryRule.preStream(
+                        isRetryable: (error as? LLMError)?.isRetryable == true,
+                        hasUntriedNext: hasUntriedNext,
+                        ladderSpent: alwaysLadderSpent)
+                }()
+                if groupFallbackStrategy == .always, alwaysStep == .retryLadder {
+                    alwaysLadderSpent = true
+                    logger.error("🔀ROUTE entry=\(currentEntryId ?? "nil") strategy=always no other member to fall back to — using auto-retry ladder for: \(error.localizedDescription)")
+                    // Falls through to the auto-retry ladder below.
+                } else if groupFallbackStrategy == .always {
+                    logger.error("🔀ROUTE entry=\(currentEntryId ?? "nil") strategy=always immediate fallback for: \(error.localizedDescription)")
                     if let eid = currentEntryId, let entry = ProviderConfigStore.shared.entry(for: eid) {
                         let inst = ProviderConfigStore.shared.instance(for: entry.providerInstanceId)?.label ?? entry.model.provider
                         fallbackReasons.append((model: entry.model.displayName, instance: inst, reason: (error as? LLMError)?.fallbackReason ?? AppLocalized("Error")))
@@ -416,7 +588,7 @@ extension AIChatViewModel {
                     guard let nextEntryId,
                           !triedEntries.contains(nextEntryId),
                           let nextEntry = ProviderConfigStore.shared.entry(for: nextEntryId) else {
-                        logger.error("🔀ROUTE always-strategy exhausted: nextEntryId=\(nextEntryId ?? "nil") alreadyTried=\(nextEntryId.map { triedEntries.contains($0) } ?? false)")
+                        logger.error("🔀ROUTE strategy=always exhausted: nextEntryId=\(nextEntryId ?? "nil") alreadyTried=\(nextEntryId.map { triedEntries.contains($0) } ?? false)")
                         let skipped = ModelGroupRouter.unavailableMembers(group: group, store: ProviderConfigStore.shared)
                         fallbackReasons.append(contentsOf: skipped)
                         throw groupExhaustedError(fallbackTrail: fallbackReasons, finalError: error)
@@ -440,7 +612,7 @@ extension AIChatViewModel {
                 // Network error, unknown error, etc.: use auto-retry with countdown
                 // on the *current* entry first. If retries are exhausted, fallback to
                 // the next model in the group.
-                logger.error("🔀ROUTE entry=\(currentEntryId ?? "nil") non-fallbackable error, using auto-retry: \(error.localizedDescription)")
+                logger.error("🔀ROUTE entry=\(currentEntryId ?? "nil") strategy=\(groupFallbackStrategy.rawValue) non-fallbackable error, using auto-retry: \(error.localizedDescription)")
                 // [T-fallback-503-budget] The short ladder is only worth taking
                 // when there is somewhere to fall back TO. Gating on "has a
                 // group" alone cut a single-member group (or one whose other
@@ -458,10 +630,11 @@ extension AIChatViewModel {
                     logger.info("🔀ROUTE HTTP \(code) from the server — short retry budget \(Self.serverCapacityRetryDelays)s before falling back")
                 }
                 let retryModel = currentEntryId.flatMap { ProviderConfigStore.shared.entry(for: $0)?.model } ?? model
+                let retryCause = error
                 do {
                     let stream = try await streamWithAutoRetry(
                         provider: currentProvider,
-                        messages: messages,
+                        messages: requestMessages,
                         systemPrompt: currentSystemPrompt,
                         tools: tools,
                         maxTokens: dynamicMaxTokens(provider: currentProvider, model: retryModel, lastContextTokens: lastContextTokens),
@@ -490,7 +663,20 @@ extension AIChatViewModel {
                         }
                     }
                     return stream
-                } catch {
+                } catch let rawRetryError {
+                    // [FIX-261029-08] The re-sends may have ended on a 429 (a
+                    // server still busy with the request before): name what
+                    // started them, and give that 429 its one waited retry
+                    // when there is no other member to move to.
+                    let error: Error = (rawRetryError as? LLMError)?.withRateLimitCause(retryCause) ?? rawRetryError
+                    if let llm = error as? LLMError, let delay = llm.rateLimitInfo?.sameModelRetryDelay,
+                       !sameModelRateLimitRetried,
+                       !hasUntriedFallback(groupId: activeGroupId, entryId: currentEntryId, tried: triedEntries) {
+                        sameModelRateLimitRetried = true
+                        carriedCause = llm
+                        try await waitBeforeRateLimitRetry(seconds: delay, error: llm, chatMessage: chatMessage)
+                        continue
+                    }
                     // Auto-retry exhausted — attempt group fallback
                     logger.error("🔀ROUTE auto-retry exhausted for entry=\(currentEntryId ?? "nil"), attempting group fallback")
                     if let eid = currentEntryId, let entry = ProviderConfigStore.shared.entry(for: eid) {
@@ -515,7 +701,7 @@ extension AIChatViewModel {
                     guard let nextEntryId,
                           !triedEntries.contains(nextEntryId),
                           let nextEntry = ProviderConfigStore.shared.entry(for: nextEntryId) else {
-                        logger.error("🔀ROUTE exhausted all entries after retry: nextEntryId=\(nextEntryId ?? "nil") alreadyTried=\(nextEntryId.map { triedEntries.contains($0) } ?? false)")
+                        logger.error("🔀ROUTE strategy=\(groupFallbackStrategy.rawValue) exhausted all entries after retry: nextEntryId=\(nextEntryId ?? "nil") alreadyTried=\(nextEntryId.map { triedEntries.contains($0) } ?? false)")
                         let skipped = ModelGroupRouter.unavailableMembers(group: group, store: ProviderConfigStore.shared)
                         fallbackReasons.append(contentsOf: skipped)
                         throw groupExhaustedError(fallbackTrail: fallbackReasons, finalError: error)
@@ -546,6 +732,21 @@ extension AIChatViewModel {
     /// (HTTP 200 but no content blocks). This handles the case where one provider
     /// is silently failing (e.g. Anthropic overloaded returning empty SSE) and the
     /// group should advance to a different provider (e.g. OpenAI).
+    ///
+    /// [T-b13-empty-fallback] The loop itself is `EmptyResponseGroupLoop.run`
+    /// (below). Before, advancing after an empty response changed only
+    /// `activeEntryId`: the provider passed back into streamWithGroupFallback
+    /// was still the one this function was called with, so the "next member"
+    /// request went to the model that had just returned empty - the trail
+    /// blamed members that were never called, the session was rebound to one
+    /// of them, and the run ended with "empty response" (B13 R1). Each advance
+    /// now builds the next member's provider and system prompt, exactly as
+    /// streamWithGroupFallback's own error branches do.
+    ///
+    /// [T-b13-always-skip] `skipCurrent`: the member in `activeEntryId` has
+    /// already failed (the caller's request came back empty or broke) and must
+    /// not be asked again - the "Always" strategy. The loop then starts at the
+    /// next member; with no other member it asks the current one, as before.
     func streamWithGroupFallbackUntilContent(
         provider: any AgentProvider,
         messages: [AgentMessage],
@@ -557,118 +758,256 @@ extension AIChatViewModel {
         chatMessage: ChatMessage?,
         msgIdx: Int,
         activeGroupId: inout String?,
-        activeEntryId: inout String?
+        activeEntryId: inout String?,
+        skipCurrent: Bool = false,
+        priorError: LLMError? = nil,
+        retryLadderSpent: Bool = false
     ) async throws -> StreamResult {
-        // Track entries we've gotten empty responses from to avoid infinite loops.
-        var emptyResponseEntries: Set<String> = []
-
-        while true {
-            let fbStream = try await streamWithGroupFallback(
-                provider: provider,
-                messages: messages,
-                baseSystemPrompt: baseSystemPrompt,
-                systemPrompt: systemPrompt,
-                tools: tools,
-                model: model,
-                lastContextTokens: lastContextTokens,
-                chatMessage: chatMessage,
-                activeGroupId: &activeGroupId,
-                activeEntryId: &activeEntryId
-            )
-            let result = try await processStreamEvents(
-                stream: fbStream,
-                msgIdx: msgIdx,
-                provider: provider
-            )
-
-            // Empty-response detection: HTTP 200 + stream finished, but no text,
-            // no tool calls, no reasoning. Some providers (e.g. OpenAI gpt-5.5
-            // on long contexts) emit `finish_reason=stop` with zero output, which
-            // the provider maps to `.endTurn`. Treat any such "ghost" turn as
-            // empty regardless of the reported stopReason — only `.maxTokens` is
-            // excluded since it has its own surfaced error path. `.toolUse` is
-            // implicitly excluded because toolEntries would be non-empty.
-            let hasReasoning = !(result.reasoningContent ?? "").isEmpty
-            let isEmpty = result.assistantText.isEmpty && result.toolEntries.isEmpty
-                && !hasReasoning && !result.isStreamInterrupted
-                && result.stopReason != .maxTokens
-
-            guard isEmpty else { return result }
-
-            // Empty response — record this entry and force-fail so the next
-            // streamWithGroupFallback call advances to a different entry.
-            let entryKey = activeEntryId ?? "unknown"
-            logger.error("🔀ROUTE-CONTENT entry=\(entryKey) returned empty response, advancing")
-            if let eid = activeEntryId, let entry = ProviderConfigStore.shared.entry(for: eid) {
-                let inst = ProviderConfigStore.shared.instance(for: entry.providerInstanceId)?.label ?? entry.model.provider
-                fallbackReasons.append((model: entry.model.displayName, instance: inst, reason: AppLocalized("Empty response")))
+        let store = ProviderConfigStore.shared
+        var currentSystemPrompt = systemPrompt
+        // [FIX-261029-08] Only the first request answers `priorError`.
+        var pendingPriorError = priorError
+        var idx = msgIdx
+        /// The assistant row may have moved while we awaited (reload, delete,
+        /// compaction): find it again by id, as the agent loop does.
+        func resyncIndex() throws {
+            guard let chatMessage else { return }
+            if idx < self.messages.count, self.messages[idx].id == chatMessage.id { return }
+            guard let found = self.messages.firstIndex(where: { $0.id == chatMessage.id }) else {
+                logger.error("🔀ROUTE-CONTENT assistant message id=\(chatMessage.id) vanished (count=\(self.messages.count)) — aborting")
+                throw LLMError.transientError(message: "Server returned an empty response (overloaded or upstream error)")
             }
-
-            emptyResponseEntries.insert(entryKey)
-
-            // Check if we've exhausted all entries
-            if let gid = activeGroupId, let group = ProviderConfigStore.shared.group(for: gid) {
-                let available = group.memberEntryIds.filter { !emptyResponseEntries.contains($0) }
-                if available.isEmpty {
-                    logger.error("🔀ROUTE-CONTENT all entries returned empty, giving up")
-                    return result  // Return the empty result — caller will surface the error
-                }
-            } else {
-                return result  // No group context — can't fallback further
-            }
-
-            // Clear the incomplete in-flight tail before trying the next entry.
-            // [T-ios-stream-retry-text-disappear] Bound the clear to the
-            // uncommitted tail (>= committedBlockCount) so text/tool blocks
-            // already committed+persisted by earlier rounds of this loop stay on
-            // screen — the old unbounded removeAll wiped them from the UI on a
-            // mid-stream fallback even though they were still in the DB.
-            await MainActor.run {
-                guard msgIdx < self.messages.count else { return }
-                AIChatViewModel.clearUncommittedStreamTail(self.messages[msgIdx], committedBlockCount: self.committedBlockCount)
-            }
-
-            // Throw a fallbackable error so streamWithGroupFallback skips the
-            // current entry and picks the next one.
-            // We catch it immediately in the next loop iteration.
-            // But wait — streamWithGroupFallback creates its own triedEntries...
-            // We need to make the current entry "fail" from streamWithGroupFallback's
-            // perspective. The simplest way: temporarily disable the entry? No.
-            // Better: just call streamWithGroupFallback again — it starts fresh with
-            // triedEntries = {activeEntryId}. If the activeEntryId hasn't changed,
-            // it will try the same entry again.
-            //
-            // Fix: update activeEntryId to force streamWithGroupFallback to start
-            // from a different entry. We do this by finding the next available entry
-            // ourselves and updating the binding.
-            if let gid = activeGroupId, let currentEid = activeEntryId,
-               let group = ProviderConfigStore.shared.group(for: gid) {
-                let nextEid = ModelGroupRouter.nextFallback(
-                    group: group, currentEntryId: currentEid, store: ProviderConfigStore.shared
-                )
-                if let nextEid, !emptyResponseEntries.contains(nextEid) {
-                    logger.info("🔀ROUTE-CONTENT manually advancing: \(currentEid) → \(nextEid)")
-                    activeEntryId = nextEid
-                    // [T-ios-switch-model-fallback-clobber] A pending user switch owns
-                    // the binding; this path has the widest window (the whole empty
-                    // stream was consumed before it runs).
-                    if let sid = sessionId, !pendingModelSwitch {
-                        let binding = SessionModelBinding(
-                            sessionId: sid,
-                            primarySource: .group(groupId: gid, resolvedEntryId: nextEid),
-                            subModelSource: ProviderConfigStore.shared.binding(for: sid)?.subModelSource
-                        )
-                        ProviderConfigStore.shared.setBinding(binding, for: sid)
-                    }
-                } else {
-                    logger.error("🔀ROUTE-CONTENT no more untried entries")
-                    return result
-                }
-            }
+            idx = found
         }
+
+        return try await EmptyResponseGroupLoop.run(
+            provider: provider,
+            entryId: activeEntryId,
+            skipCurrent: skipCurrent,
+            members: { [activeGroupId] in
+                activeGroupId.flatMap { store.group(for: $0) }?.memberEntryIds
+            },
+            next: { [activeGroupId] current in
+                guard let group = activeGroupId.flatMap({ store.group(for: $0) }) else { return nil }
+                return ModelGroupRouter.nextFallback(group: group, currentEntryId: current, store: store)
+            },
+            makeProvider: { entryId in
+                guard let entry = store.entry(for: entryId) else { return nil }
+                let next = await self.makeAgentProvider(for: entry)
+                // Rebuild system prompt for the new model's capabilities
+                var rebuiltPrompt = baseSystemPrompt
+                if let capFragment = entry.model.capabilityPromptFragment {
+                    rebuiltPrompt += "\n\n" + capFragment
+                }
+                if let behaviorFragment = entry.model.agentBehaviorPromptFragment {
+                    rebuiltPrompt += "\n\n" + behaviorFragment
+                }
+                currentSystemPrompt = rebuiltPrompt
+                return next
+            },
+            request: { roundProvider, _ in
+                let fbStream = try await self.streamWithGroupFallback(
+                    provider: roundProvider,
+                    messages: messages,
+                    baseSystemPrompt: baseSystemPrompt,
+                    systemPrompt: currentSystemPrompt,
+                    tools: tools,
+                    model: model,
+                    lastContextTokens: lastContextTokens,
+                    chatMessage: chatMessage,
+                    activeGroupId: &activeGroupId,
+                    activeEntryId: &activeEntryId,
+                    priorError: pendingPriorError,
+                    retryLadderSpent: retryLadderSpent
+                )
+                pendingPriorError = nil
+                // streamWithGroupFallback may have moved on by itself after an
+                // error; the stream then comes from that member's provider.
+                var usedProvider = roundProvider
+                if let landed = activeEntryId, let entry = store.entry(for: landed),
+                   entry.model.id != roundProvider.model.id {
+                    usedProvider = await self.makeAgentProvider(for: entry)
+                }
+                try resyncIndex()
+                let result = try await self.processStreamEvents(
+                    stream: fbStream,
+                    msgIdx: idx,
+                    provider: usedProvider,
+                    promptTokens: lastContextTokens
+                )
+                return (result, activeEntryId, usedProvider)
+            },
+            isEmpty: { Self.isEmptyStreamResult($0) },
+            onEmpty: { entryId in
+                // Empty response — record this entry so the trail says what
+                // actually came back empty.
+                logger.error("🔀ROUTE-CONTENT entry=\(entryId ?? "unknown") returned empty response, advancing")
+                if let eid = entryId, let entry = store.entry(for: eid) {
+                    let inst = store.instance(for: entry.providerInstanceId)?.label ?? entry.model.provider
+                    fallbackReasons.append((model: entry.model.displayName, instance: inst, reason: AppLocalized("Empty response")))
+                }
+            },
+            onAdvance: { from, to in
+                // Clear the incomplete in-flight tail before trying the next entry
+                // (only when actually moving on: an empty result that is given
+                // up on keeps its tail, e.g. a reasoning-only turn, as before).
+                // [T-ios-stream-retry-text-disappear] Bound the clear to the
+                // uncommitted tail (>= committedBlockCount) so text/tool blocks
+                // already committed+persisted by earlier rounds of this loop stay on
+                // screen — the old unbounded removeAll wiped them from the UI on a
+                // mid-stream fallback even though they were still in the DB.
+                let row = idx
+                await MainActor.run {
+                    guard row < self.messages.count else { return }
+                    AIChatViewModel.clearUncommittedStreamTail(self.messages[row], committedBlockCount: self.committedBlockCount)
+                }
+                logger.info("🔀ROUTE-CONTENT manually advancing: \(from) → \(to)")
+                activeEntryId = to
+                // [T-ios-switch-model-fallback-clobber] A pending user switch owns
+                // the binding; this path has the widest window (the whole empty
+                // stream was consumed before it runs).
+                if let gid = activeGroupId, let sid = sessionId, !pendingModelSwitch {
+                    let binding = SessionModelBinding(
+                        sessionId: sid,
+                        primarySource: .group(groupId: gid, resolvedEntryId: to),
+                        subModelSource: store.binding(for: sid)?.subModelSource
+                    )
+                    ProviderConfigStore.shared.setBinding(binding, for: sid)
+                }
+            },
+            onRound: { round, roundProvider, entryId in
+                // [T-b13-empty-fallback] The provider this round's request will
+                // reach, next to the member the group thinks is current. A
+                // mismatch here is the B13 bug.
+                let entryModel = entryId.flatMap { store.entry(for: $0)?.model.id } ?? "nil"
+                let match = entryModel == roundProvider.model.id
+                logger.info("🔀ROUTE-CONTENT round=\(round) provider=\(roundProvider.name) model=\(roundProvider.model.id) activeEntryId=\(entryId ?? "nil") entryModel=\(entryModel)\(match ? "" : " MISMATCH")")
+            }
+        )
     }
 
 }
+
+// BEGIN AlwaysStrategyRetryRule
+/// [FIX-261106-09] (INV-261106-03 P0) What the Always fallback strategy does
+/// with a failed request. Pure: the callers pass in what they looked up.
+///
+/// Always means "move to another member instead of retrying this one". With
+/// no member to move to (a one-member group, or every other member unusable
+/// or already tried), that used to mean "fail at once": a network blip
+/// (-1001/-1004/-1005/-1009/-1200, `LLMError.isRetryable`) skipped the
+/// 3/5/10/15/30 s ladder the limited strategy gives it and ended the turn,
+/// and a stream that broke midway was re-sent once with no wait. Field
+/// report 2026-11-06: 39 transport failures in a day, every one shown to the
+/// user. Now such an error gets the ladder once; everything else is
+/// unchanged - a member to move to still gets the request at once, and a
+/// non-retryable error (401 / 429 / 4xx) still fails or falls back as before.
+enum AlwaysStrategyRetryRule {
+    enum Step: Equatable {
+        /// Move to the next member (or, for a non-retryable error with no
+        /// member left, the existing exhaustion path).
+        case advance
+        /// Run the auto-retry ladder on the current member.
+        case retryLadder
+    }
+
+    /// A request that failed before its stream opened.
+    static func preStream(isRetryable: Bool, hasUntriedNext: Bool, ladderSpent: Bool) -> Step {
+        if hasUntriedNext { return .advance }
+        return isRetryable && !ladderSpent ? .retryLadder : .advance
+    }
+
+    /// A stream that broke midway: true when the Always branch should take
+    /// the auto-retry ladder (`streamWithAutoRetry(afterAbandoned:)`) instead
+    /// of the direct group fallback.
+    static func midStreamUsesLadder(isRetryable: Bool, isFallbackable: Bool, hasNextMember: Bool) -> Bool {
+        isRetryable && !isFallbackable && !hasNextMember
+    }
+}
+// END AlwaysStrategyRetryRule
+
+// BEGIN EmptyResponseGroupLoop
+/// [T-b13-empty-fallback] The "until content" loop over a model group: request,
+/// and while the answer is empty, move to the next member that has not been
+/// used yet - with that member's own provider. Generic over the provider and
+/// result types so the standalone test drives exactly this code with fakes.
+///
+/// Termination: every round either returns, or adds a member to `spent` that
+/// was not in it before (the member requested AND the one the request landed
+/// on, since the group path can move on by itself after an error). So it runs
+/// at most once per member. Without the landed member in `spent`, a member
+/// that errors could bounce the request back to one that already came back
+/// empty, forever.
+enum EmptyResponseGroupLoop {
+    static func run<P, R>(
+        provider: P,
+        entryId: String?,
+        /// [T-b13-always-skip] Treat `entryId` as already failed: start at the
+        /// next unused member if there is one, else ask `entryId` as usual.
+        skipCurrent: Bool = false,
+        /// The group's members, or nil when there is no group to move through.
+        members: () -> [String]?,
+        /// The router's next member after this one (may wrap around).
+        next: (String) -> String?,
+        /// A provider for a member; nil when the member is gone.
+        makeProvider: (String) async -> P?,
+        /// One request; returns the result and the member/provider it actually used.
+        request: (P, String?) async throws -> (R, String?, P),
+        isEmpty: (R) -> Bool,
+        onEmpty: (String?) async -> Void,
+        onAdvance: (String, String) async throws -> Void,
+        onRound: (Int, P, String?) -> Void
+    ) async throws -> R {
+        var currentProvider = provider
+        var currentEntry = entryId
+        var spent: Set<String> = []
+        var round = 0
+
+        /// The next member after `from` that has not been used, following the
+        /// router (bounded by the member count).
+        func nextUnspent(from: String, members all: [String]) -> String? {
+            var candidate = from
+            for _ in 0..<all.count {
+                guard let n = next(candidate), n != from else { return nil }
+                if !spent.contains(n) { return n }
+                candidate = n
+            }
+            return nil
+        }
+
+        if skipCurrent, let current = entryId, let all = members() {
+            spent.insert(current)
+            if let to = nextUnspent(from: current, members: all), let nextProvider = await makeProvider(to) {
+                try await onAdvance(current, to)
+                currentProvider = nextProvider
+                currentEntry = to
+            } else {
+                spent.remove(current)   // nowhere to go: ask the current member
+            }
+        }
+
+        while true {
+            round += 1
+            if let e = currentEntry { spent.insert(e) }
+            onRound(round, currentProvider, currentEntry)
+            let (result, landed, usedProvider) = try await request(currentProvider, currentEntry)
+            currentProvider = usedProvider
+            currentEntry = landed
+            if let e = landed { spent.insert(e) }
+            guard isEmpty(result) else { return result }
+
+            await onEmpty(landed)
+            guard let all = members() else { return result }   // no group to move through
+            guard let from = landed, all.contains(where: { !spent.contains($0) }) else { return result }
+            guard let to = nextUnspent(from: from, members: all),
+                  let nextProvider = await makeProvider(to) else { return result }
+            try await onAdvance(from, to)
+            currentProvider = nextProvider
+            currentEntry = to
+        }
+    }
+}
+// END EmptyResponseGroupLoop
 
 // MARK: - Provider still usable? [T-provider-live-check]
 
@@ -880,3 +1219,29 @@ extension AIChatViewModel {
         (error as? LocalizedError)?.errorDescription ?? String(describing: error)
     }
 }
+
+// BEGIN StopRouting
+/// [FIX-261031-04] What a request's error leads to in the router. A user Stop
+/// (`userDidCancel`, set by `cancel()`, which also cancels the run's task) or
+/// any cancellation of the run ends it: no next group member, no auto-retry,
+/// no new request - whatever the error says (a Stop surfaces as "Request was
+/// cancelled", -999, or CancellationError). The stall watchdog's give-up is
+/// NOT a cancellation: it throws an LLMError into a run that goes on, so it
+/// keeps the fallback / retry it always had, as does every real error.
+enum StopRouting {
+    enum Strategy { case always, limited }
+    enum Decision: String { case stop, fallback, retry }
+
+    static func endsRun(taskCancelled: Bool, userStopped: Bool) -> Bool {
+        taskCancelled || userStopped
+    }
+
+    /// The whole decision, for the tests: the router's existing rule after
+    /// the stop check (always strategy or a fallbackable error: next member;
+    /// otherwise the retry ladder).
+    static func decide(taskCancelled: Bool, userStopped: Bool, strategy: Strategy, fallbackable: Bool) -> Decision {
+        if endsRun(taskCancelled: taskCancelled, userStopped: userStopped) { return .stop }
+        return strategy == .always || fallbackable ? .fallback : .retry
+    }
+}
+// END StopRouting

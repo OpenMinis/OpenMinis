@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-WIDGET-V1-ANDROID] Home-screen widgets. -->
+<resources>
+    <string name="widget_chats_name">Cuộc trò chuyện</string>
+    <string name="widget_chats_desc">Các cuộc trò chuyện gần đây, chỉ cách một lần nhấn</string>
+    <string name="widget_quick_name">Thao tác nhanh</string>
+    <string name="widget_empty">Chưa có cuộc trò chuyện nào. Nhấn + để bắt đầu.</string>
+    <string name="widget_updated_ago">Đã cập nhật %1$s</string>
+    <string name="widget_voice">Giọng nói</string>
+    <string name="widget_camera">Máy ảnh</string>
+    <string name="widget_hide_content_title">Ẩn nội dung trò chuyện trong tiện ích</string>
+    <string name="widget_hide_content_footer">Tiện ích trên màn hình chính chỉ hiện tiêu đề cuộc trò chuyện, không có bản xem trước tin nhắn.</string>
+    <!-- [FEAT-WIDGET-V1.5-ANDROID] Usage & Balance widget. -->
+    <string name="widget_usage_name">Mức sử dụng &amp; số dư</string>
+    <string name="widget_usage_desc">Mức sử dụng token hoặc số dư của một nhà cung cấp</string>
+    <string name="widget_usage_all_providers">Tất cả nhà cung cấp</string>
+    <string name="widget_usage_no_balance">Chưa có dữ liệu số dư</string>
+    <string name="widget_usage_no_balance_hint">Chỉ có thể chọn những nhà cung cấp mà Minis đã tải số dư. Hãy mở một nhà cung cấp trong Minis để tải số dư của nó. Tiện ích không bao giờ tự kết nối mạng.</string>
+    <string name="widget_usage_items">Mục cần hiển thị</string>
+    <string name="widget_usage_items_hint">Mục đầu tiên bạn bật sẽ là số liệu lớn, các mục khác được liệt kê kèm theo. Nếu không bật mục nào, tiện ích sẽ tự chọn.</string>
+    <!-- [FEAT-WIDGET-V2-ANDROID] Chats widget: content types and scope. -->
+    <string name="widget_unfinished">Chưa hoàn tất</string>
+    <string name="widget_all_chats">Tất cả cuộc trò chuyện</string>
+    <string name="widget_unfinished_empty">Không có gì đang chờ bạn</string>
+    <string name="widget_pinned_empty">Không có cuộc trò chuyện được ghim</string>
+    <!-- [FEAT-WIDGET-USAGE-POLISH-ANDROID] After the change figure on the usage widget. -->
+    <string name="widget_usage_vs_previous">so với kỳ trước</string>
+</resources>

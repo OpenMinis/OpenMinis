@@ -73,4 +73,17 @@
          Right-to-left text, but the app keeps its left-to-right layout
          (LocaleWrap.forceLtr), so no screen is mirrored. -->
     <locale android:name="fa"/>
+    <!-- Arabic (Modern Standard). All six plural categories: zero, one, two,
+         few = 3..10, many = 11..99, other = 100+. Right-to-left text in the
+         same left-to-right layout as Persian (LocaleWrap.forceLtr). -->
+    <locale android:name="ar"/>
+    <!-- Uyghur (Uyghur Arabic script, ug). one/other; a noun after a numeral
+         stays singular. Right-to-left like fa/ar, mirrored on the same settings
+         screens only (SettingsRtl). Machine translation, awaiting native review
+         (FEAT-261111-10, OpenMinis/OpenMinis#479). -->
+    <locale android:name="ug"/>
+    <!-- Vietnamese. One CLDR plural category (other): a noun does not change
+         with its count. Machine translation, awaiting native review
+         (FEAT-261121-01, OpenMinis/OpenMinis#594). -->
+    <locale android:name="vi"/>
 </locale-config>

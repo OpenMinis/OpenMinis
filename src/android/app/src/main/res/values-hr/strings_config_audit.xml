@@ -5,4 +5,22 @@
 <resources>
     <string name="config_audit_detail_status">Status</string>
     <string name="config_audit_detail_reverted">Poništeno</string>
+    <string name="config_audit_summary_header">Sažetak odobrenih promjena</string>
+    <string name="config_audit_detail_title">Detalji promjene</string>
+    <string name="config_audit_detail_changed_by">Promijenio</string>
+    <string name="config_audit_detail_requested">Zatraženo</string>
+    <string name="config_audit_detail_resolved">Riješeno</string>
+    <string name="config_audit_detail_note">Bilješka asistenta</string>
+    <string name="config_audit_detail_what_changed">Što se promijenilo</string>
+    <string name="config_audit_detail_predates">Ovaj zapis prethodi čitljivim opisima, pa se prikazuje samo sirova promjena.</string>
+    <string name="config_audit_detail_raw">Sirova promjena</string>
+    <string name="config_audit_detail_setting">Postavka</string>
+    <string name="config_audit_detail_before">Prije</string>
+    <string name="config_audit_detail_after">Poslije</string>
+    <string name="config_audit_detail_revert">Vrati ovu promjenu</string>
+    <string name="config_audit_revert_undoes">Ovo poništava:</string>
+    <string name="config_audit_actor_assistant">Asistent</string>
+    <string name="config_audit_actor_you">Vi</string>
+    <string name="config_audit_actor_assistant_revert">Asistent (povrat)</string>
+    <string name="config_audit_actor_you_revert">Vi (povrat)</string>
 </resources>

@@ -1,6 +1,5 @@
 import Foundation
 import ImageIO
-import UIKit
 
 private let logger = AppLogger(category: "AIChatVM")
 
@@ -85,7 +84,7 @@ extension AIChatViewModel {
 
     func offloadContextContent(_ content: String, toolId: String, toolName: String, ext: String = "txt") -> String {
         let fm = FileManager.default
-        let sid = sessionId ?? "unknown"
+        let sid = fsSessionId ?? sessionId ?? "unknown"   // [FIX-261107-23]
         let persistDir = Self.minisOffloadsPersistentDir(for: sid)
             .appendingPathComponent("tools", isDirectory: true)
         try? fm.createDirectory(at: persistDir, withIntermediateDirectories: true)
@@ -103,7 +102,7 @@ extension AIChatViewModel {
     /// Returns the Linux-visible path where the file was saved.
     private func offloadContextImage(_ data: Data, toolId: String, mimeType: String) -> String {
         let fm = FileManager.default
-        let sid = sessionId ?? "unknown"
+        let sid = fsSessionId ?? sessionId ?? "unknown"   // [FIX-261107-23]
         let persistDir = Self.minisOffloadsPersistentDir(for: sid)
             .appendingPathComponent("tools", isDirectory: true)
         try? fm.createDirectory(at: persistDir, withIntermediateDirectories: true)
@@ -874,7 +873,7 @@ extension AIChatViewModel {
     /// `Library/MinisChat/minis/<sid>/offloads/`.
     func migrateOffloadsIfNeeded(for sid: String) {
         let fm = FileManager.default
-        let lib = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first!
+        let lib = AppDirectories.library
         let oldDir = lib.appendingPathComponent("MinisChat/offloads/\(sid)", isDirectory: true)
         guard fm.fileExists(atPath: oldDir.path) else { return }
 
@@ -898,10 +897,16 @@ extension AIChatViewModel {
     /// Bind-mount a session's minis directories into iSH-visible /var/minis/.
     /// Delegates to ISHExecutionCoordinator for serialized mount management.
     func mountMinis(for sid: String) {
+        // [FIX-261107-23] A sub agent runs in its parent's sandbox: mount that,
+        // not the child's own folders. Starting three sub agents pointed the
+        // shared /var/minis links at each child in turn, so a file saved
+        // through them landed in one child's folder while the file tools
+        // looked in the parent's ("No such file" on its own offload).
+        let owner = sid == sessionId ? (fsSessionId ?? sid) : sid
         // Always ensure symlinks exist in data/ for the file browser,
         // even when the iSH kernel isn't booted yet.
-        ensureMinisSymlinks(for: sid)
-        Task { await ISHExecutionCoordinator.shared.mountForSession(sid) }
+        ensureMinisSymlinks(for: owner)
+        Task { await ISHExecutionCoordinator.shared.mountForSession(owner) }
     }
 
     /// [T-ish-container-identity GH#99] One-shot per launch: detect an iOS
@@ -915,7 +920,7 @@ extension AIChatViewModel {
     private static func noteContainerMigrationIfNeeded() {
         guard !containerMigrationChecked else { return }
         containerMigrationChecked = true
-        let current = URL(fileURLWithPath: NSHomeDirectory()).lastPathComponent
+        let current = URL(fileURLWithPath: AppDirectories.home).lastPathComponent
         let key = "lastKnownDataContainerUUID"
         let previous = UserDefaults.standard.string(forKey: key)
         if let previous, previous != current {
@@ -1109,15 +1114,19 @@ extension AIChatViewModel {
     /// `scene-update` watchdog and iOS SIGKILLed the app (0x8BADF00D).
     /// So: snapshot the manager state on the main actor (cheap dictionary
     /// reads only), then do every filesystem touch on a detached task.
+    ///
+    /// [FIX-261019-19] Skipped while the mount list is waiting for protected
+    /// data: an unread list is empty, and reconciling against it would delete
+    /// every link.
     nonisolated static func refreshMountedFolderSymlinks() {
         if Thread.isMainThread {
-            let snapshot = MainActor.assumeIsolated { mountedFolderSymlinkSnapshot() }
+            guard let snapshot = MainActor.assumeIsolated({ mountedFolderSymlinkSnapshot() }) else { return }
             Task.detached(priority: .utility) {
                 performMountedFolderSymlinkRefresh(snapshot: snapshot)
             }
         } else {
             Task.detached(priority: .utility) {
-                let snapshot = await MainActor.run { mountedFolderSymlinkSnapshot() }
+                guard let snapshot = await MainActor.run(body: { mountedFolderSymlinkSnapshot() }) else { return }
                 performMountedFolderSymlinkRefresh(snapshot: snapshot)
             }
         }
@@ -1130,18 +1139,23 @@ extension AIChatViewModel {
     struct MountedFolderSymlinkSpec: Sendable {
         let name: String
         let targetPath: String?
+        /// [FIX-261019-19] Not resolved yet in this process (or resolving):
+        /// its link is left as it is - it may be the kernel's bind link.
+        var pending = false
     }
 
     /// Cheap main-actor snapshot: reads `entries` and the `activeURLs`
     /// dictionary. Deliberately does **no** filesystem I/O — `url.path` is a
     /// pure string accessor, unlike `resolvingSymlinksInPath()`.
     @MainActor
-    private static func mountedFolderSymlinkSnapshot() -> [MountedFolderSymlinkSpec] {
+    private static func mountedFolderSymlinkSnapshot() -> [MountedFolderSymlinkSpec]? {
         let manager = MountedFoldersManager.shared
+        guard !manager.waitingForProtectedData else { return nil }
         return manager.entries.map { entry in
             MountedFolderSymlinkSpec(
                 name: entry.name,
-                targetPath: manager.resolvedURL(for: entry.id)?.path
+                targetPath: manager.resolvedURL(for: entry.id)?.path,
+                pending: manager.resolvedURL(for: entry.id) == nil && manager.isActivationPending(entry.id)
             )
         }
     }
@@ -1173,6 +1187,13 @@ extension AIChatViewModel {
         // 2. Create or fix symlinks for active mounts.
         for spec in snapshot {
             let link = mountsDir.appendingPathComponent(spec.name)
+            // [FIX-261019-19] Snapshotted before its bookmark resolved (the
+            // launch call runs right after activateAll starts): "unknown", not
+            // "inactive". Unlinking here raced the kernel, which creates this
+            // same link when it binds the mount - on a slow launch (after a
+            // reboot) this task ran after the bind and deleted every mount
+            // from /var/minis/mounts until the app was killed.
+            if spec.pending { continue }
             guard let targetPath = spec.targetPath else {
                 // Inactive (stale/denied) — remove any leftover symlink so the
                 // user doesn't see a broken entry in FileBrowserView.

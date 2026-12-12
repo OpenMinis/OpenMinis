@@ -744,6 +744,12 @@ extension SelectableMarkdownTextView {
             coord.cachedSizes.removeAll(keepingCapacity: true)
             coord.cachedSizeMarkdownCount = -1
         }
+        // [FIX-261101-05] SwiftUI's host keeps its own copy of this view's size
+        // and only asks again when told to. Without this the re-measure below
+        // reaches the cell, which gets the old height back from the host, and
+        // content that grew overflows the cell over the one above (measured:
+        // text view 250, cell re-measured at 188).
+        invalidateIntrinsicContentSize()
         // invalidateIntrinsicContentSize() alone is NOT enough for
         // UICollectionView self-sizing — it marks the intrinsic size dirty
         // but doesn't trigger preferredLayoutAttributesFitting. We must

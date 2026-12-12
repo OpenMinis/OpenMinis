@@ -48,6 +48,25 @@ class EnvVarRepository internal constructor(
         internal const val METADATA_FILE = "env-vars.json"
         private const val ENCRYPTED_PREFS_NAME = "env_var_values"
         private val KEY_REGEX = Regex("^[A-Za-z][A-Za-z0-9_]*$")
+
+        /**
+         * [DOC-261106-05] What a variable's value becomes in the shell. A
+         * search-path variable (PATH, LD_LIBRARY_PATH, PYTHONPATH, ...) typed
+         * the way a profile line spells it, `"/opt/x/bin:/usr/bin"`, would
+         * reach the shell with the quotes in it: the first and last entries
+         * then name directories that do not exist, and /bin stops resolving.
+         * A shell would have removed one pair of wrapping quotes, so do the
+         * same. Other variables keep their value byte for byte - a quote can
+         * be deliberate there.
+         */
+        internal fun injectedValue(key: String, value: String): String {
+            if (!key.uppercase().endsWith("PATH")) return value
+            val v = value.trim()
+            if (v.length >= 2 && (v[0] == '"' || v[0] == '\'') && v.last() == v[0]) {
+                return v.substring(1, v.length - 1)
+            }
+            return value
+        }
     }
 
     data class EnvVarEntry(
@@ -158,6 +177,84 @@ class EnvVarRepository internal constructor(
         return true
     }
 
+    // -- Batch import (OpenMinis/OpenMinis#548, import-spec.md sections 7 and 9) --
+
+    enum class ConflictPolicy { SKIP, OVERWRITE }
+
+    /**
+     * One row to import. [note] null keeps the stored note on overwrite;
+     * [overwrite] null follows the batch's [ConflictPolicy].
+     */
+    data class ImportItem(
+        val key: String,
+        val value: String,
+        val note: String? = null,
+        val overwrite: Boolean? = null,
+    )
+
+    enum class ImportOutcome { ADDED, UPDATED, UNCHANGED, SKIPPED_EXISTING, INVALID_KEY, DUPLICATE_IN_BATCH }
+
+    data class ImportResult(val key: String, val outcome: ImportOutcome, val id: String? = null) {
+        val written: Boolean get() = outcome == ImportOutcome.ADDED || outcome == ImportOutcome.UPDATED
+    }
+
+    /**
+     * Writes a whole import in one pass: one metadata write for the batch,
+     * and a result for every item so the UI can say what failed.
+     *
+     * An existing name is overwritten in place - same id - so its enabled
+     * state (keyed by id), note (unless the item brings one) and identity
+     * survive; delete-and-recreate would lose all three. A disabled variable
+     * stays disabled. Within the batch the first item for a name wins; the
+     * parser already reduced a file to its last occurrence.
+     */
+    fun importBatch(items: List<ImportItem>, policy: ConflictPolicy = ConflictPolicy.SKIP): List<ImportResult> {
+        val seen = HashSet<String>()
+        val results = ArrayList<ImportResult>(items.size)
+        var list = _entries.value
+        val renamed = mutableListOf<Pair<String, String>>()
+        for (item in items) {
+            val key = item.key.trim().uppercase()
+            if (!isValidKey(key) || key.length > 255) {
+                results += ImportResult(key, ImportOutcome.INVALID_KEY); continue
+            }
+            if (!seen.add(key)) {
+                results += ImportResult(key, ImportOutcome.DUPLICATE_IN_BATCH); continue
+            }
+            val value = sanitizeValue(item.value)
+            val current = list.firstOrNull { it.key.equals(key, ignoreCase = true) }
+            if (current == null) {
+                val entry = EnvVarEntry(key = key, note = item.note?.trim().orEmpty())
+                list = list + entry
+                values.put(key, value)
+                results += ImportResult(key, ImportOutcome.ADDED, entry.id)
+                continue
+            }
+            val newNote = item.note?.trim() ?: current.note
+            if (values.get(current.key) == value && newNote == current.note && current.key == key) {
+                results += ImportResult(key, ImportOutcome.UNCHANGED, current.id); continue
+            }
+            if (!(item.overwrite ?: (policy == ConflictPolicy.OVERWRITE))) {
+                results += ImportResult(key, ImportOutcome.SKIPPED_EXISTING, current.id); continue
+            }
+            if (current.key != key) {
+                values.remove(current.key)
+                renamed += current.id to key
+            }
+            // `enabled` is carried over by copy(), as in update().
+            list = list.map { if (it.id == current.id) it.copy(key = key, note = newNote) else it }
+            values.put(key, value)
+            results += ImportResult(key, ImportOutcome.UPDATED, current.id)
+        }
+        if (results.any { it.written }) {
+            _entries.value = list
+            saveMetadata()
+            for ((id, key) in renamed) states.renamed(id, key)
+        }
+        Log.i(TAG, "Imported env vars: " + ImportOutcome.values().joinToString { o -> "$o=${results.count { it.outcome == o }}" })
+        return results
+    }
+
     /** [T-envvar-disable] Turns a variable on or off; its value and note are untouched. */
     fun setEnabled(id: String, enabled: Boolean): Boolean {
         val current = _entries.value.find { it.id == id } ?: return false
@@ -195,7 +292,7 @@ class EnvVarRepository internal constructor(
             if (!entry.enabled) continue
             val value = values.get(entry.key)
             if (value != null) {
-                result[entry.key] = value
+                result[entry.key] = injectedValue(entry.key, value)
             }
         }
         return result

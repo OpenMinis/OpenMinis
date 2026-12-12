@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-WIDGET-V1-ANDROID] Home-screen widgets. -->
+<resources>
+    <string name="widget_chats_name">Konverzace</string>
+    <string name="widget_chats_desc">Poslední konverzace na jedno klepnutí</string>
+    <string name="widget_quick_name">Rychlé akce</string>
+    <string name="widget_empty">Zatím žádné konverzace. Začněte klepnutím na +.</string>
+    <string name="widget_updated_ago">Aktualizováno %1$s</string>
+    <string name="widget_voice">Hlas</string>
+    <string name="widget_camera">Fotoaparát</string>
+    <string name="widget_hide_content_title">Skrýt obsah konverzací ve widgetech</string>
+    <string name="widget_hide_content_footer">Widgety na domovské obrazovce zobrazují jen názvy konverzací, bez náhledu zpráv.</string>
+    <!-- [FEAT-WIDGET-V1.5-ANDROID] Usage & Balance widget. -->
+    <string name="widget_usage_name">Využití a zůstatek</string>
+    <string name="widget_usage_desc">Využití tokenů nebo zůstatek poskytovatele</string>
+    <string name="widget_usage_all_providers">Všichni poskytovatelé</string>
+    <string name="widget_usage_no_balance">Zatím žádná data o zůstatku</string>
+    <string name="widget_usage_no_balance_hint">Vybrat lze jen poskytovatele, jejichž zůstatek už Minis načetl. Otevřete poskytovatele v Minis a jeho zůstatek se načte. Widget se sám nikdy nepřipojuje k internetu.</string>
+    <string name="widget_usage_items">Zobrazené položky</string>
+    <!-- [FEAT-WIDGET-V2-ANDROID] Chats widget: content types and scope. -->
+    <string name="widget_unfinished">Nedokončené</string>
+    <string name="widget_all_chats">Všechny konverzace</string>
+    <string name="widget_unfinished_empty">Nic na vás nečeká</string>
+    <string name="widget_pinned_empty">Žádné připnuté konverzace</string>
+    <!-- [FEAT-WIDGET-USAGE-POLISH-ANDROID] After the change figure on the usage widget. -->
+    <string name="widget_usage_vs_previous">oproti předchozímu období</string>
+</resources>

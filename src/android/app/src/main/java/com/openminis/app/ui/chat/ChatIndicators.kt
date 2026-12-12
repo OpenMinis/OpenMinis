@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -34,6 +35,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.openminis.app.R
@@ -199,6 +201,10 @@ internal fun TypingIndicator(
     retryAttempt: Int = 0,
     retryMax: Int = 0,
     onRetryBadgeClick: (() -> Unit)? = null,
+    // [FIX-261104-12] (#521) Seconds since the response headers with no token
+    // yet (0 = hide): "Connected · waiting for the first token · 12s" under
+    // the line, so a gateway holding the first token is not a bare spinner.
+    firstTokenWaitSeconds: Int = 0,
 ) {
     // [T-android-decorative-anim-perf] Shared 30 fps tick instead of a private
     // 90 fps infinite transition; the layer-lambda read below was already right.
@@ -211,8 +217,26 @@ internal fun TypingIndicator(
     val soulMeta by com.openminis.app.agent.SoulStore.cachedMetadata.collectAsState()
     val soulName = soulMeta.name.trim().ifEmpty { "Minis" }
 
+    // [PAR-261102-01] As the list's last row this line stood further from the
+    // bottom overlay than a tool capsule does. Below the row the capsule keeps
+    // 3dp; this line kept 8dp, plus the leading its 15sp text gets from the
+    // theme's inherited 24sp line height. Trimming only the bottom leaves the
+    // text where it was under the row above. The retry badge is taller than
+    // the line and centred on it, so with the badge the line keeps its full box.
+    val lineStyle = if (retryAttempt > 0 && onRetryBadgeClick != null) {
+        LocalTextStyle.current
+    } else {
+        LocalTextStyle.current.copy(
+            lineHeightStyle = LineHeightStyle(
+                alignment = LineHeightStyle.Alignment.Proportional,
+                trim = LineHeightStyle.Trim.LastLineBottom,
+            ),
+        )
+    }
+
+    androidx.compose.foundation.layout.Column {
     Row(
-        modifier = Modifier.padding(top = 2.dp, bottom = 8.dp),
+        modifier = Modifier.padding(top = 2.dp, bottom = 3.dp).previewTuckTail(),
         verticalAlignment = Alignment.Bottom,
     ) {
         if (retryAttempt > 0 && onRetryBadgeClick != null) {
@@ -224,6 +248,7 @@ internal fun TypingIndicator(
             text = stringResource(R.string.chat_typing_indicator, soulName),
             fontSize = 15.sp,
             color = ChatColors.tertiaryText,
+            style = lineStyle,
         )
         // Animated bouncing dots
         val dots = listOf(".", ".", ".")
@@ -233,11 +258,21 @@ internal fun TypingIndicator(
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Bold,
                 color = ChatColors.tertiaryText,
+                style = lineStyle,
                 modifier = Modifier.graphicsLayer {
                     val p = decorativePingPong(decorativePhase(tick.value, 800, index * 150))
                     translationY = -6.dp.toPx() * p
                 },
             )
         }
+    }
+    if (firstTokenWaitSeconds > 0) {
+        Text(
+            text = stringResource(R.string.chat_first_token_wait, firstTokenWaitSeconds),
+            fontSize = 12.sp,
+            color = ChatColors.tertiaryText,
+            modifier = Modifier.padding(bottom = 3.dp),
+        )
+    }
     }
 }

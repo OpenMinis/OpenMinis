@@ -1,7 +1,7 @@
 /* Info.plist permission strings — English */
 
-"NSLocationWhenInUseUsageDescription" = "Minis uses your location to record where agent sessions are started for your session history.";
-"NSLocationAlwaysAndWhenInUseUsageDescription" = "Minis uses background location to keep agent tasks running when the app is in the background. Location data is only used to record session connection history.";
+"NSLocationWhenInUseUsageDescription" = "Minis uses your location when a task needs it, such as checking the weather, finding places nearby, or planning a route. Your location is sent only to the AI provider you've chosen for that conversation.";
+"NSLocationAlwaysAndWhenInUseUsageDescription" = "Allow Minis to use your location while tasks run in the background, such as scheduled tasks that need your current location, like a weather reminder. Your location is sent only to the AI provider you've chosen.";
 "NSCalendarsUsageDescription" = "Minis uses calendar access so the AI agent can query your schedule, check availability, and create events on your behalf.";
 "NSCalendarsFullAccessUsageDescription" = "Minis uses calendar access so the AI agent can query your schedule, check availability, and create events on your behalf.";
 "NSRemindersUsageDescription" = "Minis uses reminders access so the AI agent can query and create reminders on your behalf.";
@@ -17,4 +17,4 @@
 "NSSpeechRecognitionUsageDescription" = "Minis uses speech recognition to convert your voice into text messages.";
 "NSHomeKitUsageDescription" = "Minis uses HomeKit access so the AI agent can query and control your smart home accessories on your behalf.";
 "NSAlarmKitUsageDescription" = "Minis uses AlarmKit so the AI agent can set alarms and timers on your behalf.";
-"NSLocalNetworkUsageDescription" = "VM requires network access for SLIRP networking";
+"NSLocalNetworkUsageDescription" = "Minis uses local network access for the debug server and to let the AI agent communicate with locally-hosted services.";

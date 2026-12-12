@@ -199,7 +199,8 @@ print("\n[4b] Image models survive a successful tier-1 discovery")
 // The endpoint lists CHAT models only; the image generators reach the same
 // account through the image_generation tool instead. A tier-1 refresh must
 // therefore union them back in, or they vanish from the picker.
-let imageIds = ["gpt-image-2", "gpt-image-2.5-sunburst", "gpt-image-2.5-flare"]
+let imageIds = ["gpt-image-2", "gpt-image-2.5-sunburst", "gpt-image-2.5-flare",
+                "gpt-image-2.6-sunburst", "gpt-image-2.6-flare"]
 func appendBuiltInImageModels(to discovered: [String]) -> [String] {
     let known = Set(discovered)
     return discovered + imageIds.filter { !known.contains($0) }
@@ -210,12 +211,12 @@ check("endpoint itself lists no image model", chatOnly.contains { $0.contains("i
 let withImages = appendBuiltInImageModels(to: chatOnly)
 for id in imageIds { check("\(id) present after append", withImages.contains(id)) }
 checkEq("chat models untouched", Array(withImages.prefix(chatOnly.count)), chatOnly)
-checkEq("exactly three were added", withImages.count - chatOnly.count, 3)
+checkEq("exactly five were added", withImages.count - chatOnly.count, 5)
 // If Codex ever starts listing one, its own entry wins and is not duplicated.
 let alreadyListed = appendBuiltInImageModels(to: chatOnly + ["gpt-image-2"])
 checkEq("no duplicate when the endpoint already names one",
         alreadyListed.filter { $0 == "gpt-image-2" }.count, 1)
-checkEq("…and the other two are still added", alreadyListed.count, chatOnly.count + 3)
+checkEq("…and the other four are still added", alreadyListed.count, chatOnly.count + imageIds.count)
 
 print("\n[4c] Whole tier ladder (M03): discovery UNIONS, never replaces")
 // [T-codex-discovery-union] The three tiers of fetchModelsOAuth, modelled end
@@ -253,7 +254,7 @@ func fetchModelsOAuth(tier1: Tier1,
 }
 
 // Tiers 2/3 are `enrichModels(LLMModel.allOpenAICodexOAuth)`, which contains
-// the chat ids AND the three image ids.
+// the chat ids AND the five image ids.
 let builtInList = ["gpt-5.6-sol", "gpt-5.5"] + imageIds
 let chatDiscovered = ["gpt-6-astra", "gpt-5.6-sol", "gpt-5.5"]
 

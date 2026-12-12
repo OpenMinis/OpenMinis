@@ -21,16 +21,8 @@
 //
 
 import Foundation
-import UIKit
 
 private let logger = AppLogger(category: "QuickAction")
-
-/// One-shot action consumed by `AIChatView` when a new chat opens from
-/// a Home Screen shortcut.
-enum ChatLaunchAction: Equatable {
-    case startVoice
-    case openCamera
-}
 
 @MainActor
 final class QuickActionRouter: ObservableObject {
@@ -53,61 +45,23 @@ final class QuickActionRouter: ObservableObject {
         static let cameraChat = "me.wsen.minis.cameraChat"
     }
 
-    /// Install the dynamic shortcut items on the running app. Idempotent —
-    /// can be called multiple times without growing the list. We always
-    /// overwrite so removing / re-ordering only requires editing one
-    /// place.
-    static func registerShortcutItems() {
-        let items: [UIApplicationShortcutItem] = [
-            UIApplicationShortcutItem(
-                type: ShortcutType.newChat,
-                localizedTitle: AppLocalized("shortcut.newChat.title"),
-                localizedSubtitle: nil,
-                icon: UIApplicationShortcutIcon(systemImageName: "bubble.left.and.bubble.right"),
-                userInfo: nil
-            ),
-            UIApplicationShortcutItem(
-                type: ShortcutType.voiceChat,
-                localizedTitle: AppLocalized("shortcut.voiceChat.title"),
-                localizedSubtitle: nil,
-                icon: UIApplicationShortcutIcon(systemImageName: "mic.fill"),
-                userInfo: nil
-            ),
-            UIApplicationShortcutItem(
-                type: ShortcutType.cameraChat,
-                localizedTitle: AppLocalized("shortcut.cameraChat.title"),
-                localizedSubtitle: nil,
-                icon: UIApplicationShortcutIcon(systemImageName: "camera.fill"),
-                userInfo: nil
-            ),
-        ]
-        UIApplication.shared.shortcutItems = items
-        logger.info("registerShortcutItems installed=\(items.count)")
-    }
-
-    /// Entry point called by `AppDelegate` for both cold-launch
-    /// shortcut items (via launchOptions) and warm taps. Returns true
-    /// when the shortcut type was recognized, so the system can mark
-    /// the request as handled.
-    @discardableResult
-    func handle(_ shortcutItem: UIApplicationShortcutItem) -> Bool {
-        logger.info("handle shortcut type=\(shortcutItem.type)")
-        switch shortcutItem.type {
-        case ShortcutType.newChat:
-            QuickActionWorkflow.shared.reset(reason: "newChat shortcut — no follow-up action")
+    /// Run a Quick Action. Shared by the long-press menu and
+    /// `minis://action/<name>` ([T-deeplink-quick-action]), so both get the
+    /// same cold-launch handling: `QuickActionWorkflow` holds the follow-up
+    /// (voice / camera) until the new chat is on screen, and `newChatTrigger`
+    /// is observed by ContentView both on change and on appear.
+    func perform(_ action: MinisQuickAction, source: String) {
+        logger.info("perform action=\(action.rawValue) source=\(source)")
+        switch action {
+        case .newChat:
+            QuickActionWorkflow.shared.reset(reason: "newChat (\(source)) — no follow-up action")
             postNewChat()
-            return true
-        case ShortcutType.voiceChat:
+        case .voiceChat:
             QuickActionWorkflow.shared.start(.startVoice)
             postNewChat()
-            return true
-        case ShortcutType.cameraChat:
+        case .cameraChat:
             QuickActionWorkflow.shared.start(.openCamera)
             postNewChat()
-            return true
-        default:
-            logger.warning("unknown shortcut type: \(shortcutItem.type)")
-            return false
         }
     }
 

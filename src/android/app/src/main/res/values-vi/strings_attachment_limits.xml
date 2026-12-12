@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="attachment_too_large">Tệp đính kèm không được gửi vì quá lớn: %1$d. Hình ảnh tối đa %2$d MB, các tệp khác tối đa %3$d MB.</string>
+    <string name="attachment_image_as_file">Ảnh không đọc được dưới dạng ảnh đã được đính kèm dưới dạng tệp: %1$d.</string>
+</resources>

@@ -15,10 +15,10 @@ enum OpenAIModelsAPI {
 
     private static let defaultBaseURL = "https://api.openai.com"
 
-    static func fetchModels(apiKey: String, baseURL: String? = nil, appendV1Suffix: Bool = true, forceRefresh: Bool = false, userAgent: String? = nil) async throws -> [LLMModel] {
+    static func fetchModels(apiKey: String, baseURL: String? = nil, appendV1Suffix: Bool = true, forceRefresh: Bool = false, userAgent: String? = nil) async throws -> FetchedModelList {
         if !forceRefresh, let cached = OpenAIModelsCache.load(credential: apiKey) {
             logger.info("Returning \(cached.count) cached models (API key)")
-            return cached
+            return FetchedModelList(models: cached, kind: .vendor(complete: false))
         }
 
         let isCustomBase = baseURL != nil
@@ -32,9 +32,9 @@ enum OpenAIModelsAPI {
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         if let ua = userAgent { request.setValue(ua, forHTTPHeaderField: "User-Agent") }
         logger.info("Fetching OpenAI models (API key auth, custom base: \(isCustomBase), appendV1: \(appendV1Suffix))")
-        let models = try await performFetch(request, filterOpenAIOnly: !isCustomBase)
-        OpenAIModelsCache.save(models, credential: apiKey)
-        return models
+        let list = try await performFetch(request, filterOpenAIOnly: !isCustomBase)
+        OpenAIModelsCache.save(list.models, credential: apiKey)
+        return list
     }
 
     // MARK: - [T-codex-model-discovery] Codex OAuth model discovery (issue #319)
@@ -57,10 +57,15 @@ enum OpenAIModelsAPI {
     ///   - instanceId: provider instance, used to fetch a fresh token + account id.
     ///   - forceRefresh: a manual "Refresh" must really re-fetch, so it bypasses
     ///     the cache rather than returning what is already on screen.
-    static func fetchModelsOAuth(instanceId: String, forceRefresh: Bool = false) async throws -> [LLMModel] {
+    ///
+    /// [FIX-261103-02] Tiers 2 and 3 come back `.degraded`: they keep an empty
+    /// instance usable but are not the account's list, so they must not change
+    /// one that has entries.
+    static func fetchModelsOAuth(instanceId: String, forceRefresh: Bool = false) async throws -> FetchedModelList {
         // Resolved once so the catch blocks can build the same cache key
         // without another main-actor hop (and without it being nil there).
         var resolvedAccountId: String?
+        var failure = "the provider listed no usable models"
 
         // Tier 1 — the authoritative endpoint.
         do {
@@ -74,7 +79,7 @@ enum OpenAIModelsAPI {
 
             if !forceRefresh, let cached = OpenAIModelsCache.load(credential: cacheKey) {
                 logger.info("Codex discovery: returning \(cached.count) cached models")
-                return cached
+                return FetchedModelList(models: cached, kind: .vendor(complete: false))
             }
 
             let fresh = try await fetchCodexBackendModels(token: token, accountId: accountId)
@@ -97,7 +102,7 @@ enum OpenAIModelsAPI {
                 // mention them and does not.
                 //
                 // Without this, a successful tier-1 refresh REPLACED the list
-                // and silently dropped gpt-image-2 and the 2.5 variants from
+                // and silently dropped gpt-image-2 and the 2.5 / 2.6 variants from
                 // the picker — verified on device: an instance refreshed this
                 // way came back with 11 chat models and no image model at all.
                 // Tiers 2 and 3 were never affected, since they are built from
@@ -108,7 +113,7 @@ enum OpenAIModelsAPI {
                 // refresh can still serve this catalog after the token rotates.
                 OpenAIModelsCache.save(models, credential: lastKnownGoodKey(instanceId: instanceId, accountId: resolvedAccountId))
                 logger.info("Codex discovery: \(models.count) models from backend")
-                return models
+                return FetchedModelList(models: models)
             }
             // 200 with nothing usable — fall through rather than show an empty
             // picker, but do NOT treat it as an auth problem.
@@ -120,15 +125,17 @@ enum OpenAIModelsAPI {
             // call anything — the failure has to surface at refresh time.
             if case .invalidAPIKey = error { throw error }
             logger.warning("Codex discovery failed (\(error.localizedDescription)) — falling back")
+            failure = error.localizedDescription
             if let cached = OpenAIModelsCache.load(credential: lastKnownGoodKey(instanceId: instanceId, accountId: resolvedAccountId)) {
                 logger.info("Codex discovery: serving \(cached.count) previously cached models")
-                return cached
+                return FetchedModelList(models: cached, kind: .degraded(failure))
             }
         } catch {
             logger.warning("Codex discovery failed (\(error.localizedDescription)) — falling back")
+            failure = error.localizedDescription
             if let cached = OpenAIModelsCache.load(credential: lastKnownGoodKey(instanceId: instanceId, accountId: resolvedAccountId)) {
                 logger.info("Codex discovery: serving \(cached.count) previously cached models")
-                return cached
+                return FetchedModelList(models: cached, kind: .degraded(failure))
             }
         }
 
@@ -137,7 +144,7 @@ enum OpenAIModelsAPI {
         // registry and leaves it as-is when there is no match.
         let enriched = ModelsDevAPI.enrichModels(LLMModel.allOpenAICodexOAuth)
         logger.info("Codex discovery: using built-in list (\(enriched.count) models, models.dev enriched)")
-        return enriched
+        return FetchedModelList(models: enriched, kind: .degraded(failure))
     }
 
     /// Combine endpoint truth with models.dev metadata.
@@ -229,7 +236,7 @@ enum OpenAIModelsAPI {
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if let accountId { request.setValue(accountId, forHTTPHeaderField: "Chatgpt-Account-Id") }
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await NetworkSessionFactory.plain().data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? -1
         guard (200..<300).contains(status) else {
             let body = String(data: data, encoding: .utf8) ?? ""
@@ -343,8 +350,8 @@ enum OpenAIModelsAPI {
         }
     }
 
-    private static func performFetch(_ request: URLRequest, filterOpenAIOnly: Bool = true) async throws -> [LLMModel] {
-        let (data, response) = try await URLSession.shared.data(for: request)
+    private static func performFetch(_ request: URLRequest, filterOpenAIOnly: Bool = true) async throws -> FetchedModelList {
+        let (data, response) = try await NetworkSessionFactory.plain().data(for: request)
         let http = response as? HTTPURLResponse
         let statusCode = http?.statusCode ?? -1
 
@@ -461,7 +468,7 @@ enum OpenAIModelsAPI {
            let debugStr = String(data: debugData, encoding: .utf8) {
             logger.info("First model raw JSON:\n\(debugStr)")
         }
-        return enriched
+        return FetchedModelList(models: enriched, kind: .vendor(complete: !ModelListParsing.hasMorePages(data)))
     }
 
     /// Strip `_input` / `_output` suffix and lowercase. Provider APIs are inconsistent —
@@ -487,7 +494,7 @@ private enum OpenAIModelsCache {
     private static let ttl: TimeInterval = 7 * 24 * 3600
 
     private static var cacheDir: URL {
-        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        AppDirectories.caches
             .appendingPathComponent("com.openminis.app.openai-models-cache", isDirectory: true)
     }
 
@@ -568,6 +575,28 @@ enum ModelListParsing {
             }
         }
         return nil
+    }
+
+    /// [FIX-261103-02] Whether a list response says it is only a page of a
+    /// longer list. A list cut short must not delete what it leaves out.
+    /// OpenAI's and most vendors' /models do not paginate; Anthropic's
+    /// (`has_more`), Gemini's (`nextPageToken`) and some gateways' do.
+    static func hasMorePages(_ body: Data) -> Bool {
+        guard let object = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] else { return false }
+        func says(_ o: [String: Any]) -> Bool {
+            for key in ["has_more", "hasMore", "has_next", "hasNext"] where o[key] as? Bool == true { return true }
+            for key in ["next", "next_page", "nextPage", "next_cursor", "nextCursor",
+                        "next_page_token", "nextPageToken", "next_token"] {
+                if let value = o[key] as? String, !isBlank(value) { return true }
+            }
+            guard let total = positiveInt(o["total"]) ?? positiveInt(o["total_count"]) ?? positiveInt(o["totalCount"]) else {
+                return false
+            }
+            let listed = listKeys.lazy.compactMap { (o[$0] as? [Any])?.count }.first
+            return listed.map { $0 < total } ?? false
+        }
+        if says(object) { return true }
+        return listKeys.contains { (object[$0] as? [String: Any]).map(says) ?? false }
     }
 
     /// The entry's own display name, unless it is blank or just repeats the id.

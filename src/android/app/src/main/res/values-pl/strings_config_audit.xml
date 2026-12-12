@@ -5,4 +5,22 @@
 <resources>
     <string name="config_audit_detail_status">Stan</string>
     <string name="config_audit_detail_reverted">Cofnięto</string>
+    <string name="config_audit_summary_header">Podsumowanie zatwierdzonych zmian</string>
+    <string name="config_audit_detail_title">Szczegóły zmiany</string>
+    <string name="config_audit_detail_changed_by">Zmienione przez</string>
+    <string name="config_audit_detail_requested">Zażądano</string>
+    <string name="config_audit_detail_resolved">Rozstrzygnięto</string>
+    <string name="config_audit_detail_note">Uwaga od asystenta</string>
+    <string name="config_audit_detail_what_changed">Co się zmieniło</string>
+    <string name="config_audit_detail_predates">Ten wpis jest starszy niż czytelne opisy, więc pokazano tylko surową zmianę.</string>
+    <string name="config_audit_detail_raw">Surowa zmiana</string>
+    <string name="config_audit_detail_setting">Ustawienie</string>
+    <string name="config_audit_detail_before">Przed</string>
+    <string name="config_audit_detail_after">Po</string>
+    <string name="config_audit_detail_revert">Cofnij tę zmianę</string>
+    <string name="config_audit_revert_undoes">To cofa:</string>
+    <string name="config_audit_actor_assistant">Asystent</string>
+    <string name="config_audit_actor_you">Ty</string>
+    <string name="config_audit_actor_assistant_revert">Asystent (cofnięcie)</string>
+    <string name="config_audit_actor_you_revert">Ty (cofnięcie)</string>
 </resources>

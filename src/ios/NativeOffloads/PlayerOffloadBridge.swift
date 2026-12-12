@@ -5,6 +5,13 @@
 //  Swift bridge for apple-player offload — manages playback sessions
 //  using the shared UI components (MinisAudioPreviewView, MinisVideoFullscreenPlayer).
 //
+//  [FEAT-261108-03] M4: a session belongs to the chat whose shell ran
+//  `apple-player play` (from the caller's fs_context). Its video AVPlayer is
+//  held by FloatingMediaSessionStore, so the full-screen player, a floating
+//  window and "sound only" share one player. How the session is on screen is
+//  a PlayerPresenter (a modal controller or a floating window), so stop
+//  closes whichever it is.
+//
 
 import Foundation
 import AVFoundation
@@ -22,7 +29,9 @@ private class PlayerSession {
     let guestPath: String
     let mediaType: MediaType
     let createdAt: Date
-    weak var presentedController: UIViewController?
+    /// The chat whose shell started this session (nil: none could be named).
+    let chatKey: String?
+    var presenter: PlayerPresenter?
 
     /// Video sessions own their AVPlayer; audio sessions delegate to GlobalAudioPlayer.
     var videoPlayer: AVPlayer?
@@ -33,17 +42,22 @@ private class PlayerSession {
     /// silent-audio suspendCount doesn't leak when ARC drops the session
     /// without a full stop.
     var didSuspendSilentAudio = false
+    /// [FEAT-261108-03] The full-screen player's floating window button
+    /// moved this session into a floating window: the modal going away is
+    /// that move, not the user closing the player.
+    var floatingHandoff = false
 
     enum MediaType: String {
         case video
         case audio
     }
 
-    init(id: String, fileURL: URL, guestPath: String, mediaType: MediaType) {
+    init(id: String, fileURL: URL, guestPath: String, mediaType: MediaType, chatKey: String?) {
         self.id = id
         self.fileURL = fileURL
         self.guestPath = guestPath
         self.mediaType = mediaType
+        self.chatKey = chatKey
         self.createdAt = Date()
     }
 
@@ -60,6 +74,47 @@ private class PlayerSession {
             }
         }
     }
+}
+
+// MARK: - Presenter
+
+/// How a player session is on screen. `dismissPlayerUI` is what
+/// `apple-player stop` (or deleting the chat) does to it.
+@MainActor
+protocol PlayerPresenter: AnyObject {
+    func dismissPlayerUI()
+}
+
+/// The modal sheet / cover the bridge presented (the pre-floating behaviour).
+@MainActor
+private final class ModalPlayerPresenter: PlayerPresenter {
+    weak var controller: UIViewController?
+    init(_ controller: UIViewController) { self.controller = controller }
+    func dismissPlayerUI() { controller?.dismiss(animated: true) }
+}
+
+/// [FEAT-261108-03] The modal player's controller. Calls back once when it
+/// is dismissed, whoever dismissed it: the user closing the player (pull
+/// down, the close button) used to leave the session behind, with its
+/// AVPlayer and the silent-audio keep-alive still suspended.
+private final class ModalPlayerHostingController<Content: View>: UIHostingController<Content> {
+    var onDismissed: (() -> Void)?
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        guard isBeingDismissed || presentingViewController == nil else { return }
+        let callback = onDismissed
+        onDismissed = nil
+        callback?()
+    }
+}
+
+/// A floating window of the session's chat.
+@MainActor
+private final class FloatingPlayerPresenter: PlayerPresenter {
+    let windowId: UUID
+    init(_ windowId: UUID) { self.windowId = windowId }
+    func dismissPlayerUI() { FloatingWindowStore.shared.close(windowId) }
 }
 
 // MARK: - Bridge
@@ -85,32 +140,41 @@ private class PlayerSession {
 
     // MARK: - Open Player
 
+    /// `float`: show it in a floating window of the calling chat instead of
+    /// a modal player (falls back to the modal one when floating windows are
+    /// off or no chat could be named). `fsContext` names the calling chat.
     @objc public static func openPlayer(
         withUrl url: URL,
         guestPath: String,
+        float: Bool,
+        fsContext: UInt64,
         completion: @escaping (NSDictionary?, NSString?) -> Void
     ) {
+        installChatObserversOnce()
         let sessionId = UUID().uuidString.prefix(8).lowercased()
         let mediaType = detectMediaType(for: url)
+        let caller = ISHExecutionCoordinator.callerSessionId(fsContext: fsContext)
+        logger.info("[PlayerOffload] play: sessionId=\(sessionId) caller=\(caller.sid?.prefix(8) ?? "nil") via=\(caller.source) float=\(float)")
 
         let session = PlayerSession(
             id: String(sessionId),
             fileURL: url,
             guestPath: guestPath,
-            mediaType: mediaType
+            mediaType: mediaType,
+            chatKey: caller.sid
         )
         sessions[session.id] = session
 
         if mediaType == .audio {
-            openAudioSession(session, completion: completion)
+            openAudioSession(session, float: float, completion: completion)
         } else {
-            openVideoSession(session, completion: completion)
+            openVideoSession(session, float: float, completion: completion)
         }
     }
 
     // MARK: - Audio (delegates to GlobalAudioPlayer + MinisAudioPreviewView)
 
-    private static func openAudioSession(_ session: PlayerSession, completion: @escaping (NSDictionary?, NSString?) -> Void) {
+    private static func openAudioSession(_ session: PlayerSession, float: Bool, completion: @escaping (NSDictionary?, NSString?) -> Void) {
         // Use GlobalAudioPlayer for playback
         GlobalAudioPlayer.shared.play(url: session.fileURL)
 
@@ -126,16 +190,19 @@ private class PlayerSession {
             "width": 0,
             "height": 0,
             "status": "playing",
+            "chat_session": session.chatKey ?? "",
         ]
 
-        // Present MinisAudioPreviewView
-        presentAudioUI(for: session)
+        // Present MinisAudioPreviewView, or a floating audio bar
+        if !(float && presentFloatingAudio(for: session)) {
+            presentAudioUI(for: session)
+        }
         completion(data, nil)
     }
 
     // MARK: - Video (own AVPlayer + MinisVideoFullscreenPlayer)
 
-    private static func openVideoSession(_ session: PlayerSession, completion: @escaping (NSDictionary?, NSString?) -> Void) {
+    private static func openVideoSession(_ session: PlayerSession, float: Bool, completion: @escaping (NSDictionary?, NSString?) -> Void) {
         // Suspend silent audio keep-alive for full volume
         logger.info("[PlayerOffload] play: sessionId=\(session.id) url=\(session.fileURL.lastPathComponent) suspendingSilentAudio")
         BackgroundKeepAliveManager.shared.suspendSilentAudioForMedia()
@@ -148,7 +215,10 @@ private class PlayerSession {
         try? AVAudioSession.sharedInstance().setCategory(.playback, options: [.mixWithOthers])
         try? AVAudioSession.sharedInstance().setActive(true)
 
-        let player = AVPlayer(url: session.fileURL)
+        // Owned by FloatingMediaSessionStore so a floating window and the
+        // full-screen player share it.
+        let player = FloatingMediaSessionStore.shared.makePlayer(id: session.id, url: session.fileURL,
+                                                                 chatKey: session.chatKey)
         session.videoPlayer = player
         player.play()
 
@@ -189,10 +259,14 @@ private class PlayerSession {
                 "width": width,
                 "height": height,
                 "status": "playing",
+                "chat_session": session.chatKey ?? "",
             ]
 
             await MainActor.run {
-                presentVideoUI(for: session)
+                let aspect: CGFloat? = width > 0 && height > 0 ? CGFloat(width) / CGFloat(height) : nil
+                if !(float && presentFloatingVideo(for: session, aspect: aspect)) {
+                    presentVideoUI(for: session)
+                }
                 completion(data, nil)
             }
         }
@@ -284,6 +358,7 @@ private class PlayerSession {
                 "current_time": player.currentTime,
                 "duration": player.duration,
                 "rate": player.rate,
+                "chat_session": session.chatKey ?? "",
             ]
         } else {
             guard let vp = session.videoPlayer else {
@@ -306,6 +381,7 @@ private class PlayerSession {
                 "current_time": currentTime.isNaN ? 0 : currentTime,
                 "duration": duration.isNaN ? 0 : duration,
                 "rate": rate,
+                "chat_session": session.chatKey ?? "",
             ]
         }
     }
@@ -315,21 +391,7 @@ private class PlayerSession {
             error.pointee = "Session '\(sessionId)' not found" as NSString
             return nil
         }
-        if session.mediaType == .audio {
-            GlobalAudioPlayer.shared.stop()
-        } else {
-            session.videoPlayer?.pause()
-        }
-        session.presentedController?.dismiss(animated: true)
-        sessions.removeValue(forKey: sessionId)
-        // Resume silent audio for video sessions
-        if session.mediaType == .video && !sessions.values.contains(where: { $0.mediaType == .video }) {
-            logger.info("[PlayerOffload] stop: sessionId=\(sessionId) resumingSilentAudio wasActive=true")
-            BackgroundKeepAliveManager.shared.resumeSilentAudioForMedia()
-            session.didSuspendSilentAudio = false
-        } else {
-            logger.info("[PlayerOffload] stop: sessionId=\(sessionId) mediaType=\(session.mediaType.rawValue) (no resume — other video sessions still active or audio session)")
-        }
+        endSession(session, label: "stop", dismissUI: true)
         return [
             "session_id": sessionId,
             "status": "stopped",
@@ -370,24 +432,105 @@ private class PlayerSession {
 
     // MARK: - Cleanup (called when user dismisses UI)
 
+    /// The session's UI went away by itself (its floating window closed, or
+    /// the user closed the modal video player).
     static func cleanupSession(_ sessionId: String) {
         guard let session = sessions[sessionId] else { return }
+        endSession(session, label: "cleanup", dismissUI: false)
+    }
+
+    /// Stops playback, forgets the session, re-engages the silent-audio
+    /// keep-alive after the last video, and (stop / chat deleted) closes its UI.
+    /// The session leaves `sessions` before its UI is dismissed, so a floating
+    /// window's close callback (cleanupSession) finds nothing to do.
+    private static func endSession(_ session: PlayerSession, label: String, dismissUI: Bool) {
+        let sessionId = session.id
+        sessions.removeValue(forKey: sessionId)
         if session.mediaType == .audio {
             GlobalAudioPlayer.shared.stop()
         } else {
             session.videoPlayer?.pause()
+            FloatingMediaSessionStore.shared.release(sessionId)
         }
-        sessions.removeValue(forKey: sessionId)
+        if dismissUI { session.presenter?.dismissPlayerUI() }
         if session.mediaType == .video && !sessions.values.contains(where: { $0.mediaType == .video }) {
-            logger.info("[PlayerOffload] cleanup: sessionId=\(sessionId) resumingSilentAudio wasActive=true")
+            logger.info("[PlayerOffload] \(label): sessionId=\(sessionId) resumingSilentAudio wasActive=true")
             BackgroundKeepAliveManager.shared.resumeSilentAudioForMedia()
             session.didSuspendSilentAudio = false
         } else {
-            logger.info("[PlayerOffload] cleanup: sessionId=\(sessionId) mediaType=\(session.mediaType.rawValue) (no resume — other video sessions still active or audio session)")
+            logger.info("[PlayerOffload] \(label): sessionId=\(sessionId) mediaType=\(session.mediaType.rawValue) (no resume — other video sessions still active or audio session)")
         }
     }
 
+    // MARK: - Chat ownership
+
+    private static var chatObservers: [NSObjectProtocol] = []
+
+    /// Deleting or clearing a chat ends its sessions, as `apple-player stop`.
+    private static func installChatObserversOnce() {
+        guard chatObservers.isEmpty else { return }
+        for name in [Notification.Name.chatSessionDidDelete, .chatSessionDidClear] {
+            chatObservers.append(NotificationCenter.default.addObserver(
+                forName: name, object: nil, queue: .main) { note in
+                guard let sid = note.object as? String else { return }
+                MainActor.assumeIsolated {
+                    for session in sessions.values where session.chatKey == sid {
+                        endSession(session, label: "chat-gone", dismissUI: true)
+                    }
+                }
+            })
+        }
+    }
+
+    /// The full-screen player's "floating window" button: the same session
+    /// (and AVPlayer) continues in a floating window of its chat. The caller
+    /// dismisses the full-screen player. False when it cannot float.
+    static func moveToFloatingWindow(mediaId: String, aspect: CGFloat?) -> Bool {
+        guard let session = sessions[mediaId], session.mediaType == .video else { return false }
+        let store = FloatingWindowStore.shared
+        guard FloatingWindowSettings.isEnabled,
+              let key = session.chatKey ?? store.activeSessionKey else { return false }
+        session.floatingHandoff = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            guard sessions[mediaId] != nil else { return }
+            let content = floatingVideoContent(for: session, aspect: aspect)
+            if let windowId = store.open(content, sessionKey: key) {
+                session.presenter = FloatingPlayerPresenter(windowId)
+            } else {
+                // The modal is already gone and no window came: end it.
+                endSession(session, label: "float-failed", dismissUI: false)
+            }
+        }
+        return true
+    }
+
     // MARK: - UI Presentation
+
+    private static func floatingVideoContent(for session: PlayerSession, aspect: CGFloat?) -> FloatingVideoContent {
+        let id = session.id
+        return FloatingVideoContent(mediaId: id, title: session.fileURL.lastPathComponent, aspect: aspect,
+                                    onClose: { PlayerOffloadBridge.cleanupSession(id) })
+    }
+
+    /// A floating window of the calling chat; shown now if that chat is on
+    /// screen, otherwise when the user opens it. False: present modally.
+    private static func presentFloatingVideo(for session: PlayerSession, aspect: CGFloat?) -> Bool {
+        guard let key = session.chatKey, FloatingWindowSettings.isEnabled,
+              let windowId = FloatingWindowStore.shared.open(floatingVideoContent(for: session, aspect: aspect),
+                                                             sessionKey: key) else { return false }
+        session.presenter = FloatingPlayerPresenter(windowId)
+        return true
+    }
+
+    private static func presentFloatingAudio(for session: PlayerSession) -> Bool {
+        let id = session.id
+        let content = FloatingAudioContent(fileURL: session.fileURL,
+                                           onClose: { PlayerOffloadBridge.cleanupSession(id) })
+        guard let key = session.chatKey, FloatingWindowSettings.isEnabled,
+              let windowId = FloatingWindowStore.shared.open(content, sessionKey: key) else { return false }
+        session.presenter = FloatingPlayerPresenter(windowId)
+        return true
+    }
 
     private static func presentAudioUI(for session: PlayerSession) {
         guard let topVC = topViewController() else { return }
@@ -400,7 +543,7 @@ private class PlayerSession {
             sheet.prefersGrabberVisible = false
         }
 
-        session.presentedController = hostingVC
+        session.presenter = ModalPlayerPresenter(hostingVC)
         topVC.present(hostingVC, animated: true)
     }
 
@@ -409,11 +552,22 @@ private class PlayerSession {
         guard let player = session.videoPlayer else { return }
 
         let view = MinisVideoFullscreenPlayer(fileURL: session.fileURL, externalPlayer: player)
-        let hostingVC = UIHostingController(rootView: view)
+        let hostingVC = ModalPlayerHostingController(rootView: view)
         hostingVC.modalPresentationStyle = .overFullScreen
         hostingVC.modalTransitionStyle = .crossDissolve
 
-        session.presentedController = hostingVC
+        let presenter = ModalPlayerPresenter(hostingVC)
+        session.presenter = presenter
+        // [FEAT-261108-03] Closed by the user: end the session as `stop`
+        // would (its UI is already gone). Not after a move into a floating
+        // window, and not when stop / a deleted chat ended it first (it has
+        // left `sessions` by then).
+        let id = session.id
+        hostingVC.onDismissed = { [weak presenter] in
+            guard let current = sessions[id], !current.floatingHandoff,
+                  let presenter, current.presenter === presenter else { return }
+            endSession(current, label: "modal-closed", dismissUI: false)
+        }
         topVC.present(hostingVC, animated: true)
     }
 

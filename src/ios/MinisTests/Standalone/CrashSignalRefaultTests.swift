@@ -57,6 +57,9 @@ defer { try? FileManager.default.removeItem(at: tmp) }
 let home = tmp.appendingPathComponent("home")
 try! FileManager.default.createDirectory(at: home.appendingPathComponent("Library/Application Support"),
                                          withIntermediateDirectories: true)
+// This harness runs on macOS, where MinisAppDirectories puts Application
+// Support under the app's data root (no bundle id here: com.openminis.mac).
+let macSupport = home.appendingPathComponent("Library/Application Support/com.openminis.mac/Library/Application Support")
 
 let harness = tmp.appendingPathComponent("main.m")
 try! #"""
@@ -112,7 +115,9 @@ func build(_ name: String) -> String? {
     let out = tmp.appendingPathComponent(name).path
     let (c, _, o) = run("/usr/bin/xcrun", ["clang", "-fobjc-arc", "-framework", "Foundation",
                                            "-I", ios.appendingPathComponent("Diagnostics").path,
-                                           "-o", out, harness.path, handlerM.path])
+                                           "-I", ios.appendingPathComponent("Shared/Platform").path,
+                                           "-o", out, harness.path, handlerM.path,
+                                           ios.appendingPathComponent("Shared/Platform/MinisAppDirectories.m").path])
     if c != 0 { print("❌ build \(name) failed:\n\(o)"); return nil }
     return out
 }
@@ -124,7 +129,7 @@ func crash(_ setup: String, _ mode: String) -> Outcome? {
     let name = "minisRefault_\(setup)_\(mode)_\(UInt32.random(in: 0..<UInt32.max))"
     guard let bin = build(name) else { return nil }
     // A fresh home per scenario so each context file is this run's.
-    try? FileManager.default.removeItem(at: home.appendingPathComponent("Library/Application Support/last_crash_context.txt"))
+    try? FileManager.default.removeItem(at: macSupport.appendingPathComponent("last_crash_context.txt"))
     var env = ProcessInfo.processInfo.environment
     env["CFFIXED_USER_HOME"] = home.path
     let (status, reason, _) = run(bin, [setup, mode], env: env)
@@ -146,7 +151,7 @@ func crash(_ setup: String, _ mode: String) -> Outcome? {
         }
         try? FileManager.default.removeItem(at: report)   // only the report this run caused
     }
-    let ctx = (try? String(contentsOf: home.appendingPathComponent("Library/Application Support/last_crash_context.txt"),
+    let ctx = (try? String(contentsOf: macSupport.appendingPathComponent("last_crash_context.txt"),
                            encoding: .utf8)) ?? ""
     return Outcome(signal: sig, exception: exc, subtype: sub, context: ctx)
 }

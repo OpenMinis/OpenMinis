@@ -2,8 +2,8 @@
 // [T-in-chat-search] "Search in Chat": the pure half, compiled from the app's
 // own files (no copies):
 //
-//   Search/ChatSearchEngine.swift        matcher, engine, navigation
-//   Search/ChatSearchMarkdownText.swift  visible text of a parsed reply
+//   Agent/Chat/ChatSearchEngine.swift    matcher, engine, navigation
+//   Agent/Chat/ChatSearchMarkdownText.swift visible text of a parsed reply
 //   Agent/Markdown/MinisMarkdownParser.swift, its node types only (the part
 //     before `MarkdownContent`, which needs cmark)
 //
@@ -30,8 +30,8 @@ func source(_ rel: String) -> String {
     (try? String(contentsOf: ios.appendingPathComponent(rel), encoding: .utf8)) ?? ""
 }
 
-let engine = source("Agent/MessageList/CollectionViewMessageListV3/Search/ChatSearchEngine.swift")
-let mdText = source("Agent/MessageList/CollectionViewMessageListV3/Search/ChatSearchMarkdownText.swift")
+let engine = source("Agent/Chat/ChatSearchEngine.swift")
+let mdText = source("Agent/Chat/ChatSearchMarkdownText.swift")
 let parser = source("Agent/Markdown/MinisMarkdownParser.swift")
 guard !engine.isEmpty, !mdText.isEmpty,
       let typesEnd = parser.range(of: "// MARK: - MarkdownContent") else {
@@ -176,7 +176,7 @@ for line in out.split(separator: "\n") where line.hasPrefix("RESULT") {
 }
 
 print("\n5. Wiring")
-let units = source("Agent/MessageList/CollectionViewMessageListV3/Search/ChatSearchUnits.swift")
+let units = source("Agent/Chat/ChatSearchUnits.swift")
 check("thinking is not searched", units.contains("case .thinking:\n                        continue"))
 check("user bubble searched after the reminder strip",
       units.contains("SystemReminderStripper.userBubbleText(content)")
@@ -188,7 +188,7 @@ let coord = source("Agent/MessageList/CollectionViewMessageListV3/Coordinator/Me
 check("navigation never re-arms bottom-following", !coord.contains("scrollMode = .autoScrolling"))
 check("folded runs open without the tap toggle", coord.contains("expandedToolGroups.insert(run.key)")
       && !coord.contains("toggleToolGroup("))
-let highlights = source("Agent/MessageList/CollectionViewMessageListV3/Search/ChatSearchHighlights.swift")
+let highlights = source("Agent/MessageList/CollectionViewMessageListV3/Search/ChatSearchHighlights.swift") + source("Agent/Chat/ChatSearchHighlightCenter.swift")
 let highlightsFile = highlights.components(separatedBy: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }.joined(separator: "\n")
 check("moving the current result touches no cell layout",
       !highlightsFile.contains("reconfigureItems") && !highlightsFile.contains("invalidateHeight")

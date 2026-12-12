@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261111-08] Chat floating windows. -->
+<resources>
+    <string name="floating_window">Cửa sổ nổi</string>
+    <string name="floating_open">Mở</string>
+    <string name="floating_close">Đóng</string>
+    <string name="floating_icon_label">%1$s, cửa sổ nổi</string>
+    <string name="floating_preview_action">Xem trước</string>
+    <string name="floating_settings_title">Cửa sổ nổi</string>
+    <string name="floating_settings_desc">Thu nhỏ bản xem trước trang web, hình ảnh, video, âm thanh hoặc tài liệu thành một biểu tượng tròn phía trên cuộc trò chuyện của nó. Khi tắt: bản xem trước mở và đóng như trước.</string>
+    <string name="floating_pending_badge">Cửa sổ nổi đang chờ</string>
+</resources>

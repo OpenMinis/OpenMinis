@@ -2,6 +2,17 @@ import SwiftUI
 
 /// Onboarding step 2: pick one or more models from all configured providers and create a "Default Models" group.
 struct OnboardingModelSelectionView: View {
+    /// [FEAT-261108-16] A Mac sheet draws only the system placements: at the
+    /// iOS bar corners (`.navigation` / `.primaryAction` there) Skip and Next
+    /// never appeared, so the Mac's first-run step 2 had no way to finish.
+    #if os(macOS)
+    static let skipPlacement: ToolbarItemPlacement = .cancellationAction
+    static let nextPlacement: ToolbarItemPlacement = .confirmationAction
+    #else
+    static let skipPlacement: ToolbarItemPlacement = .topBarLeading
+    static let nextPlacement: ToolbarItemPlacement = .topBarTrailing
+    #endif
+
     @ObservedObject private var store = ProviderConfigStore.shared
     @Environment(\.dismiss) private var dismiss
 
@@ -108,10 +119,10 @@ struct OnboardingModelSelectionView: View {
         .navigationTitle("Select Models")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
+            ToolbarItem(placement: Self.skipPlacement) {
                 Button("Skip") { dismiss() }
             }
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItem(placement: Self.nextPlacement) {
                 Button("Next") { createGroupAndDismiss() }
                     .disabled(selectedModelEntryIds.isEmpty)
             }
@@ -175,8 +186,11 @@ struct OnboardingModelSelectionView: View {
                         for inst in targets {
                             group.addTask {
                                 do {
-                                    let result = try await ProviderConfigStore.fetchModelsWithFallback(inst, forceRefresh: true)
-                                    await ProviderConfigStore.shared.replaceEntries(for: inst.id, models: result.models)
+                                    let held = await ProviderConfigStore.shared.entries(for: inst.id).count
+                                    let result = try await ProviderConfigStore.fetchModelsWithFallback(
+                                        inst, forceRefresh: true, localEntryCount: held)
+                                    await ProviderConfigStore.shared.replaceEntries(
+                                        for: inst.id, models: result.models, authority: result.authority)
                                     return nil
                                 } catch {
                                     return error.localizedDescription

@@ -90,12 +90,12 @@ struct BackupRescueIndex: Codable {
                       sessions: [SessionSummary]) -> BackupRescueIndex {
         var categoryByPath: [String: String] = [:]
         if let data = try? Data(contentsOf: fileIndexURL) {
-            let decoder = JSONDecoder()
-            for line in data.split(separator: 0x0A) where !line.isEmpty {
-                guard let e = try? decoder.decode(BackupFileIndexEntry.self, from: Data(line))
-                else { continue }
-                categoryByPath[e.path] = e.category
+            // [FIX-261030-04] Counted, not silently skipped.
+            let index = BackupFileIndexEntry.decodeLines(data)
+            if !index.rejected.isEmpty {
+                logger.warning("[Backup] rescue index: \(index.rejected.count) files.index line(s) unreadable")
             }
+            for e in index.entries { categoryByPath[e.path] = e.category }
         }
 
         let blobs = blobIndex.map {

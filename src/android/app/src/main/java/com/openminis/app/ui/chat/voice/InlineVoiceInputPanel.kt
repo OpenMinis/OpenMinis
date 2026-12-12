@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -33,7 +34,6 @@ import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.UnfoldMore
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -42,10 +42,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -56,7 +59,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.verticalDrag
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
@@ -81,9 +90,6 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import com.openminis.app.ui.components.rememberDecorativeTick
 import com.openminis.app.ui.components.decorativePhase
 import androidx.compose.ui.graphics.graphicsLayer
 
@@ -208,6 +214,14 @@ internal fun InlineVoiceInputPanel(
     contextUsageHint: com.openminis.app.ui.chat.ContextUsageHint? = null,
     /** [T-android-picker-provider-edit] Open a provider's settings from the voice picker; null hides the button. */
     onEditProvider: ((instanceId: String) -> Unit)? = null,
+    /** [PAR-261101-14] Reads the clipboard when the menu item is tapped, never before. */
+    onPaste: () -> Unit = {},
+    /** [PAR-261101-14] How far past its end the transcript is being pulled, in px. */
+    onSendPull: (Float) -> Unit = {},
+    /** [PAR-261101-14] The pull above ended. */
+    onSendPullEnd: () -> Unit = {},
+    /** [PAR-261101-15] Whether the floating tool preview should step aside. */
+    onToolPreviewYield: (Boolean) -> Unit = {},
 ) {
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val sttState by SpeechRecognitionManager.state.collectAsState()
@@ -229,7 +243,6 @@ internal fun InlineVoiceInputPanel(
     }
     val locale by SpeechRecognitionManager.locale.collectAsState()
     val supportedLocales by SpeechRecognitionManager.supportedLocales.collectAsState()
-    val levels by SpeechRecognitionManager.audioLevels.collectAsState()
 
     // Load the persisted expanded/compact choice before it is read below.
     // Idempotent, so running on every composition is harmless.
@@ -603,8 +616,19 @@ internal fun InlineVoiceInputPanel(
         }
     }
 
+    // [PAR-261101-08] Capped to what is visible, above the keyboard, not to
+    // 60% of the screen (iOS 77f7129a9).
     val screenH = LocalConfiguration.current.screenHeightDp.dp
-    val maxPanel = screenH * 0.6f
+    val imeH = with(androidx.compose.ui.platform.LocalDensity.current) {
+        androidx.compose.foundation.layout.WindowInsets.ime.getBottom(this).toDp()
+    }
+    val maxPanel = VoiceTranscriptSizing.maxPanel(screenH, imeH)
+    var panelHeight by remember { mutableStateOf(0.dp) }
+    val panelDensity = androidx.compose.ui.platform.LocalDensity.current
+    val toolPreviewYields = VoiceTranscriptSizing.toolPreviewYields(isEditing, panelHeight, screenH - imeH)
+    val currentToolPreviewYield by androidx.compose.runtime.rememberUpdatedState(onToolPreviewYield)
+    LaunchedEffect(toolPreviewYields) { currentToolPreviewYield(toolPreviewYields) }
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { currentToolPreviewYield(false) } }
 
     // [T-android-voice-entry-always-available] No usable ASR engine. The mic
     // button no longer hides in this case (hiding it stranded users inside
@@ -625,8 +649,12 @@ internal fun InlineVoiceInputPanel(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = if (expanded) ExpandedBase else CompactHeight, max = maxPanel)
+            // [PAR-261101-08] An editing panel is only the transcript and the
+            // status row, so it has no minimum of its own.
+            .heightIn(min = if (isEditing) 0.dp else if (expanded) ExpandedBase else CompactHeight, max = maxPanel)
             .animateContentSize(animationSpec = tween(280))
+            .onSizeChanged { panelHeight = with(panelDensity) { it.height.toDp() } }
+            .voicePanelDrag(enabled = !isEditing, expanded = expanded) { persistExpanded(it) }
             .padding(horizontal = 16.dp, vertical = 8.dp),
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {
@@ -719,7 +747,7 @@ internal fun InlineVoiceInputPanel(
                         icon = Icons.Default.Language,
                         contentDescription = stringResource(R.string.voice_panel_language),
                     ) { showLanguageMenu = true }
-                    DropdownMenu(
+                    com.openminis.app.ui.components.GlassOrMaterialMenu(
                         expanded = showLanguageMenu,
                         onDismissRequest = { showLanguageMenu = false },
                     ) {
@@ -744,7 +772,12 @@ internal fun InlineVoiceInputPanel(
 
             if (expanded) {
                 ExpandedContent(
+                    onPaste = onPaste,
+                    onSendPull = onSendPull,
+                    onSendPullEnd = onSendPullEnd,
+                    onCollapsePull = { persistExpanded(false) },
                     transcript = transcript,
+                    maxPanel = maxPanel,
                     isEditing = isEditing,
                     isRecording = isRecording,
                     isTranscribing = isTranscribing,
@@ -752,7 +785,6 @@ internal fun InlineVoiceInputPanel(
                     transcribeError = transcribeError,
                     recordingTipIndex = recordingTipIndex,
                     resultTipIndex = resultTipIndex,
-                    levels = levels,
                     groupName = groupName,
                     modelLabel = modelLabel,
                     contextUsageLine = shownUsageHint,
@@ -786,7 +818,6 @@ internal fun InlineVoiceInputPanel(
                     transcript = transcript,
                     isRecording = isRecording,
                     isTranscribing = isTranscribing,
-                    levels = levels,
                     onMicTap = { handleMicTap() },
                     asrStalled = asrStalled,
                     onSwitchModel = onSwitchModel,
@@ -851,11 +882,62 @@ internal fun InlineVoiceInputPanel(
     }
 }
 
+/**
+ * [PAR-261114-01] The panel's own vertical drag: down collapses it, up expands
+ * it ([VoicePanelDrag]), as iOS. A transcript that scrolls consumes its drags
+ * first, so one that starts on it never arrives here (its pull past the top
+ * collapses, see [TranscriptPull]). A drag the panel takes is consumed, which
+ * ends the composer's swipe-to-send for that gesture; one it does not take (up
+ * on the expanded panel) is left to that swipe untouched. Off while the
+ * transcript is edited: only the editor's gestures respond then.
+ */
+private fun Modifier.voicePanelDrag(
+    enabled: Boolean,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+): Modifier = if (!enabled) this else pointerInput(expanded) {
+    val slop = viewConfiguration.touchSlop
+    val threshold = VoicePanelDrag.THRESHOLD.toPx()
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        var totalDx = 0f
+        var totalDy = 0f
+        var claimed = false
+        var declined = false
+        val ended = verticalDrag(down.id) { change ->
+            if (declined) return@verticalDrag
+            val delta = change.positionChange()
+            totalDx += delta.x
+            totalDy += delta.y
+            if (!claimed) {
+                if (kotlin.math.abs(totalDy) < slop) return@verticalDrag
+                if (kotlin.math.abs(totalDy) <= kotlin.math.abs(totalDx) ||
+                    !VoicePanelDrag.claims(expanded, totalDy)
+                ) {
+                    declined = true
+                    return@verticalDrag
+                }
+                claimed = true
+            }
+            change.consume()
+        }
+        // `ended` is false when a child took the drag over or it was cancelled.
+        if (claimed && ended) {
+            VoicePanelDrag.release(expanded, totalDy, threshold)?.let(onExpandedChange)
+        }
+    }
+}
+
 // ── Expanded layout ─────────────────────────────────────────────────────────
 
 @Composable
 private fun ExpandedContent(
+    onPaste: () -> Unit,
+    onSendPull: (Float) -> Unit,
+    onSendPullEnd: () -> Unit,
+    onCollapsePull: () -> Unit,
     transcript: String,
+    maxPanel: androidx.compose.ui.unit.Dp,
     isEditing: Boolean,
     isRecording: Boolean,
     isTranscribing: Boolean,
@@ -863,7 +945,6 @@ private fun ExpandedContent(
     transcribeError: String?,
     recordingTipIndex: Int,
     resultTipIndex: Int,
-    levels: List<Float>,
     groupName: String?,
     modelLabel: String,
     onMicTap: () -> Unit,
@@ -877,20 +958,51 @@ private fun ExpandedContent(
     asrStalled: Boolean = false,
     onSwitchModel: () -> Unit = {},
 ) {
+    // [PAR-261101-14] One menu for the panel: Paste everywhere, Clear on the text.
+    var showMenu by remember { mutableStateOf(false) }
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .pointerInput(isEditing) {
+                // The editor has its own paste menu.
+                if (!isEditing) detectTapGestures(onLongPress = { showMenu = true })
+            }
             .padding(top = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        Box {
+            com.openminis.app.ui.components.GlassOrMaterialMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                if (transcript.isNotEmpty()) {
+                    androidx.compose.material3.DropdownMenuItem(
+                        text = { Text(stringResource(R.string.voice_panel_clear_all)) },
+                        onClick = {
+                            showMenu = false
+                            onTranscriptChange("")
+                        },
+                    )
+                }
+                androidx.compose.material3.DropdownMenuItem(
+                    text = { Text(stringResource(R.string.voice_panel_paste)) },
+                    onClick = {
+                        showMenu = false
+                        onPaste()
+                    },
+                )
+            }
+        }
         // Transcript band — grows, then scrolls; double-tap to edit.
         if (isEditing || transcript.isNotEmpty()) {
             TranscriptArea(
                 transcript = transcript,
+                maxPanel = maxPanel,
                 isEditing = isEditing,
+                isRecording = isRecording,
                 onTranscriptChange = onTranscriptChange,
                 onBeginEdit = onBeginEdit,
-                onClearAll = { onTranscriptChange("") },
+                onLongPress = { showMenu = true },
+                onSendPull = onSendPull,
+                onSendPullEnd = onSendPullEnd,
+                onCollapsePull = onCollapsePull,
             )
             Spacer(Modifier.height(6.dp))
         }
@@ -963,80 +1075,84 @@ private fun ExpandedContent(
             }
         }
 
-        Spacer(Modifier.height(10.dp))
+        // [PAR-261101-08] While editing, dictation is paused: the panel is the
+        // transcript and the status row, so the text keeps its room above the
+        // keyboard (iOS 3261a3e01).
+        if (!isEditing) {
+            Spacer(Modifier.height(10.dp))
 
-        // Focal mic + delete to its right (only when there's text).
-        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            // Never disabled: tapping while "denied" re-runs the permission
-            // flow (covers the granted-after-race case).
-            MicCircleButton(
-                diameter = ExpandedMic,
-                isRecording = isRecording,
-                isTranscribing = isTranscribing,
-                levels = levels,
-                enabled = true,
-                onTap = onMicTap,
-            )
-            // [T-android-voice-asr-stall-skip] The "Switch Model" pill and the
-            // transcript delete share the right-hand side and key off the ONE
-            // flag, so they never show together (iOS 7d9a86e0b): pill while
-            // stalled, delete only with text and no stall. The flag drops as
-            // soon as the stall ends (skipped, finished, failed, cancelled),
-            // and delete returns with it; the swap is cross-faded.
-            androidx.compose.animation.Crossfade(targetState = asrStalled, label = "asrStallSwap") { stalled ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (stalled) {
-                        SwitchModelPill(onClick = onSwitchModel)
-                        Spacer(Modifier.width(16.dp))
-                    } else if (transcript.isNotEmpty() && !isEditing) {
-                        VoiceDeleteButton(onDeleteOne = onDeleteLast)
-                        Spacer(Modifier.width(30.dp))
+            // Focal mic + delete to its right (only when there's text).
+            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                // Never disabled: tapping while "denied" re-runs the permission
+                // flow (covers the granted-after-race case).
+                MicCircleButton(
+                    diameter = ExpandedMic,
+                    isRecording = isRecording,
+                    isTranscribing = isTranscribing,
+                    enabled = true,
+                    onTap = onMicTap,
+                )
+                // [T-android-voice-asr-stall-skip] The "Switch Model" pill and the
+                // transcript delete share the right-hand side and key off the ONE
+                // flag, so they never show together (iOS 7d9a86e0b): pill while
+                // stalled, delete only with text and no stall. The flag drops as
+                // soon as the stall ends (skipped, finished, failed, cancelled),
+                // and delete returns with it; the swap is cross-faded.
+                androidx.compose.animation.Crossfade(targetState = asrStalled, label = "asrStallSwap") { stalled ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (stalled) {
+                            SwitchModelPill(onClick = onSwitchModel)
+                            Spacer(Modifier.width(16.dp))
+                        } else if (transcript.isNotEmpty() && !isEditing) {
+                            VoiceDeleteButton(onDeleteOne = onDeleteLast)
+                            Spacer(Modifier.width(30.dp))
+                        }
                     }
                 }
             }
-        }
 
-        Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(8.dp))
 
-        // Active ASR chip: "Voice Input · Model ⇅".
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .clip(RoundedCornerShape(50))
-                .background(ChatColors.secondaryText.copy(alpha = 0.1f))
-                .clickable { onOpenSelector() }
-                .padding(horizontal = 10.dp, vertical = 4.dp),
-        ) {
-            if (groupName != null) {
+            // Active ASR chip: "Voice Input · Model ⇅".
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(ChatColors.secondaryText.copy(alpha = 0.1f))
+                    .clickable { onOpenSelector() }
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+            ) {
+                if (groupName != null) {
+                    Text(
+                        groupName,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        "  ·  ",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ChatColors.secondaryText.copy(alpha = 0.5f),
+                    )
+                }
                 Text(
-                    groupName,
+                    modelLabel,
                     style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
                 )
-                Text(
-                    "  ·  ",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = ChatColors.secondaryText.copy(alpha = 0.5f),
+                Spacer(Modifier.width(3.dp))
+                Icon(
+                    Icons.Default.UnfoldMore,
+                    contentDescription = null,
+                    modifier = Modifier.size(12.dp),
+                    tint = ChatColors.secondaryText.copy(alpha = 0.6f),
                 )
             }
-            Text(
-                modelLabel,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.primary,
-                maxLines = 1,
-            )
-            Spacer(Modifier.width(3.dp))
-            Icon(
-                Icons.Default.UnfoldMore,
-                contentDescription = null,
-                modifier = Modifier.size(12.dp),
-                tint = ChatColors.secondaryText.copy(alpha = 0.6f),
-            )
         }
     }
 }
@@ -1048,7 +1164,6 @@ private fun CompactContent(
     transcript: String,
     isRecording: Boolean,
     isTranscribing: Boolean,
-    levels: List<Float>,
     onMicTap: () -> Unit,
     asrStalled: Boolean = false,
     onSwitchModel: () -> Unit = {},
@@ -1075,7 +1190,6 @@ private fun CompactContent(
                 diameter = CompactMic,
                 isRecording = isRecording,
                 isTranscribing = isTranscribing,
-                levels = levels,
                 enabled = true,
                 onTap = onMicTap,
             )
@@ -1134,47 +1248,125 @@ private fun SwitchModelPill(onClick: () -> Unit) {
 @Composable
 private fun TranscriptArea(
     transcript: String,
+    maxPanel: androidx.compose.ui.unit.Dp,
     isEditing: Boolean,
+    isRecording: Boolean,
     onTranscriptChange: (String) -> Unit,
     onBeginEdit: () -> Unit,
-    onClearAll: () -> Unit,
+    onLongPress: () -> Unit,
+    onSendPull: (Float) -> Unit,
+    onSendPullEnd: () -> Unit,
+    onCollapsePull: () -> Unit,
 ) {
-    val screenH = LocalConfiguration.current.screenHeightDp.dp
-    val bandMax = screenH * 0.6f - ExpandedBase
-    if (isEditing) {
-        // [T-android-voice-dblclick-select] A platform editor, so a double tap
-        // selects the word under the finger as on iOS; see VoiceTranscriptEditor.
-        VoiceTranscriptEditor(
-            value = transcript,
-            onValueChange = onTranscriptChange,
-            maxHeight = bandMax,
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 28.dp, max = bandMax)
-                .padding(horizontal = 32.dp),
-        )
-    } else {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = bandMax)
-                .padding(horizontal = 32.dp)
-                .verticalScroll(rememberScrollState())
-                .pointerInput(Unit) {
-                    detectTapGestures(
-                        onDoubleTap = { onBeginEdit() },
-                        onLongPress = { onClearAll() },
-                    )
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                transcript,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth(),
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val bandMax = VoiceTranscriptSizing.bandMax(maxPanel, ExpandedBase, isEditing)
+    val styles = listOf(
+        MaterialTheme.typography.bodyLarge,
+        MaterialTheme.typography.bodyMedium,
+        MaterialTheme.typography.bodySmall,
+    )
+    // [PAR-261101-08] A long transcript steps down a text style before it
+    // scrolls, so more of it stays in view (iOS 7886c8f57). Shrink only while
+    // one transcript lasts, so the size never pumps as words arrive.
+    val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+    // [0] the style step, [1] the band it was taken for. Plain memory, not
+    // state: it is settled inside this pass and needs no second one.
+    val memo = remember { IntArray(2) }
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val textWidthPx = with(density) { (maxWidth - 64.dp).roundToPx() }.coerceAtLeast(1)
+        val bandPx = with(density) { bandMax.roundToPx() }
+        if (!isEditing) {
+            val heights = remember(transcript, textWidthPx, styles) {
+                styles.map {
+                    measurer.measure(
+                        transcript,
+                        style = it,
+                        constraints = androidx.compose.ui.unit.Constraints(maxWidth = textWidthPx),
+                    ).size.height
+                }
+            }
+            memo[0] = VoiceTranscriptSizing.nextStep(memo[0], transcript.isEmpty(), heights, bandPx, bandGrew = bandPx > memo[1])
+            memo[1] = bandPx
+        }
+        val style = styles[memo[0]]
+        if (isEditing) {
+            // [T-android-voice-dblclick-select] A platform editor, so a double tap
+            // selects the word under the finger as on iOS; see VoiceTranscriptEditor.
+            VoiceTranscriptEditor(
+                value = transcript,
+                onValueChange = onTranscriptChange,
+                maxHeight = bandMax,
+                textSizeSp = style.fontSize.value,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 28.dp, max = bandMax)
+                    .padding(horizontal = 32.dp),
             )
+        } else {
+            val scroll = rememberScrollState()
+            // [PAR-261101-08] At the smallest style it scrolls, pinned to the
+            // newest text unless the user is dragging it.
+            LaunchedEffect(transcript, scroll.maxValue, isRecording) {
+                if (!scroll.isScrollInProgress) scroll.scrollTo(scroll.maxValue)
+            }
+            // [PAR-261101-14] The text scrolls first. What the scroll leaves
+            // over is a pull: past the top collapses the panel, past the end
+            // sends. A scroller claims the drag even when it cannot move, so
+            // the composer's own swipe never sees one that starts on the text.
+            val collapsePx = with(density) { VoiceTranscriptSizing.COLLAPSE_PULL.toPx() }
+            val pull = remember(collapsePx) { TranscriptPull(collapsePx) }
+            val currentSendPull by androidx.compose.runtime.rememberUpdatedState(onSendPull)
+            val currentSendPullEnd by androidx.compose.runtime.rememberUpdatedState(onSendPullEnd)
+            val currentCollapsePull by androidx.compose.runtime.rememberUpdatedState(onCollapsePull)
+            val pullConnection = remember(pull) {
+                object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
+                    override fun onPostScroll(
+                        consumed: androidx.compose.ui.geometry.Offset,
+                        available: androidx.compose.ui.geometry.Offset,
+                        source: androidx.compose.ui.input.nestedscroll.NestedScrollSource,
+                    ): androidx.compose.ui.geometry.Offset {
+                        if (source != androidx.compose.ui.input.nestedscroll.NestedScrollSource.UserInput) {
+                            return androidx.compose.ui.geometry.Offset.Zero
+                        }
+                        currentSendPull(pull.onScroll(consumed.y, available.y))
+                        return available
+                    }
+
+                    override suspend fun onPreFling(
+                        available: androidx.compose.ui.unit.Velocity,
+                    ): androidx.compose.ui.unit.Velocity {
+                        when (pull.release()) {
+                            TranscriptPull.Release.Collapse -> currentCollapsePull()
+                            TranscriptPull.Release.Send -> currentSendPullEnd()
+                            TranscriptPull.Release.None -> Unit
+                        }
+                        return androidx.compose.ui.unit.Velocity.Zero
+                    }
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = bandMax)
+                    .padding(horizontal = 32.dp)
+                    .nestedScroll(pullConnection)
+                    .verticalScroll(scroll)
+                    .pointerInput(Unit) {
+                        detectTapGestures(
+                            onDoubleTap = { onBeginEdit() },
+                            onLongPress = { onLongPress() },
+                        )
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    transcript,
+                    style = style,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         }
     }
 }
@@ -1197,10 +1389,18 @@ private fun TranscriptArea(
  * ramp is weighted so most of the darkness sits close in, matching the falloff
  * of the elevation shadow it replaces.
  */
+/**
+ * [UI-261114-07] How far the mic button's halo reaches past the circle, and
+ * its darkest alpha. Was 10dp at 0.10, which read as a heavy, wide smudge
+ * round the white button; a tighter, slightly lighter halo still lifts it.
+ */
+internal val MIC_SHADOW_SPREAD = 6.dp
+internal const val MIC_SHADOW_ALPHA = 0.08f
+
 private fun Modifier.micShadowNoOffset(
     spread: androidx.compose.ui.unit.Dp,
     color: Color = Color.Black,
-    maxAlpha: Float = 0.10f,
+    maxAlpha: Float = MIC_SHADOW_ALPHA,
 ): Modifier = this.drawBehind {
     val r = size.minDimension / 2f
     val spreadPx = spread.toPx()
@@ -1230,7 +1430,6 @@ private fun MicCircleButton(
     diameter: androidx.compose.ui.unit.Dp,
     isRecording: Boolean,
     isTranscribing: Boolean,
-    levels: List<Float>,
     enabled: Boolean,
     onTap: () -> Unit,
 ) {
@@ -1241,7 +1440,7 @@ private fun MicCircleButton(
             // halo as before; only the downward cast is gone. See
             // micShadowNoOffset for why this is drawn rather than expressed as
             // an elevation.
-            .micShadowNoOffset(10.dp)
+            .micShadowNoOffset(MIC_SHADOW_SPREAD)
             .background(Color.White, CircleShape)
             .clip(CircleShape)
             .clickable(enabled = enabled) { onTap() },
@@ -1254,7 +1453,7 @@ private fun MicCircleButton(
             )
         }
         when {
-            isRecording -> InlineMiniWaveform(levels = levels)
+            isRecording -> InlineMiniWaveform()
             isTranscribing -> Icon(
                 Icons.Default.Close,
                 contentDescription = stringResource(R.string.voice_panel_cancel_transcription),
@@ -1293,10 +1492,21 @@ private fun TranscribingRing(
     color: Color,
 ) {
     val stroke = 2.5.dp
-    // [T-android-decorative-anim-perf] Static arc, rotated as a layer from
-    // the shared tick: recorded once, no per-frame Canvas re-record.
-    val tick = rememberDecorativeTick()
-    Canvas(modifier = Modifier.size(diameter).graphicsLayer { rotationZ = decorativePhase(tick.value, 900) * 360f }) {
+    // [UI-261119-02] Turned on every display frame, not on the shared 30 fps
+    // decorative tick. One turn takes 0.9 s, so at 30 fps the arc jumped 13
+    // degrees a step - over 8 dp along the rim of the 72 dp disc - and read
+    // as stuttering; iOS spins it at the display's rate. The user is looking
+    // straight at this ring while they wait, and it is on screen only for the
+    // length of a transcription.
+    // [T-android-decorative-anim-perf] Still a static arc rotated as a layer:
+    // recorded once, the angle is read in the layer block, no recomposition.
+    val angle = remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            withFrameNanos { now -> angle.floatValue = decorativePhase(now, 900) * 360f }
+        }
+    }
+    Canvas(modifier = Modifier.size(diameter).graphicsLayer { rotationZ = angle.floatValue }) {
         val strokePx = stroke.toPx()
         // Inset by half the stroke so the stroke's centreline sits on the rim.
         val inset = strokePx / 2f
@@ -1315,39 +1525,43 @@ private fun TranscribingRing(
     }
 }
 
-/** 7 dark bars inside the white mic button (iOS InlineMiniWaveform). */
+/**
+ * 7 dark bars inside the white mic button (iOS InlineMiniWaveform).
+ *
+ * [UI-261119-02] Drawn in one Canvas from [VoiceBarsMotion], stepped once per
+ * display frame. The level list is read from the flow inside the frame
+ * callback and the heights in the draw pass, so a level update (about 94 a
+ * second) recomposes nothing - it used to recompose the whole panel, and
+ * every bar re-laid out the row on each animation frame.
+ */
 @Composable
-private fun InlineMiniWaveform(levels: List<Float>) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
-    ) {
-        // [T-android-voice-parity] Indexed, and each bar animates.
-        //
-        // Two fixes over the previous `forEach { level -> Box(...) }`:
-        //  1. The bars were redrawn with raw values on every StateFlow
-        //     emission — no smoothing at all, where iOS runs a per-bar spring
-        //     (response 0.18, dampingFraction 0.6 —
-        //     InlineVoiceInputView.swift:1302). Android's level source is also
-        //     coarser (onRmsChanged at ~10-20 Hz vs iOS's ~94 Hz PCM tap), so
-        //     unsmoothed bars step visibly. `spring` with dampingRatio 0.6 and
-        //     stiffness 900 is the closest Compose analogue to a 0.18 s spring.
-        //  2. `forEach` gave Compose no per-slot identity, so a shifted list
-        //     re-associated animation state to the wrong bar. The index is a
-        //     stable slot key: bar N keeps its own animation across frames
-        //     while the VALUE flowing through it shifts left.
-        val tail = levels.takeLast(7)
-        tail.forEachIndexed { index, level ->
-            val animated by animateFloatAsState(
-                targetValue = level,
-                animationSpec = spring(dampingRatio = 0.6f, stiffness = 900f),
-                label = "voiceBar$index",
-            )
-            Box(
-                modifier = Modifier
-                    .width(3.dp)
-                    .height((5 + animated * 21).dp.coerceAtMost(26.dp))
-                    .background(Color.Black.copy(alpha = 0.85f), RoundedCornerShape(50)),
+private fun InlineMiniWaveform() {
+    val motion = remember { VoiceBarsMotion() }
+    val frame = remember { mutableLongStateOf(0L) }
+    LaunchedEffect(motion) {
+        while (true) {
+            withFrameNanos { now ->
+                motion.onFrame(now, SpeechRecognitionManager.audioLevels.value)
+                frame.longValue = now
+            }
+        }
+    }
+    val barWidth = 3.dp
+    val gap = 3.dp
+    val bars = VoiceBarsRules.BAR_COUNT
+    val color = Color.Black.copy(alpha = 0.85f)
+    Canvas(modifier = Modifier.size(width = barWidth * bars + gap * (bars - 1), height = 26.dp)) {
+        frame.longValue // Redraw on every frame the motion advanced.
+        val w = barWidth.toPx()
+        val pitch = w + gap.toPx()
+        val radius = androidx.compose.ui.geometry.CornerRadius(w / 2f, w / 2f)
+        for (index in 0 until bars) {
+            val h = (5f + motion.heights[index].coerceIn(0f, 1f) * 21f).dp.toPx()
+            drawRoundRect(
+                color = color,
+                topLeft = androidx.compose.ui.geometry.Offset(index * pitch, (size.height - h) / 2f),
+                size = androidx.compose.ui.geometry.Size(w, h),
+                cornerRadius = radius,
             )
         }
     }
@@ -1492,6 +1706,7 @@ private fun VoiceEngineUnavailableNotice(
             .fillMaxWidth()
             .heightIn(min = if (expanded) ExpandedBase else CompactHeight)
             .animateContentSize(animationSpec = tween(280))
+            .voicePanelDrag(enabled = true, expanded = expanded) { if (it != expanded) onToggleExpanded() }
             .padding(horizontal = 16.dp, vertical = 8.dp),
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {

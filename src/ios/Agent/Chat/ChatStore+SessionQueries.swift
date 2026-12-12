@@ -13,7 +13,6 @@
 import Foundation
 import SQLite3
 import SwiftAnthropic
-import UIKit
 import os.log
 
 extension ChatStore {
@@ -28,14 +27,40 @@ extension ChatStore {
         let startedAt: Date
         let lastActive: Date
         let messageCount: Int
+        /// [FEAT-261018-08] Icon key (nil = default icon) and raw folder id.
+        var category: String? = nil
+        var folderId: String? = nil
+    }
+
+    /// Folder filter for `querySessionsMeta` (minis-sessions-cli list --group).
+    enum SessionFolderFilter {
+        /// Sessions filed into any of these folders.
+        case folders([String])
+        /// Sessions in no folder, including ones whose folder no longer
+        /// exists (the home list renders those as ungrouped too).
+        case ungrouped
     }
 
     /// Query sessions with optional filtering by IDs and keywords, ordered by updatedAt DESC.
-    func querySessionsMeta(sessionIds: [String]? = nil, keywords: [String]? = nil, limit: Int = 100, startDate: Date? = nil, endDate: Date? = nil) -> [SessionMeta] {
+    func querySessionsMeta(sessionIds: [String]? = nil, keywords: [String]? = nil, limit: Int = 100, startDate: Date? = nil, endDate: Date? = nil, folder: SessionFolderFilter? = nil) -> [SessionMeta] {
         var conditions: [String] = []
         var bindings: [(Int32, String)] = []
         var doubleBindings: [(Int32, Double)] = []
         var bindIndex: Int32 = 1
+
+        switch folder {
+        case .folders(let ids):
+            guard !ids.isEmpty else { return [] }
+            conditions.append("s.folder_id IN (\(ids.map { _ in "?" }.joined(separator: ",")))")
+            for id in ids {
+                bindings.append((bindIndex, id))
+                bindIndex += 1
+            }
+        case .ungrouped:
+            conditions.append("(s.folder_id IS NULL OR s.folder_id NOT IN (SELECT id FROM folders))")
+        case nil:
+            break
+        }
 
         // Filter by session IDs
         if let ids = sessionIds, !ids.isEmpty {
@@ -78,7 +103,8 @@ extension ChatStore {
                     WHERE m2.session_id = s.id AND m2.role = 'user'
                     ORDER BY m2.sort_order ASC LIMIT 1) AS first_user_msg,
                    s.source, s.created_at, s.updated_at,
-                   (SELECT COUNT(*) FROM messages m3 WHERE m3.session_id = s.id) AS msg_count
+                   (SELECT COUNT(*) FROM messages m3 WHERE m3.session_id = s.id) AS msg_count,
+                   s.category, s.folder_id
             FROM sessions s
             \(whereClause)
             ORDER BY s.updated_at DESC
@@ -105,13 +131,16 @@ extension ChatStore {
                 let createdAt = Date(timeIntervalSince1970: sqlite3_column_double(stmt, 4))
                 let updatedAt = Date(timeIntervalSince1970: sqlite3_column_double(stmt, 5))
                 let msgCount = Int(sqlite3_column_int(stmt, 6))
+                let category = sqlite3_column_text(stmt, 7).map { String(cString: $0) }
+                let folderId = sqlite3_column_text(stmt, 8).map { String(cString: $0) }
 
                 let preview = firstUserPartsJSON.flatMap { extractTextFromPartsJSON($0) }
                 let previewTruncated = preview.map { String($0.prefix(60)) }
 
                 results.append(SessionMeta(
                     id: id, title: title, preview: previewTruncated, source: source,
-                    startedAt: createdAt, lastActive: updatedAt, messageCount: msgCount
+                    startedAt: createdAt, lastActive: updatedAt, messageCount: msgCount,
+                    category: category, folderId: folderId
                 ))
             }
         }
@@ -417,7 +446,7 @@ extension ChatStore {
     }
 
     func getSession(_ id: String) -> ChatSession? {
-        let sql = "SELECT id, title, model_id, created_at, updated_at, category, source, pinned_at, folder_id, parent_session_id, parent_tool_use_id FROM sessions WHERE id = ?"
+        let sql = "SELECT id, title, model_id, created_at, updated_at, category, source, pinned_at, folder_id, parent_session_id, parent_tool_use_id, folder_source, lineage FROM sessions WHERE id = ?"
         var stmt: OpaquePointer?
         var session: ChatSession?
 
@@ -443,6 +472,10 @@ extension ChatStore {
                 )
                 session?.parentSessionId = parentSessionId
                 session?.parentToolUseId = parentToolUseId
+                // [FEAT-261104-01]
+                session?.folderSource = sqlite3_column_text(stmt, 11).map { String(cString: $0) }
+                // [FIX-261105-10]
+                session?.lineage = sqlite3_column_text(stmt, 12).map { String(cString: $0) }
             }
         }
         sqlite3_finalize(stmt)
@@ -481,6 +514,43 @@ extension ChatStore {
         sqlite3_finalize(stmt)
         markDirty(recordType: "Session", recordId: id)
         NotificationCenter.default.post(name: .sessionDidUpdate, object: id)
+    }
+
+    /// [FEAT-261018-08] The edit sheet's write (`updateSessionTitle`) with the
+    /// category stored exactly as given: nil restores the default icon, which
+    /// that method's `COALESCE(?, category)` cannot express. Same cache
+    /// invalidation, `updated_at` bump (iCloud merges sessions last-writer-
+    /// wins on it), dirty mark and `.sessionDidUpdate` post as the sheet.
+    func updateSessionTitleAndCategory(_ id: String, title: String?, category: String?) {
+        invalidateSessionListCache(sessionId: id)
+        let sql = "UPDATE sessions SET title = ?, category = ?, updated_at = ? WHERE id = ?"
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            bindOptionalText(stmt, index: 1, value: title)
+            bindOptionalText(stmt, index: 2, value: category)
+            sqlite3_bind_double(stmt, 3, Date().timeIntervalSince1970)
+            sqlite3_bind_text(stmt, 4, (id as NSString).utf8String, -1, nil)
+            sqlite3_step(stmt)
+        }
+        sqlite3_finalize(stmt)
+        markDirty(recordType: "Session", recordId: id)
+        NotificationCenter.default.post(name: .sessionDidUpdate, object: id)
+    }
+
+    /// [FEAT-261018-08] folderId -> number of home-list sessions filed in it
+    /// (hidden child sessions excluded). Folders with no members are absent.
+    func folderSessionCounts() -> [String: Int] {
+        let sql = "SELECT folder_id, COUNT(*) FROM sessions WHERE folder_id IS NOT NULL AND parent_session_id IS NULL GROUP BY folder_id"
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        var counts: [String: Int] = [:]
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return counts }
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            if let fid = sqlite3_column_text(stmt, 0).map({ String(cString: $0) }) {
+                counts[fid] = Int(sqlite3_column_int(stmt, 1))
+            }
+        }
+        return counts
     }
 
     /// Toggle pin state for a session. Returns the new pinned state.

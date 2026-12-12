@@ -8,13 +8,6 @@ import SwiftUI
 // it opens the regular tool sheet (ToolLiveSheet + HelperDetailCard) with a way into the
 // child session's transcript.
 
-extension Notification.Name {
-    /// Posted by AgentCallbackCellView on tap. `userInfo["callback"]` is the
-    /// parsed `AgentCallback`; `userInfo["sessionId"]` the parent session it
-    /// belongs to, so only that conversation's host presents the sheet.
-    static let openAgentCallback = Notification.Name("openAgentCallback")
-}
-
 struct AgentCallbackDetailTarget: Identifiable {
     let id = UUID()
     let callback: AgentCallback
@@ -58,6 +51,10 @@ extension AgentCallback {
         return Int(e.replacingOccurrences(of: "s", with: ""))
     }
 
+    /// [FEAT-261028-04] A report about a run still going: progress, or the
+    /// time warning. Both render as a running card.
+    var isLiveReport: Bool { kind == .progress || kind == .expiring }
+
     /// A delegate_task-shaped tool block carrying this callback's payload, in
     /// the JSON dialect HelperBlockInfo / HelperDetailCard already parse.
     func syntheticBlock() -> AssistantBlock {
@@ -72,7 +69,7 @@ extension AgentCallback {
                 "completed", result: body.trimmingCharacters(in: .whitespacesAndNewlines))
         }()
         var obj: [String: Any] = [
-            "status": kind == .progress ? "running" : finishedStatus,
+            "status": isLiveReport ? "running" : finishedStatus,
             "job_id": jobId,
             // [T-subagent-callback-visible] Which interaction produced this
             // card. The detail sheet names it, so a reader can tell a mid-run
@@ -87,8 +84,11 @@ extension AgentCallback {
         if let modelIdentity { obj.merge(modelIdentity.payload()) { _, new in new } }
         if let s = elapsedSeconds { obj["elapsed_s"] = s }
         if let summary, !summary.isEmpty { obj["summary"] = summary }
-        if kind == .progress {
+        if isLiveReport {
             obj["last_message"] = body
+            // [FEAT-261028-04] The time warning's own facts, for the sheet.
+            if let timeLeft { obj["time_left"] = timeLeft }
+            if let maxMinutes { obj["max_minutes"] = maxMinutes }
             if let tool, !tool.isEmpty { obj["tool"] = tool }
             var activity: [String] = []
             if let tool, !tool.isEmpty { activity.append(tool) }
@@ -102,7 +102,7 @@ extension AgentCallback {
         let json = (try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]))
             .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
         let toolStatus: ToolBlockStatus = {
-            if kind == .progress { return .running }
+            if isLiveReport { return .running }
             // [T-subagent-no-deliverable-status] Keyed off the RESOLVED status,
             // so a `done` callback with an empty body no longer paints the
             // block's own success chrome either.
@@ -152,7 +152,7 @@ struct AgentCallbackCellView: View {
         switch callback.status {
         case "running": return HelperAccent.color
         case "done": return .green
-        case "cancelled", "timeout": return .yellow
+        case "cancelled", "timeout", "interrupted": return .yellow
         default: return .red
         }
     }
@@ -160,6 +160,8 @@ struct AgentCallbackCellView: View {
     private var icon: String {
         switch callback.kind {
         case .progress: return "arrow.triangle.2.circlepath"
+        case .expiring: return "hourglass"
+        case .interrupted: return "pause.circle.fill"
         // [T-scheduled-task-card] Calendar+clock reads as "this fired on a
         // schedule", clearly apart from the agent glyphs above and below.
         case .scheduled: return "calendar.badge.clock"

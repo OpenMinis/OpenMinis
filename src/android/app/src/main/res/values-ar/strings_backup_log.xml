@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- العربية (ar). Generated from the English base; keep keys in base order. -->
+<resources>
+    <string name="backup_history_log_omitted">الأسطر السابقة المُخفاة: %1$d</string>
+    <string name="backup_history_log_show_all">عرض الكل (الأسطر: %1$d)</string>
+</resources>

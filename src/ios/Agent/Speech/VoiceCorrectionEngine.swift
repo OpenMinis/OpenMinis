@@ -45,6 +45,10 @@ actor VoiceCorrectionEngine {
         /// The (errorTerm, correctedTerm) pairs actually applied — the UI needs these to
         /// attribute negative feedback to the right rows if the user hits "ignore" (§15.3.4).
         let appliedPairs: [(from: String, to: String)]
+        /// [T-voice-correction-fallback] When every candidate model failed: one
+        /// line per model, "model: reason", in the chat's existing reason words.
+        /// Shown under the existing "Correction failed, original kept" notice.
+        var failureDetail: String? = nil
     }
 
     // MARK: - Warm-up
@@ -171,10 +175,12 @@ actor VoiceCorrectionEngine {
         let candidates = await retrieveCandidates(for: text, locale: locale)
 
         do {
-            let outcome = try await withCorrectionTimeout(ms: VoiceCorrectionConfig.correctionBudgetMs) {
-                try await self.strategy.correct(transcript: text, candidates: candidates,
-                                                context: context, locale: locale)
-            }
+            // [T-voice-correction-fallback] No ceiling over the whole correction any
+            // more: each send to a model has its own budget inside the strategy
+            // (VoiceCorrectionConfig.perModelAttemptMs), and a hung model hands over
+            // to the next candidate instead of ending the correction.
+            let outcome = try await self.strategy.correct(transcript: text, candidates: candidates,
+                                                          context: context, locale: locale)
 
             #if DEBUG
             // [T-voice-correction-debug-capture] Open the trace only once the strategy has
@@ -239,7 +245,14 @@ actor VoiceCorrectionEngine {
                               rejectedReason: nil, diffSummary: summary, appliedPairs: pairs)
         } catch {
             let ms = Int(Date().timeIntervalSince(started) * 1000)
-            let reason = (error is CorrectionTimeoutError) ? "llm_timeout" : "llm_error:\(error)"
+            // [T-voice-correction-fallback] Every candidate failed: the reason is the
+            // last failure's (a timeout still reads `llm_timeout`), and the per-model
+            // list goes to the UI's existing failure notice.
+            let exhausted = error as? CorrectionFallback.Exhausted
+            let finalError = exhausted?.last ?? error
+            let reason = (finalError is CorrectionTimeoutError || exhausted?.lastKind == .timeout)
+                ? "llm_timeout" : "llm_error:\(finalError)"
+            let detail = exhausted.map { $0.failures.map { "\($0.model): \($0.reason)" }.joined(separator: "\n") }
             logger.error("[VoiceCorrection][Correct] FAILED reason=\(reason) fallback=original_text durationMs=\(ms)")
             #if DEBUG
             // The strategy threw before returning an outcome, so there is no prompt and no
@@ -255,7 +268,8 @@ actor VoiceCorrectionEngine {
             #endif
             return Suggestion(original: text, corrected: text, hasChange: false,
                               modelGroupUsed: "none", durationMs: ms, rejectedReason: reason,
-                              diffSummary: "", appliedPairs: [])
+                              diffSummary: "", appliedPairs: [],
+                              failureDetail: (detail?.isEmpty ?? true) ? nil : detail)
         }
     }
 

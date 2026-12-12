@@ -91,6 +91,14 @@ print("A. Quota model / rules / adapters / persistence (compiled as shipped)")
 let harness = #"""
 import Foundation
 
+// The app's session factory: only the live transport names it, and no scenario here goes on the network.
+enum NetworkSessionFactory {
+    static let ambientTag = "default"
+    static func session(_ purpose: String, tag: String, make: () -> URLSessionConfiguration) -> URLSession {
+        URLSession(configuration: make())
+    }
+}
+
 var hFailures = 0
 func t(_ label: String, _ ok: Bool) {
     print(ok ? "  ✅ \(label)" : "  ❌ \(label)")
@@ -414,6 +422,63 @@ t("headers: overall allowed_warning → pool verdict warning", chMain?.verdict =
 t("headers: source official response headers", ch?.provenance.source == .officialHeaders)
 t("headers without unified windows → nil (no fake data)", ClaudeSubscriptionQuotaAdapter.parseHeaders(["anthropic-ratelimit-requests-remaining": "49"], subjectId: csub, now: now) == nil)
 t("a header value in percent form (35) is read as 0.35, not 35×", ClaudeSubscriptionQuotaAdapter.fraction(35, isPercent: false) == dec("0.35"))
+
+// [FIX-261101-02] The reply shapes of Claude Code 2.1.316 (limits[], 7d_oi, Ultra without 5h).
+print("— Claude subscription: current reply shapes")
+let limitsJSON = #"{"five_hour":{"utilization":6.5,"resets_at":"2026-11-01T16:00:00+00:00"},"seven_day":{"utilization":35.5,"resets_at":"2026-11-05T04:00:00+00:00"},"seven_day_opus":null,"seven_day_sonnet":null,"seven_day_cowork":{"utilization":9,"resets_at":null},"cinder_cove":{"utilization":1,"resets_at":null},"extra_usage":{"is_enabled":true,"monthly_limit":5000,"used_credits":100,"utilization":2},"limits":[{"kind":"session","group":"session","percent":7,"resets_at":"2026-11-01T16:00:00+00:00","scope":null,"severity":"normal","is_active":false},{"kind":"weekly_all","group":"weekly","percent":36,"resets_at":"2026-11-05T04:00:00+00:00","scope":null,"severity":"normal","is_active":true},{"kind":"weekly_scoped","group":"weekly","percent":12,"resets_at":"2026-11-05T04:00:00+00:00","scope":{"model":{"display_name":"Fable 5"},"surface":null},"severity":"normal","is_active":false},{"kind":"weekly_scoped","group":"weekly","percent":40,"resets_at":"2026-11-05T04:00:00+00:00","scope":{"model":{"display_name":"Fable 5.1"},"surface":null},"severity":"warning","is_active":false},{"kind":"weekly_scoped","group":"weekly","percent":22,"resets_at":null,"scope":{"model":null,"surface":{"display_name":"Claude Design"}},"severity":"normal","is_active":false},{"kind":"brand_new_meter","group":"monthly","percent":3,"resets_at":null,"severity":"normal","is_active":false},{"kind":"no_percent","group":"weekly"},"junk"]}"#
+let cl = try! ClaudeSubscriptionQuotaAdapter.parseUsage(Data(limitsJSON.utf8), subjectId: csub, now: now)
+func clPool(_ s: UpstreamQuotaSnapshot, _ family: String) -> QuotaPool? { s.pools.first { $0.id.rawValue.hasSuffix(":" + family) } }
+let clMain = clPool(cl, "subscription")
+t("named field wins over its limits[] row (6.5, not the rounded 7)", clMain?.windows.first { $0.id == "5h" }?.reportedUsedFraction == dec("0.065"))
+t("limits[] session / weekly_all do not add duplicate windows", clMain?.windows.count == 2)
+let clFable = clPool(cl, "model:fable")
+t("weekly_scoped model row → Fable pool bound to claude-fable*",
+  clFable?.vendorLabel == "Fable" && cl.bindings.contains { $0.poolKey == clFable?.id && $0.target == .modelFamily(pattern: "claude-fable*") && $0.evidence == .explicitUpstream })
+t("two rows for one family keep the fuller one (40%), with its reset", clFable?.windows.map(\.reportedUsedFraction) == [dec("0.4")] && clFable?.windows.first?.resetsAt != nil)
+t("weekly_scoped surface row → product pool under its display name", clPool(cl, "product:claude_design")?.vendorLabel == "Claude Design")
+t("unknown meter still shown, as a product pool under its own group", clPool(cl, "product:brand_new_meter")?.windows.first?.id == "monthly")
+t("seven_day_cowork stays out of the account pool", clPool(cl, "product:cowork")?.windows.first?.id == "7d" && clMain?.windows.first { $0.id == "7d" }?.reportedUsedFraction == dec("0.355"))
+t("credit fields and rows without a percent add no pool", cl.pools.count == 5)
+let onlyRows = try! ClaudeSubscriptionQuotaAdapter.parseUsage(Data(#"{"five_hour":null,"seven_day":null,"limits":[{"kind":"weekly_all","group":"weekly","percent":18,"resets_at":"2026-11-05T04:00:00+00:00","scope":null}]}"#.utf8), subjectId: csub, now: now)
+t("limits[] alone: a reply without named windows still reads, no 5h invented", clPool(onlyRows, "subscription")?.windows.map(\.id) == ["7d"])
+t("empty limits[] and no named window → unsupportedResponse",
+  { do { _ = try ClaudeSubscriptionQuotaAdapter.parseUsage(Data(#"{"limits":[]}"#.utf8), subjectId: csub, now: now); return false }
+    catch let e as QuotaFetchError { return e.kind == .unsupportedResponse } catch { return false } }())
+let chNew = ClaudeSubscriptionQuotaAdapter.parseHeaders([
+    "anthropic-ratelimit-unified-status": "rejected",
+    "anthropic-ratelimit-unified-representative-claim": "seven_day_overage_included",
+    "anthropic-ratelimit-unified-5h-utilization": "0.2",
+    "anthropic-ratelimit-unified-7d-utilization": "0.3",
+    "anthropic-ratelimit-unified-7d_oi-utilization": "1",
+    "anthropic-ratelimit-unified-7d_oi-reset": "1800500000",
+    "anthropic-ratelimit-unified-overage-utilization": "0.9",
+    "anthropic-ratelimit-unified-overage-reset": "1800500000",
+    "anthropic-ratelimit-unified-overage-period-monthly-utilization": "0.5",
+    "anthropic-ratelimit-unified-overage-period-channel-utilization": "0.5",
+    "anthropic-ratelimit-unified-slow-budget-utilization": "0.5",
+    "anthropic-ratelimit-unified-slow-budget-reset": "1800500000",
+    "anthropic-ratelimit-unified-grace-5h-utilization": "0.99",
+    "anthropic-ratelimit-unified-grace-7d-utilization": "0.99"], subjectId: csub, now: now)
+t("7d_oi does not overwrite the account's 7d", clPool(chNew!, "subscription")?.windows.first { $0.id == "7d" }?.reportedUsedFraction == dec("0.3"))
+t("7d_oi lands in the same Fable pool the usage reply writes", clPool(chNew!, "model:fable")?.id == clFable?.id && clPool(chNew!, "model:fable")?.windows.map(\.id) == ["7d"])
+t("overage / slow-budget / grace headers are no subscription windows", clPool(chNew!, "subscription").map { Set($0.windows.map(\.id)) } == ["5h", "7d"] && chNew?.pools.count == 2)
+t("a rejection claimed by Fable marks Fable, not the account", clPool(chNew!, "model:fable")?.verdict == .rejected && clPool(chNew!, "subscription")?.verdict == nil)
+let chOverage = ClaudeSubscriptionQuotaAdapter.parseHeaders(["anthropic-ratelimit-unified-status": "rejected", "anthropic-ratelimit-unified-representative-claim": "overage", "anthropic-ratelimit-unified-7d-utilization": "1"], subjectId: csub, now: now)
+t("a claim that is no window keeps the verdict on the account", chOverage?.pools.first?.verdict == .rejected)
+var goneP: [QuotaPoolKey: QuotaPool] = [:], goneB: [QuotaPoolBinding] = []
+QuotaMerge.ingest(cu, authoritative: true, pools: &goneP, bindings: &goneB)
+let ultra = try! ClaudeSubscriptionQuotaAdapter.parseUsage(Data(#"{"five_hour":null,"seven_day":{"utilization":5,"resets_at":null},"seven_day_opus":{"utilization":1,"resets_at":null}}"#.utf8), subjectId: csub, now: now.addingTimeInterval(300))
+QuotaMerge.ingest(ultra, authoritative: true, pools: &goneP, bindings: &goneB)
+t("a complete query retires a window the plan no longer has (Ultra, no 5h)", goneP[cMain!.id]?.windows.map(\.id) == ["7d"])
+let passive7d = ClaudeSubscriptionQuotaAdapter.parseHeaders(["anthropic-ratelimit-unified-7d-utilization": "0.06"], subjectId: csub, now: now.addingTimeInterval(600))!
+var lateP: [QuotaPoolKey: QuotaPool] = [:], lateB: [QuotaPoolBinding] = []
+QuotaMerge.ingest(ch!, authoritative: false, pools: &lateP, bindings: &lateB)
+QuotaMerge.ingest(cu, authoritative: true, pools: &lateP, bindings: &lateB)
+t("a window newer than the complete query survives it", lateP[cMain!.id]?.windows.count == 2)
+var passP = goneP, passB = goneB
+QuotaMerge.ingest(passive7d, authoritative: false, pools: &passP, bindings: &passB)
+t("a passive merge never retires a window", passP[QuotaPoolKey(subject: csub, family: "model:opus")]?.windows.map(\.id) == ["7d"] && passP[cMain!.id]?.windows.map(\.id) == ["7d"])
+
 var cp: [QuotaPoolKey: QuotaPool] = [:], cb: [QuotaPoolBinding] = []
 QuotaMerge.ingest(cu, authoritative: true, pools: &cp, bindings: &cb)
 QuotaMerge.ingest(ch!, authoritative: false, pools: &cp, bindings: &cb)
@@ -886,7 +951,8 @@ check("the detail view no longer hosts a mapping editor, and the store no longer
 check("a credential change clears 'no key' notes and re-resolves viewed instances",
       store.contains("ProviderConfigStore.shared.$authRevision.dropFirst()") && store.contains("instanceNotes.removeAll()"))
 for f in ["QuotaModels.swift", "QuotaRules.swift", "QuotaAdapters.swift", "QuotaPersistence.swift", "QuotaStore.swift", "ProviderQuotaSection.swift", "QuotaPickerHints.swift", "QuotaDetailSheet.swift"] {
-    check("\(f) in the app target", pbx.split(separator: "\n").filter { $0.contains(f) }.count == 4)
+    // >= 4: MinisMac compiles these files too (its build file + sources entry).
+    check("\(f) in the app target", pbx.split(separator: "\n").filter { $0.contains(f) }.count >= 4)
 }
 
 check("console link row in the provider page's quota section, browser hosted by the detail view",

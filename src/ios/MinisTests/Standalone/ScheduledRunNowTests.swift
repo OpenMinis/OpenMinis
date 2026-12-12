@@ -42,7 +42,7 @@ func run(_ exe: String, _ args: [String]) -> (Int32, String) {
 }
 
 let runner = source("Agent/Jobs/ScheduledJobRunner.swift")
-let pill = source("Views/Chat/ScheduledTaskDetailView.swift")
+let pill = (source("Views/Chat/ScheduledTaskDetailView.swift") + source("Agent/Jobs/ScheduledTaskModels.swift"))
 let registry = source("Agent/Jobs/AgentJobRegistry.swift")
 guard let rules = between(runner, "// BEGIN ScheduledFireClaim", "// END ScheduledFireClaim") else {
     print("❌ ScheduledFireClaim not found"); exit(1)

@@ -138,7 +138,7 @@ func isEmptyResponse(_ r: R) -> Bool {
         && r.stop != .refusal
 }
 check("source: isEmptyResponse matches the port (no reasoning exemption)",
-      vmSrc.contains("return r.assistantText.isEmpty && r.toolEntries.isEmpty\n                    && !r.isStreamInterrupted\n                    && r.stopReason != .maxTokens"))
+      vmSrc.contains("return r.assistantText.isEmpty && r.toolEntries.isEmpty\n            && !r.isStreamInterrupted\n            && r.stopReason != .maxTokens"))
 // Entries are attached DURING the stream (on .toolCallComplete), and every
 // provider emits toolCallComplete before its terminal .done, so at the point
 // isEmptyResponse runs a real tool call is always already in `toolEntries`.

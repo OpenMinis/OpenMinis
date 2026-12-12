@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261121-07] The Trash for files the assistant deletes in a protected
+     folder: the dialog's extra wording, Settings > Storage > Trash, the page
+     that lists what is in it, and the confirmation for the `trash` command. -->
+<resources>
+    <string name="file_trash_title_cannot">Verschieben in den Papierkorb nicht möglich</string>
+    <string name="file_trash_consequence_cannot">Diese Dateien können nicht in den Papierkorb gelegt werden (kein Platz, Limits überschritten, Hardlinks oder das Kopieren ist fehlgeschlagen). Wenn du erlaubst, werden sie endgültig gelöscht.</string>
+    <string name="file_trash_consequence_trash">Erlaubte Dateien kommen in den Papierkorb und werden %1$s aufbewahrt.</string>
+    <string name="file_trash_consequence_cross">Dieser Ordner liegt außerhalb des App-Speichers: Die Dateien werden in den Papierkorb kopiert, das kann etwas dauern.</string>
+    <string name="file_trash_move">In den Papierkorb legen</string>
+    <string name="file_trash_delete_permanently">Endgültig löschen</string>
+    <plurals name="file_trash_days">
+        <item quantity="one">%d Tag</item>
+        <item quantity="other">%d Tage</item>
+    </plurals>
+    <plurals name="file_trash_items">
+        <item quantity="one">%d Objekt</item>
+        <item quantity="other">%d Objekte</item>
+    </plurals>
+    <string name="file_trash_header">Papierkorb</string>
+    <string name="file_trash_keep_for">Aufbewahren für</string>
+    <string name="file_trash_size_limit">Größenlimit</string>
+    <string name="file_trash_no_limit">Kein Limit</string>
+    <string name="file_trash_in_trash">Im Papierkorb</string>
+    <string name="file_trash_empty_state">Leer</string>
+    <string name="file_trash_items_size">%1$s · %2$s</string>
+    <string name="file_trash_empty_button">Papierkorb leeren</string>
+    <string name="file_trash_any_size">beliebige Größe</string>
+    <string name="file_trash_footer">Wenn aktiviert, werden Dateien, die der Assistent in einem geschützten Ordner löscht, nach deiner Erlaubnis hierher verschoben und nach der oben eingestellten Zeit oder wenn der Papierkorb sein Größenlimit überschreitet endgültig entfernt. Dateien in einem externen Ordner werden in den App-Speicher kopiert, was Zeit und Platz kostet; das Größenlimit gilt auch für sie, und eine einzelne Datei über %1$s wird nicht kopiert – du wirst dann gefragt, ob sie endgültig gelöscht werden soll. Der Papierkorb existiert nur auf diesem Gerät und ist nicht Teil von Backups.</string>
+    <string name="file_trash_turn_off_title">Papierkorb ausschalten?</string>
+    <string name="file_trash_turn_off_message">Im Papierkorb sind %1$s. Neue Löschungen werden nicht mehr aufbewahrt.</string>
+    <string name="file_trash_turn_off_keep">Dateien bis zum Ablauf behalten</string>
+    <string name="file_trash_turn_off_empty">Papierkorb jetzt leeren</string>
+    <string name="file_trash_empty_title">Papierkorb leeren?</string>
+    <string name="file_trash_empty_message">%1$s werden endgültig gelöscht. Das kann nicht rückgängig gemacht werden.</string>
+    <string name="file_trash_group_time">Zeit</string>
+    <string name="file_trash_group_asker">Angefordert von</string>
+    <string name="file_trash_group_folder">Ordner</string>
+    <string name="file_trash_deleted_files">Gelöschte Dateien</string>
+    <string name="file_trash_is_empty">Der Papierkorb ist leer.</string>
+    <string name="file_trash_ended_chat">Ein beendeter Chat</string>
+    <string name="file_trash_unknown">Unbekannt</string>
+    <string name="file_trash_batch_title">Löschung</string>
+    <string name="file_trash_files">Dateien</string>
+    <plurals name="file_trash_orphans">
+        <item quantity="one">%d Datei ohne Eintrag (wird bis zum Ablauf aufbewahrt)</item>
+        <item quantity="other">%d Dateien ohne Eintrag (werden bis zum Ablauf aufbewahrt)</item>
+    </plurals>
+    <string name="file_trash_incomplete">Nicht alles, was dieser Befehl gelöscht hat, ist hier: Einige Dateien konnten nicht aufbewahrt werden.</string>
+    <string name="file_trash_restore">Wiederherstellen</string>
+    <string name="file_trash_restore_all">Alle wiederherstellen</string>
+    <string name="file_trash_restore_to_shared">In geteilten Ordner wiederherstellen</string>
+    <string name="file_trash_batch_footer">Wiederherstellen legt die Dateien an ihren ursprünglichen Ort zurück. Ist ein Dateiname inzwischen vergeben, kommt die Datei unter einem neuen Namen zurück; nichts wird ersetzt. „In geteilten Ordner wiederherstellen“ legt sie in /var/minis/shared/Restored from Trash ab.</string>
+    <string name="file_trash_delete_title">Endgültig löschen?</string>
+    <string name="file_trash_cannot_undo">Das kann nicht rückgängig gemacht werden.</string>
+    <plurals name="file_trash_restored">
+        <item quantity="one">%d Objekt wiederhergestellt.</item>
+        <item quantity="other">%d Objekte wiederhergestellt.</item>
+    </plurals>
+    <plurals name="file_trash_restored_renamed">
+        <item quantity="one">%d Datei hat einen neuen Namen erhalten, weil der ursprüngliche vergeben ist.</item>
+        <item quantity="other">%d Dateien haben einen neuen Namen erhalten, weil die ursprünglichen vergeben sind.</item>
+    </plurals>
+    <plurals name="file_trash_restore_failed">
+        <item quantity="one">%d Objekt konnte nicht wiederhergestellt werden: Der ursprüngliche Ordner existiert nicht mehr oder hat keinen Platz. Verwende „In geteilten Ordner wiederherstellen“.</item>
+        <item quantity="other">%d Objekte konnten nicht wiederhergestellt werden: Die ursprünglichen Ordner existieren nicht mehr oder haben keinen Platz. Verwende „In geteilten Ordner wiederherstellen“.</item>
+    </plurals>
+    <!-- [FEAT-261121-08] The offer to turn the Trash on, and a long copy's progress. -->
+    <string name="file_trash_turn_on_allow">Papierkorb aktivieren und erlauben</string>
+    <string name="file_trash_suggest_caption">Gelöschte Dateien werden %1$s aufbewahrt und lassen sich unter Einstellungen › Speicherplatz › Papierkorb wiederherstellen.</string>
+    <string name="file_trash_allow_without">Einmal ohne Papierkorb erlauben</string>
+    <string name="file_trash_dont_suggest">Papierkorb nicht mehr vorschlagen</string>
+    <string name="file_trash_now_on">Der Papierkorb ist aktiviert. Verwalte ihn unter Einstellungen › Speicherplatz › Papierkorb.</string>
+    <string name="file_trash_moving">Wird in den Papierkorb verschoben</string>
+    <string name="file_trash_progress_now">%1$d erledigt · %2$s · aktuell %3$s (%4$s von %5$s)</string>
+    <string name="file_trash_progress">%1$d erledigt · %2$s</string>
+    <string name="file_trash_cli_title">Aus dem Papierkorb löschen?</string>
+    <string name="file_trash_cli_message">Der Assistent möchte %1$s (%2$s) endgültig aus dem Papierkorb löschen. Das kann nicht rückgängig gemacht werden.</string>
+</resources>

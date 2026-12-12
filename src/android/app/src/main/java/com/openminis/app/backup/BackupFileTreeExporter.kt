@@ -68,6 +68,10 @@ class BackupFileTreeExporter(
     ): Result {
         val result = Result()
         if (!root.exists() || !root.isDirectory) return result
+        // [PAR-261101-06] A skill's script needs its executable bit back.
+        // PRoot's chmod is the host file's mode, so the host bits are the
+        // guest's.
+        fun modeOf(file: File) = if (category == BackupCategory.SKILLS) BackupPathRules.readMode(file) else null
 
         val base = root.canonicalFile
         var scanned = 0
@@ -108,7 +112,7 @@ class BackupFileTreeExporter(
             when (val outcome = addFile(entry, logicalPath, sessionId, category, result)) {
                 is BackupBlobStore.Outcome.Stored -> {
                     fileIndex.write(
-                        BackupFileIndexEntry.file(logicalPath, outcome.size, outcome.sha256, category)
+                        BackupFileIndexEntry.file(logicalPath, outcome.size, outcome.sha256, category, modeOf(entry))
                     )
                     result.filesIncluded += 1
                     result.bytesIncluded += outcome.size
@@ -117,7 +121,7 @@ class BackupFileTreeExporter(
                     // The bytes are already in the package under this digest;
                     // only the tree needs a second entry pointing at them.
                     fileIndex.write(
-                        BackupFileIndexEntry.file(logicalPath, outcome.size, outcome.sha256, category)
+                        BackupFileIndexEntry.file(logicalPath, outcome.size, outcome.sha256, category, modeOf(entry))
                     )
                     result.filesIncluded += 1
                 }

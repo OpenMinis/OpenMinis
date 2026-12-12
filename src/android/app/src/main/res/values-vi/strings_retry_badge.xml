@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [T-android-retry-badge] The retry badge before "… is thinking" and its retry log sheet. -->
+<resources>
+    <string name="retry_badge_a11y">Đang thử lại, lần %1$d trên %2$d. Nhấn để xem các lần thử lại.</string>
+    <string name="retry_sheet_title">Tự động thử lại</string>
+    <string name="retry_sheet_subtitle">Các yêu cầu được thử lại trong tác vụ này. Danh sách sẽ được xóa khi câu trả lời kết thúc.</string>
+    <string name="retry_sheet_empty">Không có lần thử lại nào trong tác vụ này.</string>
+    <string name="retry_record_title">Thử lại lần %1$d/%2$d</string>
+    <string name="retry_record_error">Lỗi: %1$s</string>
+    <string name="retry_record_model">Mô hình: %1$s</string>
+    <string name="retry_record_endpoint">Điểm cuối: %1$s</string>
+    <string name="retry_record_delay">Đã chờ %1$d giây trước khi thử lại</string>
+    <string name="retry_record_switched">Mô hình khác với lần thử lại trước</string>
+</resources>

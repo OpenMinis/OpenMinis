@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- العربية (ar). Generated from the English base; keep keys in base order. -->
+<resources>
+    <string name="usage_range_today">اليوم</string>
+    <string name="usage_range_7d">7 أيام</string>
+    <string name="usage_range_30d">30 يومًا</string>
+    <string name="usage_range_all">الكل</string>
+    <string name="usage_range_caption_fmt">\u200F%1$s · بالتوقيت المحلي</string>
+    <string name="usage_total_tokens">إجمالي الرموز (مع ذاكرة التخزين المؤقت)</string>
+    <string name="usage_non_cached_fmt">دون قراءات ذاكرة التخزين المؤقت %1$s</string>
+    <string name="usage_daily_avg_fmt">المتوسط اليومي %1$s</string>
+    <string name="usage_active_days_fmt">أيام النشاط %1$d/%2$d</string>
+    <string name="usage_seg_input">الإدخال</string>
+    <string name="usage_seg_cache_write">كتابة التخزين المؤقت</string>
+    <string name="usage_seg_cache_read">قراءة التخزين المؤقت</string>
+    <string name="usage_seg_output">الإخراج</string>
+    <string name="usage_cache_hit">معدل إصابة التخزين المؤقت</string>
+    <string name="usage_cache_basis_fmt">استنادًا إلى %1$s من الإدخال</string>
+    <string name="usage_trend">الاتجاه</string>
+    <string name="usage_trend_peak_fmt">الذروة %1$s</string>
+    <string name="usage_today_short">اليوم</string>
+    <string name="usage_a11y_chart_fmt">مخطط الاستخدام. إجمالي الرموز %1$s، والأعلى %2$s في %3$s</string>
+    <string name="usage_dim_provider">المزوّدون</string>
+    <string name="usage_dim_model">النماذج</string>
+    <string name="usage_merge_models">دمج النموذج نفسه</string>
+    <string name="usage_other_fmt">أخرى (%1$d)</string>
+    <string name="usage_removed_instances">المثيلات المُزالة</string>
+    <string name="usage_instance_unknown">المثيل غير مسجّل</string>
+    <string name="usage_unknown_provider">غير معروف</string>
+    <string name="usage_unknown_model">نموذج غير معروف</string>
+    <string name="usage_raw_ids_fmt">المعرّفات الأصلية: %1$s</string>
+    <string name="usage_detail_fresh_input">إدخال جديد</string>
+    <string name="usage_empty_all">لا توجد بيانات استخدام بعد. يظهر استخدام الرموز هنا بعد أن تبدأ المحادثة.</string>
+    <string name="usage_empty_range">لا يوجد استخدام في هذه الفترة</string>
+    <string name="usage_show_all">عرض كل الأوقات</string>
+    <string name="usage_error">تعذّرت قراءة الاستخدام</string>
+    <string name="usage_retry">إعادة المحاولة</string>
+    <string name="usage_note_retained">استنادًا إلى المحادثات التي لا تزال لديك؛ المحادثات المحذوفة لا تُحتسب.</string>
+    <string name="usage_note_background">يستثني الاستدعاءات في الخلفية مثل إنشاء العناوين وضغط السياق.</string>
+    <string name="usage_counting_header">الاحتساب</string>
+    <string name="usage_counting_footer">يُحسب الاستخدام من محادثاتك في كل مرة تُفتح فيها هذه الصفحة. هذه الخيارات تغيّر فقط ما يُحتسب على هذا الجهاز؛ ولا تُحذف أي محادثة أو أرقام.</string>
+    <string name="usage_new_period">بدء فترة جديدة</string>
+    <string name="usage_new_period_hint">الاحتساب من الآن فصاعدًا، مثلًا عند بداية دورة الفوترة.</string>
+    <string name="usage_counting_since_fmt">الاحتساب منذ %1$s. اضغط للبدء من جديد من الآن.</string>
+    <string name="usage_count_all_again">احتساب كل الاستخدام مجددًا</string>
+    <string name="usage_hide_removed">إخفاء المزوّدين المحذوفين</string>
+    <string name="usage_hide_removed_hint">استبعاد استخدام المزوّدين الذين أزلتهم في الإعدادات → المزوّدون.</string>
+    <string name="usage_new_period_confirm_title">هل تريد بدء فترة جديدة؟</string>
+    <string name="usage_new_period_confirm_body">لن يُحتسب الاستخدام السابق في هذه الصفحة بعد الآن. لن يُحذف أي شيء: “احتساب كل الاستخدام مجددًا” يعيده.</string>
+    <string name="usage_new_period_confirm">بدء</string>
+    <plurals name="usage_n_models">
+        <item quantity="zero">\u200F%1$d نموذج</item>
+        <item quantity="one">\u200F%1$d نموذج</item>
+        <item quantity="two">\u200F%1$d نموذجان</item>
+        <item quantity="few">\u200F%1$d نماذج</item>
+        <item quantity="many">\u200F%1$d نموذجًا</item>
+        <item quantity="other">\u200F%1$d نموذج</item>
+    </plurals>
+    <plurals name="usage_n_providers">
+        <item quantity="zero">\u200F%1$d مزوّد</item>
+        <item quantity="one">\u200F%1$d مزوّد</item>
+        <item quantity="two">\u200F%1$d مزوّدان</item>
+        <item quantity="few">\u200F%1$d مزوّدين</item>
+        <item quantity="many">\u200F%1$d مزوّدًا</item>
+        <item quantity="other">\u200F%1$d مزوّد</item>
+    </plurals>
+</resources>

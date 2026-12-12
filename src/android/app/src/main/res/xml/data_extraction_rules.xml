@@ -22,6 +22,16 @@
         <exclude domain="sharedpref" path="backup_rclone_secrets_plain_fallback.xml" />
         <exclude domain="sharedpref" path="minis_network_secrets.xml" />
         <exclude domain="sharedpref" path="minis_network_secrets_plain_fallback.xml" />
+        <!-- [FIX-261031-12] proot_compat.xml (ProotCompatMode): a decision
+             about this device's kernel, wrong on another device. -->
+        <exclude domain="sharedpref" path="proot_compat.xml" />
+        <exclude domain="sharedpref" path="a11y_recovery.xml" />
+        <!-- [FEAT-261103-02] The Minis manual: app content, reinstalled from assets. -->
+        <exclude domain="file" path="minis-global/docs/" />
+        <!-- [FEAT-261121-07] The file Trash: of this device only. -->
+        <exclude domain="file" path="minis-trash/" />
+        <!-- [FEAT-261125-40] Recent model picks: local to this device, not synced. -->
+        <exclude domain="sharedpref" path="recent_models.xml" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="provider_secrets.xml" />
@@ -38,5 +48,12 @@
         <exclude domain="sharedpref" path="backup_rclone_secrets_plain_fallback.xml" />
         <exclude domain="sharedpref" path="minis_network_secrets.xml" />
         <exclude domain="sharedpref" path="minis_network_secrets_plain_fallback.xml" />
+        <!-- [FIX-261031-12] proot_compat.xml: see cloud-backup. -->
+        <exclude domain="sharedpref" path="proot_compat.xml" />
+        <exclude domain="sharedpref" path="a11y_recovery.xml" />
+        <exclude domain="file" path="minis-global/docs/" />
+        <exclude domain="file" path="minis-trash/" />
+        <!-- [FEAT-261125-40] recent_models.xml: see cloud-backup. -->
+        <exclude domain="sharedpref" path="recent_models.xml" />
     </device-transfer>
 </data-extraction-rules>

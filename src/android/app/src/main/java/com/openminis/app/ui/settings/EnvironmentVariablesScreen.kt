@@ -2,10 +2,14 @@ package com.openminis.app.ui.settings
 
 import com.openminis.app.R
 import com.openminis.app.ui.components.DialogTextField
+import com.openminis.app.ui.components.MenuItemIcon
+import com.openminis.app.ui.components.MinisMenu
 import com.openminis.app.ui.components.MinisTextButton
+import com.openminis.app.ui.components.safeLaunchPicker
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,15 +20,22 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.FileOpen
+import androidx.compose.material.icons.filled.FileUpload
+import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -32,6 +43,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -41,6 +53,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import com.openminis.app.data.EnvVarImport
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -74,6 +90,34 @@ fun EnvironmentVariablesScreen(
     var highlightEnabled by remember { mutableStateOf(false) }
     val visibleKeys = remember { mutableStateOf(setOf<String>()) }
     val clipboardManager = LocalClipboardManager.current
+    val context = LocalContext.current
+    // [#548] Import: the menu offers paste or a file; both end in the preview sheet.
+    var showImportMenu by remember { mutableStateOf(false) }
+    var pasteText by remember { mutableStateOf<String?>(null) }
+    var importResult by remember { mutableStateOf<EnvVarImport.ParseResult?>(null) }
+    // [#548] Export sheet (EnvVarExportSheet.kt): mode, confirm, file or clipboard.
+    var showExport by remember { mutableStateOf(false) }
+    fun preview(text: String, fileName: String?) {
+        val format = EnvVarImport.detectFormat(text, fileName)
+        importResult = EnvVarImport.parse(text, format) { envVarRepository.getValue(it) }
+    }
+    val fileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val name = ProviderImportZip.queryDisplayName(context, uri)
+        // Read at most one byte past the limit, so an oversized file is
+        // rejected without loading it whole (spec section 5).
+        val bytes = runCatching {
+            context.contentResolver.openInputStream(uri)?.use { readAtMost(it, EnvVarImport.MAX_BYTES + 1) }
+        }.getOrNull()
+        when {
+            bytes == null -> android.widget.Toast.makeText(
+                context, context.getString(R.string.env_var_import_read_failed), android.widget.Toast.LENGTH_SHORT,
+            ).show()
+            bytes.size > EnvVarImport.MAX_BYTES ->
+                importResult = EnvVarImport.ParseResult(emptyList(), EnvVarImport.FileError.TOO_LARGE)
+            else -> preview(String(bytes, Charsets.UTF_8), name)
+        }
+    }
 
     LaunchedEffect(Unit) {
         DeepLinkCoordinator.consumePendingEnvVarCreate()?.let { link ->
@@ -102,6 +146,38 @@ fun EnvironmentVariablesScreen(
         // T75-part1 moved Add off a FAB onto the top-bar action slot;
         // kept here for visual continuity.
         actions = {
+            // [UI-261113-10] In a box of its own, so the app's menu opens under
+            // this button, its right edge on the button's.
+            Box {
+            IconButton(onClick = { showImportMenu = true }) {
+                Icon(Icons.Default.FileUpload, contentDescription = stringResource(R.string.env_var_import))
+            }
+            MinisMenu(expanded = showImportMenu, onDismissRequest = { showImportMenu = false }, alignEnd = true) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.env_var_import_paste)) },
+                    leadingIcon = { MenuItemIcon(Icons.Default.ContentPaste) },
+                    onClick = {
+                        showImportMenu = false
+                        pasteText = clipboardManager.getText()?.text.orEmpty()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.env_var_import_file)) },
+                    leadingIcon = { MenuItemIcon(Icons.Default.FileOpen) },
+                    onClick = {
+                        showImportMenu = false
+                        fileLauncher.safeLaunchPicker(
+                            arrayOf("text/*", "application/json", "application/octet-stream"),
+                            context,
+                            "EnvVarImport",
+                        )
+                    },
+                )
+            }
+            }
+            IconButton(onClick = { showExport = true }) {
+                Icon(Icons.Default.FileDownload, contentDescription = stringResource(R.string.env_var_export))
+            }
             IconButton(onClick = { showAddSheet = true }) {
                 Icon(Icons.Default.Add, contentDescription = stringResource(R.string.env_var_add))
             }
@@ -174,51 +250,20 @@ fun EnvironmentVariablesScreen(
                         showDivider = index < entries.size - 1,
                         onClick = { editEntryId = entry.id },
                         trailing = {
-                            Row {
-                                IconButton(onClick = {
-                                    visibleKeys.value = if (isVisible)
-                                        visibleKeys.value - entry.key
-                                    else
-                                        visibleKeys.value + entry.key
-                                }) {
-                                    Icon(
-                                        if (isVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                                        contentDescription = stringResource(R.string.env_var_toggle_visibility),
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
-                                IconButton(onClick = {
+                            EnvVarRowActions(
+                                valueShown = isVisible,
+                                enabled = entry.enabled,
+                                onToggleShown = {
+                                    visibleKeys.value = if (isVisible) visibleKeys.value - entry.key
+                                    else visibleKeys.value + entry.key
+                                },
+                                onCopy = {
                                     val v = envVarRepository.getValue(entry.key) ?: ""
                                     clipboardManager.setText(AnnotatedString("${entry.key}=$v"))
-                                }) {
-                                    Icon(
-                                        Icons.Default.ContentCopy,
-                                        contentDescription = stringResource(R.string.common_copy),
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
-                                // [T-envvar-disable] The row's own on / off action,
-                                // next to Delete (iOS puts it beside Delete in the
-                                // swipe actions; these inline buttons are the
-                                // Android row's equivalent).
-                                IconButton(onClick = { envVarRepository.setEnabled(entry.id, !entry.enabled) }) {
-                                    Icon(
-                                        if (entry.enabled) Icons.Outlined.Block else Icons.Outlined.CheckCircle,
-                                        contentDescription = stringResource(
-                                            if (entry.enabled) R.string.env_var_action_disable else R.string.env_var_action_enable
-                                        ),
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
-                                IconButton(onClick = { deleteEntryId = entry.id }) {
-                                    Icon(
-                                        Icons.Default.Delete,
-                                        contentDescription = stringResource(R.string.common_delete),
-                                        modifier = Modifier.size(20.dp),
-                                        tint = MaterialTheme.colorScheme.error,
-                                    )
-                                }
-                            }
+                                },
+                                onToggleEnabled = { envVarRepository.setEnabled(entry.id, !entry.enabled) },
+                                onDelete = { deleteEntryId = entry.id },
+                            )
                         },
                     )
                 }
@@ -247,6 +292,34 @@ fun EnvironmentVariablesScreen(
         )
     }
 
+    // [#548] Paste box, prefilled from the clipboard so a copied .env needs one tap.
+    pasteText?.let { text ->
+        EnvVarPasteSheet(
+            text = text,
+            onTextChange = { pasteText = it },
+            onPasteClipboard = { pasteText = clipboardManager.getText()?.text.orEmpty() },
+            onPreview = {
+                pasteText = null
+                preview(text, null)
+            },
+            onDismiss = { pasteText = null },
+        )
+    }
+
+    EnvVarExportHost(
+        envVarRepository = envVarRepository,
+        show = showExport,
+        onDismiss = { showExport = false },
+    )
+
+    importResult?.let { result ->
+        EnvVarImportSheet(
+            result = result,
+            envVarRepository = envVarRepository,
+            onDismiss = { importResult = null },
+        )
+    }
+
     // Delete confirmation
     if (deleteEntryId != null) {
         val entry = entries.find { it.id == deleteEntryId }
@@ -268,6 +341,79 @@ fun EnvironmentVariablesScreen(
                 }
             },
         )
+    }
+}
+
+/** [UI-261113-10] The side of a row's action buttons; their glyphs are 20dp. */
+private val ROW_ACTION_SIZE = 34.dp
+
+/**
+ * [UI-261113-10] A variable row's actions. They were four 48dp icon buttons
+ * in a row - 192dp, close to half a phone's width, with wide gaps between the
+ * 20dp glyphs - so a name like ANTHROPIC_API_KEY wrapped. Now show / hide and
+ * copy sit side by side at [ROW_ACTION_SIZE] and the two rarer, state-changing
+ * actions (disable / enable, delete) are in a menu: 102dp in all.
+ */
+@Composable
+private fun EnvVarRowActions(
+    valueShown: Boolean,
+    enabled: Boolean,
+    onToggleShown: () -> Unit,
+    onCopy: () -> Unit,
+    onToggleEnabled: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    var menu by remember { mutableStateOf(false) }
+    // Without this each IconButton is laid out at 48dp whatever its size says.
+    // Touches still reach past the 34dp box: Compose extends a small target.
+    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onToggleShown, modifier = Modifier.size(ROW_ACTION_SIZE)) {
+                Icon(
+                    if (valueShown) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                    contentDescription = stringResource(R.string.env_var_toggle_visibility),
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            IconButton(onClick = onCopy, modifier = Modifier.size(ROW_ACTION_SIZE)) {
+                Icon(
+                    Icons.Default.ContentCopy,
+                    contentDescription = stringResource(R.string.common_copy),
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            Box {
+                IconButton(onClick = { menu = true }, modifier = Modifier.size(ROW_ACTION_SIZE)) {
+                    Icon(
+                        Icons.Default.MoreVert,
+                        contentDescription = stringResource(R.string.webpreview_more),
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                MinisMenu(expanded = menu, onDismissRequest = { menu = false }, alignEnd = true) {
+                    // [T-envvar-disable] The row's own on / off action, next to
+                    // Delete (iOS has the two side by side in the swipe actions).
+                    DropdownMenuItem(
+                        text = {
+                            Text(stringResource(if (enabled) R.string.env_var_action_disable else R.string.env_var_action_enable))
+                        },
+                        leadingIcon = { MenuItemIcon(if (enabled) Icons.Outlined.Block else Icons.Outlined.CheckCircle) },
+                        onClick = {
+                            menu = false
+                            onToggleEnabled()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error) },
+                        leadingIcon = { MenuItemIcon(Icons.Default.Delete, tint = MaterialTheme.colorScheme.error) },
+                        onClick = {
+                            menu = false
+                            onDelete()
+                        },
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -356,11 +502,33 @@ private fun EnvVarFormSheet(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(6.dp))
+            // [PAR-261101-07] Typed into a password field, with an eye to show
+            // it as plain text (iOS 1a3ff8a8c): a value is usually a key. The
+            // keyboard stays a password one while shown, so nothing is learned.
+            var valueShown by remember { mutableStateOf(false) }
             DialogTextField(
                 value = valueText,
                 onValueChange = { valueText = it },
                 singleLine = false,
                 maxLines = 3,
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Password,
+                    autoCorrectEnabled = false,
+                ),
+                visualTransformation = if (valueShown) {
+                    androidx.compose.ui.text.input.VisualTransformation.None
+                } else {
+                    androidx.compose.ui.text.input.PasswordVisualTransformation()
+                },
+                trailingIcon = {
+                    IconButton(onClick = { valueShown = !valueShown }) {
+                        Icon(
+                            if (valueShown) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                            contentDescription = stringResource(R.string.env_var_toggle_visibility),
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                },
                 textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
             )
 
@@ -447,4 +615,16 @@ private fun EnvVarFormSheet(
             }
         }
     }
+}
+
+/** Reads up to [limit] bytes; InputStream.readNBytes needs API 33. */
+private fun readAtMost(input: java.io.InputStream, limit: Int): ByteArray {
+    val out = java.io.ByteArrayOutputStream()
+    val buf = ByteArray(8192)
+    while (out.size() < limit) {
+        val n = input.read(buf, 0, minOf(buf.size, limit - out.size()))
+        if (n < 0) break
+        out.write(buf, 0, n)
+    }
+    return out.toByteArray()
 }

@@ -39,6 +39,7 @@ class ConfigConfirmStringsTest {
         "ko" to "values-ko", "de" to "values-de", "es" to "values-es", "fr" to "values-fr",
         "pt-BR" to "values-pt-rBR", "ru" to "values-ru", "fil" to "values-fil", "id" to "values-in",
         "ms" to "values-ms", "pl" to "values-pl", "ro" to "values-ro", "th" to "values-th", "tr" to "values-tr",
+        "vi" to "values-vi",
     )
 
     private fun strings(dir: String): Map<String, String> {
@@ -96,6 +97,9 @@ class ConfigConfirmStringsTest {
         // (Text(item.verb.uppercased()) / Text(item.displayName)).
         assertTrue(dialog.contains("text = verb.uppercase()"))
         assertTrue(dialog.contains("text = item.displayName"))
-        assertTrue(dialog.contains(".alpha(if (item.isApproved) 1f else 0.45f)"))
+        // [UI-261114-08] The row's content fades; its switch stays at full strength.
+        assertTrue(dialog.contains("val fade = if (item.isApproved) 1f else 0.45f"))
+        assertEquals(2, Regex("""\.alpha\(fade\)""").findAll(dialog).count())
+        assertTrue(!Regex("""SettingsSwitch\([^)]*alpha""").containsMatchIn(dialog))
     }
 }

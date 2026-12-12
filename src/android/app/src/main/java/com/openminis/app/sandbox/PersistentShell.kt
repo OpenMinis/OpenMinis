@@ -97,7 +97,8 @@ class PersistentShell(
 
     private class CommandCallback(
         val marker: String,
-        val output: StringBuilder = StringBuilder(),
+        // [FIX-261027-18] Head and tail only; see HeadTailCapture.
+        val output: HeadTailCapture = HeadTailCapture(),
         val lineCallback: ((String) -> Unit)?,
         var onComplete: ((String, Int) -> Unit)? = null,
         /**
@@ -276,6 +277,8 @@ class PersistentShell(
 
         val env = processBuilder.environment()
         env["PROOT_TMP_DIR"] = PRootKernel.getProotTmpDir(context).absolutePath
+        // [FIX-261030-14] proot's seccomp evidence goes to a file, not stderr.
+        ProotSeccompDiag.applyEnv(env, stderrSeparated = debugOffload)
         if (PRootKernel.nativeLibDir.isNotEmpty()) {
             env["LD_LIBRARY_PATH"] = PRootKernel.nativeLibDir
         }
@@ -305,11 +308,16 @@ class PersistentShell(
         // variables for the local entry (empty = direct, unchanged). Before
         // the caller's / user's own variables, which may override them.
         env.putAll(com.openminis.app.network.NetworkShellEnvironment.proxyVariables())
+        // [DOC-261106-05] After every other variable: the manual stays read-only.
+        MinisManual.applyReadOnlyEnv(env)
+        // [FEAT-261121-06] Likewise last: the delete guard cannot be switched off from the guest's side.
+        com.openminis.app.fileguard.FileGuardWiring.applyEnv(env)
 
         // [T-android-seccomp-selfheal / GH#186] Applied last so nothing above
         // can clobber it once this device is known to need it.
-        if (useNoSeccomp) {
-            env[SeccompFallbackPolicy.NO_SECCOMP_ENV] = SeccompFallbackPolicy.NO_SECCOMP_VALUE
+        // [FIX-261030-09] Or the whole device is in compatibility mode.
+        if (useNoSeccomp || ProotCompatMode.useNoSeccomp) {
+            SeccompFallbackPolicy.applyNoSeccomp(env)
         }
 
         // [T-shell-stall-yes-head] SIGPIPE unblocked in the child; see SpawnSignalMask.
@@ -498,6 +506,20 @@ class PersistentShell(
                 // If no pending callback, discard (shell prompt noise etc.)
                 if (n < 0) break
             }
+        } catch (oom: OutOfMemoryError) {
+            // [FIX-261027-18] Last resort, as in FreshProcessShell: the buffers
+            // are bounded, but if the heap runs out anyway, end the command
+            // with a reason instead of the reader thread taking the app down.
+            // The shell is killed: its stdout is still full of the runaway's
+            // output, which the next command would otherwise read as its own.
+            val cb = pendingCallback
+            pendingCallback = null
+            Log.e(TAG, "Reader out of memory after ${cb?.output?.length ?: 0} chars; shell killed")
+            runCatching { p.destroyForcibly() }
+            cb?.onComplete?.invoke(
+                FreshProcessShell.outputOverflowNotice(cb.output.length),
+                FreshProcessShell.OUTPUT_OVERFLOW_EXIT,
+            )
         } catch (e: Exception) {
             Log.d(TAG, "Reader loop ended: ${e.message}")
         }
@@ -633,7 +655,10 @@ class PersistentShell(
                 // Whatever the command managed to produce before the deadline
                 // is worth keeping — it usually says where it got stuck.
                 // Mirrors iOS T-ish-shell-timeout-preserve-output.
-                val partial = cb?.output?.toString().orEmpty()
+                // [FIX-261027-18] The notice goes through the capture, so the
+                // result is the same head/tail cut sanitize used to make of
+                // "<partial>\n<notice>".
+                val captured = cb?.output
 
                 // Kill the command's OWN process group. A `&` job started by
                 // the command shares that group and goes with it, which is
@@ -664,7 +689,7 @@ class PersistentShell(
                 }
 
                 val notice = "[Command timed out after ${timeout / 1000}s]"
-                val text = if (partial.isBlank()) notice else "$partial\n$notice"
+                val text = if (captured == null || captured.isBlank()) notice else captured.append("\n$notice").toString()
                 Pair(text, 124)
             } else {
                 result

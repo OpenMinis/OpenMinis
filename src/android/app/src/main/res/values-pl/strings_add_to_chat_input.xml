@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="add_to_chat_input">Dodaj do pola czatu</string>
+    <string name="add_to_chat_input_short">Do czatu</string>
+    <string name="add_to_chat_input_already">Już jest w polu</string>
+    <string name="add_to_chat_input_missing">Ten plik już nie istnieje</string>
+    <string name="add_to_chat_input_failed">Nie udało się dodać pliku do pola</string>
+    <string name="add_to_chat_input_added">Dodano do pola czatu</string>
+</resources>

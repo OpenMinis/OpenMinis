@@ -1,0 +1,20 @@
+/* Info.plist permission strings — Italiano */
+
+"NSLocationWhenInUseUsageDescription" = "Minis usa la tua posizione quando un'attività ne ha bisogno, ad esempio per controllare il meteo, trovare luoghi nelle vicinanze o pianificare un percorso. La tua posizione viene inviata solo al fornitore di IA che hai scelto per quella conversazione.";
+"NSLocationAlwaysAndWhenInUseUsageDescription" = "Consenti a Minis di usare la tua posizione mentre le attività sono in esecuzione in background, ad esempio attività pianificate che richiedono la tua posizione attuale, come un promemoria meteo. La tua posizione viene inviata solo al fornitore di IA che hai scelto.";
+"NSCalendarsUsageDescription" = "Minis usa l'accesso al calendario per consentire all'agente IA di consultare i tuoi impegni, verificare la tua disponibilità e creare eventi per tuo conto.";
+"NSCalendarsFullAccessUsageDescription" = "Minis usa l'accesso al calendario per consentire all'agente IA di consultare i tuoi impegni, verificare la tua disponibilità e creare eventi per tuo conto.";
+"NSRemindersUsageDescription" = "Minis usa l'accesso ai promemoria per consentire all'agente IA di consultare e creare promemoria per tuo conto.";
+"NSRemindersFullAccessUsageDescription" = "Minis usa l'accesso ai promemoria per consentire all'agente IA di consultare e creare promemoria per tuo conto.";
+"NSCameraUsageDescription" = "Minis ha bisogno dell'accesso alla fotocamera per scattare foto da usare nelle conversazioni con l'IA.";
+"NSPhotoLibraryUsageDescription" = "Minis ha bisogno dell'accesso alla libreria foto per allegare immagini alle conversazioni con l'IA.";
+"NSPhotoLibraryAddUsageDescription" = "Minis ha bisogno dell'autorizzazione per salvare video e immagini nella tua libreria foto.";
+"NSHealthShareUsageDescription" = "Minis usa l'accesso a HealthKit per consentire all'agente IA di leggere per tuo conto i tuoi dati sanitari, come passi, frequenza cardiaca, sonno e allenamenti.";
+"NSHealthUpdateUsageDescription" = "Minis usa l'accesso in scrittura a HealthKit per consentire all'agente IA di registrare per tuo conto dati sanitari, come passi, peso e assunzione di acqua.";
+"NSContactsUsageDescription" = "Minis usa l'accesso ai contatti per consentire all'agente IA di cercare, visualizzare e gestire i tuoi contatti per tuo conto.";
+"NSAppleMusicUsageDescription" = "Minis usa l'accesso alla libreria multimediale per consentire all'agente IA di cercare nella tua libreria musicale e controllare la riproduzione per tuo conto.";
+"NSMicrophoneUsageDescription" = "Minis ha bisogno dell'accesso al microfono per la dettatura dei messaggi nella chat.";
+"NSSpeechRecognitionUsageDescription" = "Minis usa il riconoscimento vocale per convertire la tua voce in messaggi di testo.";
+"NSHomeKitUsageDescription" = "Minis usa l'accesso a HomeKit per consentire all'agente IA di consultare e controllare gli accessori della tua casa smart per tuo conto.";
+"NSAlarmKitUsageDescription" = "Minis usa AlarmKit per consentire all'agente IA di impostare sveglie e timer per tuo conto.";
+"NSLocalNetworkUsageDescription" = "La macchina virtuale ha bisogno dell'accesso alla rete per la connettività SLIRP.";

@@ -140,7 +140,8 @@ class ModelUseOffloadHandler(
                     .put(
                         "message",
                         if (providerFilter != null)
-                            "No model '$modelArg' under provider '$providerFilter'. Use 'minis-model-use list' to see available combinations."
+                            "No model '$modelArg' under provider '$providerFilter'. Use 'minis-model-use list' to see available combinations." +
+                                notInAgentLoopHint(modelArg, providerFilter)
                         else
                             "Model '$modelArg' not visible to the agent. Add it in Settings > Model Groups > Available Models in Agent Loop.",
                     )
@@ -211,7 +212,15 @@ class ModelUseOffloadHandler(
             else -> ""
         }
         val parsed = try {
-            parseMessages(inputText)
+            parseMessages(inputText).ifEmpty {
+                // [FIX-261105-16] `--prompt <text>` with no --input: one user
+                // turn. Without it the flag was silently ignored and an image
+                // model was sent an empty prompt (it answered "What would you
+                // like the image to depict?").
+                args.get("prompt")?.takeIf { it.isNotBlank() }
+                    ?.let { listOf(ParsedMessage("user", it, emptyList())) }
+                    .orEmpty()
+            }
         } catch (e: ImageInputError) {
             return NativeOffloadResult(
                 2,
@@ -286,6 +295,13 @@ class ModelUseOffloadHandler(
                     .put("message", "No API key configured for provider ${entry.model.provider}.")
                     .toString() + "\n",
             )
+        // [FIX-261114-38] A dedicated speech-recognition entry is not a chat
+        // model: it is transcribed by the instance's voice provider (the
+        // vendor's own recognition endpoint), never sent to chat completions.
+        if (ModelUseSpeechRoute.isDedicatedRecognition(entry.model)) {
+            return runSpeechRecognition(entry, instance, apiKey, nonSystem.flatMap { it.audios }, outputPath, callerSid)
+        }
+
         // [T-android-opencode-subtask-session] The calling chat's id, so an
         // OpenCode Go model gets its required `x-opencode-session` header and
         // does not answer 400 "Request is missing x-opencode-session". This
@@ -296,6 +312,18 @@ class ModelUseOffloadHandler(
             instance, apiKey, entry.model, context,
             sessionId = callerSid, overrides = entry.overrides,
         )
+        // [FIX-261105-16] Debug-only switch between the two Codex image
+        // endpoints, for comparing them on a device.
+        if (com.openminis.app.BuildConfig.DEV_TOOLS) {
+            when (args.get("codex-image-route")) {
+                "images" -> (provider as? com.openminis.app.provider.openai.OpenAIProvider)?.codexImageRoute =
+                    com.openminis.app.provider.openai.OpenAIProvider.CodexImageRoute.IMAGES_ENDPOINT
+                "responses" -> (provider as? com.openminis.app.provider.openai.OpenAIProvider)?.codexImageRoute =
+                    com.openminis.app.provider.openai.OpenAIProvider.CodexImageRoute.RESPONSES
+                "auto" -> (provider as? com.openminis.app.provider.openai.OpenAIProvider)?.codexImageRoute =
+                    com.openminis.app.provider.openai.OpenAIProvider.CodexImageRoute.AUTO
+            }
+        }
 
         // [GH#67] input_audio serialization is implemented for the OpenAI
         // chat/completions + responses paths only. Other provider types would
@@ -512,6 +540,52 @@ class ModelUseOffloadHandler(
         return attachCallFeedback(
             NativeOffloadResult(0, body.toString(2) + "\n"),
             callWarnings, appliedExtras,
+        )
+    }
+
+    /**
+     * [FIX-261114-38] `run` on a dedicated speech-recognition entry: see
+     * [ModelUseSpeechRoute]. The transcript is the result's `text`, and the
+     * `--output` file when one is given.
+     */
+    private fun runSpeechRecognition(
+        entry: ModelEntry,
+        instance: com.openminis.app.data.model.ProviderInstance,
+        apiKey: String,
+        audios: List<LLMMessage.AudioPart>,
+        outputPath: String?,
+        sessionId: String?,
+    ): NativeOffloadResult {
+        val name = entry.model.displayName
+        fun fail(exit: Int, code: String, message: String) =
+            NativeOffloadResult(exit, ModelUseSpeechRoute.error(code, message).toString() + "\n")
+        if (audios.isEmpty()) return fail(2, "audio_input_required", ModelUseSpeechRoute.noAudioMessage(name))
+        val voice = com.openminis.app.provider.voice.VoiceProviderFactory.make(instance, apiKey)
+            ?.takeIf { it.supportsVoiceInput }
+            ?: return fail(2, "speech_recognition_unsupported", ModelUseSpeechRoute.noAdapterMessage(name))
+        val bytes = audios.map { Base64.decode(it.base64Data, Base64.DEFAULT) }
+        AppLogger.info(
+            TAG,
+            "[ModelUseRoute] SPEECH-RECOGNITION model=${entry.model.id} adapter=${voice.javaClass.simpleName} " +
+                "clips=${bytes.size} bytes=${bytes.sumOf { it.size }}",
+        )
+        val transcript = try {
+            runBlocking { ModelUseSpeechRoute.transcribe(voice, entry.model, bytes) }
+        } catch (e: Throwable) {
+            Log.w(TAG, "speech recognition failed for ${entry.model.id}: ${e.message}", e)
+            return fail(1, "speech_recognition_failed", e.message ?: "speech recognition failed")
+        }
+        if (outputPath != null) {
+            val hostFile = sessionScopedHostFile(outputPath, sessionId)
+                ?: PRootKernel.resolveHostPath(outputPath)
+                ?: return NativeOffloadResult(2, "minis-model-use run: cannot resolve --output '$outputPath'\n")
+            hostFile.parentFile?.mkdirs()
+            hostFile.writeText(transcript.text)
+            logModelUseWrite(outputPath, hostFile, sessionId)
+        }
+        return NativeOffloadResult(
+            0,
+            ModelUseSpeechRoute.resultBody(entry.model.id, transcript, outputPath).toString(2) + "\n",
         )
     }
 
@@ -1479,6 +1553,26 @@ class ModelUseOffloadHandler(
         return null
     }
 
+    /**
+     * [FIX-261105-16] The provider has the model but it is not in "Available
+     * Models in Agent Loop". Said explicitly, because "No model X under
+     * provider Y" reads as a typo or a broken --provider when the model is
+     * right there in the provider's list.
+     */
+    private fun notInAgentLoopHint(modelArg: String, providerFilter: String): String {
+        val pf = providerFilter.lowercase()
+        val inst = providerRepository.config.value.instances
+            .firstOrNull { it.label.lowercase() == pf || it.id.lowercase() == pf } ?: return ""
+        val q = modelArg.lowercase()
+        val exists = providerRepository.entriesFor(inst.id).any {
+            it.model.id.lowercase() == q || it.model.displayName.lowercase() == q
+        }
+        return if (exists) {
+            " '$modelArg' is in that provider's model list but is not enabled for the agent: " +
+                "Settings > Model Groups > Available Models in Agent Loop."
+        } else ""
+    }
+
     private fun providerInstanceLabel(entry: ModelEntry): String =
         providerRepository.instance(entry.providerInstanceId)?.label.orEmpty()
 
@@ -1558,8 +1652,17 @@ class ModelUseOffloadHandler(
         try {
             if (trimmed.startsWith("{")) {
                 val obj = JSONObject(trimmed)
+                // [FIX-261105-16] The documented image shape
+                // {"prompt":"...","size":...} has no messages: the prompt is
+                // the user turn (iOS does the same), not the whole JSON text.
                 val arr = obj.optJSONArray("messages")
-                    ?: return listOf(ParsedMessage("user", trimmed, emptyList()))
+                    ?: return listOf(
+                        ParsedMessage(
+                            "user",
+                            obj.optString("prompt", "").takeIf { it.isNotBlank() } ?: trimmed,
+                            emptyList(),
+                        ),
+                    )
                 return parseMessageArray(arr)
             }
             if (trimmed.startsWith("[")) {
@@ -1786,7 +1889,7 @@ Usage:
   minis-model-use list [--provider <name>] [--modality <mod>]
   minis-model-use search <query> [--provider <name>] [--modality <mod>]
   minis-model-use run --model <id_or_name> [--provider <label_or_id>]
-                      [--input <path>] [--output <path>]
+                      [--input <path> | --prompt <text>] [--output <path>]
                       [--system <text>] [--system-file <path>]
                       [--max-tokens N] [--temperature F]
 
@@ -1812,12 +1915,17 @@ Input format (OpenAI Chat Completions JSON — the ONLY input format):
        {"type":"text","text":"Transcribe this audio"},
        {"type":"input_audio","input_audio":{"data":"<base64>",
         "format":"wav"}}]}]}
-    NOTE: dedicated STT transcription endpoints (POST
-    /v1/audio/transcriptions on speaches / faster-whisper / whisper.cpp
-    servers) require multipart/form-data uploads, which this tool does
-    NOT support yet — passthrough mode sends JSON bodies only (known
-    limitation). For speech-to-text today, use a chat-protocol audio
-    model as above.
+    SPEECH RECOGNITION models (audio is their only modality, e.g.
+    DeepSeek ASR, Doubao ASR, Fish Transcribe, Qwen3 ASR) take the same
+    input_audio block. They are not chat models: the audio goes to the
+    vendor's own recognition endpoint, the text prompt is not sent, and
+    `text` in the result is the transcript (`"endpoint":
+    "speech_recognition"`). Without an input_audio block the call fails
+    with audio_input_required.
+    NOTE: passthrough mode sends JSON bodies only, so a multipart STT
+    endpoint (POST /v1/audio/transcriptions) cannot be called through
+    passthrough. Add the model with audio as its only input instead and
+    run it as above.
 
   Standard-mode extras (OpenAI-compatible providers, all endpoints):
     extra_body     object — merged VERBATIM into the final request body

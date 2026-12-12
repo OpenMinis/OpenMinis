@@ -49,9 +49,12 @@ class ResponseIdleTimeoutSettingTest {
     }
 
     @Test
-    fun `only Chat Completions reads it, for the first-byte budget and the read timeout`() {
+    fun `both API paths read it, for the first-byte budget and the read timeout`() {
+        // [FIX-261029-08] Responses reads it too, and a large request is given
+        // longer for its first byte.
         val src = ProductionSources.read("provider/openai/OpenAIProvider.kt")
-        assertTrue(src.contains("val ttfbBudgetMs = if (usesChatCompletionsAPI) responseIdleTimeoutSec * 1000L else STREAM_TTFB_TIMEOUT_MS"))
+        assertTrue(src.contains("ResponseIdleTimeoutSetting.firstAnswerWaitSeconds(\n            responseIdleTimeoutSec, expectedPromptTokens,"))
+        assertTrue(src.contains("val raisedReadSec =\n            com.openminis.app.provider.ResponseIdleTimeoutSetting.readTimeoutSeconds(responseIdleTimeoutSec)"))
         assertTrue(src.contains("if (sinceUploadMs >= ttfbBudgetMs)"))
         assertTrue(src.contains("val call = callClient.newCall("))
         val factory = ProductionSources.read("provider/ProviderFactory.kt")

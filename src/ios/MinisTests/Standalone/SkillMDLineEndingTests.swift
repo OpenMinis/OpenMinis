@@ -30,7 +30,14 @@ guard let start = store.range(of: "    // MARK: - YAML Frontmatter Parser"),
       let end = store.range(of: "    // MARK: - Import", range: start.upperBound..<store.endIndex) else {
     print("❌ parser section not found in SkillStore.swift"); exit(1)
 }
-let parser = "import Foundation\nenum SkillStore {\n" + store[start.lowerBound..<end.lowerBound] + "\n}\n"
+// [FEAT-261107-01] The parser reads `triggers:` through SkillPromptText, so
+// that block is compiled alongside it.
+guard let tb = store.range(of: "// BEGIN SkillPromptText\n"),
+      let te = store.range(of: "// END SkillPromptText", range: tb.upperBound..<store.endIndex) else {
+    print("❌ SkillPromptText block not found in SkillStore.swift"); exit(1)
+}
+let parser = "import Foundation\n" + store[tb.upperBound..<te.lowerBound]
+    + "\nenum SkillStore {\n" + store[start.lowerBound..<end.lowerBound] + "\n}\n"
 
 // Cases: (label, content, expected name, description, version, body).
 let main = #"""

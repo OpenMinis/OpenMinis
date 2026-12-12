@@ -15,7 +15,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         WebAppShortcutEntity::class,
         FolderEntity::class,
     ],
-    version = 14,
+    version = 18,
     // [T-android-downgrade-compat] Kept ON so MigrationTestHelper and CI can
     // validate every migration (and its downgrade counterpart) against the
     // committed schema json. Without it the upgrade/downgrade chain has no
@@ -376,6 +376,134 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * [FIX-261029-09] `messages.sent_time`: the send time stored with a user
+         * prompt (MessageEntity.sentTime). One nullable TEXT column, no
+         * DEFAULT: existing rows read NULL, which is exactly "no time was sent
+         * with this message".
+         */
+        val MIGRATION_14_15 = object : Migration(14, 15) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE messages ADD COLUMN sent_time TEXT")
+            }
+        }
+
+        /**
+         * [FIX-261029-09] Downgrade 15 → 14. Deliberately a NO-OP, as
+         * [MIGRATION_12_11]: the column stays, so the times a newer build
+         * stored are still there after a downgrade and an upgrade back. Never
+         * DROP COLUMN.
+         */
+        val MIGRATION_15_14 = object : Migration(15, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Intentionally empty: messages.sent_time is left in place.
+            }
+        }
+
+        /**
+         * [FEAT-261104-02] Auto-grouping opt-in per group, and where each
+         * filing came from. Both nullable with no DEFAULT: an existing group
+         * reads NULL (= auto-assign OFF, so upgrading turns it on for no
+         * group), and an existing filing reads NULL (= manual, which every
+         * pre-16 filing the user can see is treated as).
+         */
+        val MIGRATION_15_16 = object : Migration(15, 16) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE folders ADD COLUMN auto_assign INTEGER")
+                db.execSQL("ALTER TABLE sessions ADD COLUMN folder_source TEXT")
+            }
+        }
+
+        /**
+         * [FEAT-261104-02] Downgrade 16 -> 15: a NO-OP, as [MIGRATION_15_14].
+         * Both columns stay, so the opt-ins and filing sources a newer build
+         * recorded survive a downgrade and an upgrade back. Never DROP COLUMN.
+         */
+        val MIGRATION_16_15 = object : Migration(16, 15) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Intentionally empty: folders.auto_assign and
+                // sessions.folder_source are left in place.
+            }
+        }
+
+        /**
+         * [FIX-261105-10] 16 -> 17 adds `sessions.lineage` (JSON text, see
+         * ChatSessionEntity.lineage). Nullable with no DEFAULT: every existing
+         * session reads NULL, i.e. "not a copy".
+         */
+        val MIGRATION_16_17 = object : Migration(16, 17) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE sessions ADD COLUMN lineage TEXT")
+            }
+        }
+
+        /**
+         * [FIX-261105-10] Downgrade 17 -> 16: a NO-OP, as [MIGRATION_16_15].
+         * The column stays, so lineage written by the newer build survives a
+         * downgrade and an upgrade back. Never DROP COLUMN.
+         */
+        val MIGRATION_17_16 = object : Migration(17, 16) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Intentionally empty: sessions.lineage is left in place.
+            }
+        }
+
+        /**
+         * [FEAT-261113-06] 17 -> 18 adds `sessions.category_source` (who
+         * chose the session's icon, see CategorySource). Nullable with no
+         * DEFAULT: an existing icon reads NULL, i.e. "chosen before the
+         * column existed", which automatic passes may replace. Old sub agent
+         * sessions are marked by [AGENT_ICON_BACKFILL] when the database opens.
+         */
+        val MIGRATION_17_18 = object : Migration(17, 18) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE sessions ADD COLUMN category_source TEXT")
+            }
+        }
+
+        /**
+         * [FEAT-261113-06] Downgrade 18 -> 17: a NO-OP, as [MIGRATION_17_16].
+         * The column stays, so the choices a newer build recorded survive a
+         * downgrade and an upgrade back. Never DROP COLUMN.
+         */
+        val MIGRATION_18_17 = object : Migration(18, 17) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Intentionally empty: sessions.category_source is left in place.
+            }
+        }
+
+        /**
+         * [FIX-261115-10] Downgrade 19 -> 18: a NO-OP. Version 19 (a `todos`
+         * table) existed for a few development builds and was removed again
+         * (FEAT-WIDGET-REMOVE-TODO-ANDROID) together with this downgrade, so
+         * a device that had run one of them stayed on the "data is from a
+         * newer version" screen. The table is left in place; Room does not
+         * look at tables it has no entity for.
+         *
+         * The next schema change must be version 20, not 19, and needs both
+         * an 18 -> 20 and a 19 -> 20 migration: a database still marked 19
+         * would otherwise be opened as current without the new change.
+         */
+        val MIGRATION_19_18 = object : Migration(19, 18) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Intentionally empty: the orphaned todos table is left in place.
+            }
+        }
+
+        /**
+         * [FEAT-261113-06] A sub agent's session is `agent` by rule. New ones
+         * get it when they are created (ChatRepository.createSession); this
+         * marks the ones made before the rule, and the ones a restored backup
+         * from an older build brings in. Runs on every open, after any
+         * migration; it touches only children without an icon, so running it
+         * again changes nothing (iOS runs the same statement at launch).
+         */
+        val AGENT_ICON_BACKFILL = object : RoomDatabase.Callback() {
+            override fun onOpen(db: SupportSQLiteDatabase) {
+                db.execSQL(com.openminis.app.data.CategorySource.BACKFILL_AGENT_SQL)
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -391,7 +519,13 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11,
                         MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_12, MIGRATION_12_11,
                         MIGRATION_13_14, MIGRATION_14_13,
+                        MIGRATION_14_15, MIGRATION_15_14,
+                        MIGRATION_15_16, MIGRATION_16_15,
+                        MIGRATION_16_17, MIGRATION_17_16,
+                        MIGRATION_17_18, MIGRATION_18_17,
+                        MIGRATION_19_18,
                     )
+                    .addCallback(AGENT_ICON_BACKFILL)
                     .build()
                     .also { INSTANCE = it }
             }

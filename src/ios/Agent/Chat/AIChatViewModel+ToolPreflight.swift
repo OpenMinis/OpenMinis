@@ -282,3 +282,65 @@ extension AIChatViewModel {
     }
 
 }
+
+// MARK: - Leaked <arg_key> markup hint (FIX-261105-01)
+
+/// Some GLM-family serving stacks leave the model's native tool template
+/// inside an argument string — `{"action": "execute_js<arg_key>script</arg_key>
+/// <arg_value>…"}` — instead of splitting it into fields, so the call fails
+/// validation with an error that reads as if the model forgot the field.
+///
+/// Owner decision (option C): change ONLY the error message. When a call has
+/// already failed argument validation and what the model sent contains the
+/// markup, one sentence telling it to resend the fields is appended to the
+/// existing error. Arguments are never rewritten, stripped or split, and a
+/// call that passes validation runs exactly as sent even when a string holds
+/// literal `<arg_key>`. Same rule and text on Android (`ToolArgMarkupHint.kt`)
+/// and Windows (`preflight::append_arg_markup_hint`).
+enum ToolArgMarkupHint {
+    static let text = "The arguments contain raw <arg_key>/<arg_value> markup; resend each one as its own JSON field."
+
+    /// The shapes of an argument-validation error: preflight refusals, a
+    /// tool's own missing / invalid parameter errors, an unknown tool name.
+    static let argumentErrorMarkers = [
+        "Tool call rejected before execution",
+        "Missing required",
+        "Invalid browser_use input",
+        "Unknown tool '",
+        " requires '",
+    ]
+
+    static func isArgumentError(_ text: String) -> Bool {
+        argumentErrorMarkers.contains { text.contains($0) }
+    }
+
+    static func containsMarkup(_ s: String) -> Bool {
+        s.contains("<arg_key>") || s.contains("<arg_value>")
+    }
+
+    /// Keys and string values, at any depth.
+    static func containsMarkup(in value: Any) -> Bool {
+        switch value {
+        case let s as String:
+            return containsMarkup(s)
+        case let a as [Any]:
+            return a.contains { containsMarkup(in: $0) }
+        case let d as [String: Any]:
+            return d.contains { containsMarkup($0.key) || containsMarkup(in: $0.value) }
+        default:
+            return false
+        }
+    }
+
+    /// `error` with the hint appended when it is an argument-validation error
+    /// and the call's name, arguments (as the model sent them) or raw
+    /// argument stream carry the markup; otherwise `error` unchanged.
+    static func appending(to error: String, name: String, args: [String: Any], raw: String?) -> String {
+        guard isArgumentError(error), !error.contains(text) else { return error }
+        guard containsMarkup(name) || containsMarkup(in: args) || raw.map(containsMarkup) == true else {
+            return error
+        }
+        AppLogger(category: "ToolPreflight").warning("[ToolPreflight] arg markup in failed call tool=\(name): hint appended")
+        return error.isEmpty ? text : error + " " + text
+    }
+}

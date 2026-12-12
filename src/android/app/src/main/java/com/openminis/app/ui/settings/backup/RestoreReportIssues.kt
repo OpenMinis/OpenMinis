@@ -35,6 +35,15 @@ internal enum class RestoreIssueKind(val severity: RestoreIssueSeverity) {
     /** A record could not be decoded. */
     UNREADABLE(RestoreIssueSeverity.ERROR),
 
+    /** [PAR-261101-06] The package named a path outside its folder, or one that is not safe to use. */
+    REJECTED_PATHS(RestoreIssueSeverity.ERROR),
+
+    /** [PAR-261101-06] This device could not write an entry. */
+    WRITE_FAILED(RestoreIssueSeverity.ERROR),
+
+    /** [PAR-261101-06] Lines of the package's file list could not be read. Not tied to a category. */
+    INDEX_LINES(RestoreIssueSeverity.ERROR),
+
     /** Tombstone `"size"`: capped out by the backup's own size limit. */
     SIZE_SKIPPED(RestoreIssueSeverity.NOTICE),
 
@@ -62,6 +71,9 @@ internal data class RestoreIssue(
  * the notices.
  */
 internal fun restoreIssues(report: BackupImporter.Report): List<RestoreIssue> = buildList {
+    if (report.indexLinesRejected > 0) {
+        add(RestoreIssue(RestoreIssueKind.INDEX_LINES, "", report.indexLinesRejected))
+    }
     for (c in report.categories) {
         c.failed?.let { add(RestoreIssue(RestoreIssueKind.FAILED, c.category, 1, it)) }
         if (c.missingBlobs > 0) {
@@ -69,6 +81,12 @@ internal fun restoreIssues(report: BackupImporter.Report): List<RestoreIssue> = 
         }
         if (c.unreadable > 0) {
             add(RestoreIssue(RestoreIssueKind.UNREADABLE, c.category, c.unreadable))
+        }
+        if (c.rejectedPaths > 0) {
+            add(RestoreIssue(RestoreIssueKind.REJECTED_PATHS, c.category, c.rejectedPaths))
+        }
+        if (c.writeFailures > 0) {
+            add(RestoreIssue(RestoreIssueKind.WRITE_FAILED, c.category, c.writeFailures))
         }
         if (c.sizeSkippedInPackage > 0) {
             add(RestoreIssue(RestoreIssueKind.SIZE_SKIPPED, c.category, c.sizeSkippedInPackage))

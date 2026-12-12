@@ -89,6 +89,17 @@ class GPT6SolLunaOpus55Test {
     }
 
     @Test
+    fun `gpt 6 1 terra reaches max in both spellings without moving its neighbours`() {
+        // [FIX-261030-06] models.dev declares none…max for gpt-6.1-terra.
+        for (id in listOf("gpt-6.1-terra", "gpt-6-1-terra", "GPT-6.1-Terra", "gpt-6.1-terra-pro")) {
+            assertEquals(id, ThinkingLevel.MAX, ThinkingLevelCatalog.declaredMaxLevel(id.lowercase()))
+        }
+        assertEquals(ThinkingLevel.MAX, ThinkingLevelCatalog.declaredMaxLevel("gpt-6.1-sol"))
+        assertEquals(ThinkingLevel.MAX, ThinkingLevelCatalog.declaredMaxLevel("gpt-5.6-terra"))
+        assertEquals(ThinkingLevel.XHIGH, ThinkingLevelCatalog.declaredMaxLevel("gpt-5.5"))
+    }
+
+    @Test
     fun `opus 5 5 is not left on the conservative default`() {
         // The pre-existing Anthropic rule is anchored on "claude-opus-4", so
         // Opus 5.5 matched NOTHING and fell through to the XHIGH default —

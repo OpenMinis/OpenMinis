@@ -101,24 +101,18 @@ enum VoiceCorrectionConfig {
     /// Retrieval budget; blowing it means "no candidates", never "wait longer" (§12.4-5).
     static let retrievalBudgetMs: Int = 80
 
-    /// Whole-correction budget INCLUDING the LLM round-trip.
+    /// [T-voice-correction-fallback] Budget for ONE send to ONE model (product
+    /// decision 2026-10-15, same on Android): a send still running after this moves
+    /// on to the next candidate model. It is not a ceiling over the whole
+    /// correction - that used to be a single 5 s `correctionBudgetMs`, so a hung
+    /// first model used the whole budget and no other model was ever tried. The
+    /// chain is bounded by `CorrectionFallback.maxCandidates` instead.
     ///
-    /// §12.5 specifies 800ms, but that number was written for the *send-time* trigger,
-    /// where the user is actively waiting on the send. We adopted §15.3.1 instead: the
-    /// correction fires when the transcript lands (`.result`), while the user is reading
-    /// it and deciding whether to send. Nothing is blocked on it — the transcript is
-    /// already on screen and already sendable — so the only real requirement is "finish
-    /// before they press send".
-    ///
-    /// Measured on device (iPhone 11, real provider): 800ms times out *every* time —
-    /// `llm_timeout` at ~830–860ms, with the request genuinely in flight. A network LLM
-    /// round-trip simply does not complete in 800ms. Keeping the 800ms figure would mean
-    /// shipping a feature that never once produces a suggestion.
-    ///
-    /// 5s is a ceiling against a hung request, not a latency target: the user is reading
-    /// during this window, and if they send first the suggestion is simply discarded
-    /// (design §15.4 "sent as-is (no action) → implicitly ignored").
-    static let correctionBudgetMs: Int = 5000
+    /// History: §12.5 specified 800 ms for a send-time trigger; measured on device a
+    /// network LLM round-trip never completes that fast (`llm_timeout` at ~830 ms
+    /// every time), and correction is user-triggered and blocks nothing, so the
+    /// figure is a guard against a hung request, not a latency target.
+    static let perModelAttemptMs: Int = 15_000
     /// Reject the model's output if it rewrote more than this share of the text — that's
     /// a rewrite, not a correction (design §6 "result validation and fallback").
     static let maxCharChangeRatio: Double = 0.5

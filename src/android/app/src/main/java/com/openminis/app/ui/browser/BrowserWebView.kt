@@ -6,6 +6,11 @@ import android.view.ViewGroup
 import android.webkit.WebView
 import android.widget.FrameLayout
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import com.openminis.app.browser.BrowserUseManager
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 
@@ -26,13 +31,38 @@ import androidx.compose.ui.viewinterop.AndroidView
  * Ask all ancestor views (including the host ModalBottomSheet) to stop
  * intercepting touches as soon as the user puts a finger down on the
  * WebView, so page scroll gestures never drag the sheet.
+ *
+ * [FIX-261108-06 Android] [manager] is told while this host shows the tab
+ * to a person (mounted and the app resumed), so the tab may play media;
+ * otherwise its headless media script keeps it silent and still.
  */
 @SuppressLint("ClickableViewAccessibility")
 @Composable
 fun BrowserWebView(
     webView: WebView,
     modifier: Modifier = Modifier,
+    manager: BrowserUseManager? = null,
 ) {
+    if (manager != null) {
+        val lifecycleOwner = LocalLifecycleOwner.current
+        DisposableEffect(manager, lifecycleOwner) {
+            var counted = false
+            fun set(on: Boolean) {
+                if (on == counted) return
+                counted = on
+                if (on) manager.addWatcher() else manager.removeWatcher()
+            }
+            val observer = LifecycleEventObserver { _, _ ->
+                set(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            set(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+            onDispose {
+                lifecycleOwner.lifecycle.removeObserver(observer)
+                set(false)
+            }
+        }
+    }
     AndroidView(
         factory = { context -> FrameLayout(context) },
         update = { container ->

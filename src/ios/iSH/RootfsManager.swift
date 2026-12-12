@@ -33,7 +33,7 @@ class RootfsManager {
     private init() {}
 
     var rootfsPath: URL {
-        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let documents = AppDirectories.documents
         return documents.appendingPathComponent("alpine-rootfs")
     }
 
@@ -174,6 +174,8 @@ class RootfsManager {
 
         guard !isInstalled else {
             logger.info("[Rootfs] already installed (\(currentArch)) at \(rootfsPath.path)")
+            repairGhostDirectoriesBeforeBoot()
+            registerMinisBaseBeforeBoot()
             return
         }
 
@@ -201,16 +203,78 @@ class RootfsManager {
         try currentArch.write(to: archTagPath, atomically: true, encoding: .utf8)
 
         // Pre-create /var/minis/ shared directory structure
-        let minisSubdirs = ["var/minis/attachments", "var/minis/offloads", "var/minis/workspace", "var/minis/skills", "var/minis/shared"]
+        let minisSubdirs = ["var/minis/attachments", "var/minis/offloads", "var/minis/workspace", "var/minis/skills", "var/minis/shared",
+                            Self.minisMountsDataSubpath]
         for subdir in minisSubdirs {
             let dirPath = dataPath.appendingPathComponent(subdir)
             try? FileManager.default.createDirectory(at: dirPath, withIntermediateDirectories: true)
         }
+        // [FIX-261027-19] Created on the host only; register them.
+        registerMinisBaseBeforeBoot()
 
         // Flag fresh install so first-boot tasks (e.g. mirror auto-detect) can trigger.
         UserDefaults.standard.set(true, forKey: "rootfs.freshInstall")
 
         logger.info("[Rootfs] installation complete (\(currentArch)) at \(rootfsPath.path)")
+    }
+
+    /// [FIX-261027-06] Register host directories that `meta.db` is missing
+    /// (see FakefsGhostDirRepair), once per rootfs, before the kernel boots.
+    /// Every boot path calls installIfNeeded() right before booting, most of
+    /// them on the main thread, so a main-thread run gets a shorter budget;
+    /// whatever is left continues on the next boot. A fresh install is not
+    /// checked here: its meta.db comes complete, and the next launch checks
+    /// it once anyway (a reset that restores /root copies it in unregistered).
+    private func repairGhostDirectoriesBeforeBoot() {
+        guard !ISHKernel.shared.isBooted else { return }
+        var repair = FakefsGhostDirRepair(rootfs: rootfsPath)
+        repair.timeBudget = Thread.isMainThread ? 1.5 : 5
+        let start = CFAbsoluteTimeGetCurrent()
+        let outcome = repair.run()
+        let ms = Int((CFAbsoluteTimeGetCurrent() - start) * 1000)
+        switch outcome {
+        case .alreadyDone:
+            break
+        case let .completed(repaired, inserted, visited):
+            logger.info("[GhostDirRepair] done: repaired \(repaired) of \(visited) directories (\(inserted) rows with their contents) in \(ms)ms")
+        case let .paused(repaired, inserted, visited, cursor):
+            logger.info("[GhostDirRepair] paused at the limit: repaired \(repaired) of \(visited) directories (\(inserted) rows with their contents) in \(ms)ms, continuing after \(cursor) next boot")
+        case let .failed(reason):
+            logger.warning("[GhostDirRepair] rolled back after \(ms)ms, retrying next boot: \(reason)")
+        }
+    }
+
+    /// `/var/minis/mounts` under `data/`.
+    private static let minisMountsDataSubpath = "var/minis/mounts"
+
+    /// [FIX-261027-19] Give `/var/minis` and the directories under it that the
+    /// host made (the install's pre-created buckets, the mount points
+    /// ensureMinisSymlinks and the mounts code create) their meta.db rows
+    /// before the kernel boots. Until now only performMount registered
+    /// `/var/minis`, and only when a chat session mounts its folders: a
+    /// terminal that is not a chat's (the Mac's Terminal window) saw
+    /// `ls /var/minis` fail with ENOENT although the directory was on the host,
+    /// and FakefsGhostDirRepair skips `/var/minis` on purpose. Only the
+    /// directories themselves are registered, not what is in them (bound or
+    /// routed per session, which performMount handles); host symlinks (a
+    /// bind mount in place) are left alone. Cheap and idempotent, so it runs
+    /// on every boot.
+    private func registerMinisBaseBeforeBoot() {
+        guard !ISHKernel.shared.isBooted else { return }
+        // The mounted-folder code makes /var/minis/mounts after the boot
+        // (performMountedFolderSymlinkRefresh), which left it out of the first
+        // boot's registration. It is only ever a plain directory of mount
+        // points, never replaced by a bind mount, so make it here, first.
+        try? FileManager.default.createDirectory(
+            at: dataPath.appendingPathComponent(Self.minisMountsDataSubpath), withIntermediateDirectories: true)
+        switch FakefsTreeRegistrar(rootfs: rootfsPath).registerMountPoints(under: "/var/minis") {
+        case let .registered(inserted, _, _) where inserted > 0:
+            logger.info("[Rootfs] registered \(inserted) /var/minis directories in meta.db")
+        case .registered:
+            break
+        case let .failed(reason):
+            logger.warning("[Rootfs] could not register /var/minis in meta.db (rolled back): \(reason)")
+        }
     }
 
     /// Reset (delete) the rootfs, forcing a fresh install on next launch
@@ -284,6 +348,22 @@ class RootfsManager {
 
         // Copy backup to rootfs
         try FileManager.default.copyItem(at: backupURL, to: userDataPath)
+
+        // [FIX-261027-08] The copy lands on the host only; without meta.db
+        // rows the guest cannot see any of it (and FakefsGhostDirRepair,
+        // which may already be done for this rootfs, covers directories
+        // only). Register the whole restored tree in one transaction.
+        switch FakefsTreeRegistrar(rootfs: rootfsPath).register(linuxRoot: "/root") {
+        case let .registered(inserted, corrected, kept):
+            logger.info("[Rootfs] restored /root registered in meta.db: inserted \(inserted), corrected \(corrected), kept \(kept)")
+        case let .failed(reason):
+            logger.error("[Rootfs] restored /root could not be registered in meta.db (rolled back): \(reason)")
+            throw NSError(
+                domain: "RootfsManager",
+                code: 4,
+                userInfo: [NSLocalizedDescriptionKey: "The files were restored but the Linux environment cannot see them yet: \(reason)"]
+            )
+        }
 
         logger.info("[Rootfs] user data restored from \(backupURL.path)")
     }
@@ -816,5 +896,478 @@ private class ZIPArchive {
             return decompressed
         }
         return nil
+    }
+}
+
+// MARK: - [FIX-261027-06] Fakefs ghost directory repair
+
+/// One-off repair of fakefs "ghost" directories: directories that exist under
+/// the rootfs `data/` on the host but have no `paths` row in `meta.db`. The
+/// guest cannot see them (`ls` skips them, `stat` says ENOENT) yet `mkdir`
+/// says EEXIST. Builds before FIX-261027-05 left one behind on every
+/// `file_write` into a new directory (the file's own row is there), and a
+/// `/root` restore before FIX-261027-08 left whole trees with no rows at all,
+/// files included. fakefs never adds missing rows on its own
+/// (`fakefs_rebuild` only walks existing ones).
+///
+/// A ghost directory is registered together with its whole subtree, files
+/// too (rows already there are kept as they are); a directory that already
+/// has a row is only walked for ghost subdirectories, its files are not
+/// touched.
+///
+/// Runs before the kernel boots, so it never writes `meta.db` alongside the
+/// kernel's own connection. It walks the directories under `data/` in
+/// preorder over sorted names, does not follow symlinks, and skips
+/// `/var/minis` (bound per session, mounted folders) and the virtual file
+/// system mount points. Each row stands on its own - a half-registered
+/// subtree is a correct state, just an incomplete one - so the work is
+/// committed in chunks of `chunkRows`, and the directory count and the time
+/// budget are kept strictly, also inside a large directory: a run stops at a
+/// chunk boundary and saves a cursor (the last directory fully done, and the
+/// ghost subtree it is in), and the next boot carries on from there. An
+/// SQLite error rolls back the current chunk only; the state still points at
+/// the last commit, so the next boot retries from there. The state lives in
+/// a file next to `meta.db`, so a reinstalled rootfs starts over by itself.
+///
+/// Foundation + SQLite3 only, so the Standalone tests compile it as shipped.
+struct FakefsGhostDirRepair {
+    struct State: Codable, Equatable {
+        var version: Int
+        var done: Bool
+        /// Last directory fully done when a run stopped early (Linux path).
+        var cursor: String?
+        /// The ghost directory being registered when the state was saved -
+        /// the one the cursor is in, or the next one, cut off part way. It
+        /// has a row now, but everything below it still gets registered,
+        /// files too.
+        var ghostRoot: String?
+    }
+
+    enum Outcome: Equatable {
+        /// An earlier run finished; nothing was opened.
+        case alreadyDone
+        /// The walk reached the end; the state is now done. `repaired` ghost
+        /// directories were found, `inserted` rows added for them and their
+        /// subtrees, `visited` directories looked at - in this run.
+        case completed(repaired: Int, inserted: Int, visited: Int)
+        /// A limit stopped the walk; everything up to `cursor` is committed
+        /// and the next run continues after it.
+        case paused(repaired: Int, inserted: Int, visited: Int, cursor: String)
+        /// An SQLite error rolled back the current chunk (earlier chunks of
+        /// the run stay), or there was nothing to open.
+        case failed(String)
+    }
+
+    /// 2 since files in ghost subtrees are registered too: a rootfs that the
+    /// directory-only version (1) marked done is checked again.
+    static let stateVersion = 2
+    /// Guest paths whose host directories are not fakefs content.
+    static let skippedLinuxPaths: Set<String> = ["/var/minis", "/proc", "/sys", "/dev"]
+
+    let rootfs: URL
+    var maxDirectories = 20_000
+    var timeBudget: TimeInterval = 5
+    /// Rows per transaction.
+    var chunkRows = 500
+    var now: () -> Date = Date.init
+
+    var dataURL: URL { rootfs.appendingPathComponent("data") }
+    var metaDBURL: URL { rootfs.appendingPathComponent("meta.db") }
+    var stateURL: URL { rootfs.appendingPathComponent(".ghost-dir-repair.json") }
+
+    func loadState() -> State? {
+        guard let data = try? Data(contentsOf: stateURL),
+              let state = try? JSONDecoder().decode(State.self, from: data),
+              state.version == Self.stateVersion else { return nil }
+        return state
+    }
+
+    private func saveState(_ state: State) {
+        guard let data = try? JSONEncoder().encode(state) else { return }
+        try? data.write(to: stateURL, options: .atomic)
+    }
+
+    /// A directory still to walk; `ghostRoot` is set inside a ghost subtree.
+    private struct Frame {
+        let url: URL
+        let linux: String
+        let ghostRoot: String?
+    }
+
+    private struct Stop: Error {}
+
+    func run() -> Outcome {
+        let state = loadState()
+        if state?.done == true { return .alreadyDone }
+        guard FileManager.default.fileExists(atPath: metaDBURL.path),
+              FileManager.default.fileExists(atPath: dataURL.path) else {
+            return .failed("no rootfs at \(rootfs.path)")
+        }
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(metaDBURL.path, &db, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK, let db else {
+            sqlite3_close(db)
+            return .failed("cannot open meta.db")
+        }
+        defer { sqlite3_close(db) }
+        let writer: FakefsRowWriter
+        do { writer = try FakefsRowWriter(db: db) } catch { return .failed(FakefsRowWriter.message(error)) }
+        defer { writer.finalize() }
+
+        let cursor = state?.cursor
+        let cursorParts = cursor.map(Self.components)
+        let savedGhostRoot = state?.ghostRoot
+        let started = now()
+        var repaired = 0, inserted = 0, visited = 0, rowsInChunk = 0
+        // The last directory fully done (the cursor), and the ghost root of
+        // the directory in progress, saved with every commit: a ghost root
+        // cut off part way has a row by then, so only the state still says
+        // its files are to be registered.
+        var done: String? = cursor
+        var ghostInProgress: String? = savedGhostRoot
+        var inTransaction = false
+        func savedGhostRootCovers(_ parts: [Substring]) -> Bool {
+            guard let savedGhostRoot else { return false }
+            return Self.isSameOrBelow(parts, Self.components(savedGhostRoot))
+        }
+
+        func overBudget() -> Bool { now().timeIntervalSince(started) >= timeBudget }
+        func begin() throws {
+            guard sqlite3_exec(db, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK else {
+                throw FakefsRowWriter.SQLiteError(message: "BEGIN: \(String(cString: sqlite3_errmsg(db)))")
+            }
+            inTransaction = true
+        }
+        func commit(finished: Bool) throws {
+            if inTransaction {
+                guard sqlite3_exec(db, "COMMIT", nil, nil, nil) == SQLITE_OK else {
+                    throw FakefsRowWriter.SQLiteError(message: "COMMIT: \(String(cString: sqlite3_errmsg(db)))")
+                }
+                inTransaction = false
+            }
+            rowsInChunk = 0
+            if finished {
+                saveState(State(version: Self.stateVersion, done: true))
+            } else {
+                saveState(State(version: Self.stateVersion, done: false, cursor: done, ghostRoot: ghostInProgress))
+            }
+        }
+        func write(_ linux: String, mode: UInt32) throws {
+            if !inTransaction { try begin() }
+            if try writer.ensure(linux, mode: mode) != .kept {
+                inserted += 1
+                rowsInChunk += 1
+            }
+            if rowsInChunk >= chunkRows { try commit(finished: false) }
+        }
+
+        // Preorder over sorted names, so a cursor marks a stable position.
+        var stack = Self.entries(of: dataURL, linux: "").dirs.reversed().map { Frame(url: $0.0, linux: $0.1, ghostRoot: nil) }
+        do {
+            while let frame = stack.popLast() {
+                if Self.skippedLinuxPaths.contains(frame.linux) { continue }
+                if let cursorParts {
+                    let parts = Self.components(frame.linux)
+                    if Self.subtreeDone(parts, cursor: cursorParts) { continue }
+                    // The cursor and its ancestors were done by the run that
+                    // stopped there; only their children are left. Not
+                    // counted, so every resumed run gets past the cursor.
+                    if parts.count <= cursorParts.count, zip(parts, cursorParts).allSatisfy(==) {
+                        let ghostRoot = frame.ghostRoot ?? (savedGhostRootCovers(parts) ? savedGhostRoot : nil)
+                        let dirs = Self.entries(of: frame.url, linux: frame.linux).dirs
+                        stack.append(contentsOf: dirs.reversed().map { Frame(url: $0.0, linux: $0.1, ghostRoot: ghostRoot) })
+                        continue
+                    }
+                }
+                if visited >= maxDirectories || overBudget() { throw Stop() }
+                visited += 1
+
+                var ghostRoot = frame.ghostRoot
+                    ?? (savedGhostRootCovers(Self.components(frame.linux)) ? savedGhostRoot : nil)
+                if ghostRoot == nil {
+                    if try writer.exists(frame.linux) {
+                        let dirs = Self.entries(of: frame.url, linux: frame.linux).dirs
+                        stack.append(contentsOf: dirs.reversed().map { Frame(url: $0.0, linux: $0.1, ghostRoot: nil) })
+                        done = frame.linux
+                        ghostInProgress = nil
+                        continue
+                    }
+                    repaired += 1
+                    ghostRoot = frame.linux
+                }
+                ghostInProgress = ghostRoot
+                // Inside a ghost subtree: this directory and its files.
+                let listing = Self.entries(of: frame.url, linux: frame.linux)
+                try write(frame.linux, mode: FakefsTreeRegistrar.directoryMode)
+                for (n, file) in listing.files.enumerated() {
+                    // Kept inside a large directory too; a directory cut off
+                    // here is done again next run (its rows are kept).
+                    if n % 64 == 63, overBudget() { throw Stop() }
+                    try write(file, mode: FakefsTreeRegistrar.fileMode)
+                }
+                stack.append(contentsOf: listing.dirs.reversed().map { Frame(url: $0.0, linux: $0.1, ghostRoot: ghostRoot) })
+                done = frame.linux
+            }
+            try commit(finished: true)
+            return .completed(repaired: repaired, inserted: inserted, visited: visited)
+        } catch is Stop {
+            do { try commit(finished: false) } catch {
+                if inTransaction { sqlite3_exec(db, "ROLLBACK", nil, nil, nil) }
+                return .failed(FakefsRowWriter.message(error))
+            }
+            return .paused(repaired: repaired, inserted: inserted, visited: visited, cursor: done ?? "")
+        } catch {
+            if inTransaction { sqlite3_exec(db, "ROLLBACK", nil, nil, nil) }
+            return .failed(FakefsRowWriter.message(error))
+        }
+    }
+
+    /// Subdirectories and regular files of `url`, sorted by name; symlinks
+    /// and special files left out.
+    static func entries(of url: URL, linux: String) -> (dirs: [(URL, String)], files: [String]) {
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]
+        let all = (try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: keys)) ?? []
+        var dirs: [(URL, String)] = [], files: [String] = []
+        for entry in all.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+            guard let values = try? entry.resourceValues(forKeys: Set(keys)), values.isSymbolicLink != true else { continue }
+            let child = linux + "/" + entry.lastPathComponent
+            if values.isDirectory == true { dirs.append((entry, child)) } else if values.isRegularFile == true { files.append(child) }
+        }
+        return (dirs, files)
+    }
+
+    static func components(_ linux: String) -> [Substring] { linux.split(separator: "/") }
+
+    static func isSameOrBelow(_ dir: [Substring], _ root: [Substring]) -> Bool {
+        dir.count >= root.count && zip(dir, root).allSatisfy(==)
+    }
+
+    /// Whether everything under `dir` was done by the run that stopped at
+    /// `cursor`: `dir` comes before the cursor in preorder and is not one of
+    /// its ancestors (nor the cursor itself, whose children are not done).
+    static func subtreeDone(_ dir: [Substring], cursor: [Substring]) -> Bool {
+        for (a, b) in zip(dir, cursor) where a != b { return a < b }
+        return false
+    }
+}
+
+/// Prepared meta.db statements for registering paths: shared by
+/// FakefsGhostDirRepair and FakefsTreeRegistrar. A row that is already there
+/// keeps its stat unless it says the wrong kind (a directory row for what is
+/// a file on the host, or the reverse), which gets the given stat.
+final class FakefsRowWriter {
+    enum Change { case inserted, corrected, kept }
+    struct SQLiteError: Error { let message: String }
+
+    static func message(_ error: Error) -> String { (error as? SQLiteError)?.message ?? "\(error)" }
+
+    private static let typeMask: UInt32 = 0o170000
+    private let db: OpaquePointer
+    private var lookup: OpaquePointer?, insertStat: OpaquePointer?, insertPath: OpaquePointer?, update: OpaquePointer?
+
+    init(db: OpaquePointer) throws {
+        self.db = db
+        guard sqlite3_prepare_v2(db, "SELECT paths.inode, stats.stat FROM paths LEFT JOIN stats ON stats.inode = paths.inode WHERE paths.path = ?", -1, &lookup, nil) == SQLITE_OK,
+              sqlite3_prepare_v2(db, "INSERT INTO stats (stat) VALUES (?)", -1, &insertStat, nil) == SQLITE_OK,
+              sqlite3_prepare_v2(db, "INSERT INTO paths (path, inode) VALUES (?, last_insert_rowid())", -1, &insertPath, nil) == SQLITE_OK,
+              sqlite3_prepare_v2(db, "INSERT OR REPLACE INTO stats (inode, stat) VALUES (?, ?)", -1, &update, nil) == SQLITE_OK else {
+            let error = SQLiteError(message: "prepare: \(String(cString: sqlite3_errmsg(db)))")
+            finalize()
+            throw error
+        }
+    }
+
+    /// Finalizes the statements; call before closing the connection.
+    func finalize() {
+        sqlite3_finalize(lookup); sqlite3_finalize(insertStat); sqlite3_finalize(insertPath); sqlite3_finalize(update)
+        lookup = nil; insertStat = nil; insertPath = nil; update = nil
+    }
+
+    private func fail(_ what: String) -> SQLiteError {
+        SQLiteError(message: "\(what): \(String(cString: sqlite3_errmsg(db)))")
+    }
+
+    private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+
+    private static func statBlob(_ mode: UInt32) -> [UInt8] {
+        var blob = [UInt8](repeating: 0, count: 16)
+        withUnsafeBytes(of: mode.littleEndian) { for i in 0..<4 { blob[i] = $0[i] } }
+        return blob
+    }
+
+    /// The row's inode and mode, nil when there is no row.
+    private func find(_ path: [UInt8], _ linux: String) throws -> (inode: Int64, mode: UInt32?)? {
+        sqlite3_reset(lookup)
+        sqlite3_bind_blob(lookup, 1, path, Int32(path.count), Self.transient)
+        switch sqlite3_step(lookup) {
+        case SQLITE_ROW:
+            var mode: UInt32?
+            if sqlite3_column_bytes(lookup, 1) >= 4, let raw = sqlite3_column_blob(lookup, 1) {
+                let b = raw.assumingMemoryBound(to: UInt8.self)
+                mode = UInt32(b[0]) | UInt32(b[1]) << 8 | UInt32(b[2]) << 16 | UInt32(b[3]) << 24
+            }
+            return (sqlite3_column_int64(lookup, 0), mode)
+        case SQLITE_DONE:
+            return nil
+        default:
+            throw fail("lookup \(linux)")
+        }
+    }
+
+    func exists(_ linux: String) throws -> Bool { try find(Array(linux.utf8), linux) != nil }
+
+    @discardableResult
+    func ensure(_ linux: String, mode: UInt32) throws -> Change {
+        let path = Array(linux.utf8)
+        let blob = Self.statBlob(mode)
+        if let row = try find(path, linux) {
+            if let existing = row.mode, existing & Self.typeMask == mode & Self.typeMask { return .kept }
+            sqlite3_reset(update)
+            sqlite3_bind_int64(update, 1, row.inode)
+            sqlite3_bind_blob(update, 2, blob, Int32(blob.count), Self.transient)
+            guard sqlite3_step(update) == SQLITE_DONE else { throw fail("update \(linux)") }
+            return .corrected
+        }
+        sqlite3_reset(insertStat)
+        sqlite3_bind_blob(insertStat, 1, blob, Int32(blob.count), Self.transient)
+        guard sqlite3_step(insertStat) == SQLITE_DONE else { throw fail("insert stat \(linux)") }
+        sqlite3_reset(insertPath)
+        sqlite3_bind_blob(insertPath, 1, path, Int32(path.count), Self.transient)
+        guard sqlite3_step(insertPath) == SQLITE_DONE else { throw fail("insert path \(linux)") }
+        return .inserted
+    }
+}
+
+// MARK: - [FIX-261027-08] Register a restored tree
+
+/// Registers every directory and regular file under one guest path in
+/// `meta.db`, for a tree that was copied into `data/` on the host
+/// (`RootfsManager.restoreUserData` copies a `/root` backup back this way).
+/// Without rows the restored tree is invisible to the guest - the same ghost
+/// as FIX-261027-05, but for files too. A row that is already there keeps its
+/// stat (the fresh rootfs's mode and owner), unless it says the wrong kind;
+/// then it gets the default stat for what is on the host. New rows are
+/// root-owned 0755 directories and 0644 files: the backup is a host copy, so
+/// the guest modes it had are not known. Symlinks and other special files
+/// are left out. Everything is one transaction; an SQLite error rolls it all
+/// back.
+///
+/// Foundation + SQLite3 only, so the Standalone tests compile it as shipped.
+struct FakefsTreeRegistrar {
+    enum Outcome: Equatable {
+        /// Rows inserted, rows whose kind was corrected, rows already right.
+        case registered(inserted: Int, corrected: Int, kept: Int)
+        case failed(String)
+    }
+
+    static let directoryMode: UInt32 = 0o040755
+    static let fileMode: UInt32 = 0o100644
+
+    let rootfs: URL
+    var dataURL: URL { rootfs.appendingPathComponent("data") }
+    var metaDBURL: URL { rootfs.appendingPathComponent("meta.db") }
+
+    func register(linuxRoot: String) -> Outcome {
+        let root = linuxRoot.hasSuffix("/") && linuxRoot.count > 1 ? String(linuxRoot.dropLast()) : linuxRoot
+        guard root.hasPrefix("/"), root != "/" else { return .failed("not a guest subtree: \(linuxRoot)") }
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(metaDBURL.path, &db, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK, let db else {
+            sqlite3_close(db)
+            return .failed("cannot open meta.db")
+        }
+        defer { sqlite3_close(db) }
+        // The kernel retries on SQLITE_BUSY for 5s; wait as long for it.
+        sqlite3_busy_timeout(db, 5000)
+        guard sqlite3_exec(db, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK else {
+            return .failed("BEGIN: \(String(cString: sqlite3_errmsg(db)))")
+        }
+        do {
+            let writer = try FakefsRowWriter(db: db)
+            defer { writer.finalize() }
+            let counts = try registerAll(writer: writer, root: root)
+            guard sqlite3_exec(db, "COMMIT", nil, nil, nil) == SQLITE_OK else {
+                throw FakefsRowWriter.SQLiteError(message: "COMMIT: \(String(cString: sqlite3_errmsg(db)))")
+            }
+            return counts
+        } catch {
+            sqlite3_exec(db, "ROLLBACK", nil, nil, nil)
+            return .failed(FakefsRowWriter.message(error))
+        }
+    }
+
+    /// [FIX-261027-19] `base`, its ancestors, and each directory directly
+    /// under it on the host get a directory row if they have none - nothing
+    /// deeper, and no host symlink. Existing rows are left exactly as they
+    /// are (no kind correction). One transaction.
+    func registerMountPoints(under base: String) -> Outcome {
+        guard base.hasPrefix("/"), base != "/" else { return .failed("not a guest directory: \(base)") }
+        let host = dataURL.appendingPathComponent(String(base.dropFirst()))
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: host.path, isDirectory: &isDir), isDir.boolValue else {
+            return .registered(inserted: 0, corrected: 0, kept: 0)
+        }
+        var dirs: [String] = []
+        var current = base
+        while current != "/" && !current.isEmpty {
+            dirs.insert(current, at: 0)
+            current = (current as NSString).deletingLastPathComponent
+        }
+        dirs += FakefsGhostDirRepair.entries(of: host, linux: base).dirs.map { $0.1 }
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(metaDBURL.path, &db, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK, let db else {
+            sqlite3_close(db)
+            return .failed("cannot open meta.db")
+        }
+        defer { sqlite3_close(db) }
+        sqlite3_busy_timeout(db, 5000)
+        guard sqlite3_exec(db, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK else {
+            return .failed("BEGIN: \(String(cString: sqlite3_errmsg(db)))")
+        }
+        do {
+            let writer = try FakefsRowWriter(db: db)
+            defer { writer.finalize() }
+            var inserted = 0, kept = 0
+            for dir in dirs {
+                if try writer.exists(dir) { kept += 1; continue }
+                try writer.ensure(dir, mode: Self.directoryMode)
+                inserted += 1
+            }
+            guard sqlite3_exec(db, "COMMIT", nil, nil, nil) == SQLITE_OK else {
+                throw FakefsRowWriter.SQLiteError(message: "COMMIT: \(String(cString: sqlite3_errmsg(db)))")
+            }
+            return .registered(inserted: inserted, corrected: 0, kept: kept)
+        } catch {
+            sqlite3_exec(db, "ROLLBACK", nil, nil, nil)
+            return .failed(FakefsRowWriter.message(error))
+        }
+    }
+
+    private func registerAll(writer: FakefsRowWriter, root: String) throws -> Outcome {
+        var inserted = 0, corrected = 0, kept = 0
+        func ensure(_ linux: String, mode: UInt32) throws {
+            switch try writer.ensure(linux, mode: mode) {
+            case .inserted: inserted += 1
+            case .corrected: corrected += 1
+            case .kept: kept += 1
+            }
+        }
+        // The root's ancestors and the root itself, parent first.
+        var chain: [String] = []
+        var current = root
+        while current != "/" && !current.isEmpty {
+            chain.append(current)
+            current = (current as NSString).deletingLastPathComponent
+        }
+        for dir in chain.reversed() { try ensure(dir, mode: Self.directoryMode) }
+
+        var stack: [(URL, String)] = [(dataURL.appendingPathComponent(String(root.dropFirst())), root)]
+        while let (url, linux) = stack.popLast() {
+            let listing = FakefsGhostDirRepair.entries(of: url, linux: linux)
+            for file in listing.files { try ensure(file, mode: Self.fileMode) }
+            for (dirURL, dir) in listing.dirs {
+                try ensure(dir, mode: Self.directoryMode)
+                stack.append((dirURL, dir))
+            }
+        }
+        return .registered(inserted: inserted, corrected: corrected, kept: kept)
     }
 }

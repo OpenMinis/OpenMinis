@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="voice_key_get_api_key">取得 API Key</string>
+    <string name="voice_key_guide_elevenlabs">在 elevenlabs.io 註冊，於設置的 API keys 裡創建密鑰。</string>
+    <string name="voice_key_guide_fishaudio">在 fish.audio 註冊並創建 API Key。</string>
+    <string name="voice_key_guide_deepgram">在 console.deepgram.com 註冊並創建 API Key。</string>
+    <string name="voice_key_guide_azure_tts">在 Azure 創建「語音服務」資源，複製密鑰和區域。</string>
+    <string name="voice_key_guide_minimax">在 MiniMax 開放平台註冊並創建接口密鑰。國內站與國際站賬號不通用。</string>
+    <string name="voice_key_guide_alibaba">打開阿里雲百煉，開通服務後創建 API Key。</string>
+    <string name="voice_key_guide_doubao">打開火山方舟，開通所需模型後創建 API Key。</string>
+    <string name="voice_key_guide_xunfei">在 console.xfyun.cn 註冊並創建應用，複製 APPID、APIKey、APISecret。</string>
+    <string name="voice_key_guide_mimo">在小米 MiMo 開放平台註冊並創建 API Key。</string>
+    <string name="voice_key_guide_deepseek">在 platform.deepseek.com 註冊並充值，在「API keys」裡創建密鑰。</string>
+</resources>

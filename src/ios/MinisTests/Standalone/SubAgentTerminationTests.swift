@@ -162,6 +162,16 @@ func cls(_ e: SubAgentRunEnd) -> String { SubAgentTerminationRules.classify(e).r
     // App killed: nothing alive, still running -> interrupted, persisted.
     out("st.deadIsInterrupted", st.resolved(sessionId: "C1", isLive: false)?.reason.rawValue ?? "-")
     out("st.interruptedPersisted", SubAgentTerminationStore(fileURL: url).record(for: "C1")?.reason.rawValue ?? "-")
+    // [FEAT-261028-04] The restart notice: reported once, the flag persisted,
+    // only for an interrupted run, and a resumed run (a new record) again.
+    out("st.notifyFirst", st.markInterruptNotified(sessionId: "C1"))
+    out("st.notifyOnce", st.markInterruptNotified(sessionId: "C1"))
+    out("st.notifyPersisted", SubAgentTerminationStore(fileURL: url).record(for: "C1")?.interruptNotifiedAt != nil)
+    out("st.notifyRunningNo", { st.begin(sessionId: "C9", jobId: "J9", parentSessionId: "P"); return st.markInterruptNotified(sessionId: "C9") }())
+    st.begin(sessionId: "C1", jobId: "J1b", parentSessionId: "P", budgetMinutes: 25)
+    _ = st.resolved(sessionId: "C1", isLive: false)
+    out("st.notifyAfterResume", st.markInterruptNotified(sessionId: "C1"))
+    out("st.budgetKept", st.record(for: "C1")?.budgetMinutes ?? -1)
     // A finished run is never rewritten as interrupted.
     st.begin(sessionId: "C2", jobId: "J2", parentSessionId: "P", now: t0)
     var done = SubAgentTermination(sessionId: "C2", jobId: "J2", parentSessionId: "P", reason: .modelError, startedAt: Date())
@@ -200,7 +210,9 @@ MainActor.assumeIsolated { main() }
 let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("subagent_term_\(UUID().uuidString)")
 try? FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
 let mainFile = tmp.appendingPathComponent("main.swift")
-try? ("import Foundation\n" + core + "\n" + harness).write(to: mainFile, atomically: true, encoding: .utf8)
+// AppDirectories (Shared/Platform) stand-in: the iOS Library directory.
+let appDirectories = "enum AppDirectories { static var library: URL { FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0] } }\n"
+try? ("import Foundation\n" + appDirectories + core + "\n" + harness).write(to: mainFile, atomically: true, encoding: .utf8)
 let exe = tmp.appendingPathComponent("t").path
 let (cs, cout) = run("/usr/bin/xcrun", ["swiftc", "-swift-version", "5", mainFile.path, "-o", exe])
 guard cs == 0 else { print("❌ compile failed\n\(cout)"); exit(1) }
@@ -261,6 +273,11 @@ check("running + alive stays running", r["st.liveStaysRunning"] == "running")
 check("wait->background re-begin keeps the start time", r["st.beginSameJobKeepsStart"] == "true")
 check("running + nothing alive -> interrupted (the app-killed case)", r["st.deadIsInterrupted"] == "interrupted")
 check("…and that is written back", r["st.interruptedPersisted"] == "interrupted")
+check("[FEAT-261028-04] an interrupted run is reported to its parent once, and the flag survives a restart",
+      r["st.notifyFirst"] == "true" && r["st.notifyOnce"] == "false" && r["st.notifyPersisted"] == "true")
+check("…never for a run still recorded running",  r["st.notifyRunningNo"] == "false")
+check("…and again after a resume that was cut off too, which keeps its budget",
+      r["st.notifyAfterResume"] == "true" && r["st.budgetKept"] == "25")
 check("end keeps the start time", r["st.endKeepsStart"] == "true")
 check("a finished run is never turned into interrupted", r["st.finishedNotInterrupted"] == "model_error")
 check("delivery pending -> delivered", r["st.delivered"] == "delivered")
@@ -290,7 +307,9 @@ check("the nudge is a hidden user row",
 
 let runner = source("Agent/Jobs/HelperRunner.swift")
 check("a run is recorded `running` when it starts, fresh and resumed",
-      runner.components(separatedBy: "SubAgentTerminationStore.shared.begin(sessionId: childId, jobId: job.id, parentSessionId: parentSid)").count - 1 == 2)
+      runner.contains("SubAgentTerminationStore.shared.begin(sessionId: childId, jobId: job.id, parentSessionId: parentSid,\n                                              budgetMinutes: minutes)")
+      // [FIX-261102-13] A continued run keeps the original budget on record.
+      && runner.contains("SubAgentTerminationStore.shared.begin(sessionId: childId, jobId: job.id, parentSessionId: parentSid,\n                                              budgetMinutes: continuing ? nil : minutes)"))
 check("wait mode records the ending (delivery inline) and reports it",
       runner.contains("resultText: resultText, delivery: .inline)")
       && runner.contains("\"result\": Self.helperResultText(resultText, termination: termination),"))
@@ -299,8 +318,12 @@ check("background mode records it before the callback (delivery pending)",
       && runner.contains("\"result\": Self.helperResultText(result, termination: termination),"))
 check("both payloads carry the termination fields",
       runner.components(separatedBy: "payload.merge(termination.payload()) { _, new in new }").count - 1 == 2)
+// [FEAT-261028-04] Both modes go through one `reportedStatus`, which also
+// reports a run whose time ran out as `timeout`.
 check("a clean exit without an answer is not reported completed",
-      runner.components(separatedBy: "if reportedStatus == \"completed\", termination.reason != .completed {").count - 1 == 2)
+      runner.components(separatedBy: "Self.reportedStatus(").count - 1 == 2
+      && runner.contains("if status == \"completed\", termination.reason != .completed { return noDeliverableStatus }")
+      && runner.contains("if termination.reason == .timeout { return \"timeout\" }"))
 check("resolvedStatus does not take a fallback text for an answer",
       runner.contains("return isFinalAnswer(result) ? status : noDeliverableStatus"))
 check("emptyResultNote still starts with the text isFinalAnswer rejects",
@@ -315,17 +338,17 @@ check("the final-answer test reads the child's own history",
 // as a timeout; every other cancel (card Stop, parent Stop, agent_status
 // cancel) leaves the flag false and stays `cancelled`.
 let flagSetter = "child.helperStoppedForTimeout = true\n"
-check("the flag is set by exactly the two budget cuts",
-      runner.components(separatedBy: flagSetter).count - 1 == 2
+// [FIX-261102-13] Both watchers cut through one function now.
+check("the flag is set by exactly the one budget cut",
+      runner.components(separatedBy: flagSetter).count - 1 == 1
       && !source("Agent/Chat/AIChatViewModel+Cancel.swift").contains("helperStoppedForTimeout"))
-let inlineCut = between(runner, "finalStatus = \"timeout\"", "break") ?? ""
-check("wait mode: the flag goes up right before the runner's own cancel()",
-      inlineCut.contains("child.helperStoppedForTimeout = true\n                        child.cancel()"))
-let bgCut = between(runner, "cancelledForTimeout = true", "awaitChildIdle") ?? ""
-check("background mode: same, before cancel()",
-      bgCut.contains("child.helperStoppedForTimeout = true\n                    child.cancel()"))
+check("the flag goes up right before the runner's own cancel()",
+      runner.contains("child.helperStoppedForTimeout = true\n        child.cancel()"))
+check("both modes cut through it",
+      runner.components(separatedBy: "Self.cutChildForBudget(job: job, child: child, childId: childId, why: \"(+grace)\")").count - 1 == 2)
 check("the flag is reset when a run starts, fresh and resumed",
-      runner.components(separatedBy: "child.helperStoppedForTimeout = false   // [T-subagent-timeout-reason] fresh run\n        let outcome = child.submitProgrammaticPrompt(").count - 1 == 2)
+      runner.contains("child.helperStoppedForTimeout = false   // [T-subagent-timeout-reason] fresh run\n        let outcome = child.submitProgrammaticPrompt(")
+      && runner.contains("child.helperStoppedForTimeout = false   // [T-subagent-timeout-reason] fresh run\n        let notice: String"))
 check("the termination record is told who stopped it",
       termSrc.contains("stoppedForTimeout: child.helperStoppedForTimeout, budgetExpired: budgetExpired,"))
 check("classify checks the timeout stop before userCancelled",
@@ -342,10 +365,13 @@ check("…only for this job's own record", then.contains(".flatMap { $0.jobId ==
 check("delivery: parent deleted / stopped -> failed",
       then.contains("setDelivery(sessionId: childSid, .failed, detail: \"parent session no longer exists\")")
       && then.contains("setDelivery(sessionId: childSid, .failed, detail: \"parent was stopped by the user\")"))
-check("delivery: sent / queued / rejected",
-      then.contains("case .sent: SubAgentTerminationStore.shared.setDelivery(sessionId: childSid, .delivered)")
-      && then.contains("case .queued: SubAgentTerminationStore.shared.setDelivery(sessionId: childSid, .queued,")
-      && then.contains("case .rejected(let reason): SubAgentTerminationStore.shared.setDelivery(sessionId: childSid, .failed, detail: reason)"))
+// [FIX-261030-16] A rejection is retried (FollowUpRetry) before it is final.
+check("delivery: sent / queued / rejected (retried, failed only when given up)",
+      then.contains("if let childSid { SubAgentTerminationStore.shared.setDelivery(sessionId: childSid, .delivered) }")
+      && then.contains("SubAgentTerminationStore.shared.setDelivery(sessionId: childSid, .queued,\n                                                            detail: \"waiting behind the parent's running turn\")")
+      && then.contains("switch FollowUpRetry.next(reason: reason, attempt: attempt) {")
+      && then.contains("case .giveUp:")
+      && then.contains("if let childSid { SubAgentTerminationStore.shared.setDelivery(sessionId: childSid, .failed, detail: reason) }"))
 let noneCase = between(registry, "case .none:", "case .followUpParent") ?? ""
 check("a callback dropped by a silent cancel is not left pending forever",
       noneCase.contains("t.jobId == job.id, t.delivery == .pending")

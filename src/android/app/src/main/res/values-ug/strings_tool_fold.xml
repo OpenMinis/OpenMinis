@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ئۇيغۇرچە (ug). Machine translation from the English base, awaiting native-speaker review (FEAT-261111-10, OpenMinis/OpenMinis#479). Keep keys in base order. -->
+<resources>
+    <string name="tool_fold_setting_title">ئۇدا قورال چاقىرىشلىرىنى قاتلاش</string>
+    <string name="tool_fold_section">قورال چاقىرىشلىرى</string>
+    <string name="tool_fold_setting_footer">ئۇدا قورال چاقىرىشلىرى بىر قۇر بولۇپ كۆرسىتىلىدۇ. ھەر بىر چاقىرىشنى كۆرۈش ئۈچۈن ئۇنى چېكىڭ.</string>
+    <string name="tool_fold_ran_n_tools">%1$d قورال ئىجرا قىلىندى</string>
+    <string name="tool_fold_n_failed">%1$d مەغلۇپ بولدى</string>
+    <string name="tool_fold_n_cancelled">%1$d بىكار قىلىندى</string>
+    <string name="tool_fold_expand_hint">ھەر بىر قورال چاقىرىقىنى كۆرسىتىدۇ</string>
+    <string name="tool_fold_collapse_hint">قورال چاقىرىقلىرىنى يوشۇرىدۇ</string>
+</resources>

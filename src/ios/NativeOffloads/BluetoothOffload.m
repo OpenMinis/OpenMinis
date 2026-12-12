@@ -42,6 +42,17 @@ static NSString *const HELP_TEXT =
      "  --characteristic <uuid> Characteristic UUID (for read/write/notify)\n"
      "  --value <hex>           Hex-encoded value to write\n"
      "  --value-string <text>   UTF-8 string value to write\n"
+     "  --stream                notify: print each event as one JSON line as it happens (JSONL; see below)\n"
+     "  --session <id>          write: refuse unless <id> is the running notify --stream session\n"
+     "\n"
+     "NOTIFY --stream (JSONL, one compact object per line, written as soon as it happens):\n"
+     "  {\"type\":\"ready\",\"session\",\"generation\",\"device\",\"service\",\"characteristic\",\"ts\"}  subscription confirmed\n"
+     "  {\"type\":\"notify\",\"session\",\"generation\",\"seq\",\"ts\",\"device\",\"service\",\"characteristic\",\"value_hex\"}\n"
+     "  {\"type\":\"closed\",\"session\",\"reason\"}   reason: duration | cancelled | client_exit\n"
+     "  {\"type\":\"error\",\"session\",\"code\",\"message\"}  code: overflow | disconnected | subscribe_failed | ...; the stream ends\n"
+     "  The subscription stays open while the stream runs: send replies from another process with\n"
+     "  'apple-bluetooth write ... --session <session>' on the same connection. At most 1024 events wait\n"
+     "  to be written; more ends the stream with error overflow. Without --stream the output is unchanged.\n"
      "\n"
      "EXAMPLES:\n"
      "  apple-bluetooth status\n"
@@ -52,7 +63,157 @@ static NSString *const HELP_TEXT =
      "  apple-bluetooth read --uuid <peripheral-uuid> --service 180D --characteristic 2A37\n"
      "  apple-bluetooth write --uuid <peripheral-uuid> --service 180D --characteristic 2A39 --value 0100\n"
      "  apple-bluetooth notify --uuid <peripheral-uuid> --service 180D --characteristic 2A37 --duration 15\n"
-     "  apple-bluetooth notify --uuid <peripheral-uuid> --service 180D --characteristic 2A37 --duration 0  # until Ctrl-C\n";
+     "  apple-bluetooth notify --uuid <peripheral-uuid> --service 180D --characteristic 2A37 --duration 0  # until Ctrl-C\n"
+     "  apple-bluetooth notify --uuid <peripheral-uuid> --service 180D --characteristic 2A37 --duration 0 --stream\n";
+
+// MARK: - notify --stream (OpenMinis/OpenMinis#541)
+
+// BEGIN BLEStreamQueue
+/// [FEAT-261109-02, OpenMinis#541] The event side of `notify --stream`: the
+/// JSONL event shapes, the per-session `seq`, and a bounded queue between the
+/// CoreBluetooth callback (which only enqueues) and the writer (the handler's
+/// own thread, which writes stdout). Foundation only, so a standalone test can
+/// compile it on its own (MinisTests/Standalone/BLENotifyStreamTests.swift).
+/// Field names are shared with Android.
+@interface BLEStreamQueue : NSObject
+@property (nonatomic, readonly, copy) NSString *session;
+@property (nonatomic, readonly) NSInteger generation;
+@property (nonatomic, readonly, copy) NSString *device;
+@property (nonatomic, readonly, copy) NSString *service;
+@property (nonatomic, readonly, copy) NSString *characteristic;
+@property (nonatomic, readonly) NSUInteger capacity;
+/// The last `seq` handed out (0 before the first notification).
+@property (nonatomic, readonly) NSInteger lastSeq;
+/// A notification arrived while `capacity` events were already waiting.
+@property (atomic, readonly) BOOL overflowed;
+/// The peripheral disconnected while the stream ran.
+@property (atomic, assign) BOOL disconnected;
+- (instancetype)initWithSession:(NSString *)session generation:(NSInteger)generation
+                         device:(NSString *)device service:(NSString *)service
+                 characteristic:(NSString *)characteristic capacity:(NSUInteger)capacity;
+- (NSDictionary *)readyEventAt:(NSDate *)ts;
+/// Enqueue one notification; NO (and `overflowed`) when the queue is full -
+/// the event is dropped and the stream must end with error overflow.
+- (BOOL)pushNotifyHex:(NSString *)hex at:(NSDate *)ts;
+- (NSDictionary *)closedEventWithReason:(NSString *)reason;
+- (NSDictionary *)errorEventWithCode:(NSString *)code message:(NSString *)message;
+/// Takes every queued event, waiting until one arrives, `wake` is called or
+/// `limit` passes.
+- (NSArray<NSDictionary *> *)takeWaitingUntil:(NSDate *)limit;
+- (NSUInteger)pendingCount;
+- (void)wake;
+/// One compact JSON object (sorted keys) and a newline.
++ (NSData *)lineForEvent:(NSDictionary *)event;
+/// The batch output's own timestamp form: ISO 8601 with milliseconds.
++ (NSString *)timestamp:(NSDate *)date;
+@end
+
+@implementation BLEStreamQueue {
+    NSCondition *_cond;
+    NSMutableArray<NSDictionary *> *_queue;
+    NSInteger _seq;
+    BOOL _overflowed;
+}
+
+- (instancetype)initWithSession:(NSString *)session generation:(NSInteger)generation
+                         device:(NSString *)device service:(NSString *)service
+                 characteristic:(NSString *)characteristic capacity:(NSUInteger)capacity {
+    self = [super init];
+    if (self) {
+        _session = [session copy];
+        _generation = generation;
+        _device = [device copy];
+        _service = [service copy];
+        _characteristic = [characteristic copy];
+        _capacity = MAX((NSUInteger)1, capacity);
+        _cond = [NSCondition new];
+        _queue = [NSMutableArray new];
+    }
+    return self;
+}
+
++ (NSString *)timestamp:(NSDate *)date {
+    NSISO8601DateFormatter *fmt = [NSISO8601DateFormatter new];
+    fmt.formatOptions = NSISO8601DateFormatWithInternetDateTime | NSISO8601DateFormatWithFractionalSeconds;
+    return [fmt stringFromDate:date];
+}
+
+- (NSDictionary *)readyEventAt:(NSDate *)ts {
+    return @{@"type": @"ready", @"session": _session, @"generation": @(_generation), @"device": _device,
+             @"service": _service, @"characteristic": _characteristic, @"ts": [BLEStreamQueue timestamp:ts]};
+}
+
+- (BOOL)pushNotifyHex:(NSString *)hex at:(NSDate *)ts {
+    [_cond lock];
+    if (_overflowed || _queue.count >= _capacity) {
+        _overflowed = YES;
+        [_cond signal];
+        [_cond unlock];
+        return NO;
+    }
+    _seq += 1;
+    [_queue addObject:@{@"type": @"notify", @"session": _session, @"generation": @(_generation), @"seq": @(_seq),
+                        @"ts": [BLEStreamQueue timestamp:ts], @"device": _device, @"service": _service,
+                        @"characteristic": _characteristic, @"value_hex": hex ?: @""}];
+    [_cond signal];
+    [_cond unlock];
+    return YES;
+}
+
+- (NSInteger)lastSeq {
+    [_cond lock];
+    NSInteger s = _seq;
+    [_cond unlock];
+    return s;
+}
+
+- (BOOL)overflowed {
+    [_cond lock];
+    BOOL o = _overflowed;
+    [_cond unlock];
+    return o;
+}
+
+- (NSDictionary *)closedEventWithReason:(NSString *)reason {
+    return @{@"type": @"closed", @"session": _session, @"reason": reason};
+}
+
+- (NSDictionary *)errorEventWithCode:(NSString *)code message:(NSString *)message {
+    return @{@"type": @"error", @"session": _session, @"code": code, @"message": message ?: @""};
+}
+
+- (NSArray<NSDictionary *> *)takeWaitingUntil:(NSDate *)limit {
+    [_cond lock];
+    if (_queue.count == 0 && !_overflowed) [_cond waitUntilDate:limit];
+    NSArray<NSDictionary *> *out = [_queue copy];
+    [_queue removeAllObjects];
+    [_cond unlock];
+    return out;
+}
+
+- (NSUInteger)pendingCount {
+    [_cond lock];
+    NSUInteger n = _queue.count;
+    [_cond unlock];
+    return n;
+}
+
+- (void)wake {
+    [_cond lock];
+    [_cond broadcast];
+    [_cond unlock];
+}
+
++ (NSData *)lineForEvent:(NSDictionary *)event {
+    NSData *json = [NSJSONSerialization dataWithJSONObject:event
+                                                   options:NSJSONWritingSortedKeys | NSJSONWritingWithoutEscapingSlashes
+                                                     error:nil];
+    NSMutableData *line = [NSMutableData dataWithData:json ?: [@"{}" dataUsingEncoding:NSUTF8StringEncoding]];
+    [line appendBytes:"\n" length:1];
+    return line;
+}
+@end
+// END BLEStreamQueue
 
 // MARK: - BLE Delegate Helper
 
@@ -83,6 +244,20 @@ static NSString *const HELP_TEXT =
 /// Separate semaphore for `didUpdateNotificationStateForCharacteristic`
 /// signalling, so the read/write/discover semaphore stays uncoupled.
 @property (nonatomic, strong) dispatch_semaphore_t notifyStateSem;
+/// [OpenMinis#541] Set while `notify --stream` runs: notifications go to it
+/// (enqueue only) instead of notifyBuffer; a disconnect of `notifyPeripheral`
+/// is reported to it. Atomic: set by the handler thread, read on main.
+@property (atomic, strong) BLEStreamQueue *notifyStream;
+@property (atomic, weak) CBPeripheral *notifyPeripheral;
+/// [T-ble-discovered-lock] Guards discovered / discoveredInfo. The scan
+/// delegate appends on the main queue while the offload thread clears,
+/// enumerates and copies them; a scan whose wait times out (main busy) used
+/// to read the arrays while main was still appending - two threads mutating
+/// one NSMutableArray corrupts the heap. Touch them only under this lock.
+@property (nonatomic, strong) NSLock *discoveredLock;
+- (void)resetDiscovered;
+- (NSArray<NSDictionary *> *)discoveredInfoSnapshot;
+- (CBPeripheral *)discoveredPeripheralWithIdentifier:(NSUUID *)uuid;
 @end
 
 static const NSTimeInterval kAutoDisconnectTimeout = 300.0; // 5 minutes
@@ -90,6 +265,7 @@ static const NSTimeInterval kAutoDisconnectTimeout = 300.0; // 5 minutes
 // Forward declarations for helpers used by the BLEHelper delegate methods
 // below. Implementations live further down in the file.
 static NSString *dataToHex(NSData *data);
+static NSString *currentStreamSession(void);
 
 @implementation BLEHelper
 
@@ -102,6 +278,7 @@ static NSString *dataToHex(NSData *data);
         _notifyBuffer = [NSMutableArray new];
         _notifyBufferLock = [NSLock new];
         _notifyStateSem = dispatch_semaphore_create(0);
+        _discoveredLock = [NSLock new];
 
         // Create central manager on main queue (required by CoreBluetooth)
         dispatch_semaphore_t initSem = dispatch_semaphore_create(0);
@@ -160,12 +337,6 @@ static NSString *dataToHex(NSData *data);
  didDiscoverPeripheral:(CBPeripheral *)peripheral
      advertisementData:(NSDictionary<NSString *,id> *)advertisementData
                   RSSI:(NSNumber *)RSSI {
-    // Dedup by identifier
-    for (CBPeripheral *p in self.discovered) {
-        if ([p.identifier isEqual:peripheral.identifier]) return;
-    }
-    [self.discovered addObject:peripheral];
-
     NSMutableDictionary *info = [NSMutableDictionary dictionary];
     info[@"uuid"] = peripheral.identifier.UUIDString;
     info[@"name"] = peripheral.name ?: [NSNull null];
@@ -182,7 +353,41 @@ static NSString *dataToHex(NSData *data);
     NSNumber *txPower = advertisementData[CBAdvertisementDataTxPowerLevelKey];
     if (txPower) info[@"tx_power"] = txPower;
 
-    [self.discoveredInfo addObject:info];
+    [self.discoveredLock lock];
+    @try {
+        // Dedup by identifier
+        for (CBPeripheral *p in self.discovered) {
+            if ([p.identifier isEqual:peripheral.identifier]) return;
+        }
+        [self.discovered addObject:peripheral];
+        [self.discoveredInfo addObject:info];
+    } @finally {
+        [self.discoveredLock unlock];
+    }
+}
+
+- (void)resetDiscovered {
+    [self.discoveredLock lock];
+    [self.discovered removeAllObjects];
+    [self.discoveredInfo removeAllObjects];
+    [self.discoveredLock unlock];
+}
+
+- (NSArray<NSDictionary *> *)discoveredInfoSnapshot {
+    [self.discoveredLock lock];
+    NSArray<NSDictionary *> *copy = [self.discoveredInfo copy];
+    [self.discoveredLock unlock];
+    return copy;
+}
+
+- (CBPeripheral *)discoveredPeripheralWithIdentifier:(NSUUID *)uuid {
+    CBPeripheral *found = nil;
+    [self.discoveredLock lock];
+    for (CBPeripheral *p in self.discovered) {
+        if ([p.identifier isEqual:uuid]) { found = p; break; }
+    }
+    [self.discoveredLock unlock];
+    return found;
 }
 
 - (void)centralManager:(CBCentralManager *)central
@@ -204,6 +409,12 @@ didDisconnectPeripheral:(CBPeripheral *)peripheral
                  error:(NSError *)error {
     self.connectedPeripheral = nil;
     [self cancelDisconnectTimer];
+    // [OpenMinis#541] A running stream ends with error disconnected.
+    BLEStreamQueue *stream = self.notifyStream;
+    if (stream && [peripheral isEqual:self.notifyPeripheral]) {
+        stream.disconnected = YES;
+        [stream wake];
+    }
     dispatch_semaphore_signal(self.semaphore);
 }
 
@@ -245,6 +456,13 @@ didUpdateValueForCharacteristic:(CBCharacteristic *)characteristic
         }
         NSData *value = characteristic.value ?: [NSData data];
         NSString *hex = dataToHex(value);
+        // [OpenMinis#541] Stream mode: enqueue only - the handler thread
+        // writes stdout, never this CoreBluetooth callback.
+        BLEStreamQueue *stream = self.notifyStream;
+        if (stream) {
+            [stream pushNotifyHex:hex at:[NSDate date]];
+            return;
+        }
         NSString *b64 = [value base64EncodedStringWithOptions:0];
         NSString *utf8 = [[NSString alloc] initWithData:value encoding:NSUTF8StringEncoding];
         NSDate *now = [NSDate date];
@@ -431,8 +649,7 @@ static int cmd_scan(int argc, char **argv, int stdout_fd, BOOL compact, BOOL qui
         serviceUUIDs = @[[CBUUID UUIDWithString:serviceFilter]];
     }
 
-    [ble.discovered removeAllObjects];
-    [ble.discoveredInfo removeAllObjects];
+    [ble resetDiscovered];
 
     dispatch_semaphore_t scanSem = dispatch_semaphore_create(0);
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -447,12 +664,13 @@ static int cmd_scan(int argc, char **argv, int stdout_fd, BOOL compact, BOOL qui
     });
     dispatch_semaphore_wait(scanSem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)((duration + 2) * NSEC_PER_SEC)));
 
+    NSArray<NSDictionary *> *peripherals = [ble discoveredInfoSnapshot];
     NSMutableDictionary *data = [@{
-        @"count": @(ble.discoveredInfo.count),
+        @"count": @(peripherals.count),
         @"duration_seconds": @(duration),
-        @"peripherals": [ble.discoveredInfo copy],
+        @"peripherals": peripherals,
     } mutableCopy];
-    if (ble.discoveredInfo.count > 0) {
+    if (peripherals.count > 0) {
         data[@"hint"] = @"Use 'apple-bluetooth connect --uuid <peripheral-uuid>' to connect to a device, then 'services' to discover its capabilities.";
     } else {
         data[@"hint"] = @"No devices found. Try 'apple-bluetooth scan --duration 15' for a longer scan, or ensure the target device is advertising.";
@@ -486,9 +704,7 @@ static int cmd_connect(int argc, char **argv, int stdout_fd, BOOL compact, BOOL 
     CBPeripheral *peripheral = known.firstObject;
     if (!peripheral) {
         // Try discovered list
-        for (CBPeripheral *p in ble.discovered) {
-            if ([p.identifier isEqual:uuid]) { peripheral = p; break; }
-        }
+        peripheral = [ble discoveredPeripheralWithIdentifier:uuid];
     }
     if (!peripheral) {
         noff_emit_json(stdout_fd,
@@ -648,9 +864,7 @@ static CBPeripheral *ensureConnected(BLEHelper *ble, NSString *uuidStr, NSString
     NSArray<CBPeripheral *> *known = [ble.central retrievePeripheralsWithIdentifiers:@[uuid]];
     CBPeripheral *peripheral = known.firstObject;
     if (!peripheral) {
-        for (CBPeripheral *p in ble.discovered) {
-            if ([p.identifier isEqual:uuid]) { peripheral = p; break; }
-        }
+        peripheral = [ble discoveredPeripheralWithIdentifier:uuid];
     }
     if (!peripheral) {
         if (errOut) *errOut = @"Peripheral not found. Run 'apple-bluetooth scan' first to discover nearby devices.";
@@ -816,6 +1030,22 @@ static int cmd_write(int argc, char **argv, int stdout_fd, BOOL compact, BOOL qu
         return NOFF_EXIT_INVALID_ARGS;
     }
 
+    // [FEAT-261109-02, OpenMinis#541] A reply meant for a notify --stream
+    // session is refused once that session ended (or another one runs), so
+    // it never lands in a later subscription's protocol.
+    NSString *wantSession = noff_find_arg(argc, argv, "--session");
+    if (wantSession) {
+        NSString *running = currentStreamSession();
+        if (!running || ![running isEqualToString:wantSession]) {
+            noff_emit_json(stdout_fd,
+                noff_json_error(TOOL_NAME, @"write", NOFF_ERR_INVALID_ARGS,
+                    running ? @"stale_session: that notify --stream session has ended; another one is running."
+                            : @"stale_session: no notify --stream session is running."),
+                compact, quiet);
+            return NOFF_EXIT_ERROR;
+        }
+    }
+
     BLEHelper *ble = sharedBLE();
     CBPeripheral *peripheral = ble.connectedPeripheral;
     if (!peripheral) {
@@ -886,11 +1116,87 @@ static void notify_sigint_handler(int sig) {
     atomic_store(&g_notify_sigint, 1);
 }
 
+// [FEAT-261109-02, OpenMinis#541] A guest signal that means "stop"
+// (SIGINT / SIGTERM / SIGQUIT / SIGKILL / SIGHUP, forwarded by
+// native_offload_forward_signal) ends a running notify cleanly - before this,
+// a guest Ctrl-C could not reach the handler at all (the host SIGINT handler
+// above only sees host signals), so `--duration 0` ran until the app quit.
+// 0 = none; else the guest signal number.
+static atomic_int g_notify_abort_sig = ATOMIC_VAR_INIT(0);
+static atomic_bool g_notify_running = ATOMIC_VAR_INIT(false);
+/// Bumped for every notify subscription (both modes); the stream reports it.
+static atomic_long g_notify_generation = ATOMIC_VAR_INIT(0);
+/// The running stream's session id (nil when none), for `write --session`.
+static NSString *g_notify_stream_session = nil;
+static NSLock *notifySessionLock(void) {
+    static NSLock *lock;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ lock = [NSLock new]; });
+    return lock;
+}
+static NSString *currentStreamSession(void) {
+    [notifySessionLock() lock];
+    NSString *s = g_notify_stream_session;
+    [notifySessionLock() unlock];
+    return s;
+}
+static void setCurrentStreamSession(NSString *session) {
+    [notifySessionLock() lock];
+    g_notify_stream_session = [session copy];
+    [notifySessionLock() unlock];
+}
+
+static bool bluetooth_abort_requested(int sig) {
+    if (!atomic_load(&g_notify_running)) return false;   // only notify waits
+    atomic_store(&g_notify_abort_sig, sig);
+    BLEStreamQueue *stream = sharedBLE().notifyStream;
+    [stream wake];
+    NSLog(@"[BLE] notify: guest signal %d - ending the subscription", sig);
+    return true;
+}
+
+// Guest SIGHUP: the terminal / parent went away -> client_exit; the others
+// are an explicit stop -> cancelled.
+static NSString *streamCancelReason(int guestSig) {
+    return guestSig == 1 ? @"client_exit" : @"cancelled";
+}
+
+/// Writes all of `data`; NO when the reader is gone (EPIPE) or the fd broke.
+static BOOL writeAllToFd(int fd, NSData *data) {
+    const uint8_t *p = data.bytes;
+    size_t left = data.length;
+    while (left > 0) {
+        ssize_t w = write(fd, p, left);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            return NO;
+        }
+        p += w;
+        left -= (size_t)w;
+    }
+    return YES;
+}
+
+static int cmd_notify_stream(int stdout_fd, BLEHelper *ble, CBPeripheral *peripheral,
+                             CBCharacteristic *characteristic, NSString *uuidStr, NSString *serviceStr,
+                             NSString *charStr, NSTimeInterval duration, BOOL untilSigint, NSString *session);
+
 static int cmd_notify(int argc, char **argv, int stdout_fd, BOOL compact, BOOL quiet) {
     NSString *uuidStr = noff_find_arg(argc, argv, "--uuid");
     NSString *serviceStr = noff_find_arg(argc, argv, "--service");
     NSString *charStr = noff_find_arg(argc, argv, "--characteristic");
+    // [FEAT-261109-02, OpenMinis#541] JSONL events as they happen. Every
+    // failure below is then an error event line, so a stream reader only
+    // ever parses JSONL; without --stream the output is unchanged.
+    BOOL stream = noff_has_flag(argc, argv, "--stream");
+    NSString *session = stream ? [[NSUUID UUID] UUIDString] : nil;
+    int (^streamFail)(NSString *, NSString *, int) = ^int(NSString *code, NSString *message, int exitCode) {
+        NSDictionary *e = @{@"type": @"error", @"session": session ?: @"", @"code": code, @"message": message};
+        writeAllToFd(stdout_fd, [BLEStreamQueue lineForEvent:e]);
+        return exitCode;
+    };
     if (!uuidStr || !serviceStr || !charStr) {
+        if (stream) return streamFail(@"invalid_args", @"--uuid, --service and --characteristic are required.", NOFF_EXIT_INVALID_ARGS);
         noff_emit_json(stdout_fd,
             noff_json_error(TOOL_NAME, @"notify", NOFF_ERR_INVALID_ARGS,
                 @"--uuid, --service and --characteristic are required."),
@@ -916,6 +1222,7 @@ static int cmd_notify(int argc, char **argv, int stdout_fd, BOOL compact, BOOL q
     BLEHelper *ble = sharedBLE();
     [ble waitForPowerOn];
     if (ble.managerState != CBManagerStatePoweredOn) {
+        if (stream) return streamFail(@"not_available", @"Bluetooth is not powered on. Check Settings > Bluetooth.", NOFF_EXIT_NOT_AVAILABLE);
         noff_emit_json(stdout_fd,
             noff_json_error(TOOL_NAME, @"notify", NOFF_ERR_NOT_AVAILABLE,
                 @"Bluetooth is not powered on. Check Settings > Bluetooth."),
@@ -927,6 +1234,7 @@ static int cmd_notify(int argc, char **argv, int stdout_fd, BOOL compact, BOOL q
     NSString *connectErr = nil;
     CBPeripheral *peripheral = ensureConnected(ble, uuidStr, &connectErr);
     if (!peripheral) {
+        if (stream) return streamFail(@"connect_failed", connectErr ?: @"Failed to connect to peripheral.", NOFF_EXIT_ERROR);
         noff_emit_json(stdout_fd,
             noff_json_error(TOOL_NAME, @"notify", NOFF_ERR_NO_DATA,
                 connectErr ?: @"Failed to connect to peripheral."),
@@ -938,6 +1246,7 @@ static int cmd_notify(int argc, char **argv, int stdout_fd, BOOL compact, BOOL q
     // findCharacteristic below has data to work with.
     NSString *discoverErr = nil;
     if (!ensureServicesDiscovered(ble, peripheral, &discoverErr)) {
+        if (stream) return streamFail(@"discover_failed", discoverErr ?: @"Failed to discover services.", NOFF_EXIT_ERROR);
         noff_emit_json(stdout_fd,
             noff_json_error(TOOL_NAME, @"notify", NOFF_ERR_INTERNAL_ERROR,
                 discoverErr ?: @"Failed to discover services."),
@@ -947,6 +1256,7 @@ static int cmd_notify(int argc, char **argv, int stdout_fd, BOOL compact, BOOL q
 
     CBCharacteristic *characteristic = findCharacteristic(peripheral, serviceStr, charStr);
     if (!characteristic) {
+        if (stream) return streamFail(@"characteristic_not_found", @"Characteristic not found. Run 'apple-bluetooth services --uuid <uuid>' to list available characteristics.", NOFF_EXIT_ERROR);
         noff_emit_json(stdout_fd,
             noff_json_error(TOOL_NAME, @"notify", NOFF_ERR_NO_DATA,
                 @"Characteristic not found. Run 'apple-bluetooth services --uuid <uuid>' to list available characteristics."),
@@ -958,6 +1268,7 @@ static int cmd_notify(int argc, char **argv, int stdout_fd, BOOL compact, BOOL q
     BOOL hasNotify = (characteristic.properties & CBCharacteristicPropertyNotify) != 0;
     BOOL hasIndicate = (characteristic.properties & CBCharacteristicPropertyIndicate) != 0;
     if (!hasNotify && !hasIndicate) {
+        if (stream) return streamFail(@"not_notifiable", @"Characteristic does not support notify or indicate. Inspect its 'properties' list via 'apple-bluetooth services'.", NOFF_EXIT_INVALID_ARGS);
         noff_emit_json(stdout_fd,
             noff_json_error(TOOL_NAME, @"notify", NOFF_ERR_INVALID_ARGS,
                 @"Characteristic does not support notify or indicate. Inspect its 'properties' list via 'apple-bluetooth services'."),
@@ -972,6 +1283,15 @@ static int cmd_notify(int argc, char **argv, int stdout_fd, BOOL compact, BOOL q
     [ble.notifyBuffer removeAllObjects];
     [ble.notifyBufferLock unlock];
     ble.errorMessage = nil;
+    long generation = atomic_fetch_add(&g_notify_generation, 1) + 1;
+    if (stream) {
+        // Armed before the subscription so the first notification already
+        // goes to the stream; the writer starts after ready.
+        ble.notifyPeripheral = peripheral;
+        ble.notifyStream = [[BLEStreamQueue alloc] initWithSession:session generation:generation
+                                                            device:peripheral.identifier.UUIDString
+                                                           service:serviceStr characteristic:charStr capacity:1024];
+    }
     ble.notifyChar = characteristic;
     peripheral.delegate = ble;
 
@@ -985,6 +1305,8 @@ static int cmd_notify(int argc, char **argv, int stdout_fd, BOOL compact, BOOL q
     if (dispatch_semaphore_wait(ble.notifyStateSem,
                                  dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) != 0) {
         ble.notifyChar = nil;
+        ble.notifyStream = nil;
+        if (stream) return streamFail(@"subscribe_failed", @"Timed out waiting for subscription to activate.", NOFF_EXIT_ERROR);
         noff_emit_json(stdout_fd,
             noff_json_error(TOOL_NAME, @"notify", NOFF_ERR_INTERNAL_ERROR,
                 @"Timed out waiting for subscription to activate."),
@@ -994,16 +1316,25 @@ static int cmd_notify(int argc, char **argv, int stdout_fd, BOOL compact, BOOL q
     if (ble.errorMessage) {
         NSString *e = ble.errorMessage;
         ble.notifyChar = nil;
+        ble.notifyStream = nil;
+        if (stream) return streamFail(@"subscribe_failed", e, NOFF_EXIT_ERROR);
         noff_emit_json(stdout_fd,
             noff_json_error(TOOL_NAME, @"notify", NOFF_ERR_INTERNAL_ERROR, e),
             compact, quiet);
         return NOFF_EXIT_ERROR;
     }
 
+    if (stream) {
+        return cmd_notify_stream(stdout_fd, ble, peripheral, characteristic, uuidStr, serviceStr, charStr,
+                                 duration, untilSigint, session);
+    }
+
     // Step 5: install SIGINT handler and wait. Save the previous handler
     // so we restore it before returning (the offload thread can be
     // reused for other tools).
     atomic_store(&g_notify_sigint, 0);
+    atomic_store(&g_notify_abort_sig, 0);
+    atomic_store(&g_notify_running, true);
     struct sigaction saved_sigint;
     struct sigaction notify_sa;
     memset(&notify_sa, 0, sizeof(notify_sa));
@@ -1014,7 +1345,7 @@ static int cmd_notify(int argc, char **argv, int stdout_fd, BOOL compact, BOOL q
     NSDate *startedAt = [NSDate date];
     NSDate *deadline = untilSigint ? nil : [startedAt dateByAddingTimeInterval:duration];
     while (1) {
-        if (atomic_load(&g_notify_sigint)) break;
+        if (atomic_load(&g_notify_sigint) || atomic_load(&g_notify_abort_sig)) break;
         if (deadline && [[NSDate date] timeIntervalSinceDate:deadline] >= 0) break;
         // Poll every 200ms — small enough to react quickly to SIGINT /
         // duration expiry without burning CPU.
@@ -1023,6 +1354,8 @@ static int cmd_notify(int argc, char **argv, int stdout_fd, BOOL compact, BOOL q
 
     // Step 6: tear down subscription and restore SIGINT.
     sigaction(SIGINT, &saved_sigint, NULL);
+    atomic_store(&g_notify_running, false);
+    BOOL guestStopped = atomic_load(&g_notify_abort_sig) != 0;
 
     dispatch_async(dispatch_get_main_queue(), ^{
         [peripheral setNotifyValue:NO forCharacteristic:characteristic];
@@ -1051,7 +1384,7 @@ static int cmd_notify(int argc, char **argv, int stdout_fd, BOOL compact, BOOL q
         @"duration_seconds": @(elapsed),
         @"count": @(samples.count),
         @"samples": samples,
-        @"stopped_by": atomic_load(&g_notify_sigint) ? @"sigint" : (untilSigint ? @"sigint" : @"duration"),
+        @"stopped_by": (atomic_load(&g_notify_sigint) || guestStopped) ? @"sigint" : (untilSigint ? @"sigint" : @"duration"),
         @"hint": samples.count > 0
             ? @"Subscription closed. Re-run with a longer --duration (or --duration 0 for Ctrl-C-only) to capture more samples."
             : @"No samples received during the subscription window. Confirm the peripheral is producing notifications on this characteristic.",
@@ -1060,7 +1393,105 @@ static int cmd_notify(int argc, char **argv, int stdout_fd, BOOL compact, BOOL q
     return NOFF_EXIT_SUCCESS;
 }
 
+/// [FEAT-261109-02, OpenMinis#541] The writer side of `notify --stream`, on
+/// the handler's own thread: ready, then every queued event as one line as
+/// soon as it arrives, then closed / error. The subscription stays open the
+/// whole time, so another process can `write` on the same connection
+/// (`write` is serialized with the other request commands, never with
+/// notify). Ends on duration, a guest stop signal, a broken stdout, a
+/// disconnect or an overflow; always unsubscribes and clears the helper.
+static int cmd_notify_stream(int stdout_fd, BLEHelper *ble, CBPeripheral *peripheral,
+                             CBCharacteristic *characteristic, NSString *uuidStr, NSString *serviceStr,
+                             NSString *charStr, NSTimeInterval duration, BOOL untilSigint, NSString *session) {
+    (void)uuidStr; (void)serviceStr; (void)charStr;
+    BLEStreamQueue *q = ble.notifyStream;
+    atomic_store(&g_notify_sigint, 0);
+    atomic_store(&g_notify_abort_sig, 0);
+    atomic_store(&g_notify_running, true);
+    setCurrentStreamSession(session);
+    struct sigaction saved_sigint, notify_sa;
+    memset(&notify_sa, 0, sizeof(notify_sa));
+    notify_sa.sa_handler = notify_sigint_handler;
+    sigemptyset(&notify_sa.sa_mask);
+    sigaction(SIGINT, &notify_sa, &saved_sigint);
+
+    NSDate *deadline = untilSigint ? nil : [NSDate dateWithTimeIntervalSinceNow:duration];
+    NSDictionary *final = nil;
+    int exitCode = NOFF_EXIT_SUCCESS;
+    BOOL outputOK = writeAllToFd(stdout_fd, [BLEStreamQueue lineForEvent:[q readyEventAt:[NSDate date]]]);
+    NSLog(@"[BLE] notify --stream %@ generation %ld ready", [session substringToIndex:8], (long)q.generation);
+    while (outputOK) {
+        NSDate *wait = [NSDate dateWithTimeIntervalSinceNow:0.2];
+        if (deadline && [deadline compare:wait] == NSOrderedAscending) wait = deadline;
+        for (NSDictionary *e in [q takeWaitingUntil:wait]) {
+            if (!writeAllToFd(stdout_fd, [BLEStreamQueue lineForEvent:e])) { outputOK = NO; break; }
+        }
+        if (!outputOK) break;
+        if (q.overflowed) {
+            final = [q errorEventWithCode:@"overflow"
+                                  message:[NSString stringWithFormat:@"More than %lu notifications were waiting to be written; the stream was stopped. Read stdout faster.", (unsigned long)q.capacity]];
+            exitCode = NOFF_EXIT_ERROR;
+            break;
+        }
+        if (q.disconnected) {
+            final = [q errorEventWithCode:@"disconnected" message:@"The peripheral disconnected."];
+            exitCode = NOFF_EXIT_ERROR;
+            break;
+        }
+        int sig = atomic_load(&g_notify_abort_sig);
+        if (sig || atomic_load(&g_notify_sigint)) {
+            final = [q closedEventWithReason:sig ? streamCancelReason(sig) : @"cancelled"];
+            break;
+        }
+        if (deadline && [deadline timeIntervalSinceNow] <= 0) {
+            final = [q closedEventWithReason:@"duration"];
+            break;
+        }
+    }
+    if (!outputOK) NSLog(@"[BLE] notify --stream %@: stdout is gone - unsubscribing", [session substringToIndex:8]);
+
+    // Tear down: no more events into the queue, then unsubscribe.
+    sigaction(SIGINT, &saved_sigint, NULL);
+    atomic_store(&g_notify_running, false);
+    setCurrentStreamSession(nil);
+    ble.notifyStream = nil;
+    ble.notifyPeripheral = nil;
+    if (peripheral.state == CBPeripheralStateConnected) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [peripheral setNotifyValue:NO forCharacteristic:characteristic];
+        });
+        dispatch_semaphore_wait(ble.notifyStateSem, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC));
+    }
+    ble.notifyChar = nil;
+    [ble resetDisconnectTimer];
+
+    if (outputOK) {
+        // Events that arrived before the stream was detached, then the end.
+        if (!q.overflowed) {
+            for (NSDictionary *e in [q takeWaitingUntil:[NSDate date]]) {
+                if (!writeAllToFd(stdout_fd, [BLEStreamQueue lineForEvent:e])) { outputOK = NO; break; }
+            }
+        }
+        if (outputOK && final) writeAllToFd(stdout_fd, [BLEStreamQueue lineForEvent:final]);
+    }
+    NSLog(@"[BLE] notify --stream %@ ended: %@ (seq %ld)", [session substringToIndex:8],
+          final[@"reason"] ?: final[@"code"] ?: @"client_exit", (long)q.lastSeq);
+    return exitCode;
+}
+
 // MARK: - Main Handler
+
+// BEGIN KnownOptions
+/// [FEAT-261030-05] Every option this tool reads, from its noff_find_arg /
+/// noff_has_flag call sites (helper wrappers and option tables included); "="
+/// marks one that takes a value. The handler rejects anything else
+/// (noff_reject_unknown_options): add an option here when the tool starts
+/// reading one.
+static NSArray<NSString *> *known_options(void) {
+    return @[@"--characteristic=", @"--duration=", @"--service=", @"--session=", @"--stream", @"--uuid=",
+             @"--value=", @"--value-string="];
+}
+// END KnownOptions
 
 static int bluetooth_handler(int argc, char **argv,
                               int stdin_fd, int stdout_fd, int stderr_fd) {
@@ -1071,6 +1502,12 @@ static int bluetooth_handler(int argc, char **argv,
 
     BOOL compact = noff_has_flag(argc, argv, "--compact");
     BOOL quiet = noff_has_flag(argc, argv, "-q") || noff_has_flag(argc, argv, "--quiet");
+    // [FEAT-261030-05] An option this tool does not read is an error, not ignored.
+    {
+        int bad = noff_reject_unknown_options(argc, argv, TOOL_NAME, noff_get_subcommand(argc, argv) ?: @"unknown",
+                                              known_options(), stdout_fd, compact, quiet);
+        if (bad >= 0) return bad;
+    }
 
     NSString *subcmd = noff_get_subcommand(argc, argv);
     if (!subcmd) {
@@ -1082,13 +1519,37 @@ static int bluetooth_handler(int argc, char **argv,
         return NOFF_EXIT_INVALID_ARGS;
     }
 
-    if ([subcmd isEqualToString:@"status"])     return cmd_status(argc, argv, stdout_fd, compact, quiet);
-    if ([subcmd isEqualToString:@"scan"])        return cmd_scan(argc, argv, stdout_fd, compact, quiet);
-    if ([subcmd isEqualToString:@"connect"])     return cmd_connect(argc, argv, stdout_fd, compact, quiet);
-    if ([subcmd isEqualToString:@"disconnect"])  return cmd_disconnect(argc, argv, stdout_fd, compact, quiet);
-    if ([subcmd isEqualToString:@"services"])    return cmd_services(argc, argv, stdout_fd, compact, quiet);
-    if ([subcmd isEqualToString:@"read"])        return cmd_read(argc, argv, stdout_fd, compact, quiet);
-    if ([subcmd isEqualToString:@"write"])       return cmd_write(argc, argv, stdout_fd, compact, quiet);
+    // [T-offload-serialize] The request/response commands share ONE BLEHelper:
+    // one semaphore and one set of result properties (errorMessage, readValue,
+    // writeSuccess, discovered…). Two at once wake on each other's callback
+    // and return each other's value, or drain the other's signal and sit out
+    // its 5-10 s wait. They now run one at a time.
+    //
+    // `notify` is not included: it runs for its whole --duration (0 = until
+    // Ctrl-C) and writing to a device while subscribed must stay possible.
+    static NSLock *bleLock;
+    static dispatch_once_t bleLockOnce;
+    dispatch_once(&bleLockOnce, ^{
+        bleLock = [[NSLock alloc] init];
+        bleLock.name = @"com.openminis.bluetooth.request";
+    });
+    NSSet<NSString *> *requestCommands = [NSSet setWithObjects:@"status", @"scan", @"connect", @"disconnect",
+                                          @"services", @"read", @"write", nil];
+    if ([requestCommands containsObject:subcmd]) {
+        // A scan can run 62 s (--duration 60 + 2).
+        return noff_run_serialized(bleLock, 90, TOOL_NAME, subcmd, stdout_fd, compact, quiet,
+            @"Another apple-bluetooth command has been running for over 90 seconds. Run Bluetooth commands one at a time and try again.",
+            ^int{
+        if ([subcmd isEqualToString:@"status"])     return cmd_status(argc, argv, stdout_fd, compact, quiet);
+        if ([subcmd isEqualToString:@"scan"])        return cmd_scan(argc, argv, stdout_fd, compact, quiet);
+        if ([subcmd isEqualToString:@"connect"])     return cmd_connect(argc, argv, stdout_fd, compact, quiet);
+        if ([subcmd isEqualToString:@"disconnect"])  return cmd_disconnect(argc, argv, stdout_fd, compact, quiet);
+        if ([subcmd isEqualToString:@"services"])    return cmd_services(argc, argv, stdout_fd, compact, quiet);
+        if ([subcmd isEqualToString:@"read"])        return cmd_read(argc, argv, stdout_fd, compact, quiet);
+        if ([subcmd isEqualToString:@"write"])       return cmd_write(argc, argv, stdout_fd, compact, quiet);
+            return NOFF_EXIT_ERROR;
+        });
+    }
     if ([subcmd isEqualToString:@"notify"])      return cmd_notify(argc, argv, stdout_fd, compact, quiet);
 
     noff_emit_help(stderr_fd, HELP_TEXT);
@@ -1102,6 +1563,8 @@ static int bluetooth_handler(int argc, char **argv,
 void bluetooth_offload_register(void) {
     int err = native_offload_add_handler("apple-bluetooth", bluetooth_handler);
     if (err == 0) {
+        // [FEAT-261109-02] A guest Ctrl-C / kill ends a running notify.
+        native_offload_set_abort_handler("apple-bluetooth", bluetooth_abort_requested);
         noff_ensure_guest_stub("/usr/local/bin/apple-bluetooth");
         NSLog(@"NativeOffloads: apple-bluetooth handler registered");
     } else {

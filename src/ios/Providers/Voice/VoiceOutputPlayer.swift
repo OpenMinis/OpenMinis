@@ -91,14 +91,17 @@ enum VoiceOutputPreferences {
 }
 
 // BEGIN ReadAloudVolume
-/// [T-readaloud-volume] Read-aloud volume, 0...1, default 1.0 (= the behaviour
+/// [T-readaloud-volume] Read-aloud volume, 0...2, default 1.0 (= the behaviour
 /// before the slider existed).
 ///
 /// It is a GAIN on this app's own speech signal, which the system then scales by
-/// the single media volume every app shares - so 1.0 is the loudest read-aloud
-/// can be, and the slider can only make it quieter, never louder than other
-/// media. (Other apps' audio is already ducked while reading aloud: the
-/// replyTTS session profile carries `.duckOthers`.)
+/// the single media volume every app shares. Up to 1.0 the player's own volume
+/// does it. [T-readaloud-boost] Above 1.0 (the slider goes to 200%) the player
+/// cannot go: AVAudioPlayer and AVSpeechUtterance both stop at 1.0. The part
+/// above is applied to the samples before they are played
+/// (`ReadAloudBoost`), with a soft limiter so loud passages are rounded off
+/// rather than clipped. (Other apps' audio is already ducked while reading
+/// aloud: the replyTTS session profile carries `.duckOthers`.)
 ///
 /// Stored under the existing "speechVolume" key, which the System voice already
 /// read and the Settings > Enhanced Background > Speech > Volume slider (and the
@@ -109,11 +112,23 @@ enum VoiceOutputPreferences {
 enum ReadAloudVolume {
     static let key = "speechVolume"
     static let defaultValue: Float = 1.0
+    /// 200%. A value stored by an older build (0...1) reads as it was.
+    static let maxValue: Float = 2.0
 
-    /// 0...1; NaN / infinity fall back to the default.
+    /// 0...2; NaN / infinity fall back to the default.
     static func clamp(_ v: Float) -> Float {
         guard v.isFinite else { return defaultValue }
-        return min(1, max(0, v))
+        return min(maxValue, max(0, v))
+    }
+
+    /// The part a player's (or an utterance's) own `volume` carries: 0...1.
+    static func playerVolume(_ v: Float) -> Float {
+        min(1, clamp(v))
+    }
+
+    /// The part applied to the samples: 1 (nothing to do) up to 2.
+    static func boostGain(_ v: Float) -> Float {
+        max(1, clamp(v))
     }
 
     static func read(_ defaults: UserDefaults) -> Float {
@@ -131,6 +146,83 @@ enum ReadAloudVolume {
     }
 }
 // END ReadAloudVolume
+
+// BEGIN ReadAloudBoost
+/// [T-readaloud-boost] Read-aloud louder than 100%: the samples themselves are
+/// amplified, since no player volume goes above 1.0.
+///
+/// A plain multiply would clip every peak that passes full scale, which is
+/// heard as crackle. So the gain is followed by a soft limiter: below the knee
+/// the signal is exactly `gain x sample`; above it the excess is folded into
+/// the remaining headroom with tanh, approaching but never reaching full
+/// scale. Speech synthesised by TTS models peaks well below full scale most
+/// of the time, so most of it gets the full gain and only the loudest
+/// syllables are rounded.
+enum ReadAloudBoost {
+    /// Where the limiter starts to bend, as a fraction of full scale.
+    static let knee: Float = 0.8
+
+    /// One sample through gain and limiter. Always within -1...1.
+    static func shaped(_ sample: Float, gain: Float) -> Float {
+        let x = sample * gain
+        let magnitude = abs(x)
+        guard magnitude > knee else { return x }
+        let headroom = 1 - knee
+        let folded = knee + headroom * tanh((magnitude - knee) / headroom)
+        return x < 0 ? -folded : folded
+    }
+
+    /// `audio` (any format AVAudioFile reads: WAV, MP3, AAC...) amplified by
+    /// `gain`, as 16-bit WAV at the same sample rate and channel count. `nil`
+    /// when nothing is to be done (gain <= 1) or the audio cannot be decoded -
+    /// the caller then plays the original, at 100%.
+    static func amplified(_ audio: Data, gain: Float) -> Data? {
+        guard gain > 1.0001 else { return nil }
+        let directory = FileManager.default.temporaryDirectory
+        let stem = "readaloud-boost-\(UUID().uuidString)"
+        let source = directory.appendingPathComponent(stem + ".in")
+        let target = directory.appendingPathComponent(stem + ".wav")
+        defer {
+            try? FileManager.default.removeItem(at: source)
+            try? FileManager.default.removeItem(at: target)
+        }
+        do {
+            try audio.write(to: source)
+            let input = try AVAudioFile(forReading: source)
+            let format = input.processingFormat          // deinterleaved Float32
+            let frames = AVAudioFrameCount(input.length)
+            guard frames > 0,
+                  let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames) else { return nil }
+            try input.read(into: buffer)
+            guard let channels = buffer.floatChannelData else { return nil }
+            for channel in 0..<Int(format.channelCount) {
+                let samples = channels[channel]
+                for i in 0..<Int(buffer.frameLength) {
+                    samples[i] = shaped(samples[i], gain: gain)
+                }
+            }
+            let settings: [String: Any] = [
+                AVFormatIDKey: kAudioFormatLinearPCM,
+                AVSampleRateKey: format.sampleRate,
+                AVNumberOfChannelsKey: format.channelCount,
+                AVLinearPCMBitDepthKey: 16,
+                AVLinearPCMIsFloatKey: false,
+                AVLinearPCMIsBigEndianKey: false,
+            ]
+            // Scoped so the file is closed (its header finalised) before it
+            // is read back.
+            do {
+                let output = try AVAudioFile(forWriting: target, settings: settings,
+                                             commonFormat: .pcmFormatFloat32, interleaved: false)
+                try output.write(from: buffer)
+            }
+            return try Data(contentsOf: target)
+        } catch {
+            return nil
+        }
+    }
+}
+// END ReadAloudBoost
 
 // MARK: - VoiceOutputPlayer
 //
@@ -318,18 +410,99 @@ final class VoiceOutputPlayer: NSObject, ObservableObject {
     /// No-op when read-aloud is off or the text is blank. Order is preserved.
     /// `sessionId` tags the unit's owner so `stopSession` can clear one
     /// session's speech without touching concurrent sessions'.
-    func enqueue(_ text: String, sessionId: String) {
+    /// `ignoreGlobalSwitch`: [T-shortcut-speech-mode] the caller has already
+    /// decided this unit may play although Read Replies is off (a Shortcut run
+    /// set to read aloud). Mute and capture were checked by that caller.
+    func enqueue(_ text: String, sessionId: String, ignoreGlobalSwitch: Bool = false) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard VoiceOutputPreferences.isEnabled, !trimmed.isEmpty else { return }
+        guard ignoreGlobalSwitch || VoiceOutputPreferences.isEnabled, !trimmed.isEmpty else { return }
+
+        // [T-tts-auto-read-silent] A new reading starting under a pause left over
+        // from before it. Nothing else re-checks that pause for automatic reply
+        // read-aloud, so without this every later reply stayed silent.
+        if isPaused && queue.isEmpty && player == nil {
+            liftStalePauseForNewReading()
+        }
 
         let unit = Unit(seq: nextSeq, text: trimmed, ownerSessionId: sessionId); nextSeq += 1
         queue.append(unit)
-        VoiceLog.log(String(format: "TTS enqueue #%d owner=%@ chars=%d queue=%d buffered=%.2fs est[sec/ch=%.3f synth/ch=%.3f lat=%.2f minChars=%d] \"%@\"",
+        VoiceLog.log(String(format: "TTS enqueue #%d owner=%@ chars=%d queue=%d buffered=%.2fs paused=%@ est[sec/ch=%.3f synth/ch=%.3f lat=%.2f minChars=%d] \"%@\"",
             unit.seq, String(sessionId.prefix(8)), trimmed.count, queue.count, bufferedAudioSeconds,
-            secPerChar, synthSecPerChar, synthLatency, recommendedMinChars,
+            pauseStateLabel, secPerChar, synthSecPerChar, synthLatency, recommendedMinChars,
             String(trimmed.prefix(30))))
         pumpPrefetch()
         pumpPlayback()
+        // [T-tts-auto-read-silent] Held by outside audio: say so in the UI. The
+        // coordinator only mirrors the pause at the moment it latches, and only
+        // while something was being read, so a pause latched while idle left the
+        // capsule showing "reading" with nothing audible and no resume button.
+        if isPaused && AudioSessionPlatform.externalPauseKind != "none" {
+            VoiceOutputState.shared.reflectExternalPause(true)
+        }
+    }
+
+    /// "no", "user", "external-hint" or "external-interruption", for logs.
+    private var pauseStateLabel: String {
+        guard isPaused else { return "no" }
+        let kind = AudioSessionPlatform.externalPauseKind
+        return kind == "none" ? "user" : "external-\(kind)"
+    }
+
+    /// [T-tts-auto-read-silent] Decide what a pause found at the start of a new
+    /// reading still means. The queue is empty and nothing is playing, so the
+    /// pause belongs to an earlier reading:
+    /// - no external cause: a user pause whose units were all cleared since
+    ///   (stopSession keeps `isPaused` when the playing unit was not the
+    ///   stopped session's). The UI already shows "not paused" — drop it.
+    /// - a secondary-audio hint: lift it if the hint is clear now (the matching
+    ///   clear signal was missed); keep it if outside audio is still active.
+    /// - an interruption: keep it; its `.ended` resumes, and the UI now shows
+    ///   paused with a working resume button.
+    private func liftStalePauseForNewReading() {
+        let coordinator = AudioSessionPlatform.self
+        let kind = coordinator.externalPauseKind
+        switch kind {
+        case "none":
+            VoiceLog.log("TTS new reading — dropping a leftover pause (no outside audio, nothing queued)")
+            isPaused = false
+        case "hint":
+            if coordinator.revalidateExternalPause(reason: "new reading") {
+                VoiceLog.log("TTS new reading — leftover external-audio pause lifted, hint is clear")
+            } else {
+                VoiceLog.log("TTS new reading — held: outside audio still asks us to stay silent (hint=1)")
+            }
+        default:
+            VoiceLog.log("TTS new reading — held by an unfinished audio interruption")
+        }
+        // Log the hold once for this reading, not once per process.
+        loggedPauseHold = false
+    }
+
+    /// [T-tts-auto-read-silent] While queued audio is held by a hint-based
+    /// pause, re-check the live hint every few seconds: iOS does not promise
+    /// the notification that would lift it.
+    private var holdRecheckTimer: Timer?
+    private static let holdRecheckInterval: TimeInterval = 2
+
+    private func scheduleHoldRecheck() {
+        guard holdRecheckTimer == nil else { return }
+        holdRecheckTimer = Timer.scheduledTimer(withTimeInterval: Self.holdRecheckInterval, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.holdRecheckTick() }
+        }
+    }
+
+    private func holdRecheckTick() {
+        let coordinator = AudioSessionPlatform.self
+        guard isPaused, !queue.isEmpty, coordinator.externalPauseKind == "hint" else {
+            holdRecheckTimer?.invalidate()
+            holdRecheckTimer = nil
+            return
+        }
+        if coordinator.revalidateExternalPause(reason: "held-audio recheck") {
+            VoiceLog.log("TTS held audio released — outside audio ended without a signal (queue=\(queue.count))")
+            holdRecheckTimer?.invalidate()
+            holdRecheckTimer = nil
+        }
     }
 
     /// Sanitize, split into speech-sized segments using the streaming segmenter,
@@ -347,6 +520,8 @@ final class VoiceOutputPlayer: NSObject, ObservableObject {
     func stopAll() {
         for u in queue { u.task?.cancel() }
         queue.removeAll()
+        holdRecheckTimer?.invalidate()
+        holdRecheckTimer = nil
         player?.stop()
         player = nil
         playingSeq = -1
@@ -367,7 +542,7 @@ final class VoiceOutputPlayer: NSObject, ObservableObject {
         guard !owned.isEmpty || playingSessionId == sessionId else { return }
         for u in owned { u.task?.cancel() }
         queue.removeAll { $0.ownerSessionId == sessionId }
-        VoiceLog.log("TTS stopSession owner=\(String(sessionId.prefix(8))) cleared=\(owned.count) remaining=\(queue.count) playingWasOurs=\(playingSessionId == sessionId)")
+        VoiceLog.log("TTS stopSession owner=\(String(sessionId.prefix(8))) cleared=\(owned.count) remaining=\(queue.count) playingWasOurs=\(playingSessionId == sessionId) paused=\(pauseStateLabel)")
         if playingSessionId == sessionId {
             player?.stop()
             player = nil
@@ -402,8 +577,11 @@ final class VoiceOutputPlayer: NSObject, ObservableObject {
 
     /// [T-readaloud-volume] Apply the read-aloud volume to the CURRENTLY-playing
     /// audio immediately; new units read it from VoiceOutputPreferences.
+    /// [T-readaloud-boost] The part above 100% is in the samples, which were
+    /// prepared when the unit started: a move between 100% and 200% is heard
+    /// from the next sentence on.
     func setVolume(_ volume: Float) {
-        player?.volume = ReadAloudVolume.clamp(volume)
+        player?.volume = ReadAloudVolume.playerVolume(volume)
     }
 
     /// Pause the currently-playing cloud audio (queue keeps filling in background).
@@ -427,7 +605,7 @@ final class VoiceOutputPlayer: NSObject, ObservableObject {
         // external-audio latch is stale from here on. Clearing it also re-arms
         // the coordinator: its pause path is idempotent on that latch and would
         // otherwise ignore the next real interruption.
-        AudioSessionCoordinator.shared.clearExternalPauseLatch(reason: "resume")
+        AudioSessionPlatform.clearExternalPauseLatch(reason: "resume")
         guard isPaused else { return }
         isPaused = false
         loggedPauseHold = false
@@ -438,7 +616,7 @@ final class VoiceOutputPlayer: NSObject, ObservableObject {
     /// "read all", "read selection") must start playing even if an earlier
     /// external-audio pause was never lifted. Call before enqueueing.
     func clearPauseForExplicitReadAloud() {
-        let hadLatch = AudioSessionCoordinator.shared.clearExternalPauseLatch(reason: "explicit read-aloud")
+        let hadLatch = AudioSessionPlatform.clearExternalPauseLatch(reason: "explicit read-aloud")
         guard isPaused || hadLatch else { return }
         VoiceLog.log("TTS explicit read-aloud — clearing latched pause (isPaused=\(isPaused) externalLatch=\(hadLatch))")
         resume()
@@ -447,13 +625,15 @@ final class VoiceOutputPlayer: NSObject, ObservableObject {
     /// Logs once per pause that ready audio is being held, so a "spins but never
     /// speaks" report shows the cause in the log.
     private var loggedPauseHold = false
+    /// The unit whose stalled player was already logged.
+    private var loggedStallSeq = -1
 
     /// The cloud TTS queue has drained — end the reply-TTS intent. The coordinator
     /// then re-applies the next-highest intent's profile (e.g. capture, keep-alive)
     /// or deactivates the session. No need to guard on capture here: the coordinator
     /// won't deactivate a session a higher-priority intent still owns.
     private func releaseSessionIfSafe() {
-        AudioSessionCoordinator.shared.end(.replyTTS)
+        AudioSessionPlatform.end(.replyTTS)
     }
 
     // MARK: - Pipeline
@@ -663,11 +843,22 @@ final class VoiceOutputPlayer: NSObject, ObservableObject {
         guard !isPaused else {
             if !loggedPauseHold, let front = queue.first, front.audio != nil {
                 loggedPauseHold = true
-                VoiceLog.log("TTS hold #\(front.seq): playback paused (queue=\(queue.count))")
+                VoiceLog.log("TTS hold #\(front.seq): playback paused (queue=\(queue.count) paused=\(pauseStateLabel))")
+            }
+            if !queue.isEmpty && AudioSessionPlatform.externalPauseKind == "hint" {
+                scheduleHoldRecheck()
             }
             return
         }
-        guard player == nil else { return }            // already playing
+        guard player == nil else {                     // already playing
+            // [T-tts-auto-read-silent] A player that exists but is not playing
+            // and not paused will never call back: log it once per unit.
+            if let p = player, !p.isPlaying, loggedStallSeq != playingSeq {
+                loggedStallSeq = playingSeq
+                VoiceLog.log("TTS stall #\(playingSeq): player exists but is not playing (queue=\(queue.count))")
+            }
+            return
+        }
         guard let front = queue.first else {           // queue drained
             if isPlaying { isPlaying = false }
             return
@@ -685,7 +876,11 @@ final class VoiceOutputPlayer: NSObject, ObservableObject {
         playingSessionId = front.ownerSessionId
         do {
             try activatePlaybackSession()
-            let p = try AVAudioPlayer(data: audio)
+            // [T-readaloud-boost] Above 100% the unit's samples are amplified
+            // (soft-limited); the player's own volume carries the rest.
+            let volume = VoiceOutputPreferences.readAloudVolume
+            let boosted = ReadAloudBoost.amplified(audio, gain: ReadAloudVolume.boostGain(volume))
+            let p = try AVAudioPlayer(data: boosted ?? audio)
             p.delegate = self
             // Real-time variable speed: rate is applied at PLAYBACK (not synthesis),
             // so changing speed takes effect on the CURRENTLY-playing audio.
@@ -693,15 +888,19 @@ final class VoiceOutputPlayer: NSObject, ObservableObject {
             p.rate = VoiceOutputPreferences.speedMultiplier
             // [T-readaloud-volume] The read-aloud volume; setVolume() changes it
             // on the playing unit in real time.
-            p.volume = VoiceOutputPreferences.readAloudVolume
+            p.volume = ReadAloudVolume.playerVolume(volume)
             p.prepareToPlay()
-            p.play()
+            // A false return means no audio and no finish callback: holding
+            // this player would stop the whole queue with nothing logged.
+            guard p.play() else { throw VoiceProviderError.parseError("AVAudioPlayer.play() returned false") }
             player = p
             isPlaying = true
-            VoiceLog.log(String(format: "TTS ▶︎ play #%d owner=%@ dur=%.2fs rate=%.2f volume=%.2f queueAhead=%d bufferedAfter=%.2fs",
-                front.seq, String(front.ownerSessionId.prefix(8)), p.duration, p.rate, p.volume, queue.count, bufferedAudioSeconds))
+            VoiceLog.log(String(format: "TTS ▶︎ play #%d owner=%@ dur=%.2fs rate=%.2f volume=%.2f boost=%@ queueAhead=%d bufferedAfter=%.2fs",
+                front.seq, String(front.ownerSessionId.prefix(8)), p.duration, p.rate, volume,
+                boosted != nil ? "applied" : (volume > 1 ? "FAILED" : "none"), queue.count, bufferedAudioSeconds))
         } catch {
             logger.error("TTS play failed #\(front.seq): \(error.localizedDescription)")
+            VoiceLog.log("TTS play FAILED #\(front.seq) owner=\(String(front.ownerSessionId.prefix(8))) bytes=\(audio.count): \(error.localizedDescription) — skipping")
             playingSeq = -1
             playingSessionId = nil
             pumpPlayback()                              // try next
@@ -713,7 +912,7 @@ final class VoiceOutputPlayer: NSObject, ObservableObject {
         // Session is owned by AudioSessionCoordinator — declare the reply-TTS intent
         // (idempotent; AIChatViewModel.speak* already did). It applies the
         // `.playback/.spokenAudio/.duckOthers` profile.
-        AudioSessionCoordinator.shared.begin(.replyTTS)
+        AudioSessionPlatform.begin(.replyTTS)
     }
 }
 
@@ -740,6 +939,22 @@ extension VoiceOutputPlayer: AVAudioPlayerDelegate {
             // Nothing left and nothing generating → release the session (guarded
             // so it never deactivates a recording session).
             if self.queue.isEmpty && self.player == nil && !generating {
+                self.releaseSessionIfSafe()
+            }
+        }
+    }
+
+    /// [T-tts-auto-read-silent] Undecodable audio ends the unit without a
+    /// finish callback; without this the queue stopped behind it, silently.
+    nonisolated func audioPlayerDecodeErrorDidOccur(_ failed: AVAudioPlayer, error: Error?) {
+        Task { @MainActor in
+            guard self.player === failed else { return }
+            VoiceLog.log("TTS decode error #\(self.playingSeq): \(error?.localizedDescription ?? "unknown") — skipping")
+            self.player = nil
+            self.playingSeq = -1
+            self.playingSessionId = nil
+            self.pumpPlayback()
+            if self.queue.isEmpty && self.player == nil {
                 self.releaseSessionIfSafe()
             }
         }

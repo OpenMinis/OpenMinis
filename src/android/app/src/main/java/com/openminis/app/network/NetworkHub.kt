@@ -218,7 +218,7 @@ object NetworkHub {
         if (s.nodeWanted) {
             try {
                 if (restartNode || authKey != null) runCatching { TailscaleNode.stop() }
-                TailscaleNode.start(appContext, authKey, hostname(s))
+                TailscaleNode.start(appContext, authKey, hostname(s), s.controlURL)
                 // Subnet routes must be off (the default) before the entry
                 // starts sending tailnet traffic through the node.
                 TailscaleNode.setAcceptRoutes(s.acceptRoutes)
@@ -496,6 +496,51 @@ object NetworkHub {
             AppLogger.info(TAG, "[Net][TS] signed out and cleared the node state")
             publishStatus(TailscaleStatus())
         }
+    }
+
+    /** [FEAT-261108-01] A control server value [TailscaleControlServer.normalize] refuses. */
+    class ControlServerException(val problem: TailscaleControlServer.Problem) :
+        IllegalArgumentException(
+            when (problem) {
+                TailscaleControlServer.Problem.INVALID -> "not a valid URL (example: https://headscale.example.com)"
+                TailscaleControlServer.Problem.NOT_HTTPS -> "the control server must use https://"
+                TailscaleControlServer.Problem.EXTRA_PARTS ->
+                    "the control server URL must not contain credentials, a query or a fragment"
+            },
+        )
+
+    /**
+     * [FEAT-261108-01] Switches the Tailscale coordination server ("" =
+     * Tailscale's own). The node's identity belongs to one server, so a real
+     * change signs out, stops the node and deletes its state, then saves the
+     * value, forgets the old tailnet's exit node and restarts against the new
+     * server, which then needs a new login (browser or auth key). A value
+     * equal to the current one (after normalizing) changes nothing. Returns
+     * false when nothing changed; throws [ControlServerException] for a
+     * refused value.
+     */
+    fun setControlServer(raw: String): Boolean {
+        val normalized = when (val r = TailscaleControlServer.normalize(raw)) {
+            is TailscaleControlServer.Result.Ok -> r.value
+            is TailscaleControlServer.Result.Refused -> throw ControlServerException(r.problem)
+        }
+        if (normalized == _settings.value.controlURL) return false
+        AppLogger.info(TAG, "[Net][TS] control server -> ${normalized.ifEmpty { "Tailscale (default)" }}; signing out and clearing the node state")
+        // One serial job, so no apply can start the node between the steps.
+        scope.launch(serial) {
+            // The old server's identity first: sign out while the node still runs, stop, forget the state.
+            if (nodeTouched) {
+                runCatching { TailscaleNode.logout() }
+                runCatching { TailscaleNode.stop() }
+            }
+            TailscaleNode.stateDirectory(appContext).deleteRecursively()
+            publishStatus(TailscaleStatus())
+            val next = _settings.value.copy(controlURL = normalized, exitNodeIP = null)
+            _settings.value = next
+            NetworkSettingsStore.save(appContext, next)
+            apply(restartNode = true)
+        }
+        return true
     }
 
     // Proxies

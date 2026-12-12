@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [PAR-261112-02] Add Provider > Auth Method: what each method is. -->
+<resources>
+    <string name="auth_desc_api_key_account">使用 %1$s 帳號的 API Key</string>
+    <string name="auth_desc_api_key_xai">使用 xAI Console（api.x.ai）的 API Key</string>
+    <string name="auth_desc_api_key_openai">支援 OpenAI 官方 API 和相容的第三方端點</string>
+    <string name="auth_desc_api_key_responses">支援 OpenAI Responses API 和相容端點</string>
+    <string name="auth_desc_copilot_requires_github">GitHub Copilot 需要以 GitHub 登入</string>
+    <string name="auth_desc_unsupported">Android 不支援這種服務商類型</string>
+    <string name="auth_desc_oauth_xai">以 xAI 登入（需要 SuperGrok 或 X Premium+）</string>
+    <string name="auth_desc_oauth_kimi">以 Kimi 帳號登入（Coding Plan）</string>
+    <string name="auth_desc_oauth_github">以 GitHub 登入（需要 Copilot 訂閱）</string>
+    <string name="auth_desc_oauth_claude">使用你的 Claude 帳號登入</string>
+    <string name="auth_desc_oauth_google">使用 Google 登入以使用 Cloud Code Assist</string>
+    <string name="auth_desc_oauth_codex">使用 OpenAI Codex 登入</string>
+    <string name="auth_desc_oauth_openrouter">使用 OpenRouter 登入</string>
+</resources>

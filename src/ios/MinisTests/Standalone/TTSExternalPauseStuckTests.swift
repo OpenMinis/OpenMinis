@@ -135,7 +135,7 @@ check("coordinator mirrors pause/resume into the UI",
       coord.contains("VoiceOutputState.shared.reflectExternalPause(true)")
       && coord.contains("VoiceOutputState.shared.reflectExternalPause(false)"))
 check("player.resume clears the latch before its isPaused guard",
-      player.contains("AudioSessionCoordinator.shared.clearExternalPauseLatch(reason: \"resume\")\n        guard isPaused else { return }"))
+      player.contains("AudioSessionPlatform.clearExternalPauseLatch(reason: \"resume\")\n        guard isPaused else { return }"))
 check("player has the explicit read-aloud override",
       player.contains("func clearPauseForExplicitReadAloud() {"))
 check("pumpPlayback logs a held unit", player.contains("TTS hold #"))

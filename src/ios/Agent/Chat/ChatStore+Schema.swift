@@ -12,7 +12,6 @@
 import Foundation
 import SQLite3
 import SwiftAnthropic
-import UIKit
 import os.log
 
 private let logger = AppLogger(category: "ChatStore")
@@ -88,7 +87,6 @@ extension ChatStore {
         addColumnIfMissing(table: "sessions", column: "memory_enabled", definition: "INTEGER NOT NULL DEFAULT 1")
         addColumnIfMissing(table: "sessions", column: "last_synced_at", definition: "REAL")
         addColumnIfMissing(table: "sessions", column: "remote_origin_device_id", definition: "TEXT")
-        addColumnIfMissing(table: "sync_devices", column: "upload_types", definition: "TEXT NOT NULL DEFAULT ''")
         addColumnIfMissing(table: "sessions", column: "pinned_at", definition: "REAL")
         // Folder membership. NULL = ungrouped. Intentionally NOT a declared FK:
         // a folder_id pointing at a folder that does not exist locally is a
@@ -97,10 +95,21 @@ extension ChatStore {
         // leaves references behind). Such orphans render as ungrouped rather
         // than failing a constraint — see foldersById callers in ContentView.
         addColumnIfMissing(table: "sessions", column: "folder_id", definition: "TEXT")
+        // [FEAT-261104-01] How the session got into its folder: 'manual' |
+        // 'auto'. Nullable, no DEFAULT: NULL is "ungrouped, or filed before
+        // this column existed" — rows from before the upgrade must stay
+        // distinguishable from ones filed since (the title model's example
+        // titles prefer manual placements; NULL counts as manual there).
+        addColumnIfMissing(table: "sessions", column: "folder_source", definition: "TEXT")
         // [T-p1-delegate-task] Child-session linkage. Nullable, no DEFAULT,
         // no FK (orphan-tolerant like folder_id).
         addColumnIfMissing(table: "sessions", column: "parent_session_id", definition: "TEXT")
         addColumnIfMissing(table: "sessions", column: "parent_tool_use_id", definition: "TEXT")
+        // [FIX-261105-10] Where a session was copied from, as JSON text
+        // (`SessionLineage`, src/shared/backup-restore/keep_both.md §3).
+        // Nullable, no DEFAULT: NULL = no lineage, which is every row written
+        // before this column existed. An older build simply ignores it.
+        addColumnIfMissing(table: "sessions", column: "lineage", definition: "TEXT")
         // [T-ios-listsessions-perf] Denormalised sidebar preview, computed when
         // a message lands rather than re-derived for every session on every
         // refresh. `preview_sort_order` is the sort_order of the message the
@@ -124,14 +133,6 @@ extension ChatStore {
         // simply ignores them.
         addColumnIfMissing(table: "sessions", column: "preview_text", definition: "TEXT")
         addColumnIfMissing(table: "sessions", column: "preview_sort_order", definition: "INTEGER")
-        // Folder pinning (mirrors sessions.pinned_at). Also present in the
-        // CREATE TABLE DDL above — per the add-column wipe trap, a new column
-        // must exist in BOTH the initial DDL and the idempotent migration.
-        addColumnIfMissing(table: "folders", column: "pinned_at", definition: "REAL")
-        // One-sentence group description (≤100 chars): written at creation
-        // (typed or AI-suggested), edited in the rename dialog, and fed to
-        // the auto-grouping prompt as context. Not rendered in the list.
-        addColumnIfMissing(table: "folders", column: "description", definition: "TEXT")
         addColumnIfMissing(table: "messages", column: "updated_at", definition: "REAL")
         // [T-error-persist-ios] Device-local error string shown on a failed
         // assistant turn (provider/network/empty-response/context-full/…). Persisted
@@ -151,12 +152,6 @@ extension ChatStore {
         // device but kept locally. Non-nil = tombstoned at that timestamp.
         // See SyncV2 §3.3.
         addColumnIfMissing(table: "sessions", column: "remote_tombstoned_at", definition: "REAL")
-        // v2 sync: priority + creation order on dirty rows so migration's
-        // 28k+ row backlog never starves freshly-typed user messages.
-        // priority: 0 = user-driven (default), 1 = migration backlog
-        // (push only after priority=0 drains in each batch).
-        addColumnIfMissing(table: "sync_dirty_records", column: "priority", definition: "INTEGER NOT NULL DEFAULT 0")
-        addColumnIfMissing(table: "sync_dirty_records", column: "created_at", definition: "REAL NOT NULL DEFAULT 0")
 
         // [T-token-attribution-snapshot] Which model actually produced each
         // message, captured at write time.
@@ -181,6 +176,9 @@ extension ChatStore {
         addColumnIfMissing(table: "messages", column: "model_display_name", definition: "TEXT")
         addColumnIfMissing(table: "messages", column: "provider_type", definition: "TEXT")
         addColumnIfMissing(table: "messages", column: "provider_instance_id", definition: "TEXT")
+        // [FIX-261029-09] RawMessage.sentTime. Nullable, no default: nil is
+        // "no time was sent with this message" (older rows stay that way).
+        addColumnIfMissing(table: "messages", column: "sent_time", definition: "TEXT")
 
         // One-shot cleanup: drop legacy v1 dirty rows that have a v2
         // counterpart. Under the V2 engine these have no consumer (the
@@ -240,15 +238,52 @@ extension ChatStore {
 
 
         // iCloud sync tables
+        // [T-icloud-dirty-table-fresh-install] Whether this database ran
+        // with the broken table, checked BEFORE the CREATE below so a table
+        // that does not exist yet (a real fresh install) does not count.
+        let dirtyTableLackedPriority = tableExists("sync_dirty_records")
+            && !columnExists(table: "sync_dirty_records", column: "priority")
         exec("""
             CREATE TABLE IF NOT EXISTS sync_dirty_records (
                 record_type TEXT NOT NULL,
                 record_id   TEXT NOT NULL,
                 zone_name   TEXT NOT NULL,
                 operation   TEXT NOT NULL DEFAULT 'upsert',
+                priority    INTEGER NOT NULL DEFAULT 0,
+                created_at  REAL NOT NULL DEFAULT 0,
                 PRIMARY KEY (record_type, record_id)
             )
         """)
+        // v2 sync: priority + creation order on dirty rows so migration's
+        // 28k+ row backlog never starves freshly-typed user messages.
+        // priority: 0 = user-driven (default), 1 = migration backlog
+        // (push only after priority=0 drains in each batch).
+        //
+        // [T-icloud-dirty-table-fresh-install] These two used to be added
+        // ~90 lines ABOVE, before the CREATE. On a fresh install the table
+        // did not exist yet, so the ALTER failed ("no such table") and the
+        // CREATE then made the table WITHOUT them. Every markDirty INSERT and
+        // every loadDirtyRecords SELECT names `priority` / `created_at`, so
+        // both failed in sqlite3_prepare and returned silently: the device
+        // never queued a single upload for its whole first process. It
+        // healed only on the next launch, when the early ALTER found the
+        // table. Field case 2026-10-17: a Mac running since a fresh install
+        // logged `forceSyncSession marked 17 records dirty` and 0.5 s later
+        // `sendNow: nothing dirty`; its chats never reached the iPhone while
+        // iPhone → Mac (which needs no dirty row) worked. The columns are now
+        // in the CREATE, and the ALTERs stay here, after it, for databases
+        // created by older builds.
+        addColumnIfMissing(table: "sync_dirty_records", column: "priority", definition: "INTEGER NOT NULL DEFAULT 0")
+        addColumnIfMissing(table: "sync_dirty_records", column: "created_at", definition: "REAL NOT NULL DEFAULT 0")
+        // Only when sync was on: with it off nothing was meant to upload, and
+        // requesting the history push would override the user's opt-in.
+        if dirtyTableLackedPriority, UserDefaults.standard.bool(forKey: "cloudSync.v2.enabled") {
+            // Nothing written while the table was broken was ever queued, so
+            // it will not upload by itself. SyncV2Bootstrap turns this into a
+            // one-time history push (re-marks every local record).
+            UserDefaults.standard.set(true, forKey: Self.dirtyTableRepairPendingKey)
+            iCloudLogger.warning("[iCloudTrace] sync_dirty_records lacked priority/created_at (first-launch schema bug) — columns added, history re-push pending")
+        }
         // Distinct recordIDs that have ever been confirmed saved to
         // iCloud (via CKSyncEngine SentRecordZoneChanges). Used by the
         // migration progress UI to show a real "unique records pushed"
@@ -258,6 +293,19 @@ extension ChatStore {
         exec("""
             CREATE TABLE IF NOT EXISTS sync_pushed_records (
                 record_name TEXT PRIMARY KEY
+            )
+        """)
+        // [T-sync-sessionfile-changed-only] (size, mtime) of each session file
+        // the last time the end-of-run scan marked it dirty, so the next run
+        // marks only what changed instead of the whole folder. Additive:
+        // older builds never read it.
+        exec("""
+            CREATE TABLE IF NOT EXISTS session_file_sync_state (
+                session_id TEXT NOT NULL,
+                rel_path   TEXT NOT NULL,
+                size       INTEGER NOT NULL,
+                mtime      REAL NOT NULL,
+                PRIMARY KEY (session_id, rel_path)
             )
         """)
         // [T-icloud-deleted-session-resurrection] Recent-delete tombstones.
@@ -317,19 +365,39 @@ extension ChatStore {
                 sort_index  INTEGER NOT NULL DEFAULT 0,
                 pinned_at   REAL,
                 description TEXT,
+                auto_assign INTEGER,
                 created_at  REAL NOT NULL,
                 updated_at  REAL NOT NULL
             )
         """)
+        // Folder pinning (mirrors sessions.pinned_at). Also present in the
+        // CREATE TABLE DDL above — per the add-column wipe trap, a new column
+        // must exist in BOTH the initial DDL and the idempotent migration.
+        // [T-icloud-dirty-table-fresh-install] After the CREATE, not before it.
+        addColumnIfMissing(table: "folders", column: "pinned_at", definition: "REAL")
+        // One-sentence group description (≤100 chars): written at creation
+        // (typed or AI-suggested), edited in the rename dialog, and fed to
+        // the auto-grouping prompt as context. Not rendered in the list.
+        addColumnIfMissing(table: "folders", column: "description", definition: "TEXT")
+        // [FEAT-261104-01] Auto-grouping may file new chats here (1) or not.
+        // Nullable, no DEFAULT: every folder from before the upgrade reads
+        // NULL = off, so nothing changes until the user switches one on.
+        // In the CREATE above too (add-column wipe trap).
+        addColumnIfMissing(table: "folders", column: "auto_assign", definition: "INTEGER")
         exec("""
             CREATE TABLE IF NOT EXISTS sync_devices (
                 device_id   TEXT PRIMARY KEY,
                 device_name TEXT NOT NULL,
                 zone_name   TEXT NOT NULL,
                 last_seen   REAL NOT NULL,
-                os_version  TEXT NOT NULL DEFAULT ''
+                os_version  TEXT NOT NULL DEFAULT '',
+                upload_types TEXT NOT NULL DEFAULT ''
             )
         """)
+        // [T-icloud-dirty-table-fresh-install] Was added before the CREATE
+        // above (same first-launch failure as sync_dirty_records); kept here
+        // for databases created by older builds.
+        addColumnIfMissing(table: "sync_devices", column: "upload_types", definition: "TEXT NOT NULL DEFAULT ''")
         exec("""
             CREATE TABLE IF NOT EXISTS remote_sessions (
                 id          TEXT NOT NULL,
@@ -460,6 +528,29 @@ extension ChatStore {
     func runDeferredMigrations() {
         backfillPartFlagsIfNeeded()
         cleanupV1ZombieDirtyRowsIfNeeded()
+        recomputeHTMLTaggedPreviewsIfNeeded()
+    }
+
+    /// [FEAT-261019-05] One-shot: previews stored before MarkdownStripper
+    /// handled inline HTML still show "<br>" / "<b>" until their session gets
+    /// a new message. Clearing just the previews that hold a "<" or "&" hands
+    /// them to listSessions' existing NULL-preview backfill, which recomputes
+    /// them with today's stripper on the next refresh. preview_text is
+    /// device-local derived state (not synced, not backed up), and a NULL is
+    /// exactly what an older build backfills too, so this is safe either way.
+    private func recomputeHTMLTaggedPreviewsIfNeeded() {
+        let key = "chatStore.previewHTMLTagsRecomputeV1Done"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        let sql = "UPDATE sessions SET preview_text = NULL WHERE preview_text LIKE '%<%' OR preview_text LIKE '%&%'"
+        if sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK {
+            let changed = Int(sqlite3_changes(db))
+            UserDefaults.standard.set(true, forKey: key)
+            iCloudLogger.info("[preview] cleared \(changed) HTML-tagged stored preview(s) for recompute")
+        } else {
+            let err = String(cString: sqlite3_errmsg(db))
+            // Leave the flag unset so it retries next launch.
+            iCloudLogger.error("[preview] HTML-tagged preview clear FAILED (will retry next launch): \(err)")
+        }
     }
 
     /// One-shot cleanup: drop legacy v1 dirty rows that have a v2 counterpart.
@@ -540,6 +631,20 @@ extension ChatStore {
             logger.error("SQL error: \(msg)")
             sqlite3_free(errMsg)
         }
+    }
+
+    /// [T-icloud-dirty-table-fresh-install] UserDefaults flag set when this
+    /// launch found the dirty table in its broken first-launch shape;
+    /// consumed by SyncV2Bootstrap at v2 startup.
+    static let dirtyTableRepairPendingKey = "cloudSync.v2.dirtyTableRepairPending"
+
+    private func tableExists(_ table: String) -> Bool {
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        let sql = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?"
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return false }
+        sqlite3_bind_text(stmt, 1, (table as NSString).utf8String, -1, nil)
+        return sqlite3_step(stmt) == SQLITE_ROW
     }
 
     /// Returns true if `column` exists on `table`. Uses `PRAGMA table_info`.

@@ -31,13 +31,20 @@ final class SyncCoreHydrators {
     /// filtered upstream by SyncCore).
     typealias Merger = (_ record: PortableRecord) async -> Void
 
+    /// [T-sync-apply-idempotent] A merger that says whether it wrote anything.
+    /// `.unchanged` (skipped by LWW, a tombstone, an identical row, a store
+    /// that is not open yet) keeps the record out of SyncCore's `applied`
+    /// count, so a batch that changed nothing posts no
+    /// .cloudSyncDidFetchChanges. Plain `Merger`s keep counting as applied.
+    typealias ReportingMerger = (_ record: PortableRecord) async -> SyncMergeOutcome
+
     /// "Given a record id, propagate its remote deletion locally — but
     /// honour soft-delete / tombstone rules per §3.3." Optional; if not
     /// registered, SyncCore falls back to a hard delete via direct SQL.
     typealias DeletionApplier = (_ id: String) async -> Void
 
     private var builders: [String: Builder] = [:]
-    private var mergers: [String: Merger] = [:]
+    private var mergers: [String: ReportingMerger] = [:]
     private var deleters: [String: DeletionApplier] = [:]
 
     func register(
@@ -47,7 +54,20 @@ final class SyncCoreHydrators {
         deletionApplier: DeletionApplier? = nil
     ) {
         if let b = builder { builders[recordType] = b }
-        if let m = merger { mergers[recordType] = m }
+        if let m = merger { mergers[recordType] = { record in await m(record); return .applied } }
+        if let d = deletionApplier { deleters[recordType] = d }
+    }
+
+    /// [T-sync-apply-idempotent] Same as `register`, for a merger that reports
+    /// whether it wrote anything.
+    func register(
+        recordType: String,
+        builder: Builder?,
+        reportingMerger: @escaping ReportingMerger,
+        deletionApplier: DeletionApplier? = nil
+    ) {
+        if let b = builder { builders[recordType] = b }
+        mergers[recordType] = reportingMerger
         if let d = deletionApplier { deleters[recordType] = d }
     }
 
@@ -66,7 +86,8 @@ final class SyncCoreHydrators {
         builders[recordType] != nil
     }
 
-    func mergeRemote(_ record: PortableRecord) async {
+    @discardableResult
+    func mergeRemote(_ record: PortableRecord) async -> SyncMergeOutcome {
         // Honour the same per-category upload toggle on the inbound side.
         // If the user has turned off, say, Memory Files in iCloud Sync
         // settings, this device should neither push local writes nor
@@ -75,10 +96,10 @@ final class SyncCoreHydrators {
         // SyncDeviceV2 / unknown record types pass through (same rule as
         // UploadPolicy.allowsRecordType).
         guard UploadPolicy.allowsRecordType(record.id.type) else {
-            return
+            return .unchanged
         }
-        guard let m = mergers[record.id.type] else { return }
-        await m(record)
+        guard let m = mergers[record.id.type] else { return .unchanged }
+        return await m(record)
     }
 
     func applyRemoteDeletion(_ id: SyncRecordID) async {
@@ -99,3 +120,24 @@ final class SyncCoreHydrators {
         Array(Set(builders.keys).union(mergers.keys).union(deleters.keys)).sorted()
     }
 }
+
+// BEGIN SyncMergeOutcome
+/// [T-sync-apply-idempotent] What applying one inbound record did locally.
+/// Field logs 2026-10-14: fetchRecentV2 re-pulled ~2,000 ProviderModelEntryV3
+/// every 2 minutes; nearly all hit the LWW / tombstone guards and wrote
+/// nothing, yet each counted as "applied", so every 50-record slice posted
+/// .cloudSyncDidFetchChanges and the open conversation reloaded.
+enum SyncMergeOutcome: Equatable {
+    case applied
+    case unchanged
+
+    /// Tally a slice: only records that changed local state count as applied.
+    static func tally(_ outcomes: [SyncMergeOutcome]) -> (applied: Int, unchanged: Int) {
+        let applied = outcomes.filter { $0 == .applied }.count
+        return (applied, outcomes.count - applied)
+    }
+
+    /// Whether a batch should post .cloudSyncDidFetchChanges.
+    static func shouldNotify(applied: Int) -> Bool { applied > 0 }
+}
+// END SyncMergeOutcome

@@ -106,16 +106,18 @@ if let e = fm.enumerator(at: ios, includingPropertiesForKeys: nil) {
     for case let u as URL in e where u.pathExtension == "swift" && !u.path.contains("/MinisTests/") && !u.path.contains("/build/") {
         let text = (try? String(contentsOf: u, encoding: .utf8)) ?? ""
         if text.range(of: #"isIdleTimerDisabled\s*=[^=]"#, options: .regularExpression) != nil,
-           u.lastPathComponent != "IdleTimerLease.swift" {
+           u.lastPathComponent != "IdleTimerLease.swift",
+           // The Shared/Platform shim forwards the lease's write to UIKit / AppKit.
+           u.lastPathComponent != "AppLifecycle.swift" {
             writers.append(u.lastPathComponent)
         }
     }
 }
 check("only IdleTimerLease writes isIdleTimerDisabled (found: \(writers))", writers.isEmpty)
 check("the lease writes the flag from the holder set",
-      lease.contains("let want = !holders.isEmpty") && lease.contains("UIApplication.shared.isIdleTimerDisabled = want"))
+      lease.contains("let want = !holders.isEmpty") && lease.contains("AppLifecycle.isIdleTimerDisabled = want"))
 check("the lease compares with the live system value (corrects a system reset)",
-      lease.contains("guard UIApplication.shared.isIdleTimerDisabled != want else { return }"))
+      lease.contains("guard AppLifecycle.isIdleTimerDisabled != want else { return }"))
 check("Keep Screen Awake holds its own lease",
       keep.contains("IdleTimerLease.set(.keepScreenAwake, held: shouldHoldLock, reason: reason)"))
 check("leases are re-applied on foreground, in the deferred path",

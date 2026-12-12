@@ -133,7 +133,6 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.RadioButtonChecked
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import com.openminis.app.BuildConfig
 import com.openminis.app.R
@@ -278,6 +277,8 @@ import com.openminis.app.ui.components.DecorativeSpinner
 import com.openminis.app.ui.components.rememberDecorativeTick
 import com.openminis.app.ui.components.decorativePhase
 import androidx.compose.ui.draw.drawWithCache
+import com.openminis.app.ui.components.MenuSymbols
+import com.openminis.app.ui.components.MenuItemIcon
 
 @Composable
 internal fun AssistantHeader() {
@@ -294,14 +295,21 @@ internal fun AssistantHeader() {
     // divergence impossible rather than merely unlikely.
     val soulMeta by com.openminis.app.agent.SoulStore.cachedMetadata.collectAsState()
     val displayName = soulMeta.name.ifBlank { com.openminis.app.agent.SoulMetadata.DEFAULT.name }
+    val headerContext = androidx.compose.ui.platform.LocalContext.current
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
-            // [T-android-user-assistant-spacing-16] top=10 so the
-            // User→Assistant boundary reads ~16dp: user-bubble bottom(4) +
-            // LazyColumn spacedBy(2) + this top(10) = 16. The header→body gap
-            // inside the turn is unaffected (that's this row's bottom=2).
-            .padding(top = 10.dp, bottom = 2.dp),
+            // [PAR-261116-02] A tap on the assistant's icon or name opens
+            // Settings > Soul, as on iOS - in the chat and on a sub agent's
+            // transcript (iOS FIX-261115-07). The row is only as wide as the
+            // icon and the name, and a clickable adds no size, so the measured
+            // row height is what it was.
+            .clip(androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
+            .clickable(onClickLabel = displayName) { openUserProfileSettings(headerContext) }
+            // [UI-261101-06] The User→Assistant gap is LazyColumn spacedBy(2) +
+            // this top, about 13dp to the glyphs. The header→body gap inside the
+            // turn is unaffected (that's this row's bottom=2).
+            .padding(top = 5.2.dp, bottom = 2.dp),
     ) {
         val sparkleGradient = Brush.linearGradient(
             colors = listOf(SparkleColor1, SparkleColor2),
@@ -326,6 +334,41 @@ internal fun AssistantHeader() {
 }
 
 /**
+ * [FIX-261116-06] The "Show full thinking" entry of a thinking block: when it
+ * is offered and how large its target is. The limits are the ones
+ * [ThinkingBlock] has always used; they are named here so a test can state
+ * the rule.
+ */
+internal object ThinkingFullEntry {
+    /** The inline block shows the last this many characters. */
+    const val WINDOW_CHARS = 8000
+
+    /** Past this the block is not drawn inline at all; its header opens the viewer. */
+    const val HARD_CAP_CHARS = 100_000
+
+    /** The entry line's least height: Material's minimum touch target. */
+    val MIN_HEIGHT = 48.dp
+
+    /** The line's text is 11 sp with 4 dp above and below: about this tall at font scale 1. */
+    val LABEL_HEIGHT = 23.dp
+
+    /** Between the inline body and the header row above it ([ThinkingBlock]'s `padding(top = 6.dp)`). */
+    val BODY_TOP_GAP = 6.dp
+
+    /** Blank between the header row and the centred label: a tap this far too high still hits the entry. */
+    val clearanceAboveLabel get() = (MIN_HEIGHT - LABEL_HEIGHT) / 2 + BODY_TOP_GAP
+
+    /** The line under the header ("Showing last N of M characters") is shown. */
+    fun hintShown(charCount: Int): Boolean = charCount > WINDOW_CHARS && charCount <= HARD_CAP_CHARS
+
+    /** That line is the entry: a finished block that shows only its tail. Never while it streams. */
+    fun inlineEntryShown(charCount: Int, isStreaming: Boolean): Boolean = hintShown(charCount) && !isStreaming
+
+    /** Over the hard cap the header row is the entry, once the block has finished. */
+    fun headerOpensViewer(charCount: Int, isStreaming: Boolean): Boolean = charCount > HARD_CAP_CHARS && !isStreaming
+}
+
+/**
  * [T-android-usage-capsule-time] Token usage for a finished assistant turn,
  * plus the wall-clock time it finished — "ctx:57k in:2 out:408 cache:57k 22:30".
  *
@@ -339,12 +382,14 @@ internal fun AssistantHeader() {
  * any user message.
  */
 /**
- * [UI-261025-11] The time under a reply: 24-hour HH:mm today, with the date in
- * front on any other day - the month and day this year, the year too before
- * that (users asked which day a reply in a long chat came from). The date
- * follows [locale]'s order and month names; the time stays 24-hour with
- * Latin digits in every locale (a locale-formatted time could render 12-hour
- * with AM/PM). Both are the device's time zone.
+ * [UI-261025-11] The time under a reply, with the date in front - the month
+ * and day this year, the year too before that (users asked which day a reply
+ * in a long chat came from). [UI-261108-06] Today's replies carry the month
+ * and day as well ("Oct 25 09:05", "10月25日 09:05"): a bare HH:mm left the
+ * day to be guessed once a chat spans midnight. The date follows [locale]'s
+ * order and month names; the time stays 24-hour with Latin digits in every
+ * locale (a locale-formatted time could render 12-hour with AM/PM). Both are
+ * the device's time zone.
  */
 internal fun formatReplyClock(
     epochMs: Long,
@@ -355,7 +400,6 @@ internal fun formatReplyClock(
     val at = java.time.Instant.ofEpochMilli(epochMs).atZone(zone)
     val now = java.time.Instant.ofEpochMilli(nowMs).atZone(zone)
     val time = java.time.format.DateTimeFormatter.ofPattern("HH:mm", java.util.Locale.US).format(at)
-    if (at.toLocalDate() == now.toLocalDate()) return time
     val skeleton = if (at.year == now.year) "MMMd" else "yMMMd"
     val pattern = android.text.format.DateFormat.getBestDateTimePattern(locale, skeleton)
     return java.time.format.DateTimeFormatter.ofPattern(pattern, locale).format(at) + " " + time
@@ -386,7 +430,9 @@ internal fun UsageCapsule(usage: ChatTokenUsage?, completedAt: Long?) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         modifier = Modifier
-            .padding(top = 2.dp, bottom = 2.dp)
+            // [UI-261101-06] bottom=8: the next user bubble can sit up to 4.5dp up into
+            // the row above, and this row is only there while shown.
+            .padding(top = 2.dp, bottom = 8.dp)
             // Capsule: pill shape, 8dp / 3dp padding.
             //
             // [T-android-usage-capsule-tint] The fill is derived from the
@@ -865,7 +911,7 @@ internal fun ToolCallPill(
     // without pushing the duration out of view. Title takes the remaining
     // space via weight(1f), duration stays fixed-width (softWrap=false).
     Row(modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
-      Box(modifier = Modifier.weight(1f, fill = false)) {
+      Box(modifier = Modifier.weight(1f, fill = false).toolCapsuleCap().previewTuckTail()) {
         Row(
             modifier = Modifier
                 .background(
@@ -1008,21 +1054,21 @@ internal fun ToolCallPill(
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.tool_longpress_rerun_from_here)) },
                     onClick = { showToolMenu = false; onRerunFromHere() },
-                    leadingIcon = { Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    leadingIcon = { MenuItemIcon(MenuSymbols.Refresh) },
                 )
             }
             if (onCopyDetails != null) {
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.tool_longpress_copy_details)) },
                     onClick = { showToolMenu = false; onCopyDetails() },
-                    leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    leadingIcon = { MenuItemIcon(MenuSymbols.ContentCopy) },
                 )
             }
             if (onSearchInChat != null) {
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.chat_search_in_chat)) },
                     onClick = { showToolMenu = false; onSearchInChat() },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    leadingIcon = { MenuItemIcon(MenuSymbols.Search) },
                 )
             }
         }
@@ -1124,8 +1170,8 @@ internal fun ThinkingBlock(block: AssistantBlock, isStreaming: Boolean, isLast: 
     //    viewer ([#467] ThinkingFullDialog; it replaced a TextView dialog).
     //  • otherwise: render only the last WINDOW chars (tail) — capping layout
     //    cost to O(WINDOW) regardless of total length.
-    val thinkingWindowSize = 8000
-    val thinkingHardCap = 100_000
+    val thinkingWindowSize = ThinkingFullEntry.WINDOW_CHARS
+    val thinkingHardCap = ThinkingFullEntry.HARD_CAP_CHARS
     val overHardCap = charCount > thinkingHardCap
     // [#467] The full-thinking viewer opens only once the block has stopped
     // streaming: while tokens arrive the text keeps changing and chunking it
@@ -1143,7 +1189,7 @@ internal fun ThinkingBlock(block: AssistantBlock, isStreaming: Boolean, isLast: 
             .padding(horizontal = 12.dp, vertical = 8.dp),
     ) {
         Box {
-            DropdownMenu(expanded = showThinkingMenu, onDismissRequest = { showThinkingMenu = false }) {
+            com.openminis.app.ui.components.GlassOrMaterialMenu(expanded = showThinkingMenu, onDismissRequest = { showThinkingMenu = false }) {
                 val on = autoExpandThinkingEnabled(context)
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.appearance_auto_expand_thinking_title)) },
@@ -1325,7 +1371,35 @@ internal fun ThinkingBlock(block: AssistantBlock, isStreaming: Boolean, isLast: 
                     .verticalScroll(scrollState),
             ) {
                 if (isTruncated) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    // [FIX-261116-06] The whole line - the hint and "Show
+                    // full thinking" - is the entry: full width and at least
+                    // 48 dp tall (iOS FIX-261116-05, a5053f9b0). It was the
+                    // 11 sp link alone with 4 dp above and below it, about
+                    // 23 dp tall and as wide as its two or three words, right
+                    // under the header row, whose whole width folds the
+                    // block: a tap a little high closed the block instead of
+                    // opening the text. The label is centred in the line, so
+                    // it now stands about 16 dp clear of the line's top edge
+                    // and 22 dp below the header. Fonts and colours are as
+                    // they were. While the block streams the line is the
+                    // hint alone and is not a button, as before.
+                    val showFullLabel = stringResource(R.string.thinking_show_full)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = if (!canOpenFull) Modifier else Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = ThinkingFullEntry.MIN_HEIGHT)
+                            .clickable(
+                                onClickLabel = showFullLabel,
+                                role = androidx.compose.ui.semantics.Role.Button,
+                            ) {
+                                com.openminis.app.logging.AppLogger.info(
+                                    "ThinkingFull",
+                                    "[ThinkingFull] entry tapped block=${block.id} chars=$charCount",
+                                )
+                                showFullContent = true
+                            },
+                    ) {
                         Text(
                             text = stringResource(
                                 R.string.thinking_truncated_hint,
@@ -1344,14 +1418,13 @@ internal fun ThinkingBlock(block: AssistantBlock, isStreaming: Boolean, isLast: 
                         // [#467] The cut-off start is otherwise out of reach.
                         if (canOpenFull) {
                             Spacer(modifier = Modifier.width(8.dp))
+                            // No tap of its own: the line around it is the target.
                             Text(
-                                text = stringResource(R.string.thinking_show_full),
+                                text = showFullLabel,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = thinkingBlue,
-                                modifier = Modifier
-                                    .clickable { showFullContent = true }
-                                    .padding(vertical = 4.dp),
+                                modifier = Modifier.padding(vertical = 4.dp),
                             )
                         }
                     }
@@ -1361,6 +1434,11 @@ internal fun ThinkingBlock(block: AssistantBlock, isStreaming: Boolean, isLast: 
                     fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f),
                     lineHeight = 19.sp,
+                    // [FEAT-261105-14] Each paragraph aligns to its own start
+                    // (theme content direction): Arabic/Persian thinking sits
+                    // right. Full width so a one-line RTL paragraph can.
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Start,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         }

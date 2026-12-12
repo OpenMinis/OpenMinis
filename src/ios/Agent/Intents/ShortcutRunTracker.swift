@@ -1,5 +1,4 @@
 import Foundation
-import UIKit
 import UserNotifications
 
 private let logger = AppLogger(category: "ShortcutDiag")
@@ -53,7 +52,7 @@ enum ShortcutRunTracker {
         eagerKeepAliveArmed: Bool,
         eagerKeepAliveSkippedReason: String?
     ) {
-        let bka = BackgroundKeepAliveManager.shared
+        let bka = KeepAlive.self
         let enhancedOn = bka.enhancedBackgroundEnabled
         let bgSpeakOn = bka.backgroundSpeakEnabled
         let effective = bka.enhancedBackgroundEffective
@@ -128,7 +127,7 @@ enum ShortcutRunTracker {
             logger.info("[ShortcutDiag] pending SKIPPED intent=\(intent) session=\(sessionId.prefix(8)) reason=asyncMode(waitForResult=false)")
             return ""
         }
-        let bka = BackgroundKeepAliveManager.shared
+        let bka = KeepAlive.self
         let record = PendingRecord(
             id: UUID().uuidString,
             intent: intent,

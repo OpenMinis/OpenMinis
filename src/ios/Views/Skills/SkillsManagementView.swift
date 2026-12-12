@@ -6,7 +6,9 @@
 //
 
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#endif
 import UniformTypeIdentifiers
 
 /// Sort options for the skills list. Mirrors the file browser's sort menu
@@ -89,6 +91,7 @@ struct SkillsManagementView: View {
                                     .foregroundStyle(.secondary)
                                     .lineLimit(2)
                             }
+                            SkillPromptLengthNote(description: skill.description, triggers: skill.triggers)
                         }
                         Spacer()
                         Toggle("", isOn: Binding(
@@ -98,7 +101,8 @@ struct SkillsManagementView: View {
                         .labelsHidden()
                     }
                 }
-                .modifier(SkillSourceURLContextMenu(url: skill.importSource.copyableURL) {
+                .modifier(SkillSourceURLContextMenu(url: skill.importSource.copyableURL,
+                                                    folder: store.skillDirectoryURL(for: skill.id)) {
                     showToast(AppLocalized("Source URL copied"))
                 })
             }
@@ -234,17 +238,31 @@ struct SkillSourceURLContextMenu: ViewModifier {
     let url: String?
     /// Menu title; the in-chat MCP detail reuses this for "Copy URL".
     var title: String = AppLocalized("Copy Source URL")
+    /// [FEAT-261108-05] The skill's folder: adds "Show in Finder" where the
+    /// platform has one (the Mac; SETTINGS_PARITY #8). Nil elsewhere.
+    var folder: URL? = nil
     let onCopied: () -> Void
 
+    private var reveal: URL? { AppLifecycle.canRevealInFinder ? folder : nil }
+
     func body(content: Content) -> some View {
-        if let url {
+        if url != nil || reveal != nil {
             content.contextMenu {
-                Button {
-                    UIPasteboard.general.string = url
-                    UINotificationFeedbackGenerator().notificationOccurred(.success)
-                    onCopied()
-                } label: {
-                    Label(title, systemImage: "link")
+                if let url {
+                    Button {
+                        Pasteboard.string = url
+                        Haptics.notify(.success)
+                        onCopied()
+                    } label: {
+                        Label(title, systemImage: "link")
+                    }
+                }
+                if let reveal {
+                    Button {
+                        AppLifecycle.revealInFinder(reveal)
+                    } label: {
+                        Label(AppLocalized("Show in Finder"), systemImage: "folder")
+                    }
                 }
             }
         } else {
@@ -279,6 +297,8 @@ private struct ImportSkillSheet: View {
                     }
                 }
                 .pickerStyle(.segmented)
+                // A segmented picker shows its label beside the segments on the Mac.
+                .labelsHidden()
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets())
                 .padding(.horizontal)
@@ -297,13 +317,14 @@ private struct ImportSkillSheet: View {
                     Section("SKILL.md Content") {
                         TextEditor(text: $pastedContent)
                             .font(.system(.caption, design: .monospaced))
+                            .keepsLeftToRight()  // [FEAT-261105-11]
                             .frame(minHeight: 200)
                     }
 
                 case .file:
                     Section(footer: Text(AppLocalized("Supports SKILL.md, .skill, and .zip files."))) {
                         Button(AppLocalized("Choose File…")) {
-                            showFilePicker = true
+                            SkillFileDocumentPicker.choose(present: { showFilePicker = true }, onImport: importPicked)
                         }
                     }
                 }
@@ -319,10 +340,10 @@ private struct ImportSkillSheet: View {
             .navigationTitle(AppLocalized("Import Skill"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItem(placement: .sheetCancel) {
                     Button(AppLocalized("Cancel")) { dismiss() }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .sheetConfirm) {
                     if importMode != .file {
                         Button(AppLocalized("Import")) { performImport() }
                             .disabled(isImporting || (importMode == .url ? urlText.isEmpty : pastedContent.isEmpty))
@@ -337,21 +358,24 @@ private struct ImportSkillSheet: View {
                 }
             }
             .sheet(isPresented: $showFilePicker) {
-                SkillFileDocumentPicker { result in
-                    do {
-                        switch result {
-                        case .text(let content):
-                            _ = try SkillStore.shared.importSkill(content: content, source: .file)
-                        case .archiveURL(let url):
-                            _ = try SkillStore.shared.importFromArchive(at: url)
-                            try? FileManager.default.removeItem(at: url)
-                        }
-                        dismiss()
-                    } catch {
-                        errorMessage = error.localizedDescription
-                    }
-                }
+                SkillFileDocumentPicker(onImport: importPicked)
             }
+        }
+        .settingsSheetForm()
+    }
+
+    private func importPicked(_ result: SkillFilePickResult) {
+        do {
+            switch result {
+            case .text(let content):
+                _ = try SkillStore.shared.importSkill(content: content, source: .file)
+            case .archiveURL(let url):
+                _ = try SkillStore.shared.importFromArchive(at: url)
+                try? FileManager.default.removeItem(at: url)
+            }
+            dismiss()
+        } catch {
+            errorMessage = error.localizedDescription
         }
     }
 
@@ -386,16 +410,39 @@ private enum SkillFilePickResult {
     case archiveURL(URL)
 }
 
+/// The file types the skill import picker offers: text, zip, and `.skill`
+/// (a zip with its own extension).
+private func skillImportTypes() -> [UTType] {
+    var types: [UTType] = [.plainText, .zip]
+    if let skillType = UTType(filenameExtension: "skill", conformingTo: .zip) { types.append(skillType) }
+    return types
+}
+
+/// A picked file as the importer takes it: an archive copied to temp (so it
+/// outlives the security scope), or a text file's contents.
+private func skillFilePick(_ url: URL) -> SkillFilePickResult? {
+    let accessed = url.startAccessingSecurityScopedResource()
+    defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+    let ext = url.pathExtension.lowercased()
+    if ext == "zip" || ext == "skill" {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(url.lastPathComponent)
+        try? FileManager.default.removeItem(at: tmp)
+        return (try? FileManager.default.copyItem(at: url, to: tmp)) != nil ? .archiveURL(tmp) : nil
+    }
+    return (try? String(contentsOf: url, encoding: .utf8)).map(SkillFilePickResult.text)
+}
+
+#if os(iOS)
 private struct SkillFileDocumentPicker: UIViewControllerRepresentable {
     let onImport: (SkillFilePickResult) -> Void
 
+    /// iOS presents the document picker as a sheet.
+    static func choose(present: () -> Void, onImport: @escaping (SkillFilePickResult) -> Void) {
+        present()
+    }
+
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        var types: [UTType] = [.plainText, .zip]
-        // .skill files are zip archives with a custom extension
-        if let skillType = UTType(filenameExtension: "skill", conformingTo: .zip) {
-            types.append(skillType)
-        }
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: types)
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: skillImportTypes())
         picker.delegate = context.coordinator
         return picker
     }
@@ -409,24 +456,36 @@ private struct SkillFileDocumentPicker: UIViewControllerRepresentable {
         init(onImport: @escaping (SkillFilePickResult) -> Void) { self.onImport = onImport }
 
         func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            guard let url = urls.first else { return }
-            let accessed = url.startAccessingSecurityScopedResource()
-            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-
-            let ext = url.pathExtension.lowercased()
-            if ext == "zip" || ext == "skill" {
-                // Copy to temp so we can access after security scope ends
-                let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(url.lastPathComponent)
-                try? FileManager.default.removeItem(at: tmp)
-                if let _ = try? FileManager.default.copyItem(at: url, to: tmp) {
-                    onImport(.archiveURL(tmp))
-                }
-            } else if let content = try? String(contentsOf: url, encoding: .utf8) {
-                onImport(.text(content))
-            }
+            guard let url = urls.first, let result = skillFilePick(url) else { return }
+            onImport(result)
         }
     }
 }
+#else
+/// The Mac's open panel, shown as the sheet appears; the sheet closes after.
+/// Import Skill does not present it: there `choose` runs the panel itself.
+private struct SkillFileDocumentPicker: View {
+    let onImport: (SkillFilePickResult) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    /// The Mac runs the open panel straight from the button: a sheet nested
+    /// in the Import Skill sheet never opens there.
+    static func choose(present: () -> Void, onImport: @escaping (SkillFilePickResult) -> Void) {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = skillImportTypes()
+        if panel.runModal() == .OK, let url = panel.url, let result = skillFilePick(url) { onImport(result) }
+    }
+
+    var body: some View {
+        Color.clear.frame(width: 1, height: 1).onAppear {
+            let panel = NSOpenPanel()
+            panel.allowedContentTypes = skillImportTypes()
+            if panel.runModal() == .OK, let url = panel.url, let result = skillFilePick(url) { onImport(result) }
+            dismiss()
+        }
+    }
+}
+#endif
 
 // MARK: - Settings-style row icon
 
@@ -450,6 +509,41 @@ private struct SettingsActionIcon: View {
 }
 
 // MARK: - Skill Detail View
+
+/// [FEAT-261107-01] (OpenMinis#531) A visible note when a skill's
+/// description or triggers are longer than what the model is shown
+/// (`SkillPromptText` limits): the current length over the limit, and - on
+/// the detail page - that the part past it never reaches the model.
+private struct SkillPromptLengthNote: View {
+    let description: String
+    let triggers: [String]
+    var explains = false
+
+    var body: some View {
+        let descCount = description.count
+        let trigCount = SkillPromptText.triggersLength(triggers)
+        let descLimit = SkillPromptText.descriptionLimit
+        let trigLimit = SkillPromptText.triggersLimit
+        let descOver = descCount > descLimit
+        let trigOver = trigCount > trigLimit
+        if descOver || trigOver {
+            VStack(alignment: .leading, spacing: 2) {
+                if descOver {
+                    Label("Description \(descCount)/\(descLimit)", systemImage: "exclamationmark.triangle")
+                }
+                if trigOver {
+                    Label("Triggers \(trigCount)/\(trigLimit)", systemImage: "exclamationmark.triangle")
+                }
+                if explains {
+                    Text("The model only sees the first \(descLimit) characters of the description and \(trigLimit) of the triggers. The rest is cut off.")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(.orange)
+        }
+    }
+}
 
 private struct SkillDetailView: View {
     let skillId: String
@@ -551,6 +645,16 @@ private struct SkillDetailView: View {
                         }
                     }
                     LabeledContent("Version", value: skill.version)
+                    // [FEAT-261107-01] What the model is told besides the name.
+                    if !skill.triggers.isEmpty {
+                        LabeledContent(AppLocalized("Triggers")) {
+                            Text(skill.triggers.joined(separator: ", "))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.trailing)
+                        }
+                    }
+                    SkillPromptLengthNote(description: skill.description, triggers: skill.triggers, explains: true)
                     if let modDate = latestFileModDate {
                         LabeledContent("Last Modified") {
                             Text(Self.relativeTime(modDate))
@@ -670,6 +774,7 @@ private struct SkillDetailView: View {
                     Section("Description") {
                         Text(bodyPreview)
                             .font(.system(.caption, design: .monospaced))
+                            .keepsLeftToRight()  // [FEAT-261105-11]
                             .foregroundStyle(.secondary)
                             .lineLimit(nil)
                     }
@@ -914,8 +1019,14 @@ private struct SkillFileDetailView: View {
 
     @ObservedObject private var store = SkillStore.shared
     @State private var content: String = ""
-    @State private var hasChanges = false
+    /// [FIX-261105-03] The text as it is on disk (last load or save). Save
+    /// shows only when the editor differs from it. The old `hasChanges` flag
+    /// flipped in `onChange(of: content)`, and loading the file in onAppear
+    /// is itself a change, so Save appeared before any edit.
+    @State private var savedContent: String = ""
     @State private var saveError: String?
+
+    private var hasChanges: Bool { content != savedContent }
 
     private var fileName: String {
         (relativePath as NSString).lastPathComponent
@@ -924,8 +1035,8 @@ private struct SkillFileDetailView: View {
     var body: some View {
         TextEditor(text: $content)
             .font(.system(.caption, design: .monospaced))
+            .keepsLeftToRight()  // [FEAT-261105-11] skill file source
             .padding(.horizontal, 8)
-            .onChange(of: content) { _ in hasChanges = true }
             .overlay(alignment: .bottom) {
                 if let saveError {
                     Text(saveError)
@@ -946,15 +1057,21 @@ private struct SkillFileDetailView: View {
                 }
             }
             .onAppear {
-                content = store.readSkillFile(skillId, relativePath: relativePath) ?? ""
+                let loaded = store.readSkillFile(skillId, relativePath: relativePath) ?? ""
+                savedContent = loaded
+                content = loaded
             }
     }
 
     private func save() {
         do {
             try store.writeSkillFile(skillId, relativePath: relativePath, content: content)
-            hasChanges = false
+            savedContent = content
             saveError = nil
+            // [FIX-261104-33] Confirm the write, as the GLOBAL.md editor does.
+            // The editor stays open and only the Save button disappears, which
+            // users read as "nothing happened".
+            MinisToast.show(AppLocalized("Saved"))
         } catch {
             saveError = error.localizedDescription
         }
@@ -1143,6 +1260,25 @@ private class SkillBrowserCoordinator: ObservableObject {
 
 // MARK: - WKWebView Wrapper
 
+/// Tracks the web view's URL (GitHub is a single-page app that uses pushState).
+private final class SkillBrowserWebViewDelegate: NSObject {
+    let coordinator: SkillBrowserCoordinator
+    private var urlObservation: NSKeyValueObservation?
+
+    init(coordinator: SkillBrowserCoordinator) {
+        self.coordinator = coordinator
+    }
+
+    func observe(_ webView: WKWebView) {
+        urlObservation = webView.observe(\.url, options: [.new]) { [weak self] wv, _ in
+            Task { @MainActor in
+                self?.coordinator.updateURL(wv.url)
+            }
+        }
+    }
+}
+
+#if os(iOS)
 private struct SkillBrowserWebView: UIViewRepresentable {
     let coordinator: SkillBrowserCoordinator
 
@@ -1163,28 +1299,34 @@ private struct SkillBrowserWebView: UIViewRepresentable {
 
     func updateUIView(_ webView: WKWebView, context: Context) {}
 
-    func makeCoordinator() -> WebViewDelegate {
-        WebViewDelegate(coordinator: coordinator)
-    }
-
-    class WebViewDelegate: NSObject {
-        let coordinator: SkillBrowserCoordinator
-        private var urlObservation: NSKeyValueObservation?
-
-        init(coordinator: SkillBrowserCoordinator) {
-            self.coordinator = coordinator
-        }
-
-        func observe(_ webView: WKWebView) {
-            urlObservation = webView.observe(\.url, options: [.new]) { [weak self] wv, _ in
-                Task { @MainActor in
-                    self?.coordinator.updateURL(wv.url)
-                }
-            }
-        }
+    func makeCoordinator() -> SkillBrowserWebViewDelegate {
+        SkillBrowserWebViewDelegate(coordinator: coordinator)
     }
 }
+#else
+/// The Mac's web view: Safari's desktop pages, the same URL tracking.
+private struct SkillBrowserWebView: NSViewRepresentable {
+    let coordinator: SkillBrowserCoordinator
 
+    func makeNSView(context: Context) -> WKWebView {
+        let webView = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        webView.allowsBackForwardNavigationGestures = true
+        context.coordinator.observe(webView)
+        if let url = URL(string: "https://github.com/OpenMinis/MinisSkills") {
+            webView.load(URLRequest(url: url))
+        }
+        return webView
+    }
+
+    func updateNSView(_ webView: WKWebView, context: Context) {}
+
+    func makeCoordinator() -> SkillBrowserWebViewDelegate {
+        SkillBrowserWebViewDelegate(coordinator: coordinator)
+    }
+}
+#endif
+
+#if os(iOS)
 // MARK: - File Activity Item Source
 
 /// Vends a local file (e.g. an exported skill `.zip`) to the share sheet with
@@ -1258,4 +1400,30 @@ private struct ActivityView: UIViewControllerRepresentable {
 
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
+#else
+/// The Mac's share sheet for an exported skill: the file, the system share
+/// menu and Show in Finder; Done closes it.
+private struct ActivityView: View {
+    let activityItems: [Any]
+    var onDismiss: (() -> Void)?
+    @Environment(\.dismiss) private var dismiss
 
+    var body: some View {
+        let url = activityItems.compactMap { $0 as? URL }.first
+        VStack(alignment: .leading, spacing: 12) {
+            if let url { Label(url.lastPathComponent, systemImage: "doc.zipper").font(.headline) }
+            HStack {
+                if let url {
+                    ShareLink(item: url)
+                    Button(String(localized: "Show in Finder")) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                }
+                Spacer()
+                Button(String(localized: "Done")) { dismiss() }.keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(minWidth: 380)
+        .onDisappear { onDismiss?() }
+    }
+}
+#endif

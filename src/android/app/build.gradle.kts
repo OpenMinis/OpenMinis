@@ -1,4 +1,8 @@
+import java.security.MessageDigest
+import java.time.LocalDateTime
 import java.util.Properties
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 plugins {
     id("com.android.application")
@@ -22,6 +26,15 @@ val appCustomization = Properties().apply {
 fun customizationValue(key: String): String =
     (appCustomization.getProperty(key) ?: "").replace("\"", "\\\"")
 
+// [FEAT-261115-06] Usage statistics are configured at build time only: the
+// endpoint and this version's signing key come from the Gradle property or the
+// environment variable of the same name, and both default to "". With either
+// one empty the statistics client does nothing at all (see
+// com.openminis.app.stats.StatsSettings). Neither value is ever in the source.
+fun statsBuildValue(name: String): String =
+    ((findProperty(name) as String?) ?: System.getenv(name) ?: "")
+        .trim().replace("\\", "\\\\").replace("\"", "\\\"")
+
 android {
     namespace = "com.openminis.app"
     // [T-android-dynamic-island] Bumped 35→36 so the Android 16 (Baklava)
@@ -36,14 +49,15 @@ android {
         applicationId = "com.openminis.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 37
-        versionName = "1.15"
+        versionCode = 48
+        versionName = "1.16-beta.10"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         // DEV_TOOLS gates the on-device developer tooling (127.0.0.1:5321
         // debug server, LLM request log, StreamJitterProbe markers). It is
-        // true for `debug` AND for the `perf` build type below, false for
+        // true for `debug` and, by default, the `perf` build type below;
+        // `perf` can opt out with -Pminis.perfDevTools=false. False for
         // `release`. Kept separate from BuildConfig.DEBUG so a non-debuggable
         // build can still carry the tooling.
         buildConfigField("boolean", "DEV_TOOLS", "false")
@@ -66,6 +80,20 @@ android {
         buildConfigField("String", "RELEASE_REPO", "\"OpenMinis/OpenMinis\"")
         buildConfigField("String", "UPDATE_CHANNEL", "\"stable\"")
 
+        // [FEAT-261115-06] Usage statistics; empty unless the build injects them.
+        buildConfigField("String", "STATS_ENDPOINT", "\"${statsBuildValue("MINIS_STATS_ENDPOINT")}\"")
+        buildConfigField("String", "STATS_VERSION_KEY", "\"${statsBuildValue("MINIS_STATS_VERSION_KEY")}\"")
+        // [FEAT-261115-11] The privacy policy page "Learn more" links to (https
+        // only); empty shows a "link to come" line instead.
+        // [FEAT-261115-12] Dev builds only: a shorter round interval in seconds
+        // for verification (min 60). Ignored unless the channel is dev, and
+        // forced empty for release builds below.
+        buildConfigField("String", "STATS_NEXT_AFTER", "\"${statsBuildValue("MINIS_STATS_NEXT_AFTER")}\"")
+        buildConfigField("String", "STATS_PRIVACY_URL", "\"${statsBuildValue("MINIS_STATS_PRIVACY_URL")}\"")
+        // The channel the statistics report: dev for debug / perf, release or
+        // beta (a -beta versionName) for release builds; set per build type below.
+        buildConfigField("String", "STATS_CHANNEL", "\"dev\"")
+
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
@@ -85,9 +113,45 @@ android {
         }
     }
 
+    // [CHORE-261114-01] Release signing from a keystore outside the repo.
+    // It holds the SAME key and certificate as the debug keystore that signed
+    // every published build; only the alias and the password differ. Never
+    // change the certificate subject (or generate a new key): Android refuses
+    // to install an update signed by a different certificate, so every
+    // existing user would have to uninstall first and lose their data.
+    // Used only when both the path and the password are in the environment;
+    // otherwise `release` and `perf` keep the debug config, so a machine
+    // without the keystore builds as before. A missing variable never fails
+    // the configuration phase.
+    val minisKeystorePath = System.getenv("MINIS_KEYSTORE_PATH").orEmpty()
+    val minisKeystorePassword = System.getenv("MINIS_KEYSTORE_PASSWORD").orEmpty()
+    val minisSigning = minisKeystorePath.isNotEmpty() && minisKeystorePassword.isNotEmpty()
+    signingConfigs {
+        if (minisSigning) {
+            create("minis") {
+                storeFile = file(minisKeystorePath)
+                storePassword = minisKeystorePassword
+                keyAlias = System.getenv("MINIS_KEY_ALIAS")?.takeIf { it.isNotEmpty() } ?: "minis"
+                keyPassword = minisKeystorePassword
+            }
+        }
+    }
+    val releaseSigning = signingConfigs.getByName(if (minisSigning) "minis" else "debug")
+    // `debug` signs with the same keystore when it is available, so a debug
+    // build made on the maintainer's machine no longer depends on the
+    // per-machine ~/.android/debug.keystore. Stricter than release on
+    // purpose: the file must also exist, so a stale path falls back to the
+    // Android default debug signing instead of failing a debug build.
+    // Without the variables nothing is assigned and `debug` is exactly the
+    // Android default, which is what an outside contributor gets.
+    val minisDebugSigning = minisSigning && file(minisKeystorePath).isFile
+
     buildTypes {
         getByName("debug") {
             buildConfigField("boolean", "DEV_TOOLS", "true")
+            if (minisDebugSigning) {
+                signingConfig = signingConfigs.getByName("minis")
+            }
         }
         // `perf`: the debug variant minus android:debuggable. ART refuses to
         // AOT-compile a debuggable app (`cmd package compile -m speed`
@@ -97,14 +161,18 @@ android {
         // on `debug` therefore do not represent what users run. `perf` keeps
         // the debug server and probes (DEV_TOOLS) so the measurement harness
         // works, but is profileable/AOT-compilable like a release build.
-        // Same debug signing key as release, so it installs in place.
+        // -Pminis.perfDevTools=false removes developer instrumentation while
+        // retaining a profileable build for measuring ordinary app work.
+        // Same signing config as release, so it installs in place.
         create("perf") {
             initWith(getByName("debug"))
             isDebuggable = false
             isProfileable = true
             matchingFallbacks += listOf("debug")
-            buildConfigField("boolean", "DEV_TOOLS", "true")
-            signingConfig = signingConfigs.getByName("debug")
+            val perfDevTools = providers.gradleProperty("minis.perfDevTools")
+                .map { it.toBooleanStrict() }.getOrElse(true)
+            buildConfigField("boolean", "DEV_TOOLS", perfDevTools.toString())
+            signingConfig = releaseSigning
         }
         release {
             // [OpenMinis#363] Produce native-debug-symbols.zip alongside the
@@ -126,7 +194,12 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = releaseSigning
+            // [FEAT-261115-06] Statistics channel of a release build.
+            val statsChannel = if (defaultConfig.versionName.orEmpty().contains("-beta")) "beta" else "release"
+            buildConfigField("String", "STATS_CHANNEL", "\"$statsChannel\"")
+            // [FEAT-261115-12] The dev-only short interval never reaches a release build.
+            buildConfigField("String", "STATS_NEXT_AFTER", "\"\"")
         }
     }
 
@@ -353,6 +426,74 @@ abstract class WriteBuildInfoTask : DefaultTask() {
         outputDir.file("build_info/commit.txt").get().asFile.writeText(if (dirty) "$head-dirty" else head)
     }
 }
+// [FEAT-261103-02] Pack the Minis manual into the minis-manual.zip asset that
+// MinisManual unpacks to /var/minis/docs. [DOC-261106-03] The source is the
+// Android cut in src/android/manual, which scripts/manual/gen_manual.py writes
+// and checks (like the Windows cut and the iOS payload), not the shared
+// union in src/shared/manual: that also holds the apple-*/windows-* pages and
+// <!--@platform--> passages for other platforms, which the model then read.
+// Its VERSION is replaced by a stamp of the manual version, the app version and a content hash, also written to
+// minis-manual.version; the app reinstalls the manual whenever the stamp it
+// finds on disk differs. Entries are sorted with a fixed timestamp, so an
+// unchanged manual packs to the same bytes. No source directory: no assets,
+// and the app leaves an installed manual alone.
+abstract class PackMinisManualTask : DefaultTask() {
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val sources: ConfigurableFileCollection
+
+    @get:Internal
+    abstract val sourceRoot: DirectoryProperty
+
+    @get:Input
+    abstract val appVersion: Property<String>
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun pack() {
+        val out = outputDir.get().asFile
+        out.deleteRecursively()
+        out.mkdirs()
+        val root = sourceRoot.get().asFile
+        if (!root.isDirectory) {
+            logger.warn("Minis manual: ${root.path} not found, the APK carries no manual")
+            return
+        }
+        // Dot-files (.DS_Store, editor droppings) are not manual pages.
+        val files = root.walkTopDown()
+            .onEnter { it == root || !it.name.startsWith(".") }
+            .filter { it.isFile && !it.name.startsWith(".") }
+            .map { it.relativeTo(root).invariantSeparatorsPath to it }
+            .sortedBy { it.first }
+            .toList()
+        val digest = MessageDigest.getInstance("SHA-256")
+        for ((path, f) in files) {
+            digest.update(path.toByteArray()); digest.update(0)
+            digest.update(f.readBytes()); digest.update(0)
+        }
+        val hash = digest.digest().joinToString("") { "%02x".format(it) }.take(12)
+        val manualVersion = File(root, "VERSION").takeIf { it.isFile }?.readText()?.lineSequence()?.firstOrNull()?.trim()
+            ?.takeIf { it.isNotEmpty() } ?: "dev"
+        val stamp = "manual=$manualVersion app=${appVersion.get()} content=$hash"
+
+        // The zip epoch, as a local DOS time so the bytes do not depend on the
+        // build machine's time zone.
+        val fixedTime = LocalDateTime.of(1980, 1, 1, 0, 0)
+        ZipOutputStream(File(out, "minis-manual.zip").outputStream().buffered()).use { zip ->
+            fun put(name: String, bytes: ByteArray) {
+                zip.putNextEntry(ZipEntry(name).apply { timeLocal = fixedTime })
+                zip.write(bytes)
+                zip.closeEntry()
+            }
+            for ((path, f) in files) if (path != "VERSION") put(path, f.readBytes())
+            put("VERSION", (stamp + "\n").toByteArray())
+        }
+        File(out, "minis-manual.version").writeText(stamp + "\n")
+    }
+}
+
 androidComponents {
     onVariants { variant ->
         val cap = variant.name.replaceFirstChar { it.uppercase() }
@@ -361,6 +502,15 @@ androidComponents {
             repoDir.set(rootProject.layout.projectDirectory.dir("../.."))
         }
         variant.sources.assets?.addGeneratedSourceDirectory(task, WriteBuildInfoTask::outputDir)
+        // -PminisManualDir=<dir> packs another directory (a trial manual) instead.
+        val manualRoot = (findProperty("minisManualDir") as String?)?.let { layout.projectDirectory.dir(it) }
+            ?: rootProject.layout.projectDirectory.dir("manual")
+        val manualTask = tasks.register<PackMinisManualTask>("pack${cap}MinisManual") {
+            sourceRoot.set(manualRoot)
+            sources.from(fileTree(manualRoot))
+            appVersion.set("${android.defaultConfig.versionName}(${android.defaultConfig.versionCode})")
+        }
+        variant.sources.assets?.addGeneratedSourceDirectory(manualTask, PackMinisManualTask::outputDir)
     }
 }
 
@@ -506,4 +656,71 @@ dependencies {
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
     androidTestImplementation("junit:junit:4.13.2")
+}
+
+// [CHORE-261115-04] Signing-key rotation (APK Signature Scheme v3), OFF by
+// default. With MINIS_SIGNING_ROTATION=1 every assemble*Release APK is
+// re-signed after the build:
+//   - v1 + v2 with the original key (MINIS_KEYSTORE_PATH / _PASSWORD /
+//     MINIS_KEY_ALIAS): what Android 8.x (API 26-27) verifies, and the key
+//     every published build so far carries;
+//   - v3 with the new key (MINIS_KEYSTORE_V2_PATH / _PASSWORD /
+//     MINIS_KEY_V2_ALIAS) and the proof-of-rotation MINIS_SIGNING_LINEAGE
+//     (old -> new), used from API 28 (--rotation-min-sdk-version 28).
+// AGP's signingConfig has no lineage support, hence apksigner. Rotation is
+// one way: a device that installed a rotated build refuses later builds
+// signed with the old key alone. Without the variable nothing here runs and
+// the build is exactly as before (open-source builds never set it); with it
+// set but incomplete the build fails instead of silently signing old-only.
+if (System.getenv("MINIS_SIGNING_ROTATION") == "1") {
+    val env = { name: String -> System.getenv(name).orEmpty() }
+    val required = listOf(
+        "MINIS_KEYSTORE_PATH", "MINIS_KEYSTORE_PASSWORD",
+        "MINIS_KEYSTORE_V2_PATH", "MINIS_KEYSTORE_V2_PASSWORD", "MINIS_SIGNING_LINEAGE",
+    )
+    val missing = required.filter { env(it).isEmpty() }
+    if (missing.isNotEmpty()) throw GradleException("MINIS_SIGNING_ROTATION=1 but not set: $missing")
+    listOf("MINIS_KEYSTORE_PATH", "MINIS_KEYSTORE_V2_PATH", "MINIS_SIGNING_LINEAGE").forEach {
+        if (!file(env(it)).isFile) throw GradleException("MINIS_SIGNING_ROTATION=1 but $it is not a file")
+    }
+    val oldAlias = env("MINIS_KEY_ALIAS").ifEmpty { "minis" }
+    val newAlias = env("MINIS_KEY_V2_ALIAS").ifEmpty { "minis" }
+    val apksigner = android.sdkDirectory.resolve("build-tools/${android.buildToolsVersion}/apksigner")
+    val apkRoot = layout.buildDirectory.dir("outputs/apk")
+    tasks.matching { Regex("assemble\\w*Release").matches(it.name) }.configureEach {
+        val flavor = name.removePrefix("assemble").removeSuffix("Release").replaceFirstChar { it.lowercase() }
+        doLast {
+            val root = apkRoot.get().asFile
+            val apks = root.walkTopDown()
+                .filter { it.isFile && it.extension == "apk" && it.parentFile.name == "release" }
+                .filter { flavor.isEmpty() || it.parentFile.parentFile.name == flavor }
+                .toList()
+            if (apks.isEmpty()) throw GradleException("signing rotation: no release APK under $root for '$name'")
+            for (apk in apks) {
+                val out = File(apk.parentFile, apk.name + ".rotated")
+                val cmd = listOf(
+                    apksigner.absolutePath, "sign",
+                    "--in", apk.absolutePath, "--out", out.absolutePath,
+                    "--v1-signing-enabled", "true", "--v2-signing-enabled", "true", "--v3-signing-enabled", "true",
+                    "--v4-signing-enabled", "false",
+                    "--rotation-min-sdk-version", "28",
+                    "--lineage", env("MINIS_SIGNING_LINEAGE"),
+                    "--ks", env("MINIS_KEYSTORE_PATH"), "--ks-key-alias", oldAlias, "--ks-pass", "env:MINIS_KEYSTORE_PASSWORD",
+                    "--next-signer",
+                    "--ks", env("MINIS_KEYSTORE_V2_PATH"), "--ks-key-alias", newAlias, "--ks-pass", "env:MINIS_KEYSTORE_V2_PASSWORD",
+                )
+                val p = ProcessBuilder(cmd).redirectErrorStream(true).start()
+                val log = p.inputStream.bufferedReader().readText()
+                if (p.waitFor() != 0) {
+                    out.delete()
+                    throw GradleException("signing rotation failed for ${apk.name}: ${log.lines().firstOrNull { it.isNotBlank() }}")
+                }
+                if (!out.renameTo(apk)) {
+                    apk.delete()
+                    if (!out.renameTo(apk)) throw GradleException("signing rotation: could not replace ${apk.name}")
+                }
+                logger.lifecycle("signing rotation: ${apk.name} - v1/v2 original key, v3 new key from API 28, lineage embedded")
+            }
+        }
+    }
 }

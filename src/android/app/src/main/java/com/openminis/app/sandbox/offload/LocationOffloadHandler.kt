@@ -121,7 +121,7 @@ class LocationOffloadHandler(private val context: Context) : NativeOffloadHandle
             val result = runBlocking {
                 var r = OffloadPermissionManager.requestAndroidPermission(permissions)
                 if (r == OffloadPermissionManager.AndroidPermissionResult.DENIED &&
-                    OffloadPermissionManager.pollForPermissionGrant({ hasPermission() })
+                    OffloadPermissionManager.pollForGrantRace({ hasPermission() })
                 ) {
                     AppLogger.info(TAG, "Location permission granted during post-DENY poll")
                     r = OffloadPermissionManager.AndroidPermissionResult.GRANTED
@@ -428,7 +428,7 @@ class LocationOffloadHandler(private val context: Context) : NativeOffloadHandle
         // [T-android-location-cjk-geocode] CJK Unified Ideographs (+ Ext A,
         // compatibility block) — enough to detect Chinese place names.
         private val CJK_REGEX = Regex("[\\u4E00-\\u9FFF\\u3400-\\u4DBF\\uF900-\\uFAFF]")
-        private const val HELP = """android-location — current location, reverse + forward geocoding (mirrors apple-location)
+        private const val HELP = """android-location — current location, reverse + forward geocoding
 
 Usage:
   android-location                  Same as `current` (default subcommand)
@@ -441,7 +441,7 @@ Usage:
 
 Aliases:
   geocode <lat> <lon>     Legacy positional form (kept for backwards compat)
-  --lng                   Alias for --lon (apple-location naming)
+  --lng                   Alias for --lon
 
 Requires ACCESS_FINE_LOCATION or ACCESS_COARSE_LOCATION. Default current
 timeout 8s. Forward / reverse geocoding requires a geocoder backend

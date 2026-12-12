@@ -32,8 +32,11 @@ object SessionMounts {
     /** Subdirs under `minis-sessions/<sessionId>/`, one set per chat session. */
     val SESSION_SUBDIRS = listOf("attachments", "offloads", "workspace", "browser")
 
-    /** Subdirs under `minis-global/`, shared by every session. */
-    val GLOBAL_SUBDIRS = listOf("memory", "skills", "shared", "mcp-servers")
+    /**
+     * Subdirs under `minis-global/`, shared by every session. `docs` is the
+     * read-only Minis manual ([MinisManual]), app content rather than user data.
+     */
+    val GLOBAL_SUBDIRS = listOf("memory", "skills", "shared", "mcp-servers", MinisManual.GLOBAL_SUBDIR)
 
     /**
      * Soft ceiling on the bytes the `-b` arguments add to PRoot's argv. The

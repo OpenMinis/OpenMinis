@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261121-07] The Trash for files the assistant deletes in a protected
+     folder: the dialog's extra wording, Settings > Storage > Trash, the page
+     that lists what is in it, and the confirmation for the `trash` command. -->
+<resources>
+    <string name="file_trash_title_cannot">Nem helyezhető a Kukába</string>
+    <string name="file_trash_consequence_cannot">Ezeket a fájlokat nem lehet a Kukába tenni (nincs rájuk hely, túllépik a korlátokat, hardlinkek, vagy a másolás sikertelen volt). Ha engedélyezed, véglegesen törlődnek.</string>
+    <string name="file_trash_consequence_trash">Az engedélyezett fájlok a Kukába kerülnek, és %1$s megőrződnek.</string>
+    <string name="file_trash_consequence_cross">Ez a mappa az alkalmazás saját tárhelyén kívül van: a fájlok a Kukába másolódnak, ami eltarthat egy ideig.</string>
+    <string name="file_trash_move">Áthelyezés a Kukába</string>
+    <string name="file_trash_delete_permanently">Végleges törlés</string>
+    <plurals name="file_trash_days">
+        <item quantity="one">%d nap</item>
+        <item quantity="other">%d nap</item>
+    </plurals>
+    <plurals name="file_trash_items">
+        <item quantity="one">%d elem</item>
+        <item quantity="other">%d elem</item>
+    </plurals>
+    <string name="file_trash_header">Kuka</string>
+    <string name="file_trash_keep_for">Megőrzés ideje</string>
+    <string name="file_trash_size_limit">Méretkorlát</string>
+    <string name="file_trash_no_limit">Nincs korlát</string>
+    <string name="file_trash_in_trash">A Kukában</string>
+    <string name="file_trash_empty_state">Üres</string>
+    <string name="file_trash_items_size">%1$s · %2$s</string>
+    <string name="file_trash_empty_button">Kuka ürítése</string>
+    <string name="file_trash_any_size">bármilyen méret</string>
+    <string name="file_trash_footer">Bekapcsolva a védett mappában az asszisztens által törölt fájlok a törlés engedélyezése után ide kerülnek, és a fenti idő elteltével vagy ha a Kuka túllépi a méretkorlátot, véglegesen eltávolítódnak. A külső mappában lévő fájlok az alkalmazás saját tárhelyére másolódnak, ami időt és helyet igényel; a méretkorlát rájuk is vonatkozik, és a(z) %1$s-nál nagyobb egyedi fájl nem másolódik - ilyenkor megkérdezzük, hogy véglegesen törölni szeretnéd-e. A Kuka csak ezen az eszközön létezik, és nem része a biztonsági mentéseknek.</string>
+    <string name="file_trash_turn_off_title">Kikapcsolod a Kukát?</string>
+    <string name="file_trash_turn_off_message">A Kukában %1$s van. Az új törlések már nem őrződnek meg.</string>
+    <string name="file_trash_turn_off_keep">Fájlok megtartása lejáratig</string>
+    <string name="file_trash_turn_off_empty">Kuka ürítése most</string>
+    <string name="file_trash_empty_title">Üríted a Kukát?</string>
+    <string name="file_trash_empty_message">%1$s véglegesen törlődik. Ez nem vonható vissza.</string>
+    <string name="file_trash_group_time">Idő</string>
+    <string name="file_trash_group_asker">Kérte</string>
+    <string name="file_trash_group_folder">Mappa</string>
+    <string name="file_trash_deleted_files">Törölt fájlok</string>
+    <string name="file_trash_is_empty">A Kuka üres.</string>
+    <string name="file_trash_ended_chat">Egy befejezett csevegés</string>
+    <string name="file_trash_unknown">Ismeretlen</string>
+    <string name="file_trash_batch_title">Törlés</string>
+    <string name="file_trash_files">Fájlok</string>
+    <plurals name="file_trash_orphans">
+        <item quantity="one">%d nyilvántartás nélküli fájl (lejáratig megőrzve)</item>
+        <item quantity="other">%d nyilvántartás nélküli fájl (lejáratig megőrzve)</item>
+    </plurals>
+    <string name="file_trash_incomplete">Nem minden van itt, amit ez a parancs törölt: néhány fájlt nem sikerült megőrizni.</string>
+    <string name="file_trash_restore">Visszaállítás</string>
+    <string name="file_trash_restore_all">Összes visszaállítása</string>
+    <string name="file_trash_restore_to_shared">Visszaállítás a megosztott mappába</string>
+    <string name="file_trash_batch_footer">A visszaállítás a fájlokat az eredeti helyükre teszi vissza. Ha egy fájl neve újra foglalt, új néven kerül vissza; semmi sem íródik felül. A megosztott mappába történő visszaállítás a /var/minis/shared/Restored from Trash helyre teszi őket.</string>
+    <string name="file_trash_delete_title">Véglegesen törlöd?</string>
+    <string name="file_trash_cannot_undo">Ez nem vonható vissza.</string>
+    <plurals name="file_trash_restored">
+        <item quantity="one">%d elem visszaállítva.</item>
+        <item quantity="other">%d elem visszaállítva.</item>
+    </plurals>
+    <plurals name="file_trash_restored_renamed">
+        <item quantity="one">%d új nevet kapott, mert az eredeti foglalt.</item>
+        <item quantity="other">%d új nevet kapott, mert az eredetik foglaltak.</item>
+    </plurals>
+    <plurals name="file_trash_restore_failed">
+        <item quantity="one">%d nem állítható vissza: az eredeti mappa már nem létezik, vagy nincs benne hely. Használd a Visszaállítás a megosztott mappába lehetőséget.</item>
+        <item quantity="other">%d nem állítható vissza: az eredeti mappa már nem létezik, vagy nincs benne hely. Használd a Visszaállítás a megosztott mappába lehetőséget.</item>
+    </plurals>
+    <!-- [FEAT-261121-08] The offer to turn the Trash on, and a long copy's progress. -->
+    <string name="file_trash_turn_on_allow">Kuka bekapcsolása és engedélyezés</string>
+    <string name="file_trash_suggest_caption">A törölt fájlokat %1$s ideig megőrizzük, és visszaállíthatók itt: Beállítások › Tárhely › Kuka.</string>
+    <string name="file_trash_allow_without">Egyszeri engedélyezés Kuka nélkül</string>
+    <string name="file_trash_dont_suggest">Ne javasolja többé a Kukát</string>
+    <string name="file_trash_now_on">A Kuka be van kapcsolva. Kezelése: Beállítások › Tárhely › Kuka.</string>
+    <string name="file_trash_moving">Áthelyezés a Kukába</string>
+    <string name="file_trash_progress_now">%1$d kész · %2$s · jelenleg %3$s (%4$s / %5$s)</string>
+    <string name="file_trash_progress">%1$d kész · %2$s</string>
+    <string name="file_trash_cli_title">Törlöd a Kukából?</string>
+    <string name="file_trash_cli_message">Az asszisztens kérte a(z) %1$s (%2$s) végleges törlését a Kukából. Ez nem vonható vissza.</string>
+</resources>

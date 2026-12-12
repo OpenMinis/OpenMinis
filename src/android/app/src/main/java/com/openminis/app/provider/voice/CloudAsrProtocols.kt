@@ -155,7 +155,7 @@ object CloudAsrProtocols {
         private val pieces = sortedMapOf<Int, String>()
 
         /** Thrown for `code != 0`. */
-        class Failure(val code: Int, message: String) : Exception("iFlytek error $code: $message")
+        class Failure(val code: Int, val detail: String) : Exception("iFlytek error $code: $detail")
 
         /** Feeds one server message; true once the last result (data.status 2) arrived. */
         fun accept(message: String): Boolean {
@@ -189,6 +189,63 @@ object CloudAsrProtocols {
         }
     }
 
+    /**
+     * [FIX-261104-25] The signed handshake URL's query, form-encoded like the
+     * docs' Go example (asr_pack/06_xfyun_iat_v2_doc.txt: `url.Values{}` +
+     * `v.Encode()`): keys in that order, every value encoded, so a base64
+     * `authorization` keeps its `+` `/` `=` (they were sent raw before, which a
+     * server may read as a space / separator). The date keeps the encoding it
+     * already had (`+` for spaces, as `Encode()` does). Shared by dictation
+     * (/v2/iat) and the built-in TTS (/v2/tts).
+     */
+    fun xunfeiSignedURL(scheme: String, host: String, path: String, authorization: String, date: String): String {
+        fun enc(v: String) = java.net.URLEncoder.encode(v, "UTF-8")
+        return "$scheme://$host$path?authorization=${enc(authorization)}&date=${enc(date)}&host=${enc(host)}"
+    }
+
+    /**
+     * [FIX-261104-25] Dictation error codes, from the v2 docs' table
+     * (asr_pack/06_xfyun_iat_v2_doc.txt). 10005 / 10313 keep the hint they
+     * had; codes that only a malformed request from Minis can cause say to
+     * report it; licence and quota codes say where to look.
+     */
+    fun xunfeiFailure(code: Int, message: String): String {
+        val head = "iFlytek error $code: $message"
+        return when (code) {
+            10005, 10313 -> "$head (check the App ID, API Key and API Secret, and that dictation is enabled)"
+            11200 -> "$head (total usage over the limit, the feature not authorised, or the authorisation expired - check the iFlytek console)"
+            11201 -> "$head (daily request limit reached)"
+            11202 -> "$head (per-second request limit reached)"
+            11203 -> "$head (authorisation expired)"
+            10010, 10110 -> "$head (engine licence insufficient - open a ticket in the iFlytek console)"
+            10114 -> "$head (the session ran over 60 seconds; this is a Minis problem, please report it)"
+            10165 -> "$head (frames out of order; this is a Minis problem, please report it)"
+            10200 -> "$head (no audio sent for 10 seconds; this is a Minis problem, please report it)"
+            10160, 10161, 10163 -> "$head (malformed request; this is a Minis problem, please report it)"
+            else -> head
+        }
+    }
+
+    /**
+     * [FIX-261104-25] A rejected handshake (the docs' table): 401 = the
+     * signature or key (null here: the caller keeps its "check the API key"
+     * error); 403 = the device clock is more than 5 minutes off ("a valid date
+     * or x-date header is required") or the IP whitelist ("Your IP address is
+     * not allowed") - not a key problem. Other statuses: null.
+     */
+    fun xunfeiHandshakeFailure(status: Int, body: String?): String? {
+        if (status != 403) return null
+        val text = body.orEmpty()
+        return when {
+            text.contains("IP address is not allowed", ignoreCase = true) ->
+                "iFlytek rejected the connection (HTTP 403): this IP is not on the whitelist - turn the IP whitelist off in the iFlytek console or add this address."
+            text.contains("date", ignoreCase = true) ->
+                "iFlytek rejected the connection (HTTP 403): the device time is off by more than 5 minutes - set the time automatically and try again."
+            else ->
+                "iFlytek rejected the connection (HTTP 403): check the device time and the IP whitelist in the iFlytek console."
+        }
+    }
+
     // -- Bailian qwen3-asr-flash: {base}/compatible-mode/v1/chat/completions ---
 
     const val BAILIAN_ASR_MODEL = "qwen3-asr-flash"
@@ -201,7 +258,80 @@ object CloudAsrProtocols {
      */
     fun bailianModel(requested: String?): String {
         val id = requested?.trim().orEmpty()
-        return if (id.lowercase().startsWith("qwen") && id.lowercase().contains("asr")) id else BAILIAN_ASR_MODEL
+        val lower = id.lowercase()
+        // [PAR-261111-03, OpenMinis#545] A Qwen-Omni id (qwen3.8-omni-flash, ...)
+        // is kept: the user picked it, and it transcribes on the same endpoint
+        // through [bailianOmniBody]. A realtime id (`-realtime`, asr or omni) is
+        // WebSocket-only, so it falls back like any other id (iOS fd9113ccd).
+        if (!lower.startsWith("qwen") || isRealtimeModel(lower)) return BAILIAN_ASR_MODEL
+        return if (lower.contains("asr") || isBailianOmni(lower)) id else BAILIAN_ASR_MODEL
+    }
+
+    /** [OpenMinis#545] A Qwen-Omni model (multimodal chat that hears audio). */
+    fun isBailianOmni(model: String): Boolean {
+        val lower = model.lowercase()
+        return lower.startsWith("qwen") && lower.contains("omni") && !isRealtimeModel(lower)
+    }
+
+    /**
+     * [OpenMinis#545] A realtime model (WebSocket / Realtime API only), never a
+     * one-shot transcription model: `-realtime` and its dated / suffixed forms
+     * (`...-realtime-2025-09-15`, `...-realtime-latest`).
+     */
+    fun isRealtimeModel(model: String): Boolean = model.lowercase().contains("realtime")
+
+    /**
+     * [OpenMinis#545] What a Qwen-Omni model is told: transcribe, nothing else
+     * (an omni model handed only audio would answer it, not write it down).
+     */
+    fun bailianOmniInstruction(language: String?): String =
+        "You are a speech-to-text transcription engine. Output ONLY the exact verbatim transcription of the audio. " +
+            "No commentary, no translation, no markdown, no extra text. If the audio is empty or unintelligible, " +
+            "output an empty string. Language hint: ${VoiceProvider.iso6391(language) ?: "auto"}."
+
+    /**
+     * [OpenMinis#545] The request for a Qwen-Omni model, as Bailian's Qwen-Omni
+     * docs (help.aliyun.com/zh/model-studio/qwen-omni) write it: the clip as a
+     * data URL with its `format`, the instruction as text, text-only output, and
+     * streamed - Qwen3-Omni-Flash and Qwen3.5-Omni answer only a streamed
+     * request, Qwen3.8-Omni-Flash takes both. No `asr_options` (an ASR-model
+     * option). Same body as iOS bailianOmniBody.
+     */
+    fun bailianOmniBody(model: String, wav: ByteArray, language: String?): JSONObject {
+        val audio = JSONObject()
+            .put("data", "data:audio/wav;base64," + Base64.getEncoder().encodeToString(wav))
+            .put("format", "wav")
+        val content = JSONArray()
+            .put(JSONObject().put("type", "input_audio").put("input_audio", audio))
+            .put(JSONObject().put("type", "text").put("text", bailianOmniInstruction(language)))
+        return JSONObject()
+            .put("model", model)
+            .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", content)))
+            .put("modalities", JSONArray().put("text"))
+            .put("stream", true)
+            .put("stream_options", JSONObject().put("include_usage", true))
+    }
+
+    /**
+     * [OpenMinis#545] The text of a streamed (SSE) chat completion read whole:
+     * every `data:` line's `choices[0].delta.content`, joined. Null when no line
+     * was a chat chunk (an error body, another shape).
+     */
+    fun bailianStreamParse(body: String): String? {
+        val out = StringBuilder()
+        var chunks = 0
+        for (raw in body.lineSequence()) {
+            val line = raw.trim()
+            if (!line.startsWith("data:")) continue
+            val payload = line.removePrefix("data:").trim()
+            if (payload == "[DONE]") continue
+            val json = runCatching { JSONObject(payload) }.getOrNull() ?: continue
+            val choices = json.optJSONArray("choices") ?: continue
+            chunks++
+            val delta = choices.optJSONObject(0)?.optJSONObject("delta") ?: continue
+            if (delta.has("content") && !delta.isNull("content")) out.append(delta.optString("content"))
+        }
+        return if (chunks > 0) out.toString().trim() else null
     }
 
     /**
@@ -255,6 +385,54 @@ object CloudAsrProtocols {
         .put("request", JSONObject().put("model_name", "bigmodel").put("enable_itn", true).put("enable_punc", true))
 
     /**
+     * [FIX-261104-25] Auth headers for one flash call (voice_pack / asr_pack
+     * 02_flash_doc.txt "请求 Header"). The new console sends one
+     * `X-Api-Key`; the old console sends `X-Api-App-Key` (APP ID) and
+     * `X-Api-Access-Key` (Access Token), which the user enters as
+     * "APP ID;Access Token". A key without `;` - every key saved before this -
+     * is sent exactly as before. Only the first `;` splits; when either half is
+     * empty the key is sent unchanged as `X-Api-Key`.
+     * [DOC-UNSPECIFIED] the old-console pair is taken from the doc's table and
+     * Python demo (no X-Api-Connect-Id there); not tried on a live account.
+     */
+    fun doubaoAuthHeaders(apiKey: String?): List<Pair<String, String>> {
+        val key = apiKey?.takeIf { it.isNotEmpty() } ?: return emptyList()
+        val semi = key.indexOf(';')
+        if (semi >= 0) {
+            val appId = key.substring(0, semi).trim()
+            val token = key.substring(semi + 1).trim()
+            if (appId.isNotEmpty() && token.isNotEmpty()) {
+                return listOf("X-Api-App-Key" to appId, "X-Api-Access-Key" to token)
+            }
+        }
+        return listOf("X-Api-Key" to key)
+    }
+
+    /** What a failed flash call means, as the shared vectors name it. */
+    enum class DoubaoFailureKind { AUTH, NOT_GRANTED, CONCURRENCY, NO_SPEECH, OTHER }
+
+    /**
+     * [FIX-261104-25] Codes measured with a live key (voice_pack/doubao/
+     * FINDINGS_live_tests.md §1-§3): 45000010 = invalid X-Api-Key (HTTP 401
+     * family); HTTP 403 + 45000030 "requested resource not granted"; HTTP 429 +
+     * 45000292 "quota exceeded for types: concurrency" (concurrent edition not
+     * bought). 45000292 / 429 is checked before the resource rule so a
+     * concurrency failure is not reported as a missing resource.
+     */
+    fun doubaoFailureKind(statusCode: String?, message: String?, httpCode: Int): DoubaoFailureKind {
+        val code = statusCode?.takeIf { it.isNotBlank() }
+        val detail = message?.takeIf { it.isNotBlank() }
+        return when {
+            code == "45000010" || httpCode == 401 -> DoubaoFailureKind.AUTH
+            code == "45000292" || httpCode == 429 -> DoubaoFailureKind.CONCURRENCY
+            code == "45000030" || httpCode == 403 || detail?.contains("resource", ignoreCase = true) == true ||
+                detail?.contains("grant", ignoreCase = true) == true -> DoubaoFailureKind.NOT_GRANTED
+            code == "20000003" -> DoubaoFailureKind.NO_SPEECH
+            else -> DoubaoFailureKind.OTHER
+        }
+    }
+
+    /**
      * A readable message for a failed flash call. The service reports in the
      * X-Api-Status-Code / X-Api-Message headers and the body may be empty.
      */
@@ -262,14 +440,17 @@ object CloudAsrProtocols {
         val code = statusCode?.takeIf { it.isNotBlank() }
         val detail = message?.takeIf { it.isNotBlank() }
         val head = "Doubao ASR failed" + (code?.let { " ($it)" } ?: " (HTTP $httpCode)") + (detail?.let { ": $it" } ?: "")
-        return when {
-            code == "45000010" || httpCode == 401 -> "$head. Check the API Key (Volcengine new console)."
-            httpCode == 403 || detail?.contains("resource", ignoreCase = true) == true ||
-                detail?.contains("grant", ignoreCase = true) == true ->
-                "$head. The account may not have the \"$resource\" resource enabled: enable recording file " +
-                    "recognition (flash) in the Volcengine console, or enter the resource id you were granted as the model."
-            code == "20000003" -> "$head. No speech was detected."
-            else -> head
+        return when (doubaoFailureKind(statusCode, message, httpCode)) {
+            DoubaoFailureKind.AUTH -> "$head. Check the API Key (Volcengine new console)."
+            DoubaoFailureKind.NOT_GRANTED ->
+                "$head. The \"$resource\" resource is not enabled for this account: enable the service in the " +
+                    "Volcengine console, or set the model to a resource ID you have enabled " +
+                    "(e.g. volc.seedasr.sauc.duration)."
+            DoubaoFailureKind.CONCURRENCY ->
+                "$head. Not enough concurrency quota: the concurrent edition must be bought in the Volcengine " +
+                    "console; individual users should use the hourly edition volc.seedasr.sauc.duration instead."
+            DoubaoFailureKind.NO_SPEECH -> "$head. No speech was detected."
+            DoubaoFailureKind.OTHER -> head
         }
     }
 }

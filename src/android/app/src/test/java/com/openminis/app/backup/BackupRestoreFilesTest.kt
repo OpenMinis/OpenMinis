@@ -172,4 +172,50 @@ class BackupRestoreFilesTest {
         assertEquals(0, r.written)
         assertEquals(0, r.rejectedPaths)
     }
+
+    // -- [PAR-261101-06] -----------------------------------------------------
+
+    @Test
+    fun `a skill's script keeps its mode, an old package's shebang gets 0755, others are left alone`() {
+        val script = "#!/bin/sh\necho hi\n".toByteArray()
+        val shaScript = blob(script)
+        val shaText = blob("plain".toByteArray())
+        val index = listOf(
+            BackupFileIndexEntry("skills/a/run.sh", script.size.toLong(), shaScript, "skills", mode = 448), // 0700
+            BackupFileIndexEntry("skills/a/old.sh", script.size.toLong(), shaScript, "skills"),
+            BackupFileIndexEntry("skills/a/note.md", 5, shaText, "skills"),
+        )
+        val r = BackupRestoreFiles.restore(pkg, index, BackupCategory.SKILLS, dest) { File(dest, it.removePrefix("skills/")) }
+        assertEquals(3, r.written)
+        assertEquals(448, BackupPathRules.readMode(File(dest, "a/run.sh")))
+        assertEquals(493, BackupPathRules.readMode(File(dest, "a/old.sh")))
+        assertFalse(File(dest, "a/note.md").canExecute())
+    }
+
+    @Test
+    fun `a lexically unsafe path is refused before anything resolves it`() {
+        var asked = 0
+        val r = BackupRestoreFiles.restore(
+            pkg, listOf(BackupFileIndexEntry("skills/a/../b", 1, "aa", "skills")), BackupCategory.SKILLS, dest,
+        ) { asked++; File(dest, "b") }
+        assertEquals(1, r.rejectedPaths)
+        assertEquals(0, asked)
+    }
+
+    @Test
+    fun `a file entry with no hash is counted, not skipped silently`() {
+        val r = BackupRestoreFiles.restore(
+            pkg, listOf(BackupFileIndexEntry("skills/a/x", 1, null, "skills")), BackupCategory.SKILLS, dest,
+        ) { File(dest, it.removePrefix("skills/")) }
+        assertEquals(1, r.missingBlobs)
+    }
+
+    @Test
+    fun `a directory that cannot be made is counted`() {
+        File(dest, "a").writeText("a file where the directory should go")
+        val r = BackupRestoreFiles.restore(
+            pkg, listOf(BackupFileIndexEntry("skills/a/sub", 0, null, "skills", isDirectory = true)), BackupCategory.SKILLS, dest,
+        ) { File(dest, it.removePrefix("skills/")) }
+        assertEquals(1, r.writeFailures)
+    }
 }

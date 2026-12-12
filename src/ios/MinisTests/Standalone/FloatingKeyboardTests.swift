@@ -79,8 +79,9 @@ check("hardware-keyboard shortcut bar (short, at the bottom) → keeps normal av
       o.contains("shortcutBarCorner=false") && o.contains("shortcutBarFull=false"))
 
 print("▶️  wiring (AIChatView)")
+// [FIX-261027-32] The same single modifier also takes the send-time release.
 check("one .ignoresSafeArea(.keyboard) covers the voice panel AND the undocked keyboard",
-      view.contains("edges: ((voiceInputActive && !voiceVM.isEditingTranscript) || keyboardUndocked) ? .bottom : []"))
+      view.contains("edges: ((voiceInputActive && !voiceVM.isEditingTranscript) || keyboardUndocked\n                    || sendReleasedKeyboardRoom) ? .bottom : []"))
 check("detection is iPad-only", view.contains("guard UIDevice.current.userInterfaceIdiom == .pad,"))
 check("compares against the screen (Stage Manager windows are smaller)",
       view.contains("KeyboardDockRules.isUndocked(keyboardFrame: frame, screenBounds: bounds)"))

@@ -37,6 +37,12 @@ final class SessionForkManager {
             await store.updateSessionTitle(newSession.id, title: forkTitle, category: category)
         }
 
+        // [FIX-261105-13] The session's files, when this device has them (a
+        // synced remote session's folder), go with the copy; the copy's media
+        // then points at its own folder. With nothing copied the references
+        // are left as they were.
+        let copiedFiles = await Self.copySessionFiles(from: remoteSessionId, to: newSession.id)
+
         // Load and deep-copy messages
         let remoteMessages = await store.loadRemoteMessages(sessionId: remoteSessionId, deviceId: remoteDeviceId)
         for msg in remoteMessages {
@@ -44,16 +50,21 @@ final class SessionForkManager {
                 id: UUID().uuidString,
                 sessionId: newSession.id,
                 role: msg.role,
-                parts: msg.parts,
+                parts: copiedFiles > 0
+                    ? BackupImporter.rewriteMediaPaths(msg.parts, from: remoteSessionId, to: newSession.id)
+                    : msg.parts,
                 createdAt: msg.createdAt,
-                tokenUsage: msg.tokenUsage,
+                // [T-usage-metrics] Same usage, marked as a copy: the session
+                // still shows it, the global usage page does not count it twice.
+                tokenUsage: msg.tokenUsage.map(StoredTokenUsage.markedCopied),
                 reasoningContent: msg.reasoningContent,
                 streamInterruptCount: msg.streamInterruptCount
             )
             await store.appendMessage(newMsg)
         }
 
-        logger.info("[Fork] Forked remote session \(remoteSessionId) → \(newSession.id) (\(remoteMessages.count) messages)")
+        if copiedFiles > 0 { _ = await store.scanAndMarkSessionFiles(sessionId: newSession.id) }
+        logger.info("[Fork] Forked remote session \(remoteSessionId) → \(newSession.id) (\(remoteMessages.count) messages, \(copiedFiles) files)")
         NotificationCenter.default.post(name: .sessionDidCreate, object: newSession.id)
 
         return newSession
@@ -91,6 +102,13 @@ final class SessionForkManager {
             await store.updateSessionTitle(newSession.id, title: dupTitle, category: category)
         }
 
+        // [FIX-261105-13] (INV-261105-03 F3) The copy gets its own copy of the
+        // session folder (attachments, browser snapshots, offloads, workspace),
+        // and its media references point there: before, they pointed into the
+        // source's folder, so deleting the source broke the copy's images and
+        // the copy started with an empty workspace.
+        let copiedFiles = await Self.copySessionFiles(from: sessionId, to: newSession.id)
+
         let messages = await store.loadMessages(sessionId: sessionId)
         // [T-session-duplicate-compact-marker-ios] Track old→new message id so
         // copied compact markers (which reference DB message ids) can be
@@ -100,16 +118,20 @@ final class SessionForkManager {
         for msg in messages {
             let newId = UUID().uuidString
             oldToNewMessageId[msg.id] = newId
-            let newMsg = RawMessage(
+            var newMsg = RawMessage(
                 id: newId,
                 sessionId: newSession.id,
                 role: msg.role,
-                parts: msg.parts,
+                parts: BackupImporter.rewriteMediaPaths(msg.parts, from: sessionId, to: newSession.id),
                 createdAt: msg.createdAt,
-                tokenUsage: msg.tokenUsage,
+                // [T-usage-metrics] Same usage, marked as a copy: the session
+                // still shows it, the global usage page does not count it twice.
+                tokenUsage: msg.tokenUsage.map(StoredTokenUsage.markedCopied),
                 reasoningContent: msg.reasoningContent,
                 streamInterruptCount: msg.streamInterruptCount
             )
+            // [FIX-261029-09] The copy re-sends the same prompts, times included.
+            newMsg.sentTime = msg.sentTime
             await store.appendMessage(newMsg)
         }
 
@@ -180,10 +202,63 @@ final class SessionForkManager {
             logger.info("[Fork] Copied \(copied)/\(markers.count) compact marker(s) to \(newSession.id)")
         }
 
-        logger.info("[Fork] Duplicated session \(sessionId) → \(newSession.id) (\(messages.count) messages)")
+        // The copied files are new to sync: queue them like any session's.
+        if copiedFiles > 0 { _ = await store.scanAndMarkSessionFiles(sessionId: newSession.id) }
+        logger.info("[Fork] Duplicated session \(sessionId) → \(newSession.id) (\(messages.count) messages, \(copiedFiles) files)")
         NotificationCenter.default.post(name: .sessionDidCreate, object: newSession.id)
 
         return newSession
+    }
+
+    // MARK: - Session folder copy
+
+    /// [FIX-261105-13] Copy `<base>/<from>/` to `<base>/<to>/` off the main
+    /// actor. Returns the number of files copied (0 when the source has no
+    /// folder). Symlinks are skipped (a link could point outside the session,
+    /// as on Windows `copy_session_dir`); everything else is copied,
+    /// `browser/` included: on iOS it holds page snapshots and downloads the
+    /// messages reference, not a WebView profile (the browser uses the default
+    /// data store). Best effort per file: a failure is logged and skipped.
+    static func copySessionFiles(from oldId: String, to newId: String,
+                                 base: URL = AIChatViewModel.minisPersistentBase) async -> Int {
+        // A non-UUID id could name a global bucket (memory, shared...).
+        guard UUID(uuidString: oldId) != nil, UUID(uuidString: newId) != nil else { return 0 }
+        return await Task.detached(priority: .userInitiated) {
+            copyTree(from: base.appendingPathComponent(oldId, isDirectory: true),
+                     to: base.appendingPathComponent(newId, isDirectory: true))
+        }.value
+    }
+
+    nonisolated static func copyTree(from source: URL, to dest: URL) -> Int {
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: source.path, isDirectory: &isDir), isDir.boolValue else { return 0 }
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .isRegularFileKey]
+        guard let walker = fm.enumerator(at: source, includingPropertiesForKeys: keys) else { return 0 }
+        let root = source.standardizedFileURL.path
+        var copied = 0
+        for case let url as URL in walker {
+            guard let values = try? url.resourceValues(forKeys: Set(keys)) else { continue }
+            if values.isSymbolicLink == true {
+                if values.isDirectory == true { walker.skipDescendants() }
+                continue
+            }
+            let path = url.standardizedFileURL.path
+            guard path.hasPrefix(root + "/") else { continue }
+            let target = dest.appendingPathComponent(String(path.dropFirst(root.count + 1)))
+            do {
+                if values.isDirectory == true {
+                    try fm.createDirectory(at: target, withIntermediateDirectories: true)
+                } else if values.isRegularFile == true {
+                    try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try fm.copyItem(at: url, to: target)
+                    copied += 1
+                }
+            } catch {
+                logger.warning("[Fork] copy \(url.lastPathComponent) failed: \(error.localizedDescription)")
+            }
+        }
+        return copied
     }
 
     // MARK: - Copy Remote Skill

@@ -514,7 +514,8 @@ check("one-shot flag is set BEFORE the reminder request is sent",
         < (vm.range(of: "let reminderStream = try await streamWithAutoRetry(")?.lowerBound ?? vm.startIndex))
 check("a still-empty reminder round throws providerError, not another reminder",
       vm.contains("if isEmptyResponse(reminderResult) {")
-        && vm.contains("throw LLMError.providerError(message: \"The model returned no response after a tool result, even after a reminder."))
+        && vm.contains("throw LLMError.providerError(message: Self.emptyResultFailureMessage(reminderResult, afterReminder: true))")
+        && vm.contains("\"The model returned no response after a tool result, even after a reminder."))
 check("the empty-turn guard falls through to transientError for every other tail",
       vm.contains("guard !didInjectEmptyToolReminderThisRun, tailIsToolResult || tailIsBareCallback else {")
         && vm.contains("throw LLMError.transientError(message: \"Server returned an empty response (overloaded or upstream error)\")"))

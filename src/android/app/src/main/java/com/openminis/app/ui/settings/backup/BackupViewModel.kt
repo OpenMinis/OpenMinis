@@ -226,19 +226,23 @@ class BackupViewModel(app: Application) : AndroidViewModel(app) {
 
     private val history by lazy { BackupHistory.get(getApplication()) }
 
-    private val _historyRecords = MutableStateFlow<List<BackupHistory.Record>>(emptyList())
-    val historyRecords: StateFlow<List<BackupHistory.Record>> = _historyRecords.asStateFlow()
+    /**
+     * [T-android-backup-history-loader] The history is a live flow now, not a
+     * value this ViewModel reads off the disk.
+     *
+     * `refreshHistory()` used to be `_historyRecords.value = history.records()`
+     * and both `LaunchedEffect` and the `ON_RESUME` observer in
+     * `BackupAndRestoreScreen` call it — so entering the backup page read,
+     * decoded and sanitized `records.json` on the UI thread. Now the flow is
+     * published by [BackupHistory] (on every change, including the run
+     * controller's writes), and the screen's refresh only warms the load.
+     */
+    val historyRecords: StateFlow<List<BackupHistory.Record>> = history.recordsFlow
 
-    fun refreshHistory() { _historyRecords.value = history.records() }
+    /** False until the file has been read; the flow is empty until then. */
+    val historyLoaded: StateFlow<Boolean> = history.loaded
 
-    init {
-        // [T-android-backup-run-controller] The run writes history from the
-        // controller, which outlives this screen; re-read on every write so a
-        // screen opened mid-run shows the live record and its log.
-        viewModelScope.launch {
-            runner.historyVersion.collect { _historyRecords.value = history.records() }
-        }
-    }
+    fun refreshHistory() = history.ensureLoaded()
 
     /**
      * [T-backup-delete-files-too] Delete the package from every destination
@@ -288,7 +292,12 @@ class BackupViewModel(app: Application) : AndroidViewModel(app) {
      * every destination succeeded.
      */
     suspend fun removeHistoryRecordWithFiles(id: String): DeleteWithFilesResult {
-        val record = history.records().firstOrNull { it.id == id }
+        // [T-android-backup-history-loader] Off the UI thread on purpose: this
+        // is a suspend function already, and `records()` only reads the file
+        // when asked from a background thread. On the UI thread it would answer
+        // "not there" before the load landed and we would drop the record
+        // (and the only pointer to the remote package) on a false negative.
+        val record = withContext(Dispatchers.IO) { history.records() }.firstOrNull { it.id == id }
         val name = record?.packageName
         if (record == null || name.isNullOrEmpty()) {
             // Nothing nameable to delete remotely — dropping the record is the
@@ -368,8 +377,10 @@ class BackupViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun removeHistoryRecord(id: String) {
+        // [T-android-backup-history-loader] `recordsFlow` republishes on every
+        // change, so there is nothing to copy out of the history here — and
+        // nothing to read off the disk.
         history.remove(id)
-        _historyRecords.value = history.records()
     }
 
     // -- Restore state ----------------------------------------------------
@@ -544,6 +555,7 @@ class BackupViewModel(app: Application) : AndroidViewModel(app) {
         _browsing.value = true
         _errorText.value = null
         viewModelScope.launch {
+            var deleted = false
             try {
                 withContext(Dispatchers.IO) {
                     val store = com.openminis.app.backup.remote.RcloneRemoteStore(getApplication())
@@ -559,13 +571,23 @@ class BackupViewModel(app: Application) : AndroidViewModel(app) {
                         ),
                     )
                 }
+                deleted = true
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                // [FIX-261030-62] Not an Exception, so it used to skip the
+                // reset below entirely and leave the browser spinning for ever.
+                throw e
             } catch (e: Exception) {
                 AppLogger.error(TAG, "[Restore] delete '${entry.path}' failed: ${e.message}")
-                _browsing.value = false
                 _errorText.value = e.message ?: "Could not delete that backup."
-                return@launch
+            } finally {
+                // [FIX-261030-62] Reset in `finally`, not in the catch: a
+                // stranded `_browsing = true` is what "the button does
+                // nothing" looks like from the outside.
+                _browsing.value = false
             }
-            browseDestination(remote, folder)
+            // Only re-list what the server actually changed. Re-listing after a
+            // failure would start another rclone sync and stall the same way.
+            if (deleted) browseDestination(remote, folder)
         }
     }
 
@@ -688,6 +710,7 @@ class BackupViewModel(app: Application) : AndroidViewModel(app) {
     ) {
         _isRunning.value = true
         viewModelScope.launch {
+            var deleted = false
             try {
                 withContext(Dispatchers.IO) {
                     val store = com.openminis.app.backup.remote.RcloneRemoteStore(getApplication())
@@ -695,13 +718,21 @@ class BackupViewModel(app: Application) : AndroidViewModel(app) {
                     com.openminis.app.backup.remote.RcloneChunkedUpload(getApplication())
                         .deletePackage(remote, pkg)
                 }
+                deleted = true
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 AppLogger.error(TAG, "[Backup] delete '${pkg.displayName}' failed: ${e.message}")
                 _errorText.value = e.message ?: "Could not delete that backup."
             } finally {
+                // [FIX-261030-62] Always, so a cancelled or failed delete cannot
+                // leave the screen stuck in "in progress".
                 _isRunning.value = false
             }
-            listServerPackages(remote)
+            // Re-list only on success: after a failure (typically a sync that
+            // timed out) listing would start the same doomed sync again and the
+            // user would see the spinner come back with no explanation.
+            if (deleted) listServerPackages(remote)
         }
     }
 

@@ -153,11 +153,13 @@ class StreamWatchdogAndCancelTest {
         assertTrue(providerSrc.contains("val uploadDoneAt = watchState.uploadDoneAtNanos.get()"))
         assertTrue(providerSrc.contains("""if (elapsedMs >= STREAM_UPLOAD_CAP_MS) { timedOutPhase = "upload"; break }"""))
         assertTrue(providerSrc.contains("""if (sinceUploadMs >= ttfbBudgetMs) { timedOutPhase = "ttfb"; break }"""))
-        // [T-sse-idle-timeout] The TTFB budget is the per-provider setting on
-        // Chat Completions (default 120 s = this constant) and the constant
-        // everywhere else.
+        // [T-sse-idle-timeout] The TTFB budget is the per-provider setting
+        // (default 120 s = this constant). [FIX-261029-08] On both API paths,
+        // and longer for a large request (firstAnswerWaitSeconds).
         assertTrue(providerSrc.contains(
-            "val ttfbBudgetMs = if (usesChatCompletionsAPI) responseIdleTimeoutSec * 1000L else STREAM_TTFB_TIMEOUT_MS"))
+            "val ttfbBudgetMs = com.openminis.app.provider.ResponseIdleTimeoutSetting.firstAnswerWaitSeconds(\n" +
+                "            responseIdleTimeoutSec, expectedPromptTokens,\n        ) * 1000L"))
+        assertFalse(providerSrc.contains("if (usesChatCompletionsAPI) responseIdleTimeoutSec * 1000L else STREAM_TTFB_TIMEOUT_MS"))
         assertEquals(STREAM_TTFB_TIMEOUT_MS, com.openminis.app.provider.ResponseIdleTimeoutSetting.DEFAULT_SECONDS * 1000L)
         assertTrue("upload completion is signalled from requestBodyEnd", providerSrc.contains("override fun requestBodyEnd"))
         assertTrue(providerSrc.contains("?.uploadDoneAtNanos?.set(System.nanoTime())"))

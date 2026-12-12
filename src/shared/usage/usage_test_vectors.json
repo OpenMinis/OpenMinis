@@ -1,0 +1,1179 @@
+{
+  "version": 1,
+  "spec": "USAGE_METRICS_SPEC.md",
+  "conventions": {
+    "kinds": "parse_provider = raw provider usage chunks -> five fields (spec 2/3); parse_stored = messages.token_usage text -> parsed row (spec 4); model_key = modelKey() (spec 6); report = stored rows -> aggregated report (spec 5, 7, 8)",
+    "records.usage": "object = decoded token_usage JSON (serialize it before calling the parser); string = the raw column text; null = column is NULL (not a usage row)",
+    "records.at": "ISO-8601 with offset or Z; convert to epoch ms. Missing record fields mean null.",
+    "hitRate": "rounded to 6 decimals; hitNum / hitDen are the exact integers it comes from; null means the UI shows an em dash",
+    "dailyAvg": "total / calendarDays rounded to 6 decimals; null when calendarDays is 0",
+    "series": "each bucket covers [start, next start); the last one ends at seriesEnd",
+    "groups": "ordered as the UI shows them; children only when a group has 2 or more child keys"
+  },
+  "cases": [
+    {
+      "name": "P01_anthropic_non_stream",
+      "kind": "parse_provider",
+      "description": "Anthropic Messages, one non-streamed usage block with both cache fields.",
+      "records": [{"input_tokens": 1000, "output_tokens": 300, "cache_creation_input_tokens": 500, "cache_read_input_tokens": 9000}],
+      "options": {"protocol": "anthropic"},
+      "expected": {"input": 1000, "cacheRead": 9000, "cacheWrite": 500, "output": 300, "reasoning": null, "cacheReported": true},
+      "comment": "input_tokens excludes cache, taken as is. total = 1000+9000+500+300 = 10800. Anthropic has no reasoning field (thinking is inside output_tokens) -> null."
+    },
+    {
+      "name": "P02_anthropic_stream_output_only_in_delta",
+      "kind": "parse_provider",
+      "description": "Anthropic stream: message_start carries input and cache, message_delta carries only output_tokens (official docs example shape).",
+      "records": [
+        {"input_tokens": 2679, "cache_creation_input_tokens": 120, "cache_read_input_tokens": 4096, "output_tokens": 3},
+        {"output_tokens": 510}
+      ],
+      "options": {"protocol": "anthropic"},
+      "expected": {"input": 2679, "cacheRead": 4096, "cacheWrite": 120, "output": 510, "reasoning": null, "cacheReported": true},
+      "comment": "Fields absent from the delta stay unchanged; output = max(3, 510) = 510. Today Android replaces the whole usage (input 0, caches 0) and iOS zeroes both caches; this vector fails on both until the per-field merge lands."
+    },
+    {
+      "name": "P03_anthropic_stream_delta_grows_input",
+      "kind": "parse_provider",
+      "description": "Anthropic stream with a server tool: message_delta repeats every field and input grew (official docs web_search example numbers).",
+      "records": [
+        {"input_tokens": 2679, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 3},
+        {"input_tokens": 10682, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 510}
+      ],
+      "options": {"protocol": "anthropic"},
+      "expected": {"input": 10682, "cacheRead": 0, "cacheWrite": 0, "output": 510, "reasoning": null, "cacheReported": true},
+      "comment": "Cache keys present with 0 -> cacheReported true (a measured zero). cacheRead 0 is not > 0, so no supersede: input = max(2679, 10682) = 10682."
+    },
+    {
+      "name": "P04_openai_chat_cache_and_reasoning",
+      "kind": "parse_provider",
+      "description": "OpenAI Chat Completions: prompt_tokens includes cached_tokens; reasoning is a subset of completion_tokens.",
+      "records": [{"prompt_tokens": 2006, "completion_tokens": 300, "prompt_tokens_details": {"cached_tokens": 1920}, "completion_tokens_details": {"reasoning_tokens": 192}}],
+      "options": {"protocol": "openai_chat"},
+      "expected": {"input": 86, "cacheRead": 1920, "cacheWrite": 0, "output": 300, "reasoning": 192, "cacheReported": true},
+      "comment": "input = 2006 - 1920 = 86. total = 86+1920+0+300 = 2306; reasoning 192 is NOT added (2306, not 2498)."
+    },
+    {
+      "name": "P05_openai_responses",
+      "kind": "parse_provider",
+      "description": "OpenAI Responses API / Codex: input_tokens includes input_tokens_details.cached_tokens (on-device numbers quoted in OpenAIAgentProvider.swift).",
+      "records": [{"input_tokens": 9817, "input_tokens_details": {"cached_tokens": 7680}, "output_tokens": 1200, "output_tokens_details": {"reasoning_tokens": 800}}],
+      "options": {"protocol": "openai_responses"},
+      "expected": {"input": 2137, "cacheRead": 7680, "cacheWrite": 0, "output": 1200, "reasoning": 800, "cacheReported": true},
+      "comment": "input = 9817 - 7680 = 2137. hit = 7680 / (2137+7680) = 7680/9817 = 0.782316."
+    },
+    {
+      "name": "P06_gemini_late_cache_gh384",
+      "kind": "parse_provider",
+      "description": "Gemini stream: usageMetadata on every chunk, cachedContentTokenCount only on the last (GH#384 numbers).",
+      "records": [
+        {"promptTokenCount": 49016, "candidatesTokenCount": 10},
+        {"promptTokenCount": 49016, "candidatesTokenCount": 120},
+        {"promptTokenCount": 49016, "candidatesTokenCount": 250, "thoughtsTokenCount": 400, "cachedContentTokenCount": 45026}
+      ],
+      "options": {"protocol": "gemini"},
+      "expected": {"input": 3990, "cacheRead": 45026, "cacheWrite": 0, "output": 650, "reasoning": 400, "cacheReported": true},
+      "comment": "Chunks 1-2 normalize to input 49016. Chunk 3: input = 49016-45026 = 3990, cacheRead 45026 > 0 = newly reported -> input superseded to 3990 (plain max would keep 49016). output = 250+400 = 650; reasoning = thoughts = 400."
+    },
+    {
+      "name": "P07_deepseek_hit_tokens",
+      "kind": "parse_provider",
+      "description": "DeepSeek (OpenAI-compatible): cache hits in usage.prompt_cache_hit_tokens.",
+      "records": [{"prompt_tokens": 50000, "completion_tokens": 800, "prompt_cache_hit_tokens": 49500, "prompt_cache_miss_tokens": 500, "completion_tokens_details": {"reasoning_tokens": 600}}],
+      "options": {"protocol": "openai_chat", "provider": "deepseek"},
+      "expected": {"input": 500, "cacheRead": 49500, "cacheWrite": 0, "output": 800, "reasoning": 600, "cacheReported": true},
+      "comment": "input = 50000 - 49500 = 500 (equals prompt_cache_miss_tokens, which is not read)."
+    },
+    {
+      "name": "P08_kimi_top_level_cached_tokens",
+      "kind": "parse_provider",
+      "description": "Moonshot/Kimi style top-level usage.cached_tokens. UNVERIFIED shape; neither platform reads it today.",
+      "records": [{"prompt_tokens": 12000, "completion_tokens": 400, "cached_tokens": 11000}],
+      "options": {"protocol": "openai_chat", "provider": "kimi"},
+      "expected": {"input": 1000, "cacheRead": 11000, "cacheWrite": 0, "output": 400, "reasoning": null, "cacheReported": true},
+      "comment": "input = 12000 - 11000 = 1000. Today both platforms give input 12000, cacheRead 0."
+    },
+    {
+      "name": "P09_openrouter_cache_write",
+      "kind": "parse_provider",
+      "description": "OpenRouter (Claude behind it): prompt_tokens_details.cached_tokens and cache_write_tokens.",
+      "records": [{"prompt_tokens": 10000, "completion_tokens": 500, "prompt_tokens_details": {"cached_tokens": 8000, "cache_write_tokens": 1500}, "completion_tokens_details": {"reasoning_tokens": 0}}],
+      "options": {"protocol": "openai_chat", "provider": "openrouter"},
+      "expected": {"input": 500, "cacheRead": 8000, "cacheWrite": 1500, "output": 500, "reasoning": 0, "cacheReported": true},
+      "comment": "INFERRED: prompt_tokens includes both cache read and write. input = 10000-8000-1500 = 500. total = 500+8000+1500+500 = 10500. Today neither platform reads cache_write_tokens."
+    },
+    {
+      "name": "P10_openai_compat_no_cache_fields",
+      "kind": "parse_provider",
+      "description": "Relay that sends no cache field at all.",
+      "records": [{"prompt_tokens": 3000, "completion_tokens": 200}],
+      "options": {"protocol": "openai_chat"},
+      "expected": {"input": 3000, "cacheRead": 0, "cacheWrite": 0, "output": 200, "reasoning": null, "cacheReported": false},
+      "comment": "No cache key -> nothing subtracted, cacheReported false."
+    },
+    {
+      "name": "P11_openai_cached_larger_than_prompt",
+      "kind": "parse_provider",
+      "description": "Relay reports cached_tokens larger than prompt_tokens (existing non-negative guard).",
+      "records": [{"prompt_tokens": 100, "completion_tokens": 10, "prompt_tokens_details": {"cached_tokens": 300}}],
+      "options": {"protocol": "openai_chat"},
+      "expected": {"input": 100, "cacheRead": 300, "cacheWrite": 0, "output": 10, "reasoning": null, "cacheReported": true},
+      "comment": "100-300 < 0 -> keep prompt_tokens as fresh input (both platforms today). Gemini clamps to 0 instead; see spec 3.4."
+    },
+    {
+      "name": "P12_openai_cumulative_chunks_late_cache",
+      "kind": "parse_provider",
+      "description": "Provider that repeats cumulative usage on every chunk and names the cache only at the end.",
+      "records": [
+        {"prompt_tokens": 1000, "completion_tokens": 1},
+        {"prompt_tokens": 1000, "completion_tokens": 50},
+        {"prompt_tokens": 1000, "completion_tokens": 120, "prompt_cache_hit_tokens": 896}
+      ],
+      "options": {"protocol": "openai_chat"},
+      "expected": {"input": 104, "cacheRead": 896, "cacheWrite": 0, "output": 120, "reasoning": null, "cacheReported": true},
+      "comment": "Chunk 3 normalizes to input 1000-896 = 104 with cache newly reported -> supersede. output = max(1,50,120) = 120 (summing would give 171)."
+    },
+    {
+      "name": "P13_anthropic_relay_zero_placeholders",
+      "kind": "parse_provider",
+      "description": "Relay whose message_delta sends explicit 0 for input and cache.",
+      "records": [
+        {"input_tokens": 5000, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 20000, "output_tokens": 1},
+        {"input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 700}
+      ],
+      "options": {"protocol": "anthropic"},
+      "expected": {"input": 5000, "cacheRead": 20000, "cacheWrite": 0, "output": 700, "reasoning": null, "cacheReported": true},
+      "comment": "Present fields take the max: input max(5000,0)=5000, cacheRead max(20000,0)=20000, output max(1,700)=700. A plain overwrite would lose 25000 tokens."
+    },
+    {
+      "name": "P14_openrouter_write_not_inside_prompt",
+      "kind": "parse_provider",
+      "description": "Subtracting the cache write would go negative, so fall back to subtracting only the read.",
+      "records": [{"prompt_tokens": 1000, "completion_tokens": 50, "prompt_tokens_details": {"cached_tokens": 800, "cache_write_tokens": 500}}],
+      "options": {"protocol": "openai_chat", "provider": "openrouter"},
+      "expected": {"input": 200, "cacheRead": 800, "cacheWrite": 500, "output": 50, "reasoning": null, "cacheReported": true},
+      "comment": "1000-800-500 = -300 < 0 -> try 1000-800 = 200 >= 0 -> input 200."
+    },
+    {
+      "name": "P15_deepseek_both_cache_keys",
+      "kind": "parse_provider",
+      "description": "cached_tokens = 0 next to prompt_cache_hit_tokens > 0: take the largest present value.",
+      "records": [{"prompt_tokens": 1000, "completion_tokens": 20, "prompt_tokens_details": {"cached_tokens": 0}, "prompt_cache_hit_tokens": 640}],
+      "options": {"protocol": "openai_chat", "provider": "deepseek"},
+      "expected": {"input": 360, "cacheRead": 640, "cacheWrite": 0, "output": 20, "reasoning": null, "cacheReported": true},
+      "comment": "cacheRead = max(0, 640) = 640, input = 1000-640 = 360. Today iOS stops at the present 0 (input 1000, cacheRead 0); Android skips 0 and gets 640."
+    },
+    {
+      "name": "S01_stored_legacy_keys_and_flags",
+      "kind": "parse_stored",
+      "description": "Lenient parse of messages.token_usage: legacy keys, new optional keys, strict flag types.",
+      "records": [
+        {"inputTokens": 1200, "outputTokens": 300, "cacheReadInputTokens": 800},
+        {"inputTokens": 10, "outputTokens": 5, "cacheReadTokens": 7, "cacheReadInputTokens": 999},
+        {},
+        {"inputTokens": 100, "outputTokens": 50, "reasoningTokens": 30, "cacheReported": true, "copied": true, "scope": "request"},
+        {"inputTokens": 100, "outputTokens": 50, "cacheReported": "yes", "copied": 1},
+        {"inputTokens": 9007199254740991, "outputTokens": 0}
+      ],
+      "options": {},
+      "expected": {"results": [
+        {"valid": true, "input": 1200, "cacheRead": 800, "cacheWrite": 0, "output": 300, "reasoning": null, "cacheReported": null, "copied": false},
+        {"valid": true, "input": 10, "cacheRead": 7, "cacheWrite": 0, "output": 5, "reasoning": null, "cacheReported": null, "copied": false},
+        {"valid": true, "input": 0, "cacheRead": 0, "cacheWrite": 0, "output": 0, "reasoning": null, "cacheReported": null, "copied": false},
+        {"valid": true, "input": 100, "cacheRead": 0, "cacheWrite": 0, "output": 50, "reasoning": 30, "cacheReported": true, "copied": true},
+        {"valid": true, "input": 100, "cacheRead": 0, "cacheWrite": 0, "output": 50, "reasoning": null, "cacheReported": null, "copied": false},
+        {"valid": true, "input": 9007199254740991, "cacheRead": 0, "cacheWrite": 0, "output": 0, "reasoning": null, "cacheReported": null, "copied": false}
+      ]},
+      "comment": "1: missing cacheCreationTokens -> 0, legacy cacheReadInputTokens -> 800. 2: the new key wins when both are present (7, not 999). 3: {} is valid and all zero. 5: only JSON true/false count as flags, so \"yes\" -> null and 1 -> false. 6: 2^53-1 is the largest accepted value."
+    },
+    {
+      "name": "S02_stored_garbage",
+      "kind": "parse_stored",
+      "description": "Broken JSON, non-objects, negative, string, float, bool and out-of-range values.",
+      "records": [
+        "not json",
+        "[1,2]",
+        "null",
+        {"inputTokens": -50, "outputTokens": "300", "cacheReadTokens": 12.7, "cacheCreationTokens": true, "reasoningTokens": 999},
+        {"inputTokens": 1e20, "outputTokens": 40},
+        {"inputTokens": 9007199254740992, "outputTokens": 1}
+      ],
+      "options": {},
+      "expected": {"results": [
+        {"valid": false},
+        {"valid": false},
+        {"valid": false},
+        {"valid": true, "input": 0, "cacheRead": 12, "cacheWrite": 0, "output": 0, "reasoning": 0, "cacheReported": null, "copied": false},
+        {"valid": true, "input": 0, "cacheRead": 0, "cacheWrite": 0, "output": 40, "reasoning": null, "cacheReported": null, "copied": false},
+        {"valid": true, "input": 0, "cacheRead": 0, "cacheWrite": 0, "output": 1, "reasoning": null, "cacheReported": null, "copied": false}
+      ]},
+      "comment": "4: -50 -> 0 (negative); \"300\" -> 0 (string, although org.json optLong would parse it); 12.7 -> 12 (truncate); true -> 0 (bool, although NSNumber.int64Value gives 1); reasoning min(999, output 0) = 0. 5: 1e20 > 2^53-1 -> 0. 6: 2^53 -> 0."
+    },
+    {
+      "name": "M01_model_key",
+      "kind": "model_key",
+      "description": "modelKey() in merge mode and the exact-ID key. The first 13 merge; the rest are counterexamples or known limitations that must NOT change.",
+      "records": [],
+      "options": {},
+      "expected": {"keys": [
+        {"id": "anthropic/claude-sonnet-4.5", "key": "claude-sonnet-4-5", "exactKey": "anthropic/claude-sonnet-4.5"},
+        {"id": "claude-sonnet-4-5-20250929", "key": "claude-sonnet-4-5", "exactKey": "claude-sonnet-4-5-20250929"},
+        {"id": "claude-sonnet-4-5", "key": "claude-sonnet-4-5", "exactKey": "claude-sonnet-4-5"},
+        {"id": "  Claude-Sonnet-4-5  ", "key": "claude-sonnet-4-5", "exactKey": "Claude-Sonnet-4-5"},
+        {"id": "claude-sonnet-4-5@20250929", "key": "claude-sonnet-4-5", "exactKey": "claude-sonnet-4-5@20250929"},
+        {"id": "claude-3-5-sonnet-latest", "key": "claude-3-5-sonnet", "exactKey": "claude-3-5-sonnet-latest"},
+        {"id": "cn:deepseek-v4-pro", "key": "deepseek-v4-pro", "exactKey": "cn:deepseek-v4-pro"},
+        {"id": "gpt-4o-2024-08-06", "key": "gpt-4o", "exactKey": "gpt-4o-2024-08-06"},
+        {"id": "gpt-4o-2024-05-13", "key": "gpt-4o", "exactKey": "gpt-4o-2024-05-13"},
+        {"id": "gpt-4-0613", "key": "gpt-4", "exactKey": "gpt-4-0613"},
+        {"id": "models/gemini-2.5-pro", "key": "gemini-2-5-pro", "exactKey": "models/gemini-2.5-pro"},
+        {"id": "accounts/fireworks/models/llama-v3p1-70b-instruct", "key": "llama-v3p1-70b-instruct", "exactKey": "accounts/fireworks/models/llama-v3p1-70b-instruct"},
+        {"id": "o3-2025-04-16", "key": "o3", "exactKey": "o3-2025-04-16"},
+        {"id": "x-ai/grok-4-0709", "key": "grok-4", "exactKey": "x-ai/grok-4-0709"},
+        {"id": "kimi-k2-0711", "key": "kimi-k2", "exactKey": "kimi-k2-0711"},
+        {"id": "glm-4.6", "key": "glm-4-6", "exactKey": "glm-4.6"},
+        {"id": "deepseek/deepseek-r1:free", "key": "deepseek-r1:free", "exactKey": "deepseek/deepseek-r1:free"},
+        {"id": "deepseek-r1", "key": "deepseek-r1", "exactKey": "deepseek-r1"},
+        {"id": "claude-3.5-sonnet:beta", "key": "claude-3-5-sonnet:beta", "exactKey": "claude-3.5-sonnet:beta"},
+        {"id": "gemini-2.5-pro-preview", "key": "gemini-2-5-pro-preview", "exactKey": "gemini-2.5-pro-preview"},
+        {"id": "gemini-2.5-flash-preview-05-20", "key": "gemini-2-5-flash-preview-05-20", "exactKey": "gemini-2.5-flash-preview-05-20"},
+        {"id": "gemini-2.5-flash", "key": "gemini-2-5-flash", "exactKey": "gemini-2.5-flash"},
+        {"id": "gemini-2.5-flash-lite", "key": "gemini-2-5-flash-lite", "exactKey": "gemini-2.5-flash-lite"},
+        {"id": "claude-sonnet-4-5-thinking", "key": "claude-sonnet-4-5-thinking", "exactKey": "claude-sonnet-4-5-thinking"},
+        {"id": "gpt-4o-mini", "key": "gpt-4o-mini", "exactKey": "gpt-4o-mini"},
+        {"id": "deepseek-chat", "key": "deepseek-chat", "exactKey": "deepseek-chat"},
+        {"id": "deepseek-v3", "key": "deepseek-v3", "exactKey": "deepseek-v3"},
+        {"id": "kimi-k2-0905-preview", "key": "kimi-k2-0905-preview", "exactKey": "kimi-k2-0905-preview"},
+        {"id": "mistral-large-2411", "key": "mistral-large-2411", "exactKey": "mistral-large-2411"},
+        {"id": "qwen3-235b-a22b-instruct-2507", "key": "qwen3-235b-a22b-instruct-2507", "exactKey": "qwen3-235b-a22b-instruct-2507"},
+        {"id": "gemini-1.5-pro-002", "key": "gemini-1-5-pro-002", "exactKey": "gemini-1.5-pro-002"},
+        {"id": "qwq:32b", "key": "qwq:32b", "exactKey": "qwq:32b"},
+        {"id": "phi:latest", "key": "phi:latest", "exactKey": "phi:latest"},
+        {"id": "llama3.1:8b", "key": "llama3-1:8b", "exactKey": "llama3.1:8b"},
+        {"id": "openai:gpt-4o", "key": "openai:gpt-4o", "exactKey": "openai:gpt-4o"},
+        {"id": "anthropic.claude-3-5-sonnet-20241022-v2:0", "key": "anthropic.claude-3-5-sonnet-20241022-v2:0", "exactKey": "anthropic.claude-3-5-sonnet-20241022-v2:0"},
+        {"id": "", "key": "", "exactKey": ""}
+      ]},
+      "comment": "Rules in spec 6.1, applied in order: trim+lowercase, keep after last '/', strip a 2-3 letter channel prefix only before a letter-led hyphenated name, strip one date suffix (-YYYYMMDD, -YYYY-MM-DD, @YYYYMMDD, -MMDD with a real month/day), strip -latest, turn '.' between digits into '-'. 2411 / 2507 are not valid MMDD, so they stay. ':free', ':beta', -preview, -thinking, -mini, -lite are never stripped. Bedrock 'anthropic.' and 6-letter 'openai:' prefixes are known limitations, left unmerged on purpose."
+    },
+    {
+      "name": "R01_basic_7d_by_provider",
+      "kind": "report",
+      "description": "One normal row each from Anthropic, OpenAI and Gemini in the last 7 days, provider view.",
+      "records": [
+        {"at": "2026-10-13T10:00:00+08:00", "session": "s1", "modelId": "claude-sonnet-4-5", "modelDisplayName": "Claude Sonnet 4.5", "providerType": "anthropic", "providerInstanceId": "inst-ant", "usage": {"inputTokens": 1000, "outputTokens": 300, "cacheCreationTokens": 500, "cacheReadTokens": 9000, "cacheReported": true}},
+        {"at": "2026-10-14T09:00:00+08:00", "session": "s2", "modelId": "gpt-5", "modelDisplayName": "GPT-5", "providerType": "openAI", "providerInstanceId": "inst-oai", "usage": {"inputTokens": 86, "outputTokens": 300, "cacheCreationTokens": 0, "cacheReadTokens": 1920, "reasoningTokens": 192, "cacheReported": true}},
+        {"at": "2026-10-15T08:00:00+08:00", "session": "s1", "modelId": "gemini-2.5-pro", "modelDisplayName": "Gemini 2.5 Pro", "providerType": "gemini", "providerInstanceId": "inst-gem", "usage": {"inputTokens": 3990, "outputTokens": 650, "cacheCreationTokens": 0, "cacheReadTokens": 45026, "reasoningTokens": 400, "cacheReported": true}}
+      ],
+      "options": {"range": "LAST_7_DAYS", "timezone": "Asia/Shanghai", "now": "2026-10-15T15:00:00+08:00", "groupBy": "provider", "exactModelId": false,
+        "liveInstances": [{"id": "inst-ant", "providerType": "anthropic", "name": "Anthropic"}, {"id": "inst-oai", "providerType": "openAI", "name": "OpenAI"}, {"id": "inst-gem", "providerType": "gemini", "name": "Gemini"}]},
+      "expected": {
+        "range": {"start": "2026-10-09T00:00:00+08:00", "end": "2026-10-16T00:00:00+08:00"},
+        "granularity": "day",
+        "skipped": {"copied": 0, "invalid": 0, "noUsage": 0},
+        "totals": {"input": 5076, "cacheRead": 55946, "cacheWrite": 500, "output": 1250, "reasoning": 592, "reasoningComplete": false, "total": 62772, "nonCached": 6826, "hitNum": 55946, "hitDen": 61522, "hitRate": 0.909366, "cacheBasis": 1.0},
+        "activeDays": 3, "sessions": 2, "calendarDays": 7, "dailyAvg": 8967.428571,
+        "series": [
+          {"start": "2026-10-09T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-10T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-11T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-12T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-13T00:00:00+08:00", "total": 10800},
+          {"start": "2026-10-14T00:00:00+08:00", "total": 2306},
+          {"start": "2026-10-15T00:00:00+08:00", "total": 49666}
+        ],
+        "seriesEnd": "2026-10-16T00:00:00+08:00",
+        "groups": [
+          {"key": "gemini", "label": "gemini", "total": 49666, "hitNum": 45026, "hitDen": 49016, "hitRate": 0.918598},
+          {"key": "anthropic", "label": "anthropic", "total": 10800, "hitNum": 9000, "hitDen": 10500, "hitRate": 0.857143},
+          {"key": "openAI", "label": "openAI", "total": 2306, "hitNum": 1920, "hitDen": 2006, "hitRate": 0.957129}
+        ]
+      },
+      "comment": "Row totals: 1000+9000+500+300 = 10800; 86+1920+0+300 = 2306; 3990+45026+0+650 = 49666; sum 62772. input 1000+86+3990 = 5076; cacheRead 9000+1920+45026 = 55946; output 300+300+650 = 1250. nonCached = 5076+500+1250 = 6826. reasoning 192+400 = 592, incomplete because the Anthropic row has output 300 and no reasoning. hit = 55946/(5076+55946+500) = 55946/61522. Per group: 45026/(3990+45026) = 45026/49016; 9000/(1000+9000+500) = 9000/10500; 1920/(86+1920) = 1920/2006. dailyAvg = 62772/7 = 8967 r3 -> 8967.428571. 7 days = Oct 9..15."
+    },
+    {
+      "name": "R02_hit_rate_dash_when_cache_never_reported",
+      "kind": "report",
+      "description": "Legacy rows (no cacheReported) from a relay that never reported any cache: hit rate is null (em dash), not 0%.",
+      "records": [
+        {"at": "2026-10-15T09:00:00+08:00", "session": "s1", "modelId": "relay-model", "providerType": "openAI", "providerInstanceId": "inst-relay", "usage": {"inputTokens": 3000, "outputTokens": 200, "cacheCreationTokens": 0, "cacheReadTokens": 0}},
+        {"at": "2026-10-14T09:00:00+08:00", "session": "s1", "modelId": "relay-model", "providerType": "openAI", "providerInstanceId": "inst-relay", "usage": {"inputTokens": 5000, "outputTokens": 400, "cacheCreationTokens": 0, "cacheReadTokens": 0}}
+      ],
+      "options": {"range": "LAST_7_DAYS", "timezone": "Asia/Shanghai", "now": "2026-10-15T15:00:00+08:00", "groupBy": "provider", "exactModelId": false, "liveInstances": [{"id": "inst-relay", "providerType": "openAI", "name": "Relay"}]},
+      "expected": {
+        "range": {"start": "2026-10-09T00:00:00+08:00", "end": "2026-10-16T00:00:00+08:00"},
+        "granularity": "day",
+        "skipped": {"copied": 0, "invalid": 0, "noUsage": 0},
+        "totals": {"input": 8000, "cacheRead": 0, "cacheWrite": 0, "output": 600, "reasoning": null, "reasoningComplete": false, "total": 8600, "nonCached": 8600, "hitNum": 0, "hitDen": 0, "hitRate": null, "cacheBasis": 0.0},
+        "activeDays": 2, "sessions": 1, "calendarDays": 7, "dailyAvg": 1228.571429,
+        "series": [
+          {"start": "2026-10-09T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-10T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-11T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-12T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-13T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-14T00:00:00+08:00", "total": 5400},
+          {"start": "2026-10-15T00:00:00+08:00", "total": 3200}
+        ],
+        "seriesEnd": "2026-10-16T00:00:00+08:00",
+        "groups": [{"key": "openAI", "label": "openAI", "total": 8600, "hitNum": 0, "hitDen": 0, "hitRate": null}]
+      },
+      "comment": "Cohort (openAI, relay-model) has cacheRead+cacheWrite = 0 on every row and cacheReported is null -> no capable row -> hitDen 0 -> null. cacheBasis = 0/8000 = 0. 5000+400 = 5400, 3000+200 = 3200, total 8600; 8600/7 = 1228 r4 -> 1228.571429."
+    },
+    {
+      "name": "R03_cache_reported_zero_vs_false",
+      "kind": "report",
+      "description": "cacheReported true with no hit gives 0%; cacheReported false gives an em dash. Model view.",
+      "records": [
+        {"at": "2026-10-15T10:00:00+08:00", "session": "s1", "modelId": "gpt-5", "modelDisplayName": "GPT-5", "providerType": "openAI", "providerInstanceId": "inst-oai", "usage": {"inputTokens": 2000, "outputTokens": 100, "cacheCreationTokens": 0, "cacheReadTokens": 0, "cacheReported": true}},
+        {"at": "2026-10-15T11:00:00+08:00", "session": "s2", "modelId": "relay-x", "modelDisplayName": "Relay X", "providerType": "openAI", "providerInstanceId": "inst-relay", "usage": {"inputTokens": 1000, "outputTokens": 50, "cacheCreationTokens": 0, "cacheReadTokens": 0, "cacheReported": false}}
+      ],
+      "options": {"range": "LAST_7_DAYS", "timezone": "Asia/Shanghai", "now": "2026-10-15T15:00:00+08:00", "groupBy": "model", "exactModelId": false},
+      "expected": {
+        "range": {"start": "2026-10-09T00:00:00+08:00", "end": "2026-10-16T00:00:00+08:00"},
+        "granularity": "day",
+        "skipped": {"copied": 0, "invalid": 0, "noUsage": 0},
+        "totals": {"input": 3000, "cacheRead": 0, "cacheWrite": 0, "output": 150, "reasoning": null, "reasoningComplete": false, "total": 3150, "nonCached": 3150, "hitNum": 0, "hitDen": 2000, "hitRate": 0.0, "cacheBasis": 0.666667},
+        "activeDays": 1, "sessions": 2, "calendarDays": 7, "dailyAvg": 450.0,
+        "series": [
+          {"start": "2026-10-09T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-10T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-11T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-12T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-13T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-14T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T00:00:00+08:00", "total": 3150}
+        ],
+        "seriesEnd": "2026-10-16T00:00:00+08:00",
+        "groups": [
+          {"key": "gpt-5", "label": "GPT-5", "total": 2100, "rawIds": ["gpt-5"], "hitNum": 0, "hitDen": 2000, "hitRate": 0.0},
+          {"key": "relay-x", "label": "Relay X", "total": 1050, "rawIds": ["relay-x"], "hitNum": 0, "hitDen": 0, "hitRate": null}
+        ]
+      },
+      "comment": "Only the gpt-5 row is capable: hit 0/2000 = 0. cacheBasis = 2000/(2000+1000) = 0.666667. 3150/7 = 450."
+    },
+    {
+      "name": "R04_legacy_cohort_inference",
+      "kind": "report",
+      "description": "Legacy rows without cacheReported: one cache hit makes the whole (providerType, modelKey) cohort capable, zero rows included in the denominator.",
+      "records": [
+        {"at": "2026-10-12T10:00:00+08:00", "session": "s1", "modelId": "claude-sonnet-4-5", "modelDisplayName": "Claude Sonnet 4.5", "providerType": "anthropic", "providerInstanceId": "inst-ant", "usage": {"inputTokens": 1000, "outputTokens": 200, "cacheCreationTokens": 0, "cacheReadTokens": 4000}},
+        {"at": "2026-10-13T10:00:00+08:00", "session": "s1", "modelId": "claude-sonnet-4-5", "modelDisplayName": "Claude Sonnet 4.5", "providerType": "anthropic", "providerInstanceId": "inst-ant", "usage": {"inputTokens": 3000, "outputTokens": 100, "cacheCreationTokens": 0, "cacheReadTokens": 0}},
+        {"at": "2026-10-14T10:00:00+08:00", "session": "s2", "modelId": "relay-y", "modelDisplayName": "Relay Y", "providerType": "openAI", "providerInstanceId": "inst-relay", "usage": {"inputTokens": 6000, "outputTokens": 300, "cacheCreationTokens": 0, "cacheReadTokens": 0}}
+      ],
+      "options": {"range": "LAST_7_DAYS", "timezone": "Asia/Shanghai", "now": "2026-10-15T15:00:00+08:00", "groupBy": "model", "exactModelId": false},
+      "expected": {
+        "range": {"start": "2026-10-09T00:00:00+08:00", "end": "2026-10-16T00:00:00+08:00"},
+        "granularity": "day",
+        "skipped": {"copied": 0, "invalid": 0, "noUsage": 0},
+        "totals": {"input": 10000, "cacheRead": 4000, "cacheWrite": 0, "output": 600, "reasoning": null, "reasoningComplete": false, "total": 14600, "nonCached": 10600, "hitNum": 4000, "hitDen": 8000, "hitRate": 0.5, "cacheBasis": 0.571429},
+        "activeDays": 3, "sessions": 2, "calendarDays": 7, "dailyAvg": 2085.714286,
+        "series": [
+          {"start": "2026-10-09T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-10T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-11T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-12T00:00:00+08:00", "total": 5200},
+          {"start": "2026-10-13T00:00:00+08:00", "total": 3100},
+          {"start": "2026-10-14T00:00:00+08:00", "total": 6300},
+          {"start": "2026-10-15T00:00:00+08:00", "total": 0}
+        ],
+        "seriesEnd": "2026-10-16T00:00:00+08:00",
+        "groups": [
+          {"key": "claude-sonnet-4-5", "label": "Claude Sonnet 4.5", "total": 8300, "rawIds": ["claude-sonnet-4-5"], "hitNum": 4000, "hitDen": 8000, "hitRate": 0.5},
+          {"key": "relay-y", "label": "Relay Y", "total": 6300, "rawIds": ["relay-y"], "hitNum": 0, "hitDen": 0, "hitRate": null}
+        ]
+      },
+      "comment": "Cohort (anthropic, claude-sonnet-4-5) is capable: den = (1000+4000) + 3000 = 8000, hit 4000/8000 = 0.5 (row-level only would wrongly give 4000/5000 = 0.8). relay-y is not capable. cacheBasis = 8000 / (10000+4000) = 0.571429. Totals 5200+3100+6300 = 14600; nonCached = 10000+0+600 = 10600; 14600/7 = 2085 r5 -> 2085.714286."
+    },
+    {
+      "name": "R05_copied_rows_skipped",
+      "kind": "report",
+      "description": "A row copied by session fork carries copied:true and is not counted.",
+      "records": [
+        {"at": "2026-10-15T10:00:00+08:00", "session": "s1", "modelId": "claude-sonnet-4-5", "providerType": "anthropic", "providerInstanceId": "inst-ant", "usage": {"inputTokens": 1000, "outputTokens": 100, "cacheCreationTokens": 0, "cacheReadTokens": 0}},
+        {"at": "2026-10-15T10:05:00+08:00", "session": "s2", "modelId": "claude-sonnet-4-5", "providerType": "anthropic", "providerInstanceId": "inst-ant", "usage": {"inputTokens": 1000, "outputTokens": 100, "cacheCreationTokens": 0, "cacheReadTokens": 0, "copied": true}}
+      ],
+      "options": {"range": "LAST_7_DAYS", "timezone": "Asia/Shanghai", "now": "2026-10-15T15:00:00+08:00", "groupBy": "provider", "exactModelId": false},
+      "expected": {
+        "range": {"start": "2026-10-09T00:00:00+08:00", "end": "2026-10-16T00:00:00+08:00"},
+        "granularity": "day",
+        "skipped": {"copied": 1, "invalid": 0, "noUsage": 0},
+        "totals": {"input": 1000, "cacheRead": 0, "cacheWrite": 0, "output": 100, "reasoning": null, "reasoningComplete": false, "total": 1100, "nonCached": 1100, "hitNum": 0, "hitDen": 0, "hitRate": null, "cacheBasis": 0.0},
+        "activeDays": 1, "sessions": 1, "calendarDays": 7, "dailyAvg": 157.142857,
+        "series": [
+          {"start": "2026-10-09T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-10T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-11T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-12T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-13T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-14T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T00:00:00+08:00", "total": 1100}
+        ],
+        "seriesEnd": "2026-10-16T00:00:00+08:00",
+        "groups": [{"key": "anthropic", "label": "anthropic", "total": 1100, "hitNum": 0, "hitDen": 0, "hitRate": null}]
+      },
+      "comment": "Without the skip the total would double to 2200 and sessions would be 2. 1100/7 = 157 r1 -> 157.142857."
+    },
+    {
+      "name": "R06_model_merge_default",
+      "kind": "report",
+      "description": "Default merge: a router prefix, a date snapshot and the plain ID fold into one model; -thinking stays separate.",
+      "records": [
+        {"at": "2026-10-13T10:00:00+08:00", "session": "s1", "modelId": "anthropic/claude-sonnet-4.5", "modelDisplayName": "Claude Sonnet 4.5 (OR)", "providerType": "openRouter", "providerInstanceId": "inst-or", "usage": {"inputTokens": 100, "outputTokens": 10, "cacheCreationTokens": 0, "cacheReadTokens": 0}},
+        {"at": "2026-10-14T10:00:00+08:00", "session": "s2", "modelId": "claude-sonnet-4-5-20250929", "modelDisplayName": "Claude Sonnet 4.5 (20250929)", "providerType": "anthropic", "providerInstanceId": "inst-ant", "usage": {"inputTokens": 200, "outputTokens": 20, "cacheCreationTokens": 0, "cacheReadTokens": 0}},
+        {"at": "2026-10-15T10:00:00+08:00", "session": "s3", "modelId": "claude-sonnet-4-5", "modelDisplayName": "Claude Sonnet 4.5", "providerType": "anthropic", "providerInstanceId": "inst-ant", "usage": {"inputTokens": 300, "outputTokens": 30, "cacheCreationTokens": 0, "cacheReadTokens": 0}},
+        {"at": "2026-10-15T11:00:00+08:00", "session": "s3", "modelId": "claude-sonnet-4-5-thinking", "modelDisplayName": "Claude Sonnet 4.5 Thinking", "providerType": "anthropic", "providerInstanceId": "inst-ant", "usage": {"inputTokens": 50, "outputTokens": 5, "cacheCreationTokens": 0, "cacheReadTokens": 0}}
+      ],
+      "options": {"range": "LAST_7_DAYS", "timezone": "Asia/Shanghai", "now": "2026-10-15T15:00:00+08:00", "groupBy": "model", "exactModelId": false},
+      "expected": {
+        "range": {"start": "2026-10-09T00:00:00+08:00", "end": "2026-10-16T00:00:00+08:00"},
+        "granularity": "day",
+        "skipped": {"copied": 0, "invalid": 0, "noUsage": 0},
+        "totals": {"input": 650, "cacheRead": 0, "cacheWrite": 0, "output": 65, "reasoning": null, "reasoningComplete": false, "total": 715, "nonCached": 715, "hitNum": 0, "hitDen": 0, "hitRate": null, "cacheBasis": 0.0},
+        "activeDays": 3, "sessions": 3, "calendarDays": 7, "dailyAvg": 102.142857,
+        "series": [
+          {"start": "2026-10-09T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-10T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-11T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-12T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-13T00:00:00+08:00", "total": 110},
+          {"start": "2026-10-14T00:00:00+08:00", "total": 220},
+          {"start": "2026-10-15T00:00:00+08:00", "total": 385}
+        ],
+        "seriesEnd": "2026-10-16T00:00:00+08:00",
+        "groups": [
+          {"key": "claude-sonnet-4-5", "label": "Claude Sonnet 4.5", "total": 660, "rawIds": ["anthropic/claude-sonnet-4.5", "claude-sonnet-4-5", "claude-sonnet-4-5-20250929"], "hitNum": 0, "hitDen": 0, "hitRate": null,
+            "children": [{"key": "anthropic", "label": "anthropic", "total": 550}, {"key": "openRouter", "label": "openRouter", "total": 110}]},
+          {"key": "claude-sonnet-4-5-thinking", "label": "Claude Sonnet 4.5 Thinking", "total": 55, "rawIds": ["claude-sonnet-4-5-thinking"], "hitNum": 0, "hitDen": 0, "hitRate": null}
+        ]
+      },
+      "comment": "Merged group = 110+220+330 = 660; label from the latest row (Oct 15 10:00). rawIds sorted by code point. Children by provider: anthropic 220+330 = 550, openRouter 110. Oct 15 = 330+55 = 385. 715/7 = 102 r1."
+    },
+    {
+      "name": "R07_model_exact_mode",
+      "kind": "report",
+      "description": "Same rows as R06 with exactModelId: every raw ID is its own group.",
+      "records": [
+        {"at": "2026-10-13T10:00:00+08:00", "session": "s1", "modelId": "anthropic/claude-sonnet-4.5", "modelDisplayName": "Claude Sonnet 4.5 (OR)", "providerType": "openRouter", "providerInstanceId": "inst-or", "usage": {"inputTokens": 100, "outputTokens": 10, "cacheCreationTokens": 0, "cacheReadTokens": 0}},
+        {"at": "2026-10-14T10:00:00+08:00", "session": "s2", "modelId": "claude-sonnet-4-5-20250929", "modelDisplayName": "Claude Sonnet 4.5 (20250929)", "providerType": "anthropic", "providerInstanceId": "inst-ant", "usage": {"inputTokens": 200, "outputTokens": 20, "cacheCreationTokens": 0, "cacheReadTokens": 0}},
+        {"at": "2026-10-15T10:00:00+08:00", "session": "s3", "modelId": "claude-sonnet-4-5", "modelDisplayName": "Claude Sonnet 4.5", "providerType": "anthropic", "providerInstanceId": "inst-ant", "usage": {"inputTokens": 300, "outputTokens": 30, "cacheCreationTokens": 0, "cacheReadTokens": 0}},
+        {"at": "2026-10-15T11:00:00+08:00", "session": "s3", "modelId": "claude-sonnet-4-5-thinking", "modelDisplayName": "Claude Sonnet 4.5 Thinking", "providerType": "anthropic", "providerInstanceId": "inst-ant", "usage": {"inputTokens": 50, "outputTokens": 5, "cacheCreationTokens": 0, "cacheReadTokens": 0}}
+      ],
+      "options": {"range": "LAST_7_DAYS", "timezone": "Asia/Shanghai", "now": "2026-10-15T15:00:00+08:00", "groupBy": "model", "exactModelId": true},
+      "expected": {
+        "range": {"start": "2026-10-09T00:00:00+08:00", "end": "2026-10-16T00:00:00+08:00"},
+        "granularity": "day",
+        "skipped": {"copied": 0, "invalid": 0, "noUsage": 0},
+        "totals": {"input": 650, "cacheRead": 0, "cacheWrite": 0, "output": 65, "reasoning": null, "reasoningComplete": false, "total": 715, "nonCached": 715, "hitNum": 0, "hitDen": 0, "hitRate": null, "cacheBasis": 0.0},
+        "activeDays": 3, "sessions": 3, "calendarDays": 7, "dailyAvg": 102.142857,
+        "series": [
+          {"start": "2026-10-09T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-10T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-11T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-12T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-13T00:00:00+08:00", "total": 110},
+          {"start": "2026-10-14T00:00:00+08:00", "total": 220},
+          {"start": "2026-10-15T00:00:00+08:00", "total": 385}
+        ],
+        "seriesEnd": "2026-10-16T00:00:00+08:00",
+        "groups": [
+          {"key": "claude-sonnet-4-5", "label": "Claude Sonnet 4.5", "total": 330, "rawIds": ["claude-sonnet-4-5"], "hitNum": 0, "hitDen": 0, "hitRate": null},
+          {"key": "claude-sonnet-4-5-20250929", "label": "Claude Sonnet 4.5 (20250929)", "total": 220, "rawIds": ["claude-sonnet-4-5-20250929"], "hitNum": 0, "hitDen": 0, "hitRate": null},
+          {"key": "anthropic/claude-sonnet-4.5", "label": "Claude Sonnet 4.5 (OR)", "total": 110, "rawIds": ["anthropic/claude-sonnet-4.5"], "hitNum": 0, "hitDen": 0, "hitRate": null},
+          {"key": "claude-sonnet-4-5-thinking", "label": "Claude Sonnet 4.5 Thinking", "total": 55, "rawIds": ["claude-sonnet-4-5-thinking"], "hitNum": 0, "hitDen": 0, "hitRate": null}
+        ]
+      },
+      "comment": "330 > 220 > 110 > 55. Totals are the same as R06: the mode only changes grouping."
+    },
+    {
+      "name": "R08_same_type_multiple_instances",
+      "kind": "report",
+      "description": "Two openAI-type instances (official OpenAI and a DeepSeek endpoint): one type group with per-instance children.",
+      "records": [
+        {"at": "2026-10-15T09:00:00+08:00", "session": "s1", "modelId": "gpt-5", "providerType": "openAI", "providerInstanceId": "inst-oai", "usage": {"inputTokens": 1000, "outputTokens": 100, "cacheCreationTokens": 0, "cacheReadTokens": 3000, "cacheReported": true}},
+        {"at": "2026-10-15T10:00:00+08:00", "session": "s2", "modelId": "deepseek-chat", "providerType": "openAI", "providerInstanceId": "inst-ds", "usage": {"inputTokens": 500, "outputTokens": 200, "cacheCreationTokens": 0, "cacheReadTokens": 9500, "cacheReported": true}}
+      ],
+      "options": {"range": "LAST_7_DAYS", "timezone": "Asia/Shanghai", "now": "2026-10-15T15:00:00+08:00", "groupBy": "provider", "exactModelId": false,
+        "liveInstances": [{"id": "inst-oai", "providerType": "openAI", "name": "OpenAI"}, {"id": "inst-ds", "providerType": "openAI", "name": "DeepSeek"}]},
+      "expected": {
+        "range": {"start": "2026-10-09T00:00:00+08:00", "end": "2026-10-16T00:00:00+08:00"},
+        "granularity": "day",
+        "skipped": {"copied": 0, "invalid": 0, "noUsage": 0},
+        "totals": {"input": 1500, "cacheRead": 12500, "cacheWrite": 0, "output": 300, "reasoning": null, "reasoningComplete": false, "total": 14300, "nonCached": 1800, "hitNum": 12500, "hitDen": 14000, "hitRate": 0.892857, "cacheBasis": 1.0},
+        "activeDays": 1, "sessions": 2, "calendarDays": 7, "dailyAvg": 2042.857143,
+        "series": [
+          {"start": "2026-10-09T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-10T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-11T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-12T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-13T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-14T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T00:00:00+08:00", "total": 14300}
+        ],
+        "seriesEnd": "2026-10-16T00:00:00+08:00",
+        "groups": [
+          {"key": "openAI", "label": "openAI", "total": 14300, "hitNum": 12500, "hitDen": 14000, "hitRate": 0.892857,
+            "children": [
+              {"key": "inst-ds", "label": "DeepSeek", "total": 10200, "hitNum": 9500, "hitDen": 10000, "hitRate": 0.95},
+              {"key": "inst-oai", "label": "OpenAI", "total": 4100, "hitNum": 3000, "hitDen": 4000, "hitRate": 0.75}
+            ]}
+        ]
+      },
+      "comment": "1000+3000+100 = 4100; 500+9500+200 = 10200; sum 14300. hit = (3000+9500)/(1000+3000+500+9500) = 12500/14000 = 0.892857. 14300/7 = 2042 r6."
+    },
+    {
+      "name": "R09_removed_and_unrecorded_instances",
+      "kind": "report",
+      "description": "Instances deleted from the live config merge into one 'removed' child; rows with no instance id become 'unrecorded'.",
+      "records": [
+        {"at": "2026-10-15T09:00:00+08:00", "session": "s1", "modelId": "claude-sonnet-4-5", "providerType": "anthropic", "providerInstanceId": "inst-a1", "usage": {"inputTokens": 100, "outputTokens": 10, "cacheCreationTokens": 0, "cacheReadTokens": 0}},
+        {"at": "2026-10-15T10:00:00+08:00", "session": "s1", "modelId": "claude-sonnet-4-5", "providerType": "anthropic", "providerInstanceId": "inst-gone1", "usage": {"inputTokens": 200, "outputTokens": 20, "cacheCreationTokens": 0, "cacheReadTokens": 0}},
+        {"at": "2026-10-15T11:00:00+08:00", "session": "s1", "modelId": "claude-sonnet-4-5", "providerType": "anthropic", "providerInstanceId": "inst-gone2", "usage": {"inputTokens": 300, "outputTokens": 30, "cacheCreationTokens": 0, "cacheReadTokens": 0}},
+        {"at": "2026-10-15T12:00:00+08:00", "session": "s1", "modelId": "claude-sonnet-4-5", "providerType": "anthropic", "providerInstanceId": null, "usage": {"inputTokens": 400, "outputTokens": 40, "cacheCreationTokens": 0, "cacheReadTokens": 0}}
+      ],
+      "options": {"range": "LAST_7_DAYS", "timezone": "Asia/Shanghai", "now": "2026-10-15T15:00:00+08:00", "groupBy": "provider", "exactModelId": false,
+        "liveInstances": [{"id": "inst-a1", "providerType": "anthropic", "name": "Work"}]},
+      "expected": {
+        "range": {"start": "2026-10-09T00:00:00+08:00", "end": "2026-10-16T00:00:00+08:00"},
+        "granularity": "day",
+        "skipped": {"copied": 0, "invalid": 0, "noUsage": 0},
+        "totals": {"input": 1000, "cacheRead": 0, "cacheWrite": 0, "output": 100, "reasoning": null, "reasoningComplete": false, "total": 1100, "nonCached": 1100, "hitNum": 0, "hitDen": 0, "hitRate": null, "cacheBasis": 0.0},
+        "activeDays": 1, "sessions": 1, "calendarDays": 7, "dailyAvg": 157.142857,
+        "series": [
+          {"start": "2026-10-09T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-10T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-11T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-12T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-13T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-14T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T00:00:00+08:00", "total": 1100}
+        ],
+        "seriesEnd": "2026-10-16T00:00:00+08:00",
+        "groups": [
+          {"key": "anthropic", "label": "anthropic", "total": 1100, "hitNum": 0, "hitDen": 0, "hitRate": null,
+            "children": [
+              {"key": "inst-a1", "label": "Work", "total": 110},
+              {"key": "removed", "label": null, "total": 550},
+              {"key": "unrecorded", "label": null, "total": 440}
+            ]}
+        ]
+      },
+      "comment": "removed = (200+20)+(300+30) = 550; unrecorded = 400+40 = 440; live = 110. Live instances come first by total, then 'removed', then 'unrecorded', even though 550 > 110. Removed rows keep their snapshot type and are still counted in the total."
+    },
+    {
+      "name": "R10_cross_midnight_today",
+      "kind": "report",
+      "description": "Rows at 23:59 yesterday and 00:01 today (+08:00): Today counts only the second, in the 00:00 hour.",
+      "records": [
+        {"at": "2026-10-14T23:59:00+08:00", "session": "s1", "modelId": "claude-sonnet-4-5", "providerType": "anthropic", "usage": {"inputTokens": 1000, "outputTokens": 0, "cacheCreationTokens": 0, "cacheReadTokens": 0}},
+        {"at": "2026-10-15T00:01:00+08:00", "session": "s1", "modelId": "claude-sonnet-4-5", "providerType": "anthropic", "usage": {"inputTokens": 2000, "outputTokens": 100, "cacheCreationTokens": 0, "cacheReadTokens": 0}}
+      ],
+      "options": {"range": "TODAY", "timezone": "Asia/Shanghai", "now": "2026-10-15T15:00:00+08:00", "groupBy": "provider", "exactModelId": false},
+      "expected": {
+        "range": {"start": "2026-10-15T00:00:00+08:00", "end": "2026-10-16T00:00:00+08:00"},
+        "granularity": "hour",
+        "skipped": {"copied": 0, "invalid": 0, "noUsage": 0},
+        "totals": {"input": 2000, "cacheRead": 0, "cacheWrite": 0, "output": 100, "reasoning": null, "reasoningComplete": false, "total": 2100, "nonCached": 2100, "hitNum": 0, "hitDen": 0, "hitRate": null, "cacheBasis": 0.0},
+        "activeDays": 1, "sessions": 1, "calendarDays": 1, "dailyAvg": 2100.0,
+        "series": [
+          {"start": "2026-10-15T00:00:00+08:00", "total": 2100},
+          {"start": "2026-10-15T01:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T02:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T03:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T04:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T05:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T06:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T07:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T08:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T09:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T10:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T11:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T12:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T13:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T14:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T15:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T16:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T17:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T18:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T19:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T20:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T21:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T22:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T23:00:00+08:00", "total": 0}
+        ],
+        "seriesEnd": "2026-10-16T00:00:00+08:00",
+        "groups": [{"key": "anthropic", "label": "anthropic", "total": 2100, "hitNum": 0, "hitDen": 0, "hitRate": null}]
+      },
+      "comment": "Today = [Oct 15 00:00, Oct 16 00:00) local, 24 hourly buckets. 2000+100 = 2100."
+    },
+    {
+      "name": "R11_seven_day_boundaries_and_utc_input",
+      "kind": "report",
+      "description": "Edges of the 7-day window: the last millisecond before day 1, exactly day 1, late today (after now), tomorrow, and a Z timestamp equal to day 1 00:00 local.",
+      "records": [
+        {"at": "2026-10-08T23:59:59.999+08:00", "session": "s1", "modelId": "gpt-5", "providerType": "openAI", "usage": {"inputTokens": 10, "outputTokens": 0, "cacheCreationTokens": 0, "cacheReadTokens": 0}},
+        {"at": "2026-10-09T00:00:00+08:00", "session": "s1", "modelId": "gpt-5", "providerType": "openAI", "usage": {"inputTokens": 100, "outputTokens": 0, "cacheCreationTokens": 0, "cacheReadTokens": 0}},
+        {"at": "2026-10-15T23:59:59+08:00", "session": "s1", "modelId": "gpt-5", "providerType": "openAI", "usage": {"inputTokens": 1000, "outputTokens": 0, "cacheCreationTokens": 0, "cacheReadTokens": 0}},
+        {"at": "2026-10-16T00:00:00+08:00", "session": "s1", "modelId": "gpt-5", "providerType": "openAI", "usage": {"inputTokens": 10000, "outputTokens": 0, "cacheCreationTokens": 0, "cacheReadTokens": 0}},
+        {"at": "2026-10-08T16:00:00Z", "session": "s1", "modelId": "gpt-5", "providerType": "openAI", "usage": {"inputTokens": 100000, "outputTokens": 0, "cacheCreationTokens": 0, "cacheReadTokens": 0}}
+      ],
+      "options": {"range": "LAST_7_DAYS", "timezone": "Asia/Shanghai", "now": "2026-10-15T15:00:00+08:00", "groupBy": "provider", "exactModelId": false},
+      "expected": {
+        "range": {"start": "2026-10-09T00:00:00+08:00", "end": "2026-10-16T00:00:00+08:00"},
+        "granularity": "day",
+        "skipped": {"copied": 0, "invalid": 0, "noUsage": 0},
+        "totals": {"input": 101100, "cacheRead": 0, "cacheWrite": 0, "output": 0, "reasoning": null, "reasoningComplete": false, "total": 101100, "nonCached": 101100, "hitNum": 0, "hitDen": 0, "hitRate": null, "cacheBasis": 0.0},
+        "activeDays": 2, "sessions": 1, "calendarDays": 7, "dailyAvg": 14442.857143,
+        "series": [
+          {"start": "2026-10-09T00:00:00+08:00", "total": 100100},
+          {"start": "2026-10-10T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-11T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-12T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-13T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-14T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T00:00:00+08:00", "total": 1000}
+        ],
+        "seriesEnd": "2026-10-16T00:00:00+08:00",
+        "groups": [{"key": "openAI", "label": "openAI", "total": 101100, "hitNum": 0, "hitDen": 0, "hitRate": null}]
+      },
+      "comment": "Window is [start, end): 10 and 10000 are out. 16:00Z = 00:00+08:00 on Oct 9 -> in. 23:59:59 today is after now but still today -> in (spec 7.2). 100+1000+100000 = 101100; 101100/7 = 14442 r6."
+    },
+    {
+      "name": "R12_dst_spring_forward_today",
+      "kind": "report",
+      "description": "America/New_York, 2026-03-08 (02:00 local does not exist): Today has 23 hourly buckets.",
+      "records": [
+        {"at": "2026-03-08T01:30:00-05:00", "session": "s1", "modelId": "claude-sonnet-4-5", "providerType": "anthropic", "usage": {"inputTokens": 100, "outputTokens": 0, "cacheCreationTokens": 0, "cacheReadTokens": 0}},
+        {"at": "2026-03-08T03:30:00-04:00", "session": "s1", "modelId": "claude-sonnet-4-5", "providerType": "anthropic", "usage": {"inputTokens": 200, "outputTokens": 0, "cacheCreationTokens": 0, "cacheReadTokens": 0}},
+        {"at": "2026-03-08T04:59:00Z", "session": "s1", "modelId": "claude-sonnet-4-5", "providerType": "anthropic", "usage": {"inputTokens": 400, "outputTokens": 0, "cacheCreationTokens": 0, "cacheReadTokens": 0}}
+      ],
+      "options": {"range": "TODAY", "timezone": "America/New_York", "now": "2026-03-08T12:00:00-04:00", "groupBy": "provider", "exactModelId": false},
+      "expected": {
+        "range": {"start": "2026-03-08T00:00:00-05:00", "end": "2026-03-09T00:00:00-04:00"},
+        "granularity": "hour",
+        "skipped": {"copied": 0, "invalid": 0, "noUsage": 0},
+        "totals": {"input": 300, "cacheRead": 0, "cacheWrite": 0, "output": 0, "reasoning": null, "reasoningComplete": false, "total": 300, "nonCached": 300, "hitNum": 0, "hitDen": 0, "hitRate": null, "cacheBasis": 0.0},
+        "activeDays": 1, "sessions": 1, "calendarDays": 1, "dailyAvg": 300.0,
+        "series": [
+          {"start": "2026-03-08T00:00:00-05:00", "total": 0},
+          {"start": "2026-03-08T01:00:00-05:00", "total": 100},
+          {"start": "2026-03-08T03:00:00-04:00", "total": 200},
+          {"start": "2026-03-08T04:00:00-04:00", "total": 0},
+          {"start": "2026-03-08T05:00:00-04:00", "total": 0},
+          {"start": "2026-03-08T06:00:00-04:00", "total": 0},
+          {"start": "2026-03-08T07:00:00-04:00", "total": 0},
+          {"start": "2026-03-08T08:00:00-04:00", "total": 0},
+          {"start": "2026-03-08T09:00:00-04:00", "total": 0},
+          {"start": "2026-03-08T10:00:00-04:00", "total": 0},
+          {"start": "2026-03-08T11:00:00-04:00", "total": 0},
+          {"start": "2026-03-08T12:00:00-04:00", "total": 0},
+          {"start": "2026-03-08T13:00:00-04:00", "total": 0},
+          {"start": "2026-03-08T14:00:00-04:00", "total": 0},
+          {"start": "2026-03-08T15:00:00-04:00", "total": 0},
+          {"start": "2026-03-08T16:00:00-04:00", "total": 0},
+          {"start": "2026-03-08T17:00:00-04:00", "total": 0},
+          {"start": "2026-03-08T18:00:00-04:00", "total": 0},
+          {"start": "2026-03-08T19:00:00-04:00", "total": 0},
+          {"start": "2026-03-08T20:00:00-04:00", "total": 0},
+          {"start": "2026-03-08T21:00:00-04:00", "total": 0},
+          {"start": "2026-03-08T22:00:00-04:00", "total": 0},
+          {"start": "2026-03-08T23:00:00-04:00", "total": 0}
+        ],
+        "seriesEnd": "2026-03-09T00:00:00-04:00",
+        "groups": [{"key": "anthropic", "label": "anthropic", "total": 300, "hitNum": 0, "hitDen": 0, "hitRate": null}]
+      },
+      "comment": "US DST starts on the 2nd Sunday of March = 2026-03-08. Buckets: 00, 01 (EST), then 03..23 (EDT) = 2 + 21 = 23. 01:30 EST = 06:30Z and 03:30 EDT = 07:30Z land in adjacent buckets. 04:59Z = Mar 7 23:59 EST -> out. Day length 23 h, so a +86400 step would be wrong."
+    },
+    {
+      "name": "R13_dst_fall_back_today",
+      "kind": "report",
+      "description": "America/New_York, 2026-11-01 (01:00-02:00 happens twice): Today has 25 hourly buckets and the two 01:30s are different buckets.",
+      "records": [
+        {"at": "2026-11-01T01:30:00-04:00", "session": "s1", "modelId": "claude-sonnet-4-5", "providerType": "anthropic", "usage": {"inputTokens": 100, "outputTokens": 0, "cacheCreationTokens": 0, "cacheReadTokens": 0}},
+        {"at": "2026-11-01T01:30:00-05:00", "session": "s1", "modelId": "claude-sonnet-4-5", "providerType": "anthropic", "usage": {"inputTokens": 200, "outputTokens": 0, "cacheCreationTokens": 0, "cacheReadTokens": 0}},
+        {"at": "2026-11-02T00:30:00-05:00", "session": "s1", "modelId": "claude-sonnet-4-5", "providerType": "anthropic", "usage": {"inputTokens": 400, "outputTokens": 0, "cacheCreationTokens": 0, "cacheReadTokens": 0}}
+      ],
+      "options": {"range": "TODAY", "timezone": "America/New_York", "now": "2026-11-01T20:00:00-05:00", "groupBy": "provider", "exactModelId": false},
+      "expected": {
+        "range": {"start": "2026-11-01T00:00:00-04:00", "end": "2026-11-02T00:00:00-05:00"},
+        "granularity": "hour",
+        "skipped": {"copied": 0, "invalid": 0, "noUsage": 0},
+        "totals": {"input": 300, "cacheRead": 0, "cacheWrite": 0, "output": 0, "reasoning": null, "reasoningComplete": false, "total": 300, "nonCached": 300, "hitNum": 0, "hitDen": 0, "hitRate": null, "cacheBasis": 0.0},
+        "activeDays": 1, "sessions": 1, "calendarDays": 1, "dailyAvg": 300.0,
+        "series": [
+          {"start": "2026-11-01T00:00:00-04:00", "total": 0},
+          {"start": "2026-11-01T01:00:00-04:00", "total": 100},
+          {"start": "2026-11-01T01:00:00-05:00", "total": 200},
+          {"start": "2026-11-01T02:00:00-05:00", "total": 0},
+          {"start": "2026-11-01T03:00:00-05:00", "total": 0},
+          {"start": "2026-11-01T04:00:00-05:00", "total": 0},
+          {"start": "2026-11-01T05:00:00-05:00", "total": 0},
+          {"start": "2026-11-01T06:00:00-05:00", "total": 0},
+          {"start": "2026-11-01T07:00:00-05:00", "total": 0},
+          {"start": "2026-11-01T08:00:00-05:00", "total": 0},
+          {"start": "2026-11-01T09:00:00-05:00", "total": 0},
+          {"start": "2026-11-01T10:00:00-05:00", "total": 0},
+          {"start": "2026-11-01T11:00:00-05:00", "total": 0},
+          {"start": "2026-11-01T12:00:00-05:00", "total": 0},
+          {"start": "2026-11-01T13:00:00-05:00", "total": 0},
+          {"start": "2026-11-01T14:00:00-05:00", "total": 0},
+          {"start": "2026-11-01T15:00:00-05:00", "total": 0},
+          {"start": "2026-11-01T16:00:00-05:00", "total": 0},
+          {"start": "2026-11-01T17:00:00-05:00", "total": 0},
+          {"start": "2026-11-01T18:00:00-05:00", "total": 0},
+          {"start": "2026-11-01T19:00:00-05:00", "total": 0},
+          {"start": "2026-11-01T20:00:00-05:00", "total": 0},
+          {"start": "2026-11-01T21:00:00-05:00", "total": 0},
+          {"start": "2026-11-01T22:00:00-05:00", "total": 0},
+          {"start": "2026-11-01T23:00:00-05:00", "total": 0}
+        ],
+        "seriesEnd": "2026-11-02T00:00:00-05:00",
+        "groups": [{"key": "anthropic", "label": "anthropic", "total": 300, "hitNum": 0, "hitDen": 0, "hitRate": null}]
+      },
+      "comment": "US DST ends on the 1st Sunday of November = 2026-11-01. Buckets: 00 EDT, 01 EDT, 01 EST, 02..23 EST = 3 + 22 = 25. 01:30 EDT = 05:30Z, 01:30 EST = 06:30Z. The Nov 2 row is tomorrow -> out. Bucketing by the local hour label would wrongly merge 100 and 200."
+    },
+    {
+      "name": "R14_dst_inside_seven_days",
+      "kind": "report",
+      "description": "7-day window across the spring-forward day: day boundaries come from the calendar, not start + n*86400.",
+      "records": [
+        {"at": "2026-03-08T23:30:00-04:00", "session": "s1", "modelId": "claude-sonnet-4-5", "providerType": "anthropic", "usage": {"inputTokens": 100, "outputTokens": 0, "cacheCreationTokens": 0, "cacheReadTokens": 0}},
+        {"at": "2026-03-09T00:30:00-04:00", "session": "s1", "modelId": "claude-sonnet-4-5", "providerType": "anthropic", "usage": {"inputTokens": 200, "outputTokens": 0, "cacheCreationTokens": 0, "cacheReadTokens": 0}}
+      ],
+      "options": {"range": "LAST_7_DAYS", "timezone": "America/New_York", "now": "2026-03-10T12:00:00-04:00", "groupBy": "provider", "exactModelId": false},
+      "expected": {
+        "range": {"start": "2026-03-04T00:00:00-05:00", "end": "2026-03-11T00:00:00-04:00"},
+        "granularity": "day",
+        "skipped": {"copied": 0, "invalid": 0, "noUsage": 0},
+        "totals": {"input": 300, "cacheRead": 0, "cacheWrite": 0, "output": 0, "reasoning": null, "reasoningComplete": false, "total": 300, "nonCached": 300, "hitNum": 0, "hitDen": 0, "hitRate": null, "cacheBasis": 0.0},
+        "activeDays": 2, "sessions": 1, "calendarDays": 7, "dailyAvg": 42.857143,
+        "series": [
+          {"start": "2026-03-04T00:00:00-05:00", "total": 0},
+          {"start": "2026-03-05T00:00:00-05:00", "total": 0},
+          {"start": "2026-03-06T00:00:00-05:00", "total": 0},
+          {"start": "2026-03-07T00:00:00-05:00", "total": 0},
+          {"start": "2026-03-08T00:00:00-05:00", "total": 100},
+          {"start": "2026-03-09T00:00:00-04:00", "total": 200},
+          {"start": "2026-03-10T00:00:00-04:00", "total": 0}
+        ],
+        "seriesEnd": "2026-03-11T00:00:00-04:00",
+        "groups": [{"key": "anthropic", "label": "anthropic", "total": 300, "hitNum": 0, "hitDen": 0, "hitRate": null}]
+      },
+      "comment": "Mar 9 starts at 04:00Z. start + 5*86400 = Mar 9 05:00Z = 01:00 EDT, which would wrongly put the 00:30 EDT row into Mar 8. 300/7 = 42 r6 -> 42.857143."
+    },
+    {
+      "name": "R15_empty_seven_days",
+      "kind": "report",
+      "description": "No usage rows at all, 7-day range.",
+      "records": [],
+      "options": {"range": "LAST_7_DAYS", "timezone": "Asia/Shanghai", "now": "2026-10-15T15:00:00+08:00", "groupBy": "provider", "exactModelId": false},
+      "expected": {
+        "range": {"start": "2026-10-09T00:00:00+08:00", "end": "2026-10-16T00:00:00+08:00"},
+        "granularity": "day",
+        "skipped": {"copied": 0, "invalid": 0, "noUsage": 0},
+        "totals": {"input": 0, "cacheRead": 0, "cacheWrite": 0, "output": 0, "reasoning": null, "reasoningComplete": false, "total": 0, "nonCached": 0, "hitNum": 0, "hitDen": 0, "hitRate": null, "cacheBasis": null},
+        "activeDays": 0, "sessions": 0, "calendarDays": 7, "dailyAvg": 0.0,
+        "series": [
+          {"start": "2026-10-09T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-10T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-11T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-12T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-13T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-14T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T00:00:00+08:00", "total": 0}
+        ],
+        "seriesEnd": "2026-10-16T00:00:00+08:00",
+        "groups": []
+      },
+      "comment": "A fixed range still has its 7 buckets. Input including cache is 0, so cacheBasis is null (no division)."
+    },
+    {
+      "name": "R16_single_day_all_range",
+      "kind": "report",
+      "description": "All-time range with data on one day only.",
+      "records": [
+        {"at": "2026-10-15T09:00:00+08:00", "session": "s1", "modelId": "claude-sonnet-4-5", "providerType": "anthropic", "usage": {"inputTokens": 500, "outputTokens": 50, "cacheCreationTokens": 0, "cacheReadTokens": 0}}
+      ],
+      "options": {"range": "ALL", "timezone": "Asia/Shanghai", "now": "2026-10-15T15:00:00+08:00", "groupBy": "provider", "exactModelId": false},
+      "expected": {
+        "range": {"start": "2026-10-15T00:00:00+08:00", "end": "2026-10-16T00:00:00+08:00"},
+        "granularity": "day",
+        "skipped": {"copied": 0, "invalid": 0, "noUsage": 0},
+        "totals": {"input": 500, "cacheRead": 0, "cacheWrite": 0, "output": 50, "reasoning": null, "reasoningComplete": false, "total": 550, "nonCached": 550, "hitNum": 0, "hitDen": 0, "hitRate": null, "cacheBasis": 0.0},
+        "activeDays": 1, "sessions": 1, "calendarDays": 1, "dailyAvg": 550.0,
+        "series": [{"start": "2026-10-15T00:00:00+08:00", "total": 550}],
+        "seriesEnd": "2026-10-16T00:00:00+08:00",
+        "groups": [{"key": "anthropic", "label": "anthropic", "total": 550, "hitNum": 0, "hitDen": 0, "hitRate": null}]
+      },
+      "comment": "ALL starts at the local day of the first counted row; 1 calendar day; 550/1 = 550."
+    },
+    {
+      "name": "R17_empty_all_range",
+      "kind": "report",
+      "description": "All-time range where the only row is a copied one: same as no data.",
+      "records": [
+        {"at": "2026-10-10T09:00:00+08:00", "session": "s9", "modelId": "claude-sonnet-4-5", "providerType": "anthropic", "usage": {"inputTokens": 500, "outputTokens": 50, "cacheCreationTokens": 0, "cacheReadTokens": 0, "copied": true}}
+      ],
+      "options": {"range": "ALL", "timezone": "Asia/Shanghai", "now": "2026-10-15T15:00:00+08:00", "groupBy": "provider", "exactModelId": false},
+      "expected": {
+        "range": null,
+        "granularity": null,
+        "skipped": {"copied": 1, "invalid": 0, "noUsage": 0},
+        "totals": {"input": 0, "cacheRead": 0, "cacheWrite": 0, "output": 0, "reasoning": null, "reasoningComplete": false, "total": 0, "nonCached": 0, "hitNum": 0, "hitDen": 0, "hitRate": null, "cacheBasis": null},
+        "activeDays": 0, "sessions": 0, "calendarDays": 0, "dailyAvg": null,
+        "series": [],
+        "seriesEnd": null,
+        "groups": []
+      },
+      "comment": "The first-row day is taken after the copied skip, so there is no start: no range, no buckets, no daily average."
+    },
+    {
+      "name": "R18_all_range_weekly",
+      "kind": "report",
+      "description": "All-time range of 107 days: more than 60 days and at most 26 weeks, so weekly buckets starting on Monday.",
+      "records": [
+        {"at": "2026-07-01T12:00:00+08:00", "session": "s1", "modelId": "claude-sonnet-4-5", "providerType": "anthropic", "usage": {"inputTokens": 1000, "outputTokens": 0, "cacheCreationTokens": 0, "cacheReadTokens": 0}},
+        {"at": "2026-10-15T12:00:00+08:00", "session": "s1", "modelId": "claude-sonnet-4-5", "providerType": "anthropic", "usage": {"inputTokens": 2000, "outputTokens": 0, "cacheCreationTokens": 0, "cacheReadTokens": 0}}
+      ],
+      "options": {"range": "ALL", "timezone": "Asia/Shanghai", "now": "2026-10-15T15:00:00+08:00", "groupBy": "provider", "exactModelId": false, "firstWeekday": "monday"},
+      "expected": {
+        "range": {"start": "2026-07-01T00:00:00+08:00", "end": "2026-10-16T00:00:00+08:00"},
+        "granularity": "week",
+        "skipped": {"copied": 0, "invalid": 0, "noUsage": 0},
+        "totals": {"input": 3000, "cacheRead": 0, "cacheWrite": 0, "output": 0, "reasoning": null, "reasoningComplete": false, "total": 3000, "nonCached": 3000, "hitNum": 0, "hitDen": 0, "hitRate": null, "cacheBasis": 0.0},
+        "activeDays": 2, "sessions": 1, "calendarDays": 107, "dailyAvg": 28.037383,
+        "series": [
+          {"start": "2026-06-29T00:00:00+08:00", "total": 1000},
+          {"start": "2026-07-06T00:00:00+08:00", "total": 0},
+          {"start": "2026-07-13T00:00:00+08:00", "total": 0},
+          {"start": "2026-07-20T00:00:00+08:00", "total": 0},
+          {"start": "2026-07-27T00:00:00+08:00", "total": 0},
+          {"start": "2026-08-03T00:00:00+08:00", "total": 0},
+          {"start": "2026-08-10T00:00:00+08:00", "total": 0},
+          {"start": "2026-08-17T00:00:00+08:00", "total": 0},
+          {"start": "2026-08-24T00:00:00+08:00", "total": 0},
+          {"start": "2026-08-31T00:00:00+08:00", "total": 0},
+          {"start": "2026-09-07T00:00:00+08:00", "total": 0},
+          {"start": "2026-09-14T00:00:00+08:00", "total": 0},
+          {"start": "2026-09-21T00:00:00+08:00", "total": 0},
+          {"start": "2026-09-28T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-05T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-12T00:00:00+08:00", "total": 2000}
+        ],
+        "seriesEnd": "2026-10-19T00:00:00+08:00",
+        "groups": [{"key": "anthropic", "label": "anthropic", "total": 3000, "hitNum": 0, "hitDen": 0, "hitRate": null}]
+      },
+      "comment": "Days Jul 1..Oct 15 = 31+31+30+15 = 107 > 60. 2026-01-01 is a Thursday; Jul 1 is day 182, (182-1) mod 7 = 6 -> Wednesday, so its week starts Mon Jun 29. Oct 15 (day 288, (288-1) mod 7 = 0) is a Thursday, week of Mon Oct 12. Jun 29 -> Oct 12 = 1+31+31+30+12 = 105 days = 15 weeks, so 16 buckets <= 26. Buckets are whole weeks; calendarDays still counts from Jul 1. 3000/107 = 28 r4 -> 28.037383."
+    },
+    {
+      "name": "R19_all_range_monthly",
+      "kind": "report",
+      "description": "All-time range of 300 days (44 weeks > 26): monthly buckets.",
+      "records": [
+        {"at": "2025-12-20T12:00:00+08:00", "session": "s1", "modelId": "claude-sonnet-4-5", "providerType": "anthropic", "usage": {"inputTokens": 100, "outputTokens": 0, "cacheCreationTokens": 0, "cacheReadTokens": 0}},
+        {"at": "2026-10-15T08:00:00+08:00", "session": "s1", "modelId": "claude-sonnet-4-5", "providerType": "anthropic", "usage": {"inputTokens": 200, "outputTokens": 0, "cacheCreationTokens": 0, "cacheReadTokens": 0}}
+      ],
+      "options": {"range": "ALL", "timezone": "Asia/Shanghai", "now": "2026-10-15T15:00:00+08:00", "groupBy": "provider", "exactModelId": false, "firstWeekday": "monday"},
+      "expected": {
+        "range": {"start": "2025-12-20T00:00:00+08:00", "end": "2026-10-16T00:00:00+08:00"},
+        "granularity": "month",
+        "skipped": {"copied": 0, "invalid": 0, "noUsage": 0},
+        "totals": {"input": 300, "cacheRead": 0, "cacheWrite": 0, "output": 0, "reasoning": null, "reasoningComplete": false, "total": 300, "nonCached": 300, "hitNum": 0, "hitDen": 0, "hitRate": null, "cacheBasis": 0.0},
+        "activeDays": 2, "sessions": 1, "calendarDays": 300, "dailyAvg": 1.0,
+        "series": [
+          {"start": "2025-12-01T00:00:00+08:00", "total": 100},
+          {"start": "2026-01-01T00:00:00+08:00", "total": 0},
+          {"start": "2026-02-01T00:00:00+08:00", "total": 0},
+          {"start": "2026-03-01T00:00:00+08:00", "total": 0},
+          {"start": "2026-04-01T00:00:00+08:00", "total": 0},
+          {"start": "2026-05-01T00:00:00+08:00", "total": 0},
+          {"start": "2026-06-01T00:00:00+08:00", "total": 0},
+          {"start": "2026-07-01T00:00:00+08:00", "total": 0},
+          {"start": "2026-08-01T00:00:00+08:00", "total": 0},
+          {"start": "2026-09-01T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-01T00:00:00+08:00", "total": 200}
+        ],
+        "seriesEnd": "2026-11-01T00:00:00+08:00",
+        "groups": [{"key": "anthropic", "label": "anthropic", "total": 300, "hitNum": 0, "hitDen": 0, "hitRate": null}]
+      },
+      "comment": "Days: Dec 20..31 = 12, plus Jan 1..Oct 15 = 288 -> 300. Dec 20 2025 = 12 days before Thu Jan 1 -> Saturday, week of Mon Dec 15. Dec 15 -> Oct 12 = 17+284 = 301 days = 43 weeks -> 44 buckets > 26 -> month. Dec 2025..Oct 2026 = 11 buckets. 300/300 = 1."
+    },
+    {
+      "name": "R20_big_numbers_int64",
+      "kind": "report",
+      "description": "Per-row values above 2^31-1 and sums above 2^32: must be summed in 64 bits.",
+      "records": [
+        {"at": "2026-10-14T10:00:00+08:00", "session": "s1", "modelId": "claude-opus-4-1", "providerType": "anthropic", "usage": {"inputTokens": 3000000000, "outputTokens": 1500000000, "cacheCreationTokens": 0, "cacheReadTokens": 2500000000, "cacheReported": true}},
+        {"at": "2026-10-15T10:00:00+08:00", "session": "s2", "modelId": "claude-opus-4-1", "providerType": "anthropic", "usage": {"inputTokens": 2147483647, "outputTokens": 2147483647, "cacheCreationTokens": 2147483647, "cacheReadTokens": 2147483647, "cacheReported": true}}
+      ],
+      "options": {"range": "LAST_7_DAYS", "timezone": "Asia/Shanghai", "now": "2026-10-15T15:00:00+08:00", "groupBy": "provider", "exactModelId": false},
+      "expected": {
+        "range": {"start": "2026-10-09T00:00:00+08:00", "end": "2026-10-16T00:00:00+08:00"},
+        "granularity": "day",
+        "skipped": {"copied": 0, "invalid": 0, "noUsage": 0},
+        "totals": {"input": 5147483647, "cacheRead": 4647483647, "cacheWrite": 2147483647, "output": 3647483647, "reasoning": null, "reasoningComplete": false, "total": 15589934588, "nonCached": 10942450941, "hitNum": 4647483647, "hitDen": 11942450941, "hitRate": 0.389157, "cacheBasis": 1.0},
+        "activeDays": 2, "sessions": 2, "calendarDays": 7, "dailyAvg": 2227133512.571429,
+        "series": [
+          {"start": "2026-10-09T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-10T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-11T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-12T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-13T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-14T00:00:00+08:00", "total": 7000000000},
+          {"start": "2026-10-15T00:00:00+08:00", "total": 8589934588}
+        ],
+        "seriesEnd": "2026-10-16T00:00:00+08:00",
+        "groups": [{"key": "anthropic", "label": "anthropic", "total": 15589934588, "hitNum": 4647483647, "hitDen": 11942450941, "hitRate": 0.389157}]
+      },
+      "comment": "Row 1 = 3e9+2.5e9+0+1.5e9 = 7000000000. Row 2 = 4 * 2147483647 = 8589934588. input 3000000000+2147483647 = 5147483647; cacheRead 2500000000+2147483647 = 4647483647; output 1500000000+2147483647 = 3647483647. total 15589934588; nonCached = 5147483647+2147483647+3647483647 = 10942450941. hitDen = 5147483647+4647483647+2147483647 = 11942450941. 15589934588/7 = 2227133512 r4. Android LLMUsage fields are Int, so a single parsed row above 2^31-1 cannot exist there today, but stored rows and sums must be Long."
+    },
+    {
+      "name": "R21_garbage_rows_protection",
+      "kind": "report",
+      "description": "Broken JSON, a non-object, junk values, out-of-range values, all-zero rows and a NULL column, mixed in one range.",
+      "records": [
+        {"at": "2026-10-15T09:00:00+08:00", "session": "s0", "modelId": "claude-sonnet-4-5", "providerType": "anthropic", "usage": "not json"},
+        {"at": "2026-10-15T09:01:00+08:00", "session": "s1", "modelId": "claude-sonnet-4-5", "providerType": "anthropic", "usage": "[1,2,3]"},
+        {"at": "2026-10-15T09:02:00+08:00", "session": "s2", "modelId": "claude-sonnet-4-5", "providerType": "anthropic", "usage": {"inputTokens": -50, "outputTokens": "300", "cacheReadTokens": 12.7, "cacheCreationTokens": true, "reasoningTokens": 999}},
+        {"at": "2026-10-14T09:00:00+08:00", "session": "s3", "modelId": "claude-sonnet-4-5", "providerType": "anthropic", "usage": {"inputTokens": 1e20, "outputTokens": 40}},
+        {"at": "2026-10-13T09:00:00+08:00", "session": "s4", "modelId": "claude-sonnet-4-5", "providerType": "anthropic", "usage": {}},
+        {"at": "2026-10-12T09:00:00+08:00", "session": "s5", "modelId": "claude-sonnet-4-5", "providerType": "anthropic", "usage": {"inputTokens": 0, "outputTokens": 0, "cacheCreationTokens": 0, "cacheReadTokens": 0}},
+        {"at": "2026-10-11T09:00:00+08:00", "session": "s6", "modelId": "claude-sonnet-4-5", "providerType": "anthropic", "usage": null}
+      ],
+      "options": {"range": "LAST_7_DAYS", "timezone": "Asia/Shanghai", "now": "2026-10-15T15:00:00+08:00", "groupBy": "provider", "exactModelId": false},
+      "expected": {
+        "range": {"start": "2026-10-09T00:00:00+08:00", "end": "2026-10-16T00:00:00+08:00"},
+        "granularity": "day",
+        "skipped": {"copied": 0, "invalid": 2, "noUsage": 1},
+        "totals": {"input": 0, "cacheRead": 12, "cacheWrite": 0, "output": 40, "reasoning": 0, "reasoningComplete": false, "total": 52, "nonCached": 40, "hitNum": 12, "hitDen": 12, "hitRate": 1.0, "cacheBasis": 1.0},
+        "activeDays": 2, "sessions": 2, "calendarDays": 7, "dailyAvg": 7.428571,
+        "series": [
+          {"start": "2026-10-09T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-10T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-11T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-12T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-13T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-14T00:00:00+08:00", "total": 40},
+          {"start": "2026-10-15T00:00:00+08:00", "total": 12}
+        ],
+        "seriesEnd": "2026-10-16T00:00:00+08:00",
+        "groups": [{"key": "anthropic", "label": "anthropic", "total": 52, "hitNum": 12, "hitDen": 12, "hitRate": 1.0}]
+      },
+      "comment": "Rows 0,1 invalid (skipped.invalid 2); row 6 NULL (noUsage 1). Row 2 parses to cacheRead 12, everything else 0, reasoning min(999, 0) = 0. Row 3 -> output 40 only. Rows 4,5 are all-zero: counted (adds 0) but not in activeDays or sessions. Row 2 has a cache read, so the cohort is capable: den = 12 + 0 + 0 + 0 = 12, hit 12/12 = 1. reasoningComplete false: row 3 has output 40 and no reasoning. 52/7 = 7 r3 -> 7.428571."
+    },
+    {
+      "name": "R22_provider_type_fallback_and_unknown_last",
+      "kind": "report",
+      "description": "Empty or blank providerType falls back to the live instance, then the live model list, then 'unknown', which always sorts last.",
+      "records": [
+        {"at": "2026-10-15T09:00:00+08:00", "session": "s1", "modelId": "gemini-2.5-flash", "providerType": "", "providerInstanceId": "inst-g", "usage": {"inputTokens": 100, "outputTokens": 0, "cacheCreationTokens": 0, "cacheReadTokens": 0}},
+        {"at": "2026-10-15T09:10:00+08:00", "session": "s2", "modelId": null, "sessionModelId": "gpt-5", "providerType": null, "providerInstanceId": null, "usage": {"inputTokens": 200, "outputTokens": 0, "cacheCreationTokens": 0, "cacheReadTokens": 0}},
+        {"at": "2026-10-15T09:20:00+08:00", "session": "s3", "modelId": "mystery-model", "providerType": "  ", "providerInstanceId": null, "usage": {"inputTokens": 5000, "outputTokens": 0, "cacheCreationTokens": 0, "cacheReadTokens": 0}},
+        {"at": "2026-10-15T09:30:00+08:00", "session": "s4", "modelId": "claude-sonnet-4-5", "providerType": "anthropic", "providerInstanceId": null, "usage": {"inputTokens": 300, "outputTokens": 0, "cacheCreationTokens": 0, "cacheReadTokens": 0}}
+      ],
+      "options": {"range": "LAST_7_DAYS", "timezone": "Asia/Shanghai", "now": "2026-10-15T15:00:00+08:00", "groupBy": "provider", "exactModelId": false,
+        "liveInstances": [{"id": "inst-g", "providerType": "gemini", "name": "Gemini"}],
+        "liveModels": [{"id": "gpt-5", "providerType": "openAI"}]},
+      "expected": {
+        "range": {"start": "2026-10-09T00:00:00+08:00", "end": "2026-10-16T00:00:00+08:00"},
+        "granularity": "day",
+        "skipped": {"copied": 0, "invalid": 0, "noUsage": 0},
+        "totals": {"input": 5600, "cacheRead": 0, "cacheWrite": 0, "output": 0, "reasoning": null, "reasoningComplete": false, "total": 5600, "nonCached": 5600, "hitNum": 0, "hitDen": 0, "hitRate": null, "cacheBasis": 0.0},
+        "activeDays": 1, "sessions": 4, "calendarDays": 7, "dailyAvg": 800.0,
+        "series": [
+          {"start": "2026-10-09T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-10T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-11T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-12T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-13T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-14T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T00:00:00+08:00", "total": 5600}
+        ],
+        "seriesEnd": "2026-10-16T00:00:00+08:00",
+        "groups": [
+          {"key": "anthropic", "label": "anthropic", "total": 300, "hitNum": 0, "hitDen": 0, "hitRate": null},
+          {"key": "openAI", "label": "openAI", "total": 200, "hitNum": 0, "hitDen": 0, "hitRate": null},
+          {"key": "gemini", "label": "gemini", "total": 100, "hitNum": 0, "hitDen": 0, "hitRate": null},
+          {"key": "unknown", "label": null, "total": 5000, "hitNum": 0, "hitDen": 0, "hitRate": null}
+        ]
+      },
+      "comment": "Row 0: '' -> null -> instance inst-g -> gemini. Row 1: model = COALESCE(modelId, sessionModelId) = gpt-5 -> liveModels -> openAI. Row 2: '  ' trims to '' -> no instance, not a live model -> unknown. unknown (5000) is pinned last despite the largest total. 5600/7 = 800."
+    },
+    {
+      "name": "R23_reasoning_is_a_subset",
+      "kind": "report",
+      "description": "reasoningTokens is part of outputTokens and is never added to totals. Model view.",
+      "records": [
+        {"at": "2026-10-15T09:00:00+08:00", "session": "s1", "modelId": "o3", "modelDisplayName": "o3", "providerType": "openAI", "usage": {"inputTokens": 1000, "outputTokens": 900, "cacheCreationTokens": 0, "cacheReadTokens": 0, "reasoningTokens": 700, "cacheReported": true}},
+        {"at": "2026-10-15T10:00:00+08:00", "session": "s1", "modelId": "deepseek-reasoner", "modelDisplayName": "DeepSeek Reasoner", "providerType": "openAI", "usage": {"inputTokens": 500, "outputTokens": 400, "cacheCreationTokens": 0, "cacheReadTokens": 0, "reasoningTokens": 300, "cacheReported": true}}
+      ],
+      "options": {"range": "LAST_7_DAYS", "timezone": "Asia/Shanghai", "now": "2026-10-15T15:00:00+08:00", "groupBy": "model", "exactModelId": false},
+      "expected": {
+        "range": {"start": "2026-10-09T00:00:00+08:00", "end": "2026-10-16T00:00:00+08:00"},
+        "granularity": "day",
+        "skipped": {"copied": 0, "invalid": 0, "noUsage": 0},
+        "totals": {"input": 1500, "cacheRead": 0, "cacheWrite": 0, "output": 1300, "reasoning": 1000, "reasoningComplete": true, "total": 2800, "nonCached": 2800, "hitNum": 0, "hitDen": 1500, "hitRate": 0.0, "cacheBasis": 1.0},
+        "activeDays": 1, "sessions": 1, "calendarDays": 7, "dailyAvg": 400.0,
+        "series": [
+          {"start": "2026-10-09T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-10T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-11T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-12T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-13T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-14T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T00:00:00+08:00", "total": 2800}
+        ],
+        "seriesEnd": "2026-10-16T00:00:00+08:00",
+        "groups": [
+          {"key": "o3", "label": "o3", "total": 1900, "rawIds": ["o3"], "hitNum": 0, "hitDen": 1000, "hitRate": 0.0},
+          {"key": "deepseek-reasoner", "label": "DeepSeek Reasoner", "total": 900, "rawIds": ["deepseek-reasoner"], "hitNum": 0, "hitDen": 500, "hitRate": 0.0}
+        ]
+      },
+      "comment": "total = 1000+900+500+400 = 2800 (adding reasoning would wrongly give 3800). reasoning 700+300 = 1000, complete because both output rows report it. 2800/7 = 400."
+    },
+    {
+      "name": "R24_thirty_days_cross_month",
+      "kind": "report",
+      "description": "30 calendar days including today, crossing a month boundary.",
+      "records": [
+        {"at": "2026-09-15T23:00:00+08:00", "session": "s1", "modelId": "claude-sonnet-4-5", "providerType": "anthropic", "usage": {"inputTokens": 1, "outputTokens": 0, "cacheCreationTokens": 0, "cacheReadTokens": 0}},
+        {"at": "2026-09-16T00:30:00+08:00", "session": "s1", "modelId": "claude-sonnet-4-5", "providerType": "anthropic", "usage": {"inputTokens": 100, "outputTokens": 0, "cacheCreationTokens": 0, "cacheReadTokens": 0}},
+        {"at": "2026-09-30T12:00:00+08:00", "session": "s1", "modelId": "claude-sonnet-4-5", "providerType": "anthropic", "usage": {"inputTokens": 200, "outputTokens": 0, "cacheCreationTokens": 0, "cacheReadTokens": 0}},
+        {"at": "2026-10-01T00:00:00+08:00", "session": "s1", "modelId": "claude-sonnet-4-5", "providerType": "anthropic", "usage": {"inputTokens": 300, "outputTokens": 0, "cacheCreationTokens": 0, "cacheReadTokens": 0}}
+      ],
+      "options": {"range": "LAST_30_DAYS", "timezone": "Asia/Shanghai", "now": "2026-10-15T15:00:00+08:00", "groupBy": "provider", "exactModelId": false},
+      "expected": {
+        "range": {"start": "2026-09-16T00:00:00+08:00", "end": "2026-10-16T00:00:00+08:00"},
+        "granularity": "day",
+        "skipped": {"copied": 0, "invalid": 0, "noUsage": 0},
+        "totals": {"input": 600, "cacheRead": 0, "cacheWrite": 0, "output": 0, "reasoning": null, "reasoningComplete": false, "total": 600, "nonCached": 600, "hitNum": 0, "hitDen": 0, "hitRate": null, "cacheBasis": 0.0},
+        "activeDays": 3, "sessions": 1, "calendarDays": 30, "dailyAvg": 20.0,
+        "series": [
+          {"start": "2026-09-16T00:00:00+08:00", "total": 100},
+          {"start": "2026-09-17T00:00:00+08:00", "total": 0},
+          {"start": "2026-09-18T00:00:00+08:00", "total": 0},
+          {"start": "2026-09-19T00:00:00+08:00", "total": 0},
+          {"start": "2026-09-20T00:00:00+08:00", "total": 0},
+          {"start": "2026-09-21T00:00:00+08:00", "total": 0},
+          {"start": "2026-09-22T00:00:00+08:00", "total": 0},
+          {"start": "2026-09-23T00:00:00+08:00", "total": 0},
+          {"start": "2026-09-24T00:00:00+08:00", "total": 0},
+          {"start": "2026-09-25T00:00:00+08:00", "total": 0},
+          {"start": "2026-09-26T00:00:00+08:00", "total": 0},
+          {"start": "2026-09-27T00:00:00+08:00", "total": 0},
+          {"start": "2026-09-28T00:00:00+08:00", "total": 0},
+          {"start": "2026-09-29T00:00:00+08:00", "total": 0},
+          {"start": "2026-09-30T00:00:00+08:00", "total": 200},
+          {"start": "2026-10-01T00:00:00+08:00", "total": 300},
+          {"start": "2026-10-02T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-03T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-04T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-05T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-06T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-07T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-08T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-09T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-10T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-11T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-12T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-13T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-14T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T00:00:00+08:00", "total": 0}
+        ],
+        "seriesEnd": "2026-10-16T00:00:00+08:00",
+        "groups": [{"key": "anthropic", "label": "anthropic", "total": 600, "hitNum": 0, "hitDen": 0, "hitRate": null}]
+      },
+      "comment": "Oct 15 minus 29 days = Sep 16 (Sep 16..30 = 15 days + Oct 1..15 = 15 days = 30). The Sep 15 23:00 row is out. 600/30 = 20."
+    },
+    {
+      "name": "R25_same_instant_shanghai",
+      "kind": "report",
+      "description": "2026-10-14T20:00Z is 04:00 on Oct 15 in Shanghai: it is today. Pair with R26.",
+      "records": [
+        {"at": "2026-10-14T20:00:00Z", "session": "s1", "modelId": "claude-sonnet-4-5", "providerType": "anthropic", "usage": {"inputTokens": 700, "outputTokens": 0, "cacheCreationTokens": 0, "cacheReadTokens": 0}}
+      ],
+      "options": {"range": "TODAY", "timezone": "Asia/Shanghai", "now": "2026-10-15T15:00:00+08:00", "groupBy": "provider", "exactModelId": false},
+      "expected": {
+        "range": {"start": "2026-10-15T00:00:00+08:00", "end": "2026-10-16T00:00:00+08:00"},
+        "granularity": "hour",
+        "skipped": {"copied": 0, "invalid": 0, "noUsage": 0},
+        "totals": {"input": 700, "cacheRead": 0, "cacheWrite": 0, "output": 0, "reasoning": null, "reasoningComplete": false, "total": 700, "nonCached": 700, "hitNum": 0, "hitDen": 0, "hitRate": null, "cacheBasis": 0.0},
+        "activeDays": 1, "sessions": 1, "calendarDays": 1, "dailyAvg": 700.0,
+        "series": [
+          {"start": "2026-10-15T00:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T01:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T02:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T03:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T04:00:00+08:00", "total": 700},
+          {"start": "2026-10-15T05:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T06:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T07:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T08:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T09:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T10:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T11:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T12:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T13:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T14:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T15:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T16:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T17:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T18:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T19:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T20:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T21:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T22:00:00+08:00", "total": 0},
+          {"start": "2026-10-15T23:00:00+08:00", "total": 0}
+        ],
+        "seriesEnd": "2026-10-16T00:00:00+08:00",
+        "groups": [{"key": "anthropic", "label": "anthropic", "total": 700, "hitNum": 0, "hitDen": 0, "hitRate": null}]
+      },
+      "comment": "20:00Z + 8 h = Oct 15 04:00 local -> the 04:00 bucket."
+    },
+    {
+      "name": "R26_same_instant_los_angeles",
+      "kind": "report",
+      "description": "Same row and the same instant of now as R25, viewed in America/Los_Angeles: the row is yesterday (Oct 14 13:00 PDT).",
+      "records": [
+        {"at": "2026-10-14T20:00:00Z", "session": "s1", "modelId": "claude-sonnet-4-5", "providerType": "anthropic", "usage": {"inputTokens": 700, "outputTokens": 0, "cacheCreationTokens": 0, "cacheReadTokens": 0}}
+      ],
+      "options": {"range": "TODAY", "timezone": "America/Los_Angeles", "now": "2026-10-15T00:00:00-07:00", "groupBy": "provider", "exactModelId": false},
+      "expected": {
+        "range": {"start": "2026-10-15T00:00:00-07:00", "end": "2026-10-16T00:00:00-07:00"},
+        "granularity": "hour",
+        "skipped": {"copied": 0, "invalid": 0, "noUsage": 0},
+        "totals": {"input": 0, "cacheRead": 0, "cacheWrite": 0, "output": 0, "reasoning": null, "reasoningComplete": false, "total": 0, "nonCached": 0, "hitNum": 0, "hitDen": 0, "hitRate": null, "cacheBasis": null},
+        "activeDays": 0, "sessions": 0, "calendarDays": 1, "dailyAvg": 0.0,
+        "series": [
+          {"start": "2026-10-15T00:00:00-07:00", "total": 0},
+          {"start": "2026-10-15T01:00:00-07:00", "total": 0},
+          {"start": "2026-10-15T02:00:00-07:00", "total": 0},
+          {"start": "2026-10-15T03:00:00-07:00", "total": 0},
+          {"start": "2026-10-15T04:00:00-07:00", "total": 0},
+          {"start": "2026-10-15T05:00:00-07:00", "total": 0},
+          {"start": "2026-10-15T06:00:00-07:00", "total": 0},
+          {"start": "2026-10-15T07:00:00-07:00", "total": 0},
+          {"start": "2026-10-15T08:00:00-07:00", "total": 0},
+          {"start": "2026-10-15T09:00:00-07:00", "total": 0},
+          {"start": "2026-10-15T10:00:00-07:00", "total": 0},
+          {"start": "2026-10-15T11:00:00-07:00", "total": 0},
+          {"start": "2026-10-15T12:00:00-07:00", "total": 0},
+          {"start": "2026-10-15T13:00:00-07:00", "total": 0},
+          {"start": "2026-10-15T14:00:00-07:00", "total": 0},
+          {"start": "2026-10-15T15:00:00-07:00", "total": 0},
+          {"start": "2026-10-15T16:00:00-07:00", "total": 0},
+          {"start": "2026-10-15T17:00:00-07:00", "total": 0},
+          {"start": "2026-10-15T18:00:00-07:00", "total": 0},
+          {"start": "2026-10-15T19:00:00-07:00", "total": 0},
+          {"start": "2026-10-15T20:00:00-07:00", "total": 0},
+          {"start": "2026-10-15T21:00:00-07:00", "total": 0},
+          {"start": "2026-10-15T22:00:00-07:00", "total": 0},
+          {"start": "2026-10-15T23:00:00-07:00", "total": 0}
+        ],
+        "seriesEnd": "2026-10-16T00:00:00-07:00",
+        "groups": []
+      },
+      "comment": "now 00:00 PDT = 07:00Z = 15:00 Shanghai (same instant as R25). Today in LA starts at 07:00Z; 20:00Z the day before = Oct 14 13:00 PDT -> out. PDT applies until Nov 1."
+    }
+  ]
+}

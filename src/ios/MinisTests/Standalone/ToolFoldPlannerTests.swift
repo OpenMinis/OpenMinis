@@ -64,13 +64,19 @@ guard let s = plannerSrc.range(of: "enum ToolFoldPlanner {"),
     print("❌ ToolFoldPlanner not found"); exit(1)
 }
 let planner = String(plannerSrc[s.lowerBound..<e.lowerBound])
+// [FIX-261030-11 F4] The fold-key helpers (Foundation only).
+guard let ks = plannerSrc.range(of: "// BEGIN ToolFoldKey"),
+      let ke = plannerSrc.range(of: "// END ToolFoldKey", range: ks.upperBound..<plannerSrc.endIndex) else {
+    print("❌ ToolFoldKey block not found"); exit(1)
+}
+let keyBlock = String(plannerSrc[ks.upperBound..<ke.lowerBound])
 
 // Block notation: T = succeeded tool, F = failed, C = cancelled, R = unfinished
 // (running/streaming), K = thinking, t = non-empty multi-line text, o = non-empty
 // ONE-line text, e = empty text, B = barrier (info / delegate). Output: one
 // "lo-hi:tools/failed/cancelled" per group, or "none". Like the list, `show`
 // runs `markingNotes` first ([T-fold-tool-notes]).
-let harness = "import Foundation\n" + planner + #"""
+let harness = "import Foundation\n" + planner + keyBlock + #"""
 func parse(_ s: String) -> [ToolFoldPlanner.Input] {
     s.map { c -> ToolFoldPlanner.Input in
         switch c {
@@ -85,10 +91,12 @@ func parse(_ s: String) -> [ToolFoldPlanner.Input] {
         }
     }
 }
-func show(_ s: String, enabled: Bool = true) -> String {
+// `ended`: plan as a message whose turn is over [FEAT-261105-06]; the default
+// is a message the running turn is still writing into (today's live rules).
+func show(_ s: String, enabled: Bool = true, ended: Bool = false) -> String {
     let chars = Array(s)
     let inputs = ToolFoldPlanner.markingNotes(parse(s)) { chars[$0] == "o" }
-    let g = ToolFoldPlanner.plan(inputs, enabled: enabled)
+    let g = ToolFoldPlanner.plan(inputs, enabled: enabled, turnEnded: ended)
     if g.isEmpty { return "none" }
     return g.map { "\($0.range.lowerBound)-\($0.range.upperBound):\($0.toolCount)/\($0.failedCount)/\($0.cancelledCount)" }
         .joined(separator: ",")
@@ -110,6 +118,10 @@ let cases: [(String, String)] = [
     ("running", "TTTRt"),
     ("runningFirst", "RTTTt"),
     ("failCancel", "TFCTt"),
+    // [FIX-261030-11 F4] cancelled calls are not members
+    ("failFold", "TFTt"),
+    ("cancelSplit", "TTCTTt"),
+    ("crashReload", "TToTTCt"),
     ("twoRuns", "TTTtTTTTt"),
     ("trailingThink", "TTTKt"),
     ("allThinking", "KKKt"),
@@ -134,19 +146,25 @@ let cases: [(String, String)] = [
     ("leadThinkNote", "KoTTt"),
     ("leadThinkBarrier", "KBTTt"),
     ("leadThinkRunning", "KRTTt"),
+    // [FEAT-261105-06] sub agent cards between runs (the owner's PPT turn)
+    ("subagentTurn", "KTTTBTTBTTt"),
+    ("barrierThenOne", "TTBT"),
+    ("oneThenBarrier", "TBTB"),
+    ("endTrailingThink", "TTK"),
 ]
 print("single1=\(ToolFoldPlanner.isSingleLine("  Now checking the logs.  \n"))")
 print("single2=\(ToolFoldPlanner.isSingleLine("line one\nline two"))")
 print("single3=\(ToolFoldPlanner.isSingleLine("\n\nOne line after blank lines\n\n"))")
 print("single4=\(ToolFoldPlanner.isSingleLine(""))")
 for (name, input) in cases { print("\(name)=\(show(input))") }
+for (name, input) in cases { print("end_\(name)=\(show(input, ended: true))") }
 // [T-fold-at-request-end] Timing. `running(s, h)` is what the list folds in a
 // message whose task is still running: only its first `h` blocks are planned
 // (notes marked within them), h = foldHorizon. `show(s)` is the task-end view.
 func running(_ s: String, _ horizon: Int) -> String {
     let chars = Array(s.prefix(horizon))
     let inputs = ToolFoldPlanner.markingNotes(parse(String(chars))) { chars[$0] == "o" }
-    let g = ToolFoldPlanner.plan(inputs, enabled: true)
+    let g = ToolFoldPlanner.plan(inputs, enabled: true, turnEnded: false)
     if g.isEmpty { return "none" }
     return g.map { "\($0.range.lowerBound)-\($0.range.upperBound):\($0.toolCount)/\($0.failedCount)/\($0.cancelledCount)" }
         .joined(separator: ",")
@@ -177,10 +195,27 @@ print("stShortEnd=\(running("TToR", 0))")        // that request ended on a 1-li
 print("stLongEnd=\(running("TTtR", 4))")         // ended on >=2 lines: separator = its last block (R)
 print("stToolRuns=\(running("TTtTT", 4))")       // the next calls finish: nothing new folds mid-task
 print("stNextStream=\(running("TTtTTt", 4))")    // next reply streams: still only the first run
-print("stTaskEnd=\(show("TTtTTt"))")             // task ends: whole message, no line limit
+print("stTaskEnd=\(show("TTtTTt", ended: true))")             // task ends: whole message, no line limit
 // Retry / resume: the message's existing 6 blocks are a separator (floor), the
 // new request's call (R) is past it — the folds from the ended task stay as-is.
-print("stResume=\(running("TTtTToR", 6))|\(show("TTtTTo"))")
+print("stResume=\(running("TTtTToR", 6))|\(show("TTtTTo", ended: true))")
+// [FIX-261030-11] The resumed floor: the separator for a resumed message is
+// its last block's id, and a resume after a crash rebuilds the message with new
+// ids - the separator no longer matches. The floor (blocks in the store when
+// the loop resumed) holds the horizon anyway.
+print("hFloorOnly=\(ToolFoldPlanner.foldHorizon(blockIds: ids, separators: [], resumedFloor: 3))")
+print("hFloorBelowSep=\(ToolFoldPlanner.foldHorizon(blockIds: ids, separators: ["d"], resumedFloor: 2))")
+print("hFloorAboveSep=\(ToolFoldPlanner.foldHorizon(blockIds: ids, separators: ["b"], resumedFloor: 4))")
+print("hFloorClamp=\(ToolFoldPlanner.foldHorizon(blockIds: ids, separators: [], resumedFloor: 9))")
+print("hFloorNone=\(ToolFoldPlanner.foldHorizon(blockIds: ids, separators: [], resumedFloor: 0))|\(ToolFoldPlanner.foldHorizon(blockIds: ids, separators: [], resumedFloor: -2))")
+// Crash, then Resume: the stored message "TTtTTo" (6 blocks) reloaded with
+// fresh ids n0..n5, the resumed request adds R (n6). The pre-crash separator
+// (old id "o5") is gone. Without the floor: horizon 0, nothing folds; with it:
+// the same folds as before the crash.
+let crashIds = (0..<7).map { "n\($0)" }
+let hLost = ToolFoldPlanner.foldHorizon(blockIds: crashIds, separators: ["o5"], resumedFloor: 0)
+let hKept = ToolFoldPlanner.foldHorizon(blockIds: crashIds, separators: ["o5"], resumedFloor: 6)
+print("stCrashResume=h\(hLost):\(running("TTtTToR", hLost))|h\(hKept):\(running("TTtTToR", hKept))|\(show("TTtTTo", ended: true))")
 // [T-fold-browse-hold] holdsBack(browsing, alreadyFolded, running, shownAsRows)
 var probed = 0
 func hb(_ b: Bool, _ f: Bool, _ r: Bool, _ shown: Bool) -> Bool {
@@ -193,9 +228,20 @@ print("hbShownRows=\(hb(true, false, false, true))")
 print("hbFreshSession=\(hb(true, false, false, false))")
 probed = 0; _ = hb(false, false, false, true); _ = hb(true, true, false, true); _ = hb(true, false, true, true)
 print("hbLazy=\(probed)")
-print("stShortOnly=\(running("TToTTo", 0)),\(show("TToTTo"))") // only short replies: open until the end
+print("stShortOnly=\(running("TToTTo", 0)),\(show("TToTTo", ended: true))") // only short replies: open until the end
 print("off=\(show("TTTTt", enabled: false))")
 print("min=\(ToolFoldPlanner.minimumToolCount)")
+let hA = ToolFoldPlanner.normalizedInputHash("{\"command\":\"ls -la\",\"tool_title\":\"List\"}")
+let hB = ToolFoldPlanner.normalizedInputHash("{\"tool_title\":\"List\",  \"command\": \"ls -la\"}")
+let hC = ToolFoldPlanner.normalizedInputHash("{\"command\":\"ls -l\",\"tool_title\":\"List\"}")
+print("keySameOrder=\(hA == hB)")
+print("keyOtherInput=\(hA == hC)")
+print("keyNoInput=\(ToolFoldPlanner.normalizedInputHash(nil) == ToolFoldPlanner.normalizedInputHash(""))")
+print("key1=\(ToolFoldPlanner.foldKey(identity: "shell:abc", occurrence: 1))")
+print("key2=\(ToolFoldPlanner.foldKey(identity: "shell:abc", occurrence: 2))")
+print("key3=\(ToolFoldPlanner.foldKey(identity: "shell:abc", occurrence: 3))")
+print("hashLen=\(hA.count)")
+print("hashKnown=\(ToolFoldPlanner.normalizedInputHash("a"))")
 """#
 let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("tfp-\(UUID().uuidString)")
 try! FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
@@ -241,7 +287,18 @@ check("an empty text after the tools is not a reply yet", has("noReplyEmpty=none
 print("▶️  status")
 check("an unfinished tool before the reply keeps the run open (no fold)", has("running=none"))
 check("an unfinished tool ends the run; the finished ones after it fold", has("runningFirst=1-3:3/0/0"))
-check("failed and cancelled tools fold, and are counted", has("failCancel=0-3:4/1/1"))
+check("[FIX-261030-11 F4] a cancelled call ends the run and stays outside it (T F | C | T t: nothing folds)",
+      has("failCancel=none"))
+check("failed tools still fold and are counted", has("failFold=0-2:3/1/0"))
+check("[FIX-261030-11 F4] the run after a cancelled call folds on its own", has("cancelSplit=3-4:2/0/0"))
+check("[FIX-261030-11 F4] crash reload (calls restored as cancelled): the finished prefix up to its note folds, the cancelled call does not",
+      has("crashReload=0-2:2/0/0"))
+check("[FIX-261030-11 F4] same call, keys in any order: same identity; other input: another",
+      has("keySameOrder=true") && has("keyOtherInput=false") && has("keyNoInput=true"))
+check("[FIX-261030-11 F4] first run keeps the bare identity, later runs of the same call are numbered",
+      has("key1=shell:abc") && has("key2=shell:abc#2") && has("key3=shell:abc#3"))
+check("[FIX-261030-11 F4] the hash is 16 hex digits, the same on every launch (FNV-1a, not Hasher)",
+      has("hashLen=16") && has("hashKnown=af63dc4c8601ec8c"))
 
 print("▶️  one-line remarks between tool calls [T-fold-tool-notes]")
 check("the user's example: T, 1-line, T, 1-line reply -> T..T fold, the final line stays as the reply", has("noteExample=0-2:2/0/0"))
@@ -289,6 +346,11 @@ check("only short replies: nothing mid-task, all folded at task end",
       has("stShortOnly=none,0-4:4/0/0"))
 check("retry/resume on an ended message keeps its folds (floor separator = its last block)",
       has("stResume=0-1:2/0/0,3-4:2/0/0|0-1:2/0/0,3-4:2/0/0"))
+check("[FIX-261030-11] resumed floor: alone, below / above a separator (the larger wins), capped, 0 and negative",
+      has("hFloorOnly=3") && has("hFloorBelowSep=4") && has("hFloorAboveSep=4") && has("hFloorClamp=5")
+      && has("hFloorNone=0|0"))
+check("[FIX-261030-11] after a crash and Resume the pre-crash prefix still folds as before (without the floor: nothing)",
+      has("stCrashResume=h0:none|h6:0-1:2/0/0,3-4:2/0/0|0-1:2/0/0,3-4:2/0/0"))
 check("browse hold: never at the bottom, never for an already-folded run",
       has("hbAtBottom=false") && has("hbFolded=false"))
 check("browse hold: the running message, or a run whose blocks are on the list as rows [T-fold-browse-hold]",
@@ -297,6 +359,26 @@ check("browse hold: a session just opened (rows never shown) folds at once", has
 check("browse hold: the row lookup runs only when the cheap conditions leave it open", has("hbLazy=0"))
 check("a folded run stays the same group as the task goes on (no flip-flop)",
       has("stLongEnd=0-1:2/0/0") && has("stToolRuns=0-1:2/0/0") && has("stNextStream=0-1:2/0/0"))
+
+print("▶️  after the turn: every run of 2+ finished tools folds, whatever ends it [FEAT-261105-06]")
+check("live: a sub agent card cuts the runs before it; only the run before the reply folds",
+      has("subagentTurn=8-9:2/0/0"))
+check("ended: the runs before each sub agent card fold too (lead thinking included)",
+      has("end_subagentTurn=0-3:3/0/0,5-6:2/0/0,8-9:2/0/0"))
+check("ended: an info / delegate barrier no longer leaves the run before it open",
+      has("end_infoMid=0-1:2/0/0,3-4:2/0/0") && has("end_delegateSplit=0-2:3/0/0,4-6:3/0/0"))
+check("ended: a message that ends on tools folds them",
+      has("end_noReply=1-4:4/0/0") && has("end_noReplyEmpty=0-2:3/0/0") && has("end_noteNoReply=0-4:4/0/0"))
+check("ended: the whole run folds, not just up to its latest note",
+      has("end_noteAfterSoftEnd=0-4:4/0/0") && has("end_crashReload=0-4:4/0/0"))
+check("ended: an unfinished or cancelled call still stays outside, the finished run before it folds",
+      has("end_running=0-2:3/0/0") && has("end_failCancel=0-1:2/1/0") && has("end_cancelSplit=0-1:2/0/0,3-4:2/0/0"))
+check("ended: still at least 2 tools; thinking after the last tool stays out",
+      has("end_barrierThenOne=0-1:2/0/0") && has("end_oneThenBarrier=none") && has("end_noteOneTool=none")
+      && has("end_endTrailingThink=0-1:2/0/0") && has("endTrailingThink=none"))
+check("ended: runs that end at a reply fold exactly as before",
+      has("end_three=0-2:3/0/0") && has("end_twoRuns=0-2:3/0/0,4-7:4/0/0") && has("end_leadThinkBarrier=2-3:2/0/0")
+      && has("end_noteBeforeBarrier=0-1:2/0/0") && has("end_one=none") && has("end_runningFirst=1-3:3/0/0"))
 
 print("▶️  several runs")
 check("two runs in one message give two groups", has("twoRuns=0-2:3/0/0,4-7:4/0/0"))
@@ -310,6 +392,7 @@ let v3 = messageListV3Source()
 let infra = read("Agent/MessageList/MessageListInfrastructure.swift")
 let content = contentViewSource()
 let registry = read("Shared/Config/ConfigRegistry+Builtins.swift")
+let appSrc = read("MinisApp.swift")
 let catalog = read("Localizable.xcstrings")
 let blockView = read("Views/Chat/AssistantBlockView.swift")
 
@@ -359,22 +442,38 @@ check("the request-end trigger is the vm's separator signal",
       ordered(v3, ["vm.toolFoldSeparatorSignal", "resnapshotIfToolFoldsChanged(caller: \"toolFold-requestEnd\")"]))
 check("only the loop's running message is planned up to its fold horizon; every other message whole",
       plan.contains("let isRunning = message.id == runningId")
+      // [FEAT-261105-06] Every message but the running one is planned as ended.
+      && plan.contains("turnEnded: !isRunning,")
       && plan.contains("let runningId = vm.toolFoldRunningMessageId")
       // [T-share-fold-tools] The horizon rule moved into ToolFoldPlanner,
       // shared with the share export.
       && plan.contains("let horizon = ToolFoldPlanner.foldHorizon(for: message, runningMessageId: runningId,")
-      && plan.contains("separators: vm.toolFoldSeparators)")
+      && plan.contains("separators: vm.toolFoldSeparators,")
+      && plan.contains("resumedFloor: vm.toolFoldResumedFloor)")
       && plannerSrc.contains("guard message.id == runningMessageId else { return message.blocks.count }")
-      && plannerSrc.contains("return foldHorizon(blockIds: message.blocks.map(\\.id), separators: separators[message.id] ?? [])")
-      && plan.contains("let folded = ToolFoldPlanner.foldedRuns(in: Array(message.blocks.prefix(horizon)))"))
+      && plannerSrc.contains("return foldHorizon(blockIds: message.blocks.map(\\.id), separators: separators[message.id] ?? [],")
+      && plannerSrc.contains("resumedFloor: resumedFloor[message.id] ?? 0)")
+      && plan.contains("let folded = ToolFoldPlanner.foldedRuns(in: Array(message.blocks.prefix(horizon)),")
+      && plan.contains("occurrences: &keyOccurrences)"))
 let vmSrc = chatViewModelSource()
+check("[FIX-261030-11] the floor is set only on the resume path, from the committed count, and cleared at loop start and end",
+      vmSrc.contains("if existingMsgIdx != nil, messages.indices.contains(msgIdx), messages[msgIdx].role == .assistant {\n            toolFoldResumedFloor[runMsgId] = committedBlocks ?? messages[msgIdx].blocks.count")
+      && ordered(vmSrc, ["toolFoldSeparators.removeAll()\n        toolFoldResumedFloor.removeAll()\n        defer {",
+                         "toolFoldSeparators.removeAll()\n            toolFoldResumedFloor.removeAll()\n        }"]))
+let exportSrc = (try? String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+    .deletingLastPathComponent().appendingPathComponent("Views/Chat/ChatExportRenderer.swift"), encoding: .utf8)) ?? ""
+let menuSrc = (try? String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+    .deletingLastPathComponent().appendingPathComponent("Views/Chat/AIChatView/AIChatView+TrailingMenu.swift"), encoding: .utf8)) ?? ""
+check("[FIX-261030-11] the share export folds with the same floor as the list",
+      exportSrc.contains("separators: separators, resumedFloor: resumedFloor)")
+      && exportSrc.contains("resumedFloor: vm.toolFoldResumedFloor)") && menuSrc.contains("resumedFloor: vm.toolFoldResumedFloor)"))
 check("the vm marks a request end once per request, after its stream result is final",
       ordered(vmSrc, ["let foldRequestStartBlockIds = Set(messages[msgIdx].blocks.map(\\.id))",
                       "let stopReason = streamResult.stopReason",
                       "noteToolFoldRequestEnded(messageId: runMsgId, startBlockIds: foldRequestStartBlockIds)"])
       && vmSrc.components(separatedBy: "noteToolFoldRequestEnded(messageId: runMsgId").count - 1 == 1)
 check("the running message is set at a request start and cleared when the loop starts and ends",
-      ordered(vmSrc, ["toolFoldRunningMessageId = nil\n        toolFoldSeparators.removeAll()\n        defer {\n            toolFoldRunningMessageId = nil"])
+      ordered(vmSrc, ["toolFoldRunningMessageId = nil\n        toolFoldSeparators.removeAll()\n        toolFoldResumedFloor.removeAll()\n        defer {\n            toolFoldRunningMessageId = nil"])
       && ordered(vmSrc, ["let foldRequestStartBlockIds", "noteToolFoldRequestStarting(messageId: runMsgId)"]))
 check("a resumed/retried message's existing content counts as finished (its last block is a separator)",
       vmSrc.contains("if let last = messages.first(where: { $0.id == messageId })?.blocks.last {\n            toolFoldSeparators[messageId, default: []].insert(last.id)"))
@@ -384,15 +483,20 @@ check("the separator decision uses the request's whole text and the shared rule"
 check("re-plan only applies when the plan changed",
       body(of: "func resnapshotIfToolFoldsChanged(caller: String) {").contains("guard planned.runs != toolFoldRunsByMessage else {"))
 check("the list plans from inputs(for:), so remarks become notes [T-fold-tool-notes]",
-      plannerSrc.contains("plan(inputs(for: blocks), enabled: true).map { group in")
+      plannerSrc.contains("plan(inputs(for: blocks), enabled: true, turnEnded: turnEnded).map { group in")
       && plannerSrc.contains("markingNotes(blocks.map(input(for:))) { isSingleLine(blocks[$0].content) }"))
 check("a run that changed under the same row is reconfigured (skip path and full apply)",
       v3.contains("guard let old = previousFoldRuns[first], old != run else { return nil }")
       && v3.contains("snap.reconfigureItems(changedToolGroupItems.filter { snap.indexOfItem($0) != nil })")
       && v3.contains("if !regroupedRows.isEmpty { snapshot.reconfigureItems(regroupedRows) }"))
-check("the fold key is the first TOOL's id, not a leading thinking block's [T-fold-lead-thinking]",
-      plannerSrc.contains("let firstTool = members.first { $0.toolUseId != nil } ?? members[members.startIndex]")
-      && plannerSrc.contains("return FoldedRun(key: firstTool.toolUseId ?? firstTool.id.uuidString,"))
+check("the fold key is the first TOOL's call, not a leading thinking block's [T-fold-lead-thinking]",
+      plannerSrc.contains("let firstTool = members.first { $0.toolUseId != nil || $0.toolInputArgs != nil }")
+      && plannerSrc.contains("let identity = firstTool.map { callIdentity(kind: $0.kind, inputJSON: $0.toolInputArgs) }"))
+check("[FIX-261030-11 F4] the key is the call (name + normalized input), numbered across the conversation - never the provider's toolUseId",
+      plannerSrc.contains("key = foldKey(identity: identity, occurrence: n)")
+      && !plannerSrc.contains("FoldedRun(key: firstTool.toolUseId")
+      && plan.contains("var keyOccurrences: [String: Int] = [:]")
+      && (plan.components(separatedBy: "var keyOccurrences").count == 2))
 check("the run sums its members' execution time [T-fold-tool-duration]",
       plannerSrc.contains("let durations = members.compactMap(\\.toolDuration)")
       && plannerSrc.contains("duration: durations.isEmpty ? nil : durations.reduce(0, +))")
@@ -406,17 +510,20 @@ check("the row shows the total time after the title, in the capsule's format",
       row.contains("Text(verbatim: durationText).monospacedDigit()")
       && row.contains("if dur < 1 { return String(format: \"%.1fs\", dur) }")
       && row.contains("if let durationText { parts.append(durationText) }"))
-check("the setting is read with a default of OFF",
-      plannerSrc.contains("(UserDefaults.standard.object(forKey: settingsKey) as? Bool) ?? false")
+check("the setting is read with a default of ON [PAR-261022-04]",
+      plannerSrc.contains("static let defaultValue = true")
+      && plannerSrc.contains("(UserDefaults.standard.object(forKey: settingsKey) as? Bool) ?? defaultValue")
       && plannerSrc.contains("static let settingsKey = \"chat.foldConsecutiveTools\""))
 
 print("▶️  settings")
-check("Appearance has the toggle, default off",
-      content.contains("@AppStorage(\"chat.foldConsecutiveTools\") private var foldConsecutiveTools: Bool = false"))
+check("Appearance has the toggle, default from the planner (ON)",
+      content.contains("@AppStorage(ToolFoldPlanner.settingsKey) private var foldConsecutiveTools: Bool = ToolFoldPlanner.defaultValue"))
 check("the toggle re-lays the open chat out",
       content.contains("NotificationCenter.default.post(name: .messageListNeedsResnapshot, object: nil)"))
-check("ConfigRegistry registers it, default false",
-      registry.contains("path: \"chat.foldTools\"") && registry.contains("userDefaultsKey: \"chat.foldConsecutiveTools\",\n            defaultValue: false"))
+check("ConfigRegistry registers it, default from the planner (ON)",
+      registry.contains("path: \"chat.foldTools\"") && registry.contains("userDefaultsKey: ToolFoldPlanner.settingsKey,\n            defaultValue: ToolFoldPlanner.defaultValue"))
+check("MinisApp registers the default so an unset key reads ON and an explicit OFF is kept",
+      appSrc.contains(".register(defaults: [ToolFoldPlanner.settingsKey: ToolFoldPlanner.defaultValue])"))
 
 print("▶️  localization")
 let keys = ["Fold Consecutive Tool Calls", "Tool Calls",

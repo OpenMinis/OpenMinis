@@ -23,6 +23,7 @@ extension ConfigRegistry {
         registerSync(into: r)
         registerRootfsMirror(into: r)
         registerNetwork(into: r)
+        registerNetworkRouting(into: r)   // Agent/Network/NetworkConfigFields.swift
         registerSession(into: r)
         registerSoul(into: r)
         registerMemory(into: r)
@@ -38,7 +39,7 @@ extension ConfigRegistry {
         r.register(AppStorageBoolField(
             path: UserAskSettings.enabledPath,
             displayName: "User interaction tool (user_ask)",
-            description: "Whether the assistant may ask you structured questions (choices, or a confirmation before a risky action) on an in-chat card and wait for the answer. Only offered in interactive chats — never to sub agents, Shortcuts, scheduled jobs or runs that start in the background. When off the tool is removed and the assistant is told not to perform risky actions without an explicit go-ahead in your next message.",
+            description: "Whether the assistant may ask you structured questions (choices, or a confirmation before a risky action) on an in-chat card. Never offered to sub agents. In a run you are not watching, the card stays open and your answer is sent as your next message. When off, the tool is removed.",
             userDefaultsKey: UserAskSettings.enabledKey,
             defaultValue: UserAskSettings.defaultEnabled
         ))
@@ -144,7 +145,7 @@ extension ConfigRegistry {
         r.register(ClosureField(
             path: "soul.style",
             displayName: "Soul style",
-            description: "Short voice / style tag shown in the SOUL.md frontmatter (e.g. \"Warm, direct, opinionated\"). Stored verbatim; not directly injected into the prompt.",
+            description: "Short voice / style tag shown in the SOUL.md frontmatter (e.g. \"Warm, direct, opinionated\"). Stored verbatim and injected into the system prompt as a \"Response style\" block applied to every reply (a reply language set here overrides the match-the-user's-language rule).",
             valueSchema: .string(maxLength: 200),
             risk: .normal, revertable: true,
             readable: ConfigReadable(.text(preview: 60)),
@@ -306,7 +307,7 @@ extension ConfigRegistry {
 
         // Personality body. The Settings UI calls this the "Personality
         // Prompt" — same field, different surface. Length cap is a unified
-        // 2000-token budget (CJK glyphs + CJK punctuation count one each;
+        // 3000-token budget - TEMPORARY, GH#499 (CJK glyphs + CJK punctuation count one each;
         // Latin words count one each) enforced via SoulStore.isOverLimit;
         // the schema does not carry a byte-level maxLength because a fixed
         // char count would be wrong for non-ASCII text. SoulMDParser
@@ -317,7 +318,7 @@ extension ConfigRegistry {
         r.register(ClosureField(
             path: "soul.body",
             displayName: "Soul personality body",
-            description: "Markdown body of SOUL.md — your character and voice. NOT the place for the \"You are X\" identity line (the app owns that template); write only personality / stance / tone guidance. Length cap: 2000 tokens total. CJK glyphs and CJK punctuation count one each; non-CJK text counts whitespace-delimited words. Mixed-language bodies add both kinds together.",
+            description: "Markdown body of SOUL.md — your character and voice. NOT the place for the \"You are X\" identity line (the app owns that template); write only personality / stance / tone guidance. Length cap: 3000 units by the app's own count (not the model's tokens; Settings labels them \"tokens\"). CJK glyphs and CJK punctuation count one each; non-CJK text counts whitespace-delimited words. Mixed-language bodies add both kinds together.",
             valueSchema: .string(maxLength: nil),
             risk: .normal, revertable: true,
             readable: ConfigReadable(.longText),
@@ -469,34 +470,26 @@ extension ConfigRegistry {
     @MainActor
     private static func parseModelSource(_ s: String,
                                          store: ProviderConfigStore) throws -> SessionModelSource {
-        if s.hasPrefix("entry:") {
-            let raw = String(s.dropFirst("entry:".count))
-            // [T-ios-minis-config-entry-id-composite] Same normalize-then-
-            // validate as defaults.agentLoopEntries: entry ids are composite
-            // keys now, but the agent may pass a legacy random uuid. Store the
-            // normalized (current) id so the binding never carries a stale ref.
-            let entryId = store.normalizeEntryRef(raw)
-            guard !raw.isEmpty,
-                  store.config.modelEntries.contains(where: { $0.id == entryId }) else {
-                throw ConfigError.invalidValue(
-                    "Unknown model entry id: \(raw) (expected {instanceId}/{modelId} composite form; run `minis-config get models` for valid entry_id values)"
-                )
-            }
-            return .directEntry(modelEntryId: entryId)
+        // [OpenMinis#445] The grammar lives in ModelSourceRef, shared with
+        // `minis-scheduled create --model`. Entry ids are composite keys now,
+        // but the agent may pass a legacy random uuid: store the normalized
+        // (current) id so the binding never carries a stale ref.
+        let entries = store.config.modelEntries.map {
+            ModelSourceRef.Entry(id: $0.id, modelId: $0.baseModel.id, visible: !$0.isHidden)
         }
-        if s.hasPrefix("group:") {
-            let gid = String(s.dropFirst("group:".count))
-            guard !gid.isEmpty,
-                  let group = store.config.modelGroups.first(where: { $0.id == gid }) else {
-                throw ConfigError.invalidValue("Unknown group id: \(gid)")
-            }
+        switch ModelSourceRef.resolve(s, entries: entries, groupIds: store.config.modelGroups.map(\.id),
+                                      normalize: { store.normalizeEntryRef($0) }, allowBare: false) {
+        case .failure(let f):
+            throw ConfigError.invalidValue(f.message)
+        case .success(.entry(let entryId)):
+            return .directEntry(modelEntryId: entryId)
+        case .success(.group(let gid)):
             // group source carries a resolvedEntryId for fast read-paths.
             // Pick the first member; consumers re-resolve at request time
             // using the group's strategy, so this is a hint, not a binding.
-            let resolved = group.memberEntryIds.first ?? ""
+            let resolved = store.config.modelGroups.first(where: { $0.id == gid })?.memberEntryIds.first ?? ""
             return .group(groupId: gid, resolvedEntryId: resolved)
         }
-        throw ConfigError.invalidValue("Expected `entry:<uuid>` or `group:<id>`, got '\(s)'")
     }
 
     /// One thinking rule rendered for the read-only `thinkingrules` summary.
@@ -564,7 +557,7 @@ extension ConfigRegistry {
         r.register(ReadOnlyField(
             path: "subagents",
             displayName: "Sub agents (summary)",
-            description: "Read-only roster view. Each entry's writable paths are subagents.<id>.{name,description,instructions,model_group}; the built-in one refuses name/description and cannot be removed. Reorder with subagents.order.",
+            description: "Read-only roster view. Each entry's writable paths are subagents.<id>.{name,description,instructions,model_group,thinking}; the built-in one refuses name/description and cannot be removed. Reorder with subagents.order.",
             valueSchema: .json,
             reader: {
                 let store = ProviderConfigStore.shared
@@ -917,6 +910,16 @@ extension ConfigRegistry {
 
     // MARK: iCloud sync
 
+    /// [FIX-261107-24] `sync.enabled` reader: true when any engine is enabled.
+    /// v1 only counts when MinisApp would actually boot it (`!shouldPauseV1`).
+    @MainActor
+    private static func syncAnyEngineEnabled() -> Bool {
+        let v1On = UserDefaults.standard.bool(forKey: "cloudSync.enabled")
+        guard #available(iOS 17.0, *) else { return v1On }
+        if SyncV2Bootstrap.isEnabled { return true }
+        return v1On && !SyncV2Bootstrap.shouldPauseV1()
+    }
+
     /// True when the v2 engine is the one actually running on this device.
     ///
     /// [GH#101] Not simply `SyncV2Bootstrap.isEnabled`: `shouldPauseV1()`
@@ -973,32 +976,30 @@ extension ConfigRegistry {
         // dead code: MinisApp starts it when v2 is off, and `shouldPauseV1()`
         // deliberately lets it keep running when a v2 migration has failed, so
         // reading v2 unconditionally would misreport state for those users.
-        // `syncV2Live` is the single predicate both the reader and writer use.
+        //
+        // [FIX-261107-24] The WRITER no longer branches on `syncV2Live`. That
+        // predicate is false whenever v2 is off, so once anything had left
+        // `cloudSync.v2.enabled=false`, `set sync.enabled true` re-enabled the
+        // legacy v1 engine instead (TEST-261107-03: v1 ran for ten minutes and
+        // wrote v1 records) and config could never turn v2 back on. The writer
+        // now calls the same function as the Settings toggle
+        // (SyncV2Bootstrap.applyMasterSwitch), which on `false` also stops v1
+        // if it is the one running, so "off" means off for whichever engine
+        // is live.
         reg(ClosureField(
             path: "sync.enabled",
             displayName: "iCloud sync enabled",
-            description: "Master switch for iCloud sync. Reflects the engine that is actually running (v2 when active, otherwise the legacy v1 engine).",
+            description: "Master switch for iCloud sync. Setting it behaves exactly like the Settings toggle (true enables the current sync engine; false stops whichever engine is running). Reads true when any engine is enabled: v2, or the legacy v1 engine where it still runs.",
             valueSchema: .bool,
             risk: .sensitive, revertable: true,
             readable: ConfigReadable(.bool()),
             reader: {
-                if syncV2Live() {
-                    if #available(iOS 17.0, *) { return .bool(SyncV2Bootstrap.isEnabled) }
-                }
-                return .bool(UserDefaults.standard.bool(forKey: "cloudSync.enabled"))
+                .bool(syncAnyEngineEnabled())
             },
             writer: { v in
                 guard case .bool(let on) = v else { throw ConfigError.typeMismatch(expected: "bool") }
                 if #available(iOS 17.0, *) {
-                    if syncV2Live() {
-                        // Goes through setEnabled so the engine start/stop side
-                        // effects fire exactly as they do from the Settings toggle.
-                        SyncV2Bootstrap.setEnabled(on)
-                    } else {
-                        // v1 is the live engine (v2 off, or its migration failed).
-                        // The property's didSet persists cloudSync.enabled.
-                        CloudSyncEngine.shared.isEnabled = on
-                    }
+                    SyncV2Bootstrap.applyMasterSwitch(on)
                     return
                 }
                 // Pre-iOS 17 never reaches here: the whole sync block registers
@@ -1191,7 +1192,7 @@ extension ConfigRegistry {
             description: "iOS app data container UUID. iOS assigns a NEW UUID on every app update/reinstall and migrates contents — a changed UUID does not mean data loss, but absolute paths recorded before an update are stale. Read-only.",
             valueSchema: .string(maxLength: 64),
             reader: {
-                .string(URL(fileURLWithPath: NSHomeDirectory()).lastPathComponent)
+                .string(URL(fileURLWithPath: AppDirectories.home).lastPathComponent)
             }
         ))
         r.register(ReadOnlyField(
@@ -1309,7 +1310,7 @@ extension ConfigRegistry {
             path: "chat.alwaysOnIdleSeconds",
             displayName: "Screen Saver (Always On black screen)",
             description: "Seconds without a touch before the chat on screen turns black while a task runs; only applies when Keep Screen Awake is on (globally or for that chat). 0 = off (default): the screen stays awake but never goes black. Settings offers 30, 60, 120 and 300.",
-            userDefaultsKey: AlwaysOnController.idleSecondsKey,
+            userDefaultsKey: KeepAlive.AlwaysOn.idleSecondsKey,
             defaultValue: 0,
             min: 0, max: 3600,
             unit: .seconds, zeroLabel: "Off"
@@ -1349,8 +1350,8 @@ extension ConfigRegistry {
             path: "chat.foldTools",
             displayName: "Fold Consecutive Tool Calls",
             description: "Show consecutive tool calls as one tappable line.",
-            userDefaultsKey: "chat.foldConsecutiveTools",
-            defaultValue: false
+            userDefaultsKey: ToolFoldPlanner.settingsKey,
+            defaultValue: ToolFoldPlanner.defaultValue
         ))
         // [T-stop-mode-longpress] Settings → Appearance → Confirm Before
         // Stopping; same key the stop button's long-press menu writes.
@@ -1361,11 +1362,65 @@ extension ConfigRegistry {
             userDefaultsKey: StopConfirmPolicy.settingsKey,
             defaultValue: StopConfirmPolicy.defaultValue
         ))
+        // [FIX-261106-06] Settings → Appearance → Context → Auto-Compact; same
+        // key the "Compact & Enable Auto-Compact" button writes.
+        r.register(AppStorageBoolField(
+            path: "chat.autoCompact",
+            displayName: "Auto-Compact",
+            description: "When a chat nears its model's context limit, compact older messages into a summary and send without asking. false (default) = ask first (\"Context Near Capacity\" dialog); true = compact automatically, in every chat. The dialog's \"Compact & Enable Auto-Compact\" button sets it to true.",
+            userDefaultsKey: AIChatViewModel.autoCompactKey,
+            defaultValue: false
+        ))
+        // [T-minis-config-coverage] Settings → Appearance → Thinking; same key
+        // the thinking block's long-press menu writes (ThinkingAutoExpand.key).
+        r.register(AppStorageBoolField(
+            path: "chat.autoExpandThinking",
+            displayName: "Expand Thinking While Streaming",
+            description: "Whether a new thinking block opens by itself while the model is still reasoning (it folds again when the reply starts). true (default) = expand; false = stay collapsed until tapped. Read when a thinking block first appears, so it applies from the next one.",
+            userDefaultsKey: "chat.autoExpandThinking",
+            defaultValue: true
+        ))
+        // [T-minis-config-coverage] [FIX-261108-01] The global auto-grouping
+        // switch: the same key as Settings → Appearance → Global Auto-Grouping
+        // and the first row of the Move-to-Group sheet's Groups list.
+        // MinisApp registers the same default.
+        r.register(AppStorageBoolField(
+            path: "chat.autoGrouping",
+            displayName: "Global Auto-Grouping",
+            description: "Global switch for auto-grouping (the only one: there is no per-group switch). When on, a chat whose title is first generated is also filed into the best-matching existing group - every group is a candidate. Runs once per chat, never moves a hand-filed chat, and leaves the chat ungrouped when nothing fits. Same setting as Settings → Appearance → Global Auto-Grouping and the first row of the Move-to-Group sheet. Default false.",
+            userDefaultsKey: AutoGroupingSetting.key,
+            defaultValue: AutoGroupingSetting.defaultValue
+        ))
+        // [T-minis-config-coverage] The composer's Speed setting (Standard /
+        // Fast / Ultrafast). Through SpeedTierSettings, not the raw key: it
+        // also keeps the legacy fast-mode flag older code paths read in step.
+        r.register(ClosureField(
+            path: "chat.speedTier",
+            displayName: "Speed",
+            description: "Response speed tier requested from models that offer one (ChatGPT sign-in / OpenAI and compatible providers). standard (default) = normal; fast = priority processing; ultrafast = fastest tier, only on models that support it - other models fall back to fast and the chat says so once. Faster tiers use more of the account's quota. Applies from the next request.",
+            valueSchema: .stringEnum(SpeedTier.allCases.map(\.rawValue)),
+            risk: .normal, revertable: true,
+            readable: ConfigReadable(.enumLabels(["standard": "Standard", "fast": "Fast", "ultrafast": "Ultrafast"])),
+            reader: { .string(SpeedTierSettings.storedTier().rawValue) },
+            writer: { v in
+                guard case .string(let s) = v, let tier = SpeedTier(rawValue: s) else {
+                    throw ConfigError.typeMismatch(expected: "one of: standard, fast, ultrafast")
+                }
+                SpeedTierSettings.setTier(tier)
+            }
+        ))
         r.register(AppStorageBoolField(
             path: "chat.fabOnLeft",
             displayName: "FAB on left",
-            description: "Move the floating action button to the left edge.",
+            description: "Put the home screen's floating new-chat / search buttons in the bottom-left (leading) corner. No effect in iPhone Duo's vertical bar, where they are bar items (UI-261025-02, FIX-261027-01).",
             userDefaultsKey: "fabOnLeft",
+            defaultValue: false
+        ))
+        r.register(AppStorageBoolField(
+            path: "chat.toolPreviewTrailing",
+            displayName: "Tool preview on trailing side",
+            description: "Put the tool status bar's preview thumbnail (above the composer) on the trailing side and its N/M pager on the leading side, so the preview covers less of the transcript. Also set by dragging the thumbnail across or from its long-press menu (UI-261025-08).",
+            userDefaultsKey: "toolPreviewTrailing",
             defaultValue: false
         ))
         // [T-keyboard-auto-pop default flip] On by default — most users
@@ -1524,6 +1579,14 @@ extension ConfigRegistry {
             userDefaultsKey: "fileBrowser.foldersFirst",
             defaultValue: true
         ))
+        // [T-minis-config-coverage] The file browser's "Show Hidden Files" menu item.
+        r.register(AppStorageBoolField(
+            path: "files.showHidden",
+            displayName: "Show Hidden Files",
+            description: "Whether the in-app file browser lists dot-files and dot-folders (.git, .env, …). Default false. Only changes what the browser shows; the shell always sees them.",
+            userDefaultsKey: "fileBrowser.showHidden",
+            defaultValue: false
+        ))
     }
 
     // MARK: Browser (browser_use tool's WebKit pool)
@@ -1605,10 +1668,10 @@ extension ConfigRegistry {
         r.register(AppStorageDoubleField(
             path: "speech.volume",
             displayName: "Speech volume",
-            description: "0.0 (mute) to 1.0 (full).",
+            description: "0.0 (mute) to 1.0 (full); up to 2.0 amplifies read-aloud beyond full.",
             userDefaultsKey: "speechVolume",
             defaultValue: 1.0,
-            min: 0.0, max: 1.0
+            min: 0.0, max: 2.0
         ))
         r.register(AppStorageStringField(
             path: "speech.voiceEn",
@@ -1669,7 +1732,7 @@ extension ConfigRegistry {
         r.register(AppStorageBoolField(
             path: "background.locationTracking",
             displayName: "Location tracking",
-            description: "Use location updates to keep the agent alive in the background.",
+            description: "Extra background location requests every 5 s while a task runs (continuous location mode only). It does not switch the background location session that keeps tasks alive: that runs whenever Enhanced Background Execution is on and location permission is granted, whatever this switch says.",
             userDefaultsKey: "locationTrackingEnabled",
             defaultValue: false,
             risk: .sensitive
@@ -1678,12 +1741,30 @@ extension ConfigRegistry {
         // Mirrors Settings → Background → Live Activity, which is hidden
         // entirely on devices where ActivityKit doesn't work (iPad < iPadOS
         // 17, iOS-on-Mac, failed runtime probe — see
-        // AgentLiveActivityManager.isLiveActivitySupported). Same gate here:
+        // KeepAlive.LiveActivity.isSupported). Same gate here:
         // where the UI hides the toggle, minis-config returns
         // feature_unavailable instead of flipping a switch that does nothing.
         // Routed through BackgroundKeepAliveManager (not raw UserDefaults) so
         // the didSet side effects run: OFF tears down the currently displayed
         // activity, ON restores it for running sessions.
+        // [T-minis-config-coverage] Settings → Background → Task Status Privacy.
+        // Through the manager so its @Published value (and the Settings toggle
+        // bound to it) follows the write.
+        r.register(ClosureField(
+            path: "background.privacyMode",
+            displayName: "Task Status Privacy",
+            description: "Hide session content on the Lock Screen, in the Dynamic Island and in task notifications: only the number of completed tasks and the elapsed time are shown - no session titles, tool status or reply text. Default false. Unrelated to envvars.privacyMode.",
+            valueSchema: .bool,
+            risk: .normal, revertable: true,
+            readable: ConfigReadable(.bool()),
+            reader: { .bool(KeepAlive.LiveActivity.privacyMode) },
+            writer: { v in
+                guard case .bool(let b) = v else {
+                    throw ConfigError.typeMismatch(expected: "bool")
+                }
+                KeepAlive.LiveActivity.privacyMode = b
+            }
+        ))
         let liveActivityField = ClosureField(
             path: "background.liveActivity",
             displayName: "Live Activity",
@@ -1691,15 +1772,15 @@ extension ConfigRegistry {
             valueSchema: .bool,
             risk: .normal, revertable: true,
             readable: ConfigReadable(.bool()),
-            reader: { .bool(BackgroundKeepAliveManager.shared.liveActivityEnabled) },
+            reader: { .bool(KeepAlive.LiveActivity.enabled) },
             writer: { v in
                 guard case .bool(let b) = v else {
                     throw ConfigError.typeMismatch(expected: "bool")
                 }
-                BackgroundKeepAliveManager.shared.liveActivityEnabled = b
+                KeepAlive.LiveActivity.enabled = b
             }
         )
-        if AgentLiveActivityManager.isLiveActivitySupported {
+        if KeepAlive.LiveActivity.isSupported {
             r.register(liveActivityField)
         } else {
             r.register(UnavailableField(
@@ -1730,3 +1811,81 @@ extension ConfigRegistry {
         ))
     }
 }
+
+// BEGIN ModelSourceRef
+/// [OpenMinis#445] A model named on a command line: `entry:<id>` or
+/// `group:<id>` (what `minis-config get session.primaryModel` prints) and, where
+/// `allowBare` is set (`minis-scheduled create --model`), a bare entry id
+/// (`<instanceId>/<modelId>`) or a bare model id that exactly one visible entry
+/// serves. Two entries serving a bare model id is an error listing both, never
+/// a guess - two provider instances (an OAuth and an API-key account) often
+/// expose the same model id. Android's ScheduledModelSource accepts the same
+/// forms. Pure, so the Standalone test compiles this block as is.
+enum ModelSourceRef: Equatable {
+    case entry(String)
+    case group(String)
+
+    struct Entry {
+        let id: String
+        let modelId: String
+        let visible: Bool
+    }
+
+    struct Failure: Error {
+        let message: String
+    }
+
+    /// The form `list` and `minis-config get` print.
+    var display: String {
+        switch self {
+        case .entry(let id): return "entry:\(id)"
+        case .group(let id): return "group:\(id)"
+        }
+    }
+
+    private static let lookupHint = "run `minis-config get models` for valid entry_id values"
+
+    /// `normalize` maps a legacy entry ref (random uuid, old ":" key) to the
+    /// current id; it returns its input when it knows no better.
+    static func resolve(_ raw: String, entries: [Entry], groupIds: [String],
+                        normalize: (String) -> String, allowBare: Bool) -> Result<ModelSourceRef, Failure> {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.hasPrefix("entry:") {
+            let ref = String(s.dropFirst("entry:".count))
+            let id = normalize(ref)
+            guard !ref.isEmpty, entries.contains(where: { $0.id == id }) else {
+                return .failure(Failure(message:
+                    "Unknown model entry id: \(ref) (expected {instanceId}/{modelId} composite form; \(lookupHint))"))
+            }
+            return .success(.entry(id))
+        }
+        if s.hasPrefix("group:") {
+            let gid = String(s.dropFirst("group:".count))
+            guard !gid.isEmpty, groupIds.contains(gid) else {
+                return .failure(Failure(message: "Unknown group id: \(gid)"))
+            }
+            return .success(.group(gid))
+        }
+        guard allowBare else {
+            return .failure(Failure(message: "Expected `entry:<uuid>` or `group:<id>`, got '\(s)'"))
+        }
+        guard !s.isEmpty else {
+            return .failure(Failure(message: "--model is empty; \(lookupHint)"))
+        }
+        let id = normalize(s)
+        if entries.contains(where: { $0.id == id }) { return .success(.entry(id)) }
+        let serving = entries.filter { $0.visible && $0.modelId == s }
+        switch serving.count {
+        case 1:
+            return .success(.entry(serving[0].id))
+        case 0:
+            return .failure(Failure(message:
+                "'\(s)' is not a model entry, group or visible model id; \(lookupHint), then pass entry:<id>"))
+        default:
+            return .failure(Failure(message:
+                "'\(s)' is served by \(serving.count) model entries; pick one: "
+                    + serving.map { "entry:\($0.id)" }.joined(separator: ", ")))
+        }
+    }
+}
+// END ModelSourceRef

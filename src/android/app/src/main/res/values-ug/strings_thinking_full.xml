@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ئۇيغۇرچە (ug). Machine translation from the English base, awaiting native-speaker review (FEAT-261111-10, OpenMinis/OpenMinis#479). Keep keys in base order. -->
+<resources>
+    <string name="thinking_show_full">تولۇق ئويلىنىشنى كۆرسىتىش</string>
+    <string name="thinking_full_title">تولۇق ئويلىنىش</string>
+    <string name="thinking_full_char_count">%1$s ھەرپ</string>
+    <string name="thinking_full_load_more">تېخىمۇ كۆپ يۈكلەش</string>
+    <string name="thinking_full_copy_failed">كۆچۈرۈشكە بەك ئۇزۇن</string>
+</resources>

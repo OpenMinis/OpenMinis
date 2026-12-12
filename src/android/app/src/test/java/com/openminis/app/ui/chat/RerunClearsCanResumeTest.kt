@@ -36,7 +36,7 @@ class RerunClearsCanResumeTest {
             "    fun retryFromMessage(messageId: String) {",
             "    fun rerunFromToolBlock(assistantMessageId: String, blockId: String): Boolean {",
             "    private fun sendMessage(\n",
-            "    private fun resumeQueueAfterCancel() {",
+            "    private fun resumeQueueAfterCancel(auto: Boolean = false, reason: String = \"cancel\") {",
             "    fun resume() {",
         )) {
             val prefix = untilStreamClaim(sig)

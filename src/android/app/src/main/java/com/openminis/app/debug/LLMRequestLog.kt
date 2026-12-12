@@ -13,15 +13,22 @@ object LLMRequestLog {
     private const val MAX_ENTRIES = 20
 
     /**
-     * T302: cap each retained `requestBody` at this many characters. Real
-     * agent-loop request bodies can run 30+ MB (full message history with
-     * heavy tool outputs); pinning 20 of those in a ring buffer was the
-     * direct cause of an OOM crash on a HONOR PTP-AN00 — the JVM heap
-     * blew past target footprint trying to hold ~600 MB of transient
-     * debug strings. The truncated body is still useful for diagnosing
-     * cache-prefix stability and small request shape.
+     * [PAR-261101-10] Bodies are kept whole and memory is bounded across the
+     * ring. A per-body cap cut off the end of every long agent request, which
+     * is where `tools` and the newest turns sit, so what the model received
+     * could not be checked. T302 still applies: a real agent body can run 30+
+     * MB and 20 of them took a HONOR PTP-AN00 out of heap, so the oldest
+     * entries go once the ring holds more than this many chars (about 64 MB
+     * of heap at two bytes a char). The newest entry is always kept.
      */
-    private const val MAX_BODY_CHARS = 64 * 1024
+    private const val MAX_RING_BODY_CHARS = 32 * 1024 * 1024
+
+    /**
+     * Bodies above this are served as a string. Parsing one into a JSONObject
+     * only to serialize it again costs several times its size in the heap,
+     * which is what the ring bound exists to avoid.
+     */
+    private const val MAX_PARSED_BODY_CHARS = 1024 * 1024
 
     data class Entry(
         val provider: String,
@@ -29,7 +36,7 @@ object LLMRequestLog {
         val requestURL: String,
         val requestMethod: String = "POST",
         val requestHeaders: Map<String, String>,
-        val requestBody: String,      // JSON string — capped at MAX_BODY_CHARS by add()
+        val requestBody: String,      // JSON string, whole; add() bounds the ring
         val durationMs: Long = 0,
         val responseStatusCode: Int = 0,
         val responseBody: String = "", // first 2000 chars
@@ -38,24 +45,14 @@ object LLMRequestLog {
 
     private val entries = mutableListOf<Entry>()
 
-    /**
-     * The newest request body, untruncated - one slot only, so the T302 heap
-     * bound stays at one body. Checking what a request really replays (the
-     * reasoning and tool calls of every past turn) needs the tail, which the
-     * 64 KB cap cuts off. Served by debug.llmRequests {fullLast:true}.
-     */
-    private var lastFullBody: String? = null
-    private var lastFullTimestamp: Long = 0
-
     @Synchronized
     fun add(entry: Entry) {
         // T302: belt-and-suspenders. Release builds short-circuit the whole
         // log because the only consumer is the debug.llmRequests JSON-RPC
         // surface, which release users never reach — keeping a 20-deep ring
         // buffer of multi-MB request bodies hot for nobody is exactly the
-        // OOM the HONOR PTP-AN00 user hit. Debug builds still record, with
-        // each entry truncated to MAX_BODY_CHARS so even a single retained
-        // entry can't push a memory-tight device over the line.
+        // OOM the HONOR PTP-AN00 user hit. Debug builds still record, bounded
+        // across the ring by MAX_RING_BODY_CHARS.
         if (!BuildConfig.DEV_TOOLS) return
         // [T-android-llmlog-redact] Never retain credentials: the ring is
         // served by debug.llmRequests, which a LAN client reaches with only
@@ -66,18 +63,27 @@ object LLMRequestLog {
             requestHeaders = redactHeaders(entry.requestHeaders),
             requestURL = redactUrl(entry.requestURL),
         )
-        lastFullBody = redacted.requestBody
-        lastFullTimestamp = redacted.timestamp
-        val safeEntry = if (redacted.requestBody.length > MAX_BODY_CHARS) {
-            redacted.copy(
-                requestBody = redacted.requestBody.take(MAX_BODY_CHARS) +
-                    "\n…[truncated ${redacted.requestBody.length - MAX_BODY_CHARS} chars]",
-            )
-        } else redacted
-        entries.add(safeEntry)
-        if (entries.size > MAX_ENTRIES) {
-            entries.removeAt(0)
+        entries.add(redacted)
+        val drop = oldestToDrop(entries.map { it.requestBody.length })
+        repeat(drop) { entries.removeAt(0) }
+    }
+
+    /**
+     * How many of the oldest entries to drop from a ring whose bodies have
+     * these lengths, oldest first. The newest entry always stays.
+     */
+    internal fun oldestToDrop(
+        lengths: List<Int>,
+        maxEntries: Int = MAX_ENTRIES,
+        maxChars: Long = MAX_RING_BODY_CHARS.toLong(),
+    ): Int {
+        var drop = (lengths.size - maxEntries).coerceAtLeast(0)
+        var chars = lengths.drop(drop).sumOf { it.toLong() }
+        while (chars > maxChars && drop < lengths.size - 1) {
+            chars -= lengths[drop]
+            drop++
         }
+        return drop
     }
 
     /** Header names whose value is a credential (compared case-insensitively). */
@@ -128,18 +134,22 @@ object LLMRequestLog {
     @Synchronized
     fun clear() {
         entries.clear()
-        lastFullBody = null
     }
 
     /** {timestamp, length, requestBody} of the newest request, untruncated; null when none. */
     @Synchronized
     fun lastFullJSON(): JSONObject? {
-        val body = lastFullBody ?: return null
+        val entry = entries.lastOrNull() ?: return null
         return JSONObject().apply {
-            put("timestamp", lastFullTimestamp)
-            put("length", body.length)
-            put("requestBody", body)
+            put("timestamp", entry.timestamp)
+            put("length", entry.requestBody.length)
+            put("requestBody", entry.requestBody)
         }
+    }
+
+    internal fun bodyForJSON(body: String): Any {
+        if (body.length > MAX_PARSED_BODY_CHARS) return body
+        return try { JSONObject(body) } catch (_: Exception) { body }
     }
 
     fun toJSON(last: Int? = null): JSONObject {
@@ -152,7 +162,7 @@ object LLMRequestLog {
                 put("requestURL", entry.requestURL)
                 put("requestMethod", entry.requestMethod)
                 put("requestHeaders", JSONObject(entry.requestHeaders))
-                put("requestBody", try { JSONObject(entry.requestBody) } catch (_: Exception) { entry.requestBody })
+                put("requestBody", bodyForJSON(entry.requestBody))
                 put("durationMs", entry.durationMs)
                 put("responseStatusCode", entry.responseStatusCode)
                 if (entry.responseBody.isNotEmpty()) {

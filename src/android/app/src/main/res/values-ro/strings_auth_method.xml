@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [PAR-261112-02] Add Provider > Auth Method: what each method is. -->
+<resources>
+    <string name="auth_desc_api_key_account">Folosește o cheie API din contul tău %1$s</string>
+    <string name="auth_desc_api_key_xai">Folosește o cheie API din xAI Console (api.x.ai)</string>
+    <string name="auth_desc_api_key_openai">Acceptă API-ul oficial OpenAI și endpointuri terțe compatibile</string>
+    <string name="auth_desc_api_key_responses">Acceptă OpenAI Responses API și endpointuri compatibile</string>
+    <string name="auth_desc_copilot_requires_github">GitHub Copilot necesită autentificarea cu GitHub</string>
+    <string name="auth_desc_unsupported">Acest tip de furnizor nu este acceptat pe Android</string>
+    <string name="auth_desc_oauth_xai">Autentificare cu xAI (necesită SuperGrok sau X Premium+)</string>
+    <string name="auth_desc_oauth_kimi">Autentificare cu contul tău Kimi (Coding Plan)</string>
+    <string name="auth_desc_oauth_github">Autentificare cu GitHub (necesită un abonament Copilot)</string>
+    <string name="auth_desc_oauth_claude">Autentifică-te cu contul tău Claude</string>
+    <string name="auth_desc_oauth_google">Autentifică-te cu Google pentru Cloud Code Assist</string>
+    <string name="auth_desc_oauth_codex">Autentifică-te cu OpenAI Codex</string>
+    <string name="auth_desc_oauth_openrouter">Autentifică-te cu OpenRouter</string>
+</resources>

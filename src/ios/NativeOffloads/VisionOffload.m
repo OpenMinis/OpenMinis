@@ -3,15 +3,19 @@
 //  MinisApp
 //
 //  Native offload handler for `apple-vision`.
-//  Subcommands: ocr, barcode, classify, detect, faces, analyze, similarity, overlap
+//  Subcommands: ocr, barcode, classify, detect, faces, analyze, similarity, overlap,
+//  document ([FEAT-261110-01] structured extraction from images and PDFs; the
+//  work is in VisionDocumentBridge.swift because RecognizeDocumentsRequest is
+//  Swift-only)
 //
 
 #import <Foundation/Foundation.h>
 #import <Vision/Vision.h>
-#import <UIKit/UIKit.h>
 #import "NativeOffloadUtils.h"
+#import "Minis-Swift.h"
 #include "kernel/native_offload.h"
 #include <unistd.h>
+#include <errno.h>
 
 static NSString *const TOOL_NAME = @"apple-vision";
 
@@ -30,6 +34,9 @@ static NSString *const HELP_TEXT =
      "  analyze    Combined analysis (ocr + classify + barcode)\n"
      "  similarity Compare two or more images for similarity\n"
      "  overlap    Detect overlapping regions between consecutive image pairs\n"
+     "  document   Structured extraction from an image or a PDF (iOS 26+): title,\n"
+     "             paragraphs, lists and tables (rows, columns, merged cells), with\n"
+     "             page numbers and coordinates. Scanned, digital and mixed PDFs.\n"
      "\n"
      "OPTIONS:\n"
      "  --help, -h          Show this help message\n"
@@ -42,9 +49,28 @@ static NSString *const HELP_TEXT =
      "  --skip-top <px>     Rows to skip from top (status bar/nav bar) for overlap detection\n"
      "  --skip-bottom <px>  Rows to skip from bottom (tab bar/toolbar) for overlap detection\n"
      "\n"
+     "DOCUMENT OPTIONS:\n"
+     "  --format <f>        json (default: the JSON envelope) or text (plain text: one\n"
+     "                      section per page, tables as Markdown)\n"
+     "  --pages <list>      Pages to read, e.g. 1-3,5 or 4- (default: all)\n"
+     "  --max-pages <N>     Most pages processed in one call (default 20, max 200);\n"
+     "                      the rest are listed as skipped\n"
+     "  --max-edge <px>     Long edge a page is rendered at, 512-4096 (default 2400)\n"
+     "  --lang <codes>      Recognition languages (default: detected automatically)\n"
+     "  --output <path>     Write the result to this file instead of stdout\n"
+     "  --list-languages    List the languages the document recognizer supports here\n"
+     "\n"
      "NOTES:\n"
      "  <image-path> is automatically translated from iSH guest path to host path.\n"
      "  Supports images in /var/minis/attachments/ and other accessible paths.\n"
+     "  document reads the file only; the original is never changed. Each page\n"
+     "  reports status ok or error, and a failed page does not stop the others.\n"
+     "  A PDF page with a text layer also carries it as text_layer (exact text).\n"
+     "  paragraphs holds the text outside tables and lists; transcript is the\n"
+     "  whole page in reading order.\n"
+     "  bbox = [x, y, width, height] normalized to the page, origin bottom-left.\n"
+     "  Recognition runs on this device; the result goes to the model like any\n"
+     "  other command output.\n"
      "\n"
      "EXAMPLES:\n"
      "  apple-vision ocr /var/minis/attachments/photo.jpg\n"
@@ -55,16 +81,21 @@ static NSString *const HELP_TEXT =
      "  apple-vision similarity img1.png img2.png img3.png\n"
      "  apple-vision similarity img1.png img2.png --threshold 0.8\n"
      "  apple-vision overlap top.png bottom.png\n"
-     "  apple-vision overlap s1.png s2.png s3.png\n";
+     "  apple-vision overlap s1.png s2.png s3.png\n"
+     "  apple-vision document /var/minis/attachments/uploads/scan.pdf --format text\n"
+     "  apple-vision document /var/minis/workspace/invoice.jpg --compact -q\n"
+     "  apple-vision document report.pdf --pages 2-4 --output /var/minis/workspace/report.json\n"
+     "  apple-vision document --list-languages\n";
 
 // ── Image loading ──
 
 static CGImageRef load_image(NSString *path, NSInteger *outWidth, NSInteger *outHeight) {
-    UIImage *img = [UIImage imageWithContentsOfFile:path];
+    id img = noff_image_from_file(path);
     if (!img) return NULL;
-    if (outWidth) *outWidth = (NSInteger)img.size.width;
-    if (outHeight) *outHeight = (NSInteger)img.size.height;
-    return img.CGImage;
+    CGSize size = noff_image_size(img);
+    if (outWidth) *outWidth = (NSInteger)size.width;
+    if (outHeight) *outHeight = (NSInteger)size.height;
+    return noff_image_cgimage(img);
 }
 
 // bbox: Vision normalized rect [x, y, w, h] → [x, y, w, h] (bottom-left origin)
@@ -654,6 +685,199 @@ static NSDictionary *do_analyze(CGImageRef image, int argc, char **argv) {
     };
 }
 
+// BEGIN KnownOptions
+/// [FEAT-261030-05] Every option this tool reads, from its noff_find_arg /
+/// noff_has_flag call sites (helper wrappers and option tables included); "="
+/// marks one that takes a value. The handler rejects anything else
+/// (noff_reject_unknown_options): add an option here when the tool starts
+/// reading one.
+static NSArray<NSString *> *known_options(void) {
+    return @[@"--format=", @"--lang=", @"--level=", @"--limit=", @"--list-languages", @"--max-edge=",
+             @"--max-pages=", @"--output=", @"--pages=", @"--skip-bottom=", @"--skip-top=", @"--threshold="];
+}
+// END KnownOptions
+
+// ── Document (structured extraction) ──
+
+/// [FEAT-261110-01] One document run at a time: a run renders pages and keeps
+/// the recognizer busy, and two at once only double the peak memory.
+static NSLock *document_lock(void) {
+    static NSLock *lock;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ lock = [NSLock new]; });
+    return lock;
+}
+
+/// Writes all of `text` to `fd` (plain-text output, not an envelope).
+static void write_all(int fd, NSString *text) {
+    NSData *d = [text dataUsingEncoding:NSUTF8StringEncoding];
+    const char *p = d.bytes;
+    size_t left = d.length;
+    while (left > 0) {
+        ssize_t n = write(fd, p, left);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return;
+        }
+        p += n;
+        left -= (size_t)n;
+    }
+}
+
+/// Writes `text` to `hostPath` atomically. NO on failure, with `error` set.
+static BOOL write_output_file(NSString *hostPath, NSString *text, NSString **error) {
+    NSError *err = nil;
+    NSString *dir = [hostPath stringByDeletingLastPathComponent];
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    if (![text writeToFile:hostPath atomically:YES encoding:NSUTF8StringEncoding error:&err]) {
+        *error = err.localizedDescription ?: @"write failed";
+        return NO;
+    }
+    return YES;
+}
+
+static int do_document(int argc, char **argv, NSArray *posArgs, int stdout_fd, int stderr_fd,
+                       BOOL compact, BOOL quiet) {
+    NSString *const action = @"document";
+    if (!VisionDocumentBridge.isAvailable) {
+        NSString *msg = [NSString stringWithFormat:
+            @"apple-vision document needs iOS 26 or later (this device runs %@). "
+             "For plain text from an image use `apple-vision ocr <image>`.", VisionDocumentBridge.osVersionText];
+        noff_emit_json(stdout_fd, noff_json_error(TOOL_NAME, action, NOFF_ERR_NOT_AVAILABLE, msg), compact, quiet);
+        return NOFF_EXIT_NOT_AVAILABLE;
+    }
+    if (noff_has_flag(argc, argv, "--list-languages")) {
+        NSArray *langs = [VisionDocumentBridge supportedLanguages];
+        noff_emit_json(stdout_fd, noff_json_envelope(TOOL_NAME, action, @{@"languages": langs, @"count": @(langs.count)}),
+                       compact, quiet);
+        return NOFF_EXIT_SUCCESS;
+    }
+
+    NSString *path = posArgs.firstObject;
+    if (!path) {
+        noff_emit_json(stdout_fd, noff_json_error(TOOL_NAME, action, NOFF_ERR_INVALID_ARGS,
+            @"No file specified. Usage: apple-vision document <image-or-pdf> [--format text] [--pages 1-3]"), compact, quiet);
+        return NOFF_EXIT_INVALID_ARGS;
+    }
+    if (![path hasPrefix:@"/"]) {
+        // The kernel translates absolute guest paths only; the host does not
+        // share the shell's working directory.
+        noff_emit_json(stdout_fd, noff_json_error(TOOL_NAME, action, NOFF_ERR_INVALID_ARGS,
+            [NSString stringWithFormat:@"Use an absolute path (got \"%@\"), e.g. /var/minis/attachments/uploads/scan.pdf or \"$PWD/%@\".", path, path]),
+            compact, quiet);
+        return NOFF_EXIT_INVALID_ARGS;
+    }
+
+    NSString *format = noff_find_arg(argc, argv, "--format") ?: @"json";
+    if (![format isEqualToString:@"json"] && ![format isEqualToString:@"text"]) {
+        noff_emit_json(stdout_fd, noff_json_error(TOOL_NAME, action, NOFF_ERR_INVALID_ARGS,
+            [NSString stringWithFormat:@"Unknown --format '%@'. Use json or text.", format]), compact, quiet);
+        return NOFF_EXIT_INVALID_ARGS;
+    }
+    NSString *maxPagesStr = noff_find_arg(argc, argv, "--max-pages");
+    NSString *maxEdgeStr = noff_find_arg(argc, argv, "--max-edge");
+    NSInteger maxPages = maxPagesStr ? maxPagesStr.integerValue : 20;
+    NSInteger maxEdge = maxEdgeStr ? maxEdgeStr.integerValue : 2400;
+    if (maxPages < 1 || maxPages > 200 || maxEdge < 512 || maxEdge > 4096) {
+        noff_emit_json(stdout_fd, noff_json_error(TOOL_NAME, action, NOFF_ERR_INVALID_ARGS,
+            @"--max-pages takes 1-200 and --max-edge 512-4096."), compact, quiet);
+        return NOFF_EXIT_INVALID_ARGS;
+    }
+
+    // --output: an absolute guest path arrives translated when given as its
+    // own argument; the --output=PATH form does not, so translate it here.
+    NSString *outputPath = noff_find_arg(argc, argv, "--output");
+    if (outputPath) {
+        if (![outputPath hasPrefix:@"/"]) {
+            noff_emit_json(stdout_fd, noff_json_error(TOOL_NAME, action, NOFF_ERR_INVALID_ARGS,
+                [NSString stringWithFormat:@"--output must be an absolute path, got \"%@\".", outputPath]), compact, quiet);
+            return NOFF_EXIT_INVALID_ARGS;
+        }
+        if (![outputPath hasPrefix:NSHomeDirectory()] && ![outputPath hasPrefix:@"/private/var/mobile/"]) {
+            outputPath = noff_resolve_host_path(outputPath) ?: outputPath;
+        }
+        if ([outputPath.stringByStandardizingPath isEqualToString:path.stringByStandardizingPath]) {
+            noff_emit_json(stdout_fd, noff_json_error(TOOL_NAME, action, NOFF_ERR_INVALID_ARGS,
+                @"--output is the input file; the original is never overwritten. Pick another path."), compact, quiet);
+            return NOFF_EXIT_INVALID_ARGS;
+        }
+    }
+    NSString *pages = noff_find_arg(argc, argv, "--pages");
+    NSString *langs = noff_find_arg(argc, argv, "--lang");
+
+    return noff_run_serialized(document_lock(), 5, TOOL_NAME, action, stdout_fd, compact, quiet,
+                               @"Another apple-vision document run is in progress; try again when it finishes.", ^int{
+        __block NSDictionary *data = nil;
+        __block NSString *errorMsg = nil;
+        __block NSString *errorCode = nil;
+        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+        VisionDocumentJob *job = [VisionDocumentBridge extractWithPath:path pages:pages languages:langs
+                                                              maxPages:maxPages maxEdge:maxEdge
+                                                            completion:^(NSDictionary *d, NSString *e, NSString *code) {
+            data = d;
+            errorMsg = e;
+            errorCode = code;
+            dispatch_semaphore_signal(sem);
+        }];
+        // Generous: a page takes seconds; the run is bounded by --max-pages.
+        int64_t waitSec = 60 + 30 * (int64_t)maxPages;
+        if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, waitSec * NSEC_PER_SEC)) != 0) {
+            [job cancel];
+            noff_emit_json(stdout_fd, noff_json_error(TOOL_NAME, action, @"timeout",
+                [NSString stringWithFormat:@"Recognition did not finish within %llds; try fewer pages (--pages).", waitSec]),
+                compact, quiet);
+            return NOFF_EXIT_ERROR;
+        }
+        if (!data) {
+            BOOL badInput = [errorCode isEqualToString:NOFF_ERR_INVALID_ARGS];
+            noff_emit_json(stdout_fd, noff_json_error(TOOL_NAME, action, errorCode ?: NOFF_ERR_INTERNAL_ERROR,
+                                                      errorMsg ?: @"Recognition failed."), compact, quiet);
+            return badInput ? NOFF_EXIT_INVALID_ARGS : NOFF_EXIT_ERROR;
+        }
+
+        NSDictionary *summary = data[@"summary"];
+        if ([format isEqualToString:@"text"]) {
+            NSMutableString *text = [NSMutableString stringWithString:data[@"text"] ?: @""];
+            for (NSString *w in data[@"warnings"]) [text appendFormat:@"\n\n[warning] %@", w];
+            [text appendString:@"\n"];
+            if (outputPath) {
+                NSString *err = nil;
+                if (!write_output_file(outputPath, text, &err)) {
+                    noff_emit_json(stdout_fd, noff_json_error(TOOL_NAME, action, NOFF_ERR_INTERNAL_ERROR,
+                        [NSString stringWithFormat:@"Could not write --output: %@", err]), compact, quiet);
+                    return NOFF_EXIT_ERROR;
+                }
+                noff_emit_json(stdout_fd, noff_json_envelope(TOOL_NAME, action,
+                    @{@"written": @YES, @"bytes": @([text lengthOfBytesUsingEncoding:NSUTF8StringEncoding]),
+                      @"format": format, @"summary": summary ?: @{}}),
+                    compact, quiet);
+                return NOFF_EXIT_SUCCESS;
+            }
+            write_all(stdout_fd, text);
+            return NOFF_EXIT_SUCCESS;
+        }
+
+        NSDictionary *envelope = noff_json_envelope(TOOL_NAME, action, data);
+        if (outputPath) {
+            NSData *json = [NSJSONSerialization dataWithJSONObject:(quiet ? data : envelope)
+                                                           options:(compact ? 0 : NSJSONWritingPrettyPrinted) | NSJSONWritingWithoutEscapingSlashes
+                                                             error:nil];
+            NSString *err = nil;
+            if (!json || !write_output_file(outputPath, [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding], &err)) {
+                noff_emit_json(stdout_fd, noff_json_error(TOOL_NAME, action, NOFF_ERR_INTERNAL_ERROR,
+                    [NSString stringWithFormat:@"Could not write --output: %@", err ?: @"JSON encoding failed"]), compact, quiet);
+                return NOFF_EXIT_ERROR;
+            }
+            noff_emit_json(stdout_fd, noff_json_envelope(TOOL_NAME, action,
+                @{@"written": @YES, @"bytes": @(json.length), @"format": format, @"summary": summary ?: @{}}),
+                compact, quiet);
+            return NOFF_EXIT_SUCCESS;
+        }
+        noff_emit_json(stdout_fd, envelope, compact, quiet);
+        return NOFF_EXIT_SUCCESS;
+    });
+}
+
 static int vision_handler(int argc, char **argv,
                            int stdin_fd, int stdout_fd, int stderr_fd) {
     if (noff_has_flag(argc, argv, "--help") || noff_has_flag(argc, argv, "-h")) {
@@ -663,6 +887,12 @@ static int vision_handler(int argc, char **argv,
 
     BOOL compact = noff_has_flag(argc, argv, "--compact");
     BOOL quiet = noff_has_flag(argc, argv, "-q") || noff_has_flag(argc, argv, "--quiet");
+    // [FEAT-261030-05] An option this tool does not read is an error, not ignored.
+    {
+        int bad = noff_reject_unknown_options(argc, argv, TOOL_NAME, noff_get_subcommand(argc, argv) ?: @"unknown",
+                                              known_options(), stdout_fd, compact, quiet);
+        if (bad >= 0) return bad;
+    }
 
     NSString *subcmd = noff_get_subcommand(argc, argv);
     if (!subcmd) {
@@ -678,6 +908,10 @@ static int vision_handler(int argc, char **argv,
     // NOTE: paths arrive already resolved to host filesystem by the iSH kernel,
     // so do NOT call noff_resolve_host_path() — that would double-resolve.
     NSArray *posArgs = noff_positional_args(argc, argv);
+
+    if ([subcmd isEqualToString:@"document"]) {
+        return do_document(argc, argv, posArgs, stdout_fd, stderr_fd, compact, quiet);
+    }
 
     // Multi-image commands: similarity, overlap
     if ([subcmd isEqualToString:@"similarity"]) {
@@ -769,7 +1003,7 @@ static int vision_handler(int argc, char **argv,
         noff_emit_help(stderr_fd, HELP_TEXT);
         NSDictionary *err = noff_json_error(TOOL_NAME, subcmd,
                                              NOFF_ERR_INVALID_ARGS,
-                                             [NSString stringWithFormat:@"Unknown command '%@'. Valid commands: ocr, classify, detect, faces, barcode, analyze, similarity, overlap. Use --help for details.", subcmd]);
+                                             [NSString stringWithFormat:@"Unknown command '%@'. Valid commands: ocr, classify, detect, faces, barcode, analyze, similarity, overlap, document. Use --help for details.", subcmd]);
         noff_emit_json(stdout_fd, err, compact, quiet);
         return NOFF_EXIT_INVALID_ARGS;
     }

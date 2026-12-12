@@ -23,9 +23,20 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+
+/**
+ * [PAR-261101-12] For any field holding a key or password, masked or shown.
+ * The Password type is what tells the keyboard not to learn the text, suggest
+ * from it or sync it; a masking transformation alone tells it nothing.
+ */
+val SecretKeyboardOptions = KeyboardOptions(
+    keyboardType = KeyboardType.Password,
+    autoCorrectEnabled = false,
+)
 
 /**
  * Text input for use inside a [SectionCard]. Wraps a BasicTextField in

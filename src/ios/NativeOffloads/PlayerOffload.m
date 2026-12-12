@@ -24,7 +24,11 @@ static NSString *const HELP_TEXT =
      "  apple-player <command> [options]\n"
      "\n"
      "COMMANDS:\n"
-     "  play <file>               Open media file in native player\n"
+     "  play <file> [--float]     Open media file in native player\n"
+     "                            --float: in a small floating window over the\n"
+     "                            chat that ran the command (shown when that chat\n"
+     "                            is on screen); plays as usual if floating windows\n"
+     "                            are turned off\n"
      "  pause <session_id>        Pause playback\n"
      "  resume <session_id>       Resume playback\n"
      "  seek <session_id> <secs>  Seek to position in seconds\n"
@@ -39,6 +43,7 @@ static NSString *const HELP_TEXT =
      "\n"
      "EXAMPLES:\n"
      "  apple-player play /var/minis/workspace/video.mp4\n"
+     "  apple-player play --float /var/minis/workspace/video.mp4\n"
      "  apple-player pause abc123\n"
      "  apple-player seek abc123 30.5\n"
      "  apple-player status abc123\n"
@@ -47,7 +52,7 @@ static NSString *const HELP_TEXT =
 
 // ── Subcommands ──
 
-static int cmd_play(int argc, char **argv, int stdout_fd, int stderr_fd, BOOL compact, BOOL quiet) {
+static int cmd_play(int argc, char **argv, int stdout_fd, int stderr_fd, BOOL compact, BOOL quiet, BOOL floatWindow) {
     NSArray<NSString *> *positional = noff_positional_args(argc, argv);
     if (positional.count < 1) {
         noff_emit_help(stderr_fd, HELP_TEXT);
@@ -78,6 +83,8 @@ static int cmd_play(int argc, char **argv, int stdout_fd, int stderr_fd, BOOL co
     }
 
     NSURL *fileURL = [NSURL fileURLWithPath:hostPath];
+    // [FEAT-261108-03] The chat whose shell ran this, read on the guest thread.
+    uint64_t fsContext = noff_current_fs_context();
 
     // Call Swift bridge on main thread
     __block NSDictionary *result = nil;
@@ -88,6 +95,8 @@ static int cmd_play(int argc, char **argv, int stdout_fd, int stderr_fd, BOOL co
     noff_dispatch_main_sync(^id{
         [PlayerOffloadBridge openPlayerWithUrl:fileURL
                                     guestPath:guestPath
+                                        float:floatWindow
+                                    fsContext:fsContext
                                    completion:^(NSDictionary *data, NSString *error) {
             result = data;
             errorMsg = error;
@@ -275,9 +284,34 @@ static int cmd_list(int argc, char **argv, int stdout_fd, BOOL compact, BOOL qui
 
 // ── Main handler ──
 
+// BEGIN KnownOptions
+/// [FEAT-261030-05] Every option this tool reads, from its noff_find_arg /
+/// noff_has_flag call sites (helper wrappers and option tables included); "="
+/// marks one that takes a value. The handler rejects anything else
+/// (noff_reject_unknown_options): add an option here when the tool starts
+/// reading one.
+static NSArray<NSString *> *known_options(void) {
+    return @[@"--float"];
+}
+// END KnownOptions
+
 static int player_handler(int argc, char **argv,
                            int stdin_fd, int stdout_fd, int stderr_fd) {
     @autoreleasepool {
+        // [FEAT-261108-03] `--float` is a bare flag. Taken out of argv first:
+        // the shared helpers read "--opt <next>" as an option and its value,
+        // so `play --float file.mp4` would otherwise lose the file.
+        BOOL floatWindow = NO;
+        char *kept[argc + 1];
+        int keptCount = 0;
+        for (int i = 0; i < argc; i++) {
+            if (i > 0 && strcmp(argv[i], "--float") == 0) { floatWindow = YES; continue; }
+            kept[keptCount++] = argv[i];
+        }
+        kept[keptCount] = NULL;
+        argc = keptCount;
+        argv = kept;
+
         if (noff_has_flag(argc, argv, "--help") || noff_has_flag(argc, argv, "-h")) {
             noff_emit_help(stderr_fd, HELP_TEXT);
             return NOFF_EXIT_SUCCESS;
@@ -285,6 +319,12 @@ static int player_handler(int argc, char **argv,
 
         BOOL compact = noff_has_flag(argc, argv, "--compact");
         BOOL quiet = noff_has_flag(argc, argv, "-q") || noff_has_flag(argc, argv, "--quiet");
+    // [FEAT-261030-05] An option this tool does not read is an error, not ignored.
+    {
+        int bad = noff_reject_unknown_options(argc, argv, TOOL_NAME, noff_get_subcommand(argc, argv) ?: @"unknown",
+                                              known_options(), stdout_fd, compact, quiet);
+        if (bad >= 0) return bad;
+    }
 
         NSString *subcmd = noff_get_subcommand(argc, argv);
         if (!subcmd) {
@@ -296,7 +336,7 @@ static int player_handler(int argc, char **argv,
             return NOFF_EXIT_INVALID_ARGS;
         }
 
-        if ([subcmd isEqualToString:@"play"])    return cmd_play(argc, argv, stdout_fd, stderr_fd, compact, quiet);
+        if ([subcmd isEqualToString:@"play"])    return cmd_play(argc, argv, stdout_fd, stderr_fd, compact, quiet, floatWindow);
         if ([subcmd isEqualToString:@"pause"])   return cmd_pause(argc, argv, stdout_fd, stderr_fd, compact, quiet);
         if ([subcmd isEqualToString:@"resume"])  return cmd_resume(argc, argv, stdout_fd, stderr_fd, compact, quiet);
         if ([subcmd isEqualToString:@"seek"])    return cmd_seek(argc, argv, stdout_fd, stderr_fd, compact, quiet);

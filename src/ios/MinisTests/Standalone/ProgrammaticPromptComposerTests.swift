@@ -1,5 +1,9 @@
 // Tests for [T-programmatic-prompt-no-composer] — a prompt nobody typed must
-// never travel through `inputText`, the composer's two-way binding.
+// never travel through `inputText`, the composer's two-way binding — and
+// [FIX-261018-07]: nor take, prune or clear the composer's staged
+// `attachments`, nor commit the user's pending message edit. (A scheduled
+// fire used to send the user's staged images inside its own turn, empty the
+// tray, and, mid-edit, cut the conversation at the edited message.)
 //
 // Standalone (`swift ProgrammaticPromptComposerTests.swift`) like its
 // neighbours: the MinisTests target has a pre-existing compile break, and
@@ -45,38 +49,45 @@ final class VMModel {
     var attachments: [String] = []
     var isProcessing = false
     var sent: [String] = []
+    var sentFiles: [[String]] = []
     var queued: [String] = []
+    var queuedFiles: [[String]] = []
+    var editingMessageIndex: Int?
+    var editsApplied = 0
 
     var pendingSendText: String?
     var pendingSendIsFromComposer = false
     var needsCompact = false
 
-    /// Mirrors send(overrideText:).
-    func send(overrideText: String? = nil) {
+    /// Mirrors send(overrideText:overrideAttachments:).
+    func send(overrideText: String? = nil, overrideAttachments: [String] = []) {
         let usingComposer = overrideText == nil
         let text = (overrideText ?? inputText).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty || !attachments.isEmpty, !isProcessing else { return }
+        let files = usingComposer ? attachments : overrideAttachments
+        guard !text.isEmpty || !files.isEmpty, !isProcessing else { return }
         if needsCompact {
             pendingSendText = text
             pendingSendIsFromComposer = usingComposer
-            if usingComposer { inputText = "" }
-            attachments = []
+            if usingComposer { inputText = ""; attachments = [] }
             return
         }
         if usingComposer { inputText = "" }
-        attachments = []
+        if usingComposer, editingMessageIndex != nil { editsApplied += 1; editingMessageIndex = nil }
+        if usingComposer { attachments = [] }
         isProcessing = true
         sent.append(text)
+        sentFiles.append(files)
     }
 
-    /// Mirrors enqueuePrompt(overrideText:).
-    func enqueuePrompt(overrideText: String? = nil) {
+    /// Mirrors enqueuePrompt(overrideText:overrideAttachments:).
+    func enqueuePrompt(overrideText: String? = nil, overrideAttachments: [String] = []) {
         let usingComposer = overrideText == nil
         let text = (overrideText ?? inputText).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty || !attachments.isEmpty, isProcessing else { return }
+        let files = usingComposer ? attachments : overrideAttachments
+        guard !text.isEmpty || !files.isEmpty, isProcessing else { return }
         queued.append(text)
-        if usingComposer { inputText = "" }
-        attachments = []
+        queuedFiles.append(files)
+        if usingComposer { inputText = ""; attachments = [] }
     }
 
     /// Mirrors cancelCompactBeforeSend().
@@ -88,9 +99,9 @@ final class VMModel {
 
     /// Mirrors submitProgrammaticPrompt's hand-off.
     @discardableResult
-    func submitProgrammatic(_ text: String) -> String {
-        if isProcessing { enqueuePrompt(overrideText: text); return "queued" }
-        send(overrideText: text)
+    func submitProgrammatic(_ text: String, files: [String] = []) -> String {
+        if isProcessing { enqueuePrompt(overrideText: text, overrideAttachments: files); return "queued" }
+        send(overrideText: text, overrideAttachments: files)
         return isProcessing ? "sent" : "rejected"
     }
 }
@@ -160,6 +171,47 @@ do {
     checkEq("cancelling restores THEIR text", vm2.inputText, "my long question")
 }
 
+print("\n[6] FIX-261018-07: staged images and a pending edit are the user's")
+do {
+    let vm = VMModel()
+    vm.inputText = draft
+    vm.attachments = ["photo.png"]
+    vm.submitProgrammatic("<agent_callback kind=\"scheduled\">TICK</agent_callback>")
+    checkEq("idle fire: the user's image is NOT sent with it", vm.sentFiles, [[]])
+    checkEq("idle fire: the tray keeps the image", vm.attachments, ["photo.png"])
+    checkEq("idle fire: the draft text is intact", vm.inputText, draft)
+
+    let busy = VMModel()
+    busy.isProcessing = true
+    busy.attachments = ["photo.png"]
+    busy.submitProgrammatic("scheduled while busy")
+    checkEq("queued fire: carries no user image", busy.queuedFiles, [[]])
+    checkEq("queued fire: the tray keeps the image", busy.attachments, ["photo.png"])
+
+    let cli = VMModel()
+    cli.attachments = ["mine.png"]
+    cli.submitProgrammatic("look at this", files: ["cli.png"])
+    checkEq("CLI / Shortcut files travel with their prompt", cli.sentFiles, [["cli.png"]])
+    checkEq("…and the user's staged image stays put", cli.attachments, ["mine.png"])
+
+    let editing = VMModel()
+    editing.inputText = "edited wording"
+    editing.editingMessageIndex = 2
+    editing.submitProgrammatic("scheduled fire mid-edit")
+    checkEq("a fire does NOT commit the user's pending edit", editing.editsApplied, 0)
+    checkEq("…edit mode is still on", editing.editingMessageIndex, 2)
+    checkEq("…and the edit text is intact", editing.inputText, "edited wording")
+
+    let mine = VMModel()
+    mine.inputText = "my edit"
+    mine.attachments = ["a.png"]
+    mine.editingMessageIndex = 1
+    mine.send()
+    checkEq("the user's own send commits the edit", mine.editsApplied, 1)
+    checkEq("…sends their image", mine.sentFiles, [["a.png"]])
+    checkEq("…and clears the tray", mine.attachments, [])
+}
+
 print("\n[5] Shipping sources match these assumptions")
 func source(_ rel: String) -> String {
     let root = URL(fileURLWithPath: #filePath)
@@ -172,8 +224,8 @@ let progSrc = source("Agent/Chat/AIChatViewModel+ProgrammaticPrompt.swift")
 let compSrc = source("Agent/Chat/AIChatViewModel+Compaction.swift")
 
 if vmSrc.isEmpty || progSrc.isEmpty { print("  ⏭  sources not readable from this sandbox") } else {
-    check("send() takes an optional overrideText",
-          vmSrc.contains("func send(overrideText: String? = nil) {"))
+    check("send() takes an optional overrideText (and the prompt's own files)",
+          vmSrc.contains("func send(overrideText: String? = nil, overrideAttachments: [InputAttachment] = []) {"))
     check("…and derives usingComposer from it",
           vmSrc.contains("let usingComposer = overrideText == nil"))
     check("…and reads the draft only as the fallback",
@@ -188,7 +240,7 @@ if vmSrc.isEmpty || progSrc.isEmpty { print("  ⏭  sources not readable from th
     // is the user tapping cancel on their own edit, with no programmatic
     // caller. A repo-wide match would be asserting the wrong invariant.
     let sendBody: String = {
-        guard let start = vmSrc.range(of: "func send(overrideText: String? = nil) {"),
+        guard let start = vmSrc.range(of: "func send(overrideText: String? = nil, overrideAttachments: [InputAttachment] = []) {"),
               let end = vmSrc.range(of: "\n    func ", range: start.upperBound..<vmSrc.endIndex)
         else { return "" }
         return String(vmSrc[start.upperBound..<end.lowerBound])
@@ -205,12 +257,31 @@ if vmSrc.isEmpty || progSrc.isEmpty { print("  ⏭  sources not readable from th
     check("…and in enqueuePrompt (\(miscClears.count) found)",
           !miscClears.isEmpty && miscClears.allSatisfy { $0.contains("if usingComposer") })
 
+    let fileClears = sendBody.components(separatedBy: "\n").filter {
+        ($0.contains("attachments = []") || $0.contains("clearAttachments()") || $0.contains("attachments.removeAll"))
+            && !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//")
+    }
+    check("every attachments clear/prune inside send() is composer-guarded (\(fileClears.count) found)",
+          fileClears.count == 5 && fileClears.allSatisfy {
+              $0.contains("if usingComposer") || $0.contains("attachments.removeAll { $0.loadState != .ready }")
+          })
+    check("send() prunes the composer only inside its usingComposer branch",
+          sendBody.contains("if usingComposer {\n            attachments.removeAll { $0.loadState != .ready }"))
+    check("send() applies a pending edit only for the composer",
+          sendBody.contains("if usingComposer, editingMessageIndex != nil {"))
+    check("enqueuePrompt never clears attachments for a programmatic prompt",
+          !miscSrc.split(separator: "\n").contains { $0.trimmingCharacters(in: .whitespaces) == "attachments = []" })
+    check("cancel's compact-before-send undo restores only a composer prompt",
+          source("Agent/Chat/AIChatViewModel+Cancel.swift").contains("promptQueue.last(where: { $0.fromComposer })"))
+    check("submitProgrammaticPrompt reads only the prompt's own files",
+          progSrc.contains("let readyAttachments = promptAttachments.filter"))
+
     check("the programmatic entry point no longer assigns the composer",
           !progSrc.contains("\n        inputText = text\n"))
-    check("it forwards to send(overrideText:)",
-          progSrc.contains("send(overrideText: text)"))
-    check("it forwards to enqueuePrompt(overrideText:)",
-          progSrc.contains("enqueuePrompt(silent: silent, deferUntilIdle: gentle, overrideText: text)"))
+    check("it forwards to send(overrideText:overrideAttachments:)",
+          progSrc.contains("send(overrideText: text, overrideAttachments: readyAttachments)"))
+    check("it forwards to enqueuePrompt(overrideText:overrideAttachments:)",
+          progSrc.contains("enqueuePrompt(silent: silent, deferUntilIdle: gentle, overrideText: text,\n                          overrideAttachments: readyAttachments)"))
 
     check("parked text records its provenance",
           vmSrc.contains("pendingSendIsFromComposer = usingComposer"))
@@ -226,6 +297,12 @@ if vmSrc.isEmpty || progSrc.isEmpty { print("  ⏭  sources not readable from th
         check("\(name) no longer writes vm.inputText",
               !s.contains("vm.inputText ="))
         check("\(name) sends via overrideText", s.contains("vm.send(overrideText:"))
+        check("\(name) never stages files in the user's composer", !s.contains("vm.addDataAttachment("))
+    }
+    for f in ["Agent/Intents/SendPromptIntent.swift", "Agent/Intents/RetryRunIntent.swift",
+              "NativeOffloads/SessionsOffloadBridge.swift"] {
+        check("\((f as NSString).lastPathComponent) never stages files in the user's composer",
+              !source(f).contains("addDataAttachment("))
     }
 }
 

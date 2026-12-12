@@ -94,8 +94,9 @@ let modifier = between(mgmt, "struct SkillSourceURLContextMenu: ViewModifier {",
 check("modifier found", !modifier.isEmpty)
 check("no URL → content returned without a context menu",
       modifier.contains("if let url {") && modifier.contains("} else {\n            content\n        }"))
-check("copy writes the pasteboard with the URL", modifier.contains("UIPasteboard.general.string = url"))
-check("copy gives haptic feedback", modifier.contains("UINotificationFeedbackGenerator().notificationOccurred(.success)"))
+// Through the Shared/Platform shims since 775f02ad6 (UIPasteboard / UINotificationFeedbackGenerator on iOS).
+check("copy writes the pasteboard with the URL", modifier.contains("Pasteboard.string = url"))
+check("copy gives haptic feedback", modifier.contains("Haptics.notify(.success)"))
 check("menu label is the localized key", modifier.contains("AppLocalized(\"Copy Source URL\")"))
 check("Settings list rows use it with a toast",
       mgmt.contains(".modifier(SkillSourceURLContextMenu(url: skill.importSource.copyableURL) {\n                    showToast(AppLocalized(\"Source URL copied\"))"))

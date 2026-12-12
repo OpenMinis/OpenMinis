@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="notif_task_paused_body">작업이 일시 중지되었습니다. 세션을 열어 계속하세요.</string>
+</resources>

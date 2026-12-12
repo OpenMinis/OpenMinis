@@ -13,6 +13,8 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -118,6 +120,12 @@ class BrowserTabPool(private val context: Context) : BrowserTabPoolRegistry.Regi
          * each call, so the tab survives between consecutive operations.
          */
         private const val IMPLICIT_TAB_GRACE_MS = 15_000L
+        /** [UI-261102-01 Android] An agent waits at most this long for Hand Back (iOS: 5 min). */
+        private const val TAKEOVER_TIMEOUT_MS = 5 * 60_000L
+        /** Prepended to the first result after the user had the browser. */
+        internal const val TAKEOVER_NOTE =
+            "[Browser takeover] The user took over the browser and operated it by hand before this action ran; " +
+                "the page may differ from what you saw last.\n"
 
         /**
          * [T-browser-implicit-tab-inuse-until-load-android] When all tabs are
@@ -182,6 +190,68 @@ class BrowserTabPool(private val context: Context) : BrowserTabPoolRegistry.Regi
 
     /** Whether any tab is currently executing an agent action. */
     val isAgentBusy: Boolean get() = _tabs.value.any { it.inUse }
+
+    // ── User takeover  [UI-261102-01 Android] ───────────────────────────────
+    // iOS model (browserTakeoverActive + waitForMidActionTakeover): Takeover
+    // asks the agent to pause after the action in flight; the user then has
+    // the browser to themselves until Hand Back (or 5 minutes, as iOS). The
+    // agent is held at the entry of its NEXT browser call, so the two never
+    // drive the pool at the same time:
+    //  - while an action is still in flight the UI stays locked ("pausing");
+    //  - every agent entry point (execute) waits while takeover is on;
+    //  - grace holds on idle tabs are dropped at once, and none is re-armed.
+
+    private val _takeoverActive = MutableStateFlow(false)
+    /** True from Takeover until Hand Back (or the 5-minute limit). */
+    val takeoverActive: StateFlow<Boolean> = _takeoverActive.asStateFlow()
+
+    private val _agentActionsInFlight = MutableStateFlow(0)
+    /** Agent browser calls past the takeover gate and not yet returned. */
+    val agentActionsInFlight: StateFlow<Int> = _agentActionsInFlight.asStateFlow()
+
+    /** Takeover: the agent stops after the action it is running now. Main thread. */
+    fun takeOverFromUI() {
+        if (_takeoverActive.value) return
+        _takeoverActive.value = true
+        // Idle tabs held only by the implicit-tab grace window are the user's
+        // now; a tab whose action is still running keeps inUse until it returns.
+        var released = 0
+        for (tab in _tabs.value) {
+            if (tab.inUse && tab.inUseGraceJob != null) {
+                tab.inUseGraceJob?.cancel()
+                tab.inUseGraceJob = null
+                tab.inUse = false
+                released++
+            }
+        }
+        updateTabs()
+        Log.i(TAG, "[takeover] user took over; inFlight=${_agentActionsInFlight.value} graceReleased=$released")
+    }
+
+    /** Hand Back: the agent may use the browser again. Main thread. */
+    fun handBackFromUI() {
+        if (!_takeoverActive.value) return
+        _takeoverActive.value = false
+        Log.i(TAG, "[takeover] handed back to the agent")
+    }
+
+    /**
+     * Holds an agent call while the user is in control. Returns true when it
+     * waited (the page may have changed under the agent). Cancellation (Stop)
+     * propagates and leaves the takeover as it is: the user is still browsing.
+     */
+    private suspend fun awaitHandBack(): Boolean {
+        if (!_takeoverActive.value) return false
+        Log.i(TAG, "[takeover] agent browser call waits for Hand Back")
+        val handedBack = kotlinx.coroutines.withTimeoutOrNull(TAKEOVER_TIMEOUT_MS) {
+            _takeoverActive.first { !it }
+        }
+        if (handedBack == null) {
+            Log.i(TAG, "[takeover] no Hand Back within ${TAKEOVER_TIMEOUT_MS / 60_000} min; the agent goes on")
+            _takeoverActive.value = false
+        }
+        return true
+    }
 
     /** Currently selected tab's manager, or the first tab's if none selected — mirrors iOS activeManager. */
     val activeManager: BrowserUseManager?
@@ -670,6 +740,24 @@ class BrowserTabPool(private val context: Context) : BrowserTabPoolRegistry.Regi
         singleTab: Boolean = false,
         owner: String? = null,
     ): BrowserActionResult {
+        // [UI-261102-01 Android] Every agent call (in-app tool, sub agents,
+        // the CLI offload) passes the takeover gate first; the UI's own
+        // navigation never comes through here.
+        val waited = awaitHandBack()
+        _agentActionsInFlight.update { it + 1 }
+        try {
+            val result = executeUngated(input, singleTab, owner)
+            return if (waited) result.copy(text = TAKEOVER_NOTE + result.text) else result
+        } finally {
+            _agentActionsInFlight.update { it - 1 }
+        }
+    }
+
+    private suspend fun executeUngated(
+        input: BrowserActionInput,
+        singleTab: Boolean,
+        owner: String?,
+    ): BrowserActionResult {
         // [T-android-browser-tab-ownership-newtab] The ownership check is
         // PER ACTION, not a blanket pre-check, matching iOS
         // (BrowserTabPool.swift:823-836 handles newTab / listTabs before any
@@ -848,6 +936,8 @@ class BrowserTabPool(private val context: Context) : BrowserTabPoolRegistry.Regi
         }
         val tab = acquireTab(requestedId, owner)
             ?: return BrowserActionResult.error("Failed to acquire browser tab")
+        // [FIX-261114-24] A viewport change made while this tab was busy.
+        applyPendingViewport(tab, input.action)
         // (GH#245) If acquireTab just rebuilt the tab this call named, say so
         // first: element references and page state from before are gone.
         val rebuildNote = rebuildNotices.remove(tab.id)
@@ -969,6 +1059,14 @@ class BrowserTabPool(private val context: Context) : BrowserTabPoolRegistry.Regi
      * reads/writes inUse on Main).
      */
     private fun armImplicitGraceRelease(tab: Tab) {
+        // [UI-261102-01 Android] The user took over while this action ran:
+        // the tab is theirs once it returns, with no grace hold.
+        if (_takeoverActive.value) {
+            tab.inUseGraceJob?.cancel()
+            tab.inUseGraceJob = null
+            tab.inUse = false
+            return
+        }
         tab.inUse = true
         tab.inUseGraceJob?.cancel()
         tab.inUseGraceJob = evictionScope.launch {
@@ -1830,11 +1928,12 @@ class BrowserTabPool(private val context: Context) : BrowserTabPoolRegistry.Regi
      * Awaits tab reloads so a follow-up get_page_info sees the new
      * `window.innerWidth/Height`.
      */
-    suspend fun setSessionViewport(width: Int, height: Int) {
+    suspend fun setSessionViewport(width: Int, height: Int): Int {
         _sessionViewportWidth.value = width.coerceAtLeast(0)
         _sessionViewportHeight.value = height.coerceAtLeast(0)
-        applyViewportToAllTabs()
+        val deferred = applyViewportToAllTabs()
         saveState()
+        return deferred
     }
 
     /**
@@ -1842,11 +1941,12 @@ class BrowserTabPool(private val context: Context) : BrowserTabPoolRegistry.Regi
      * setting. Does not touch SharedPreferences. Mirrors iOS
      * `resetSessionViewport`. Awaits tab reloads.
      */
-    suspend fun resetSessionViewport() {
+    suspend fun resetSessionViewport(): Int {
         _sessionViewportWidth.value = 0
         _sessionViewportHeight.value = 0
-        applyViewportToAllTabs()
+        val deferred = applyViewportToAllTabs()
         saveState()
+        return deferred
     }
 
     /**
@@ -1860,27 +1960,72 @@ class BrowserTabPool(private val context: Context) : BrowserTabPoolRegistry.Regi
      * fresh tab. A blank reload has no network cost. Matches iOS
      * `applyViewportToAllTabs`, which rebuilds the WKWebView and re-navigates.
      */
-    private suspend fun applyViewportToAllTabs() {
+    private suspend fun applyViewportToAllTabs(): Int {
         val override = customViewportOverride()
-        withContext(Dispatchers.Main) {
+        return withContext(Dispatchers.Main) {
+            var deferred = 0
             for (tab in _tabs.value) {
                 // [ISS-033] Each tab keeps its own profile: with no override it
                 // falls back to ITS profile's size, not the pool default's.
-                val (w, h) = override ?: tab.manager.profileFlow.value.viewportSize
-                tab.manager.applyViewport(w, h)
-                // Await navigation so a follow-up `get_page_info` reads
-                // the post-reload `window.innerWidth/Height` instead of
-                // the stale pre-reload values.
-                tab.manager.reloadAndWait()
+                val target = override ?: tab.manager.profileFlow.value.viewportSize
+                // [FIX-261114-24] Per tab, under that tab's serial lock: a tab
+                // already at the size is left alone (no reload of a page that
+                // did not change), and a tab with an action running takes the
+                // size before its next action instead of having its WebView
+                // resized under a full-page capture or a navigate.
+                val lock = lockForTab(tab.id)
+                val busy = tab.inUse || lock.isLocked
+                when (ViewportApplyRule.step(tab.manager.appliedViewport, target, busy)) {
+                    ViewportApplyRule.Step.SKIP -> pendingViewportTabs.remove(tab.id)
+                    ViewportApplyRule.Step.DEFER -> { pendingViewportTabs.add(tab.id); deferred++ }
+                    ViewportApplyRule.Step.APPLY -> {
+                        if (!lock.tryLock()) { pendingViewportTabs.add(tab.id); deferred++; continue }
+                        try {
+                            pendingViewportTabs.remove(tab.id)
+                            tab.manager.applyViewport(target.first, target.second)
+                            // Await navigation so a follow-up `get_page_info` reads
+                            // the post-reload `window.innerWidth/Height` instead of
+                            // the stale pre-reload values.
+                            tab.manager.reloadAndWait()
+                        } finally {
+                            lock.unlock()
+                        }
+                    }
+                }
             }
+            deferred
         }
+    }
+
+    /**
+     * [FIX-261114-24] Tabs that were busy when the viewport changed. Main
+     * thread only. A tab is taken off when the size is applied (or turns out
+     * to be the one it already has).
+     */
+    private val pendingViewportTabs = HashSet<Int>()
+
+    /**
+     * [FIX-261114-24] Apply a viewport change this tab missed while it was
+     * busy. Called once the action has its tab (so inside the tab's serial
+     * lock where one is taken), before the action runs. The size is resolved
+     * NOW, so several changes made while the tab was busy end in the last
+     * one, and a change that was undone costs nothing. A navigate lays the
+     * page out itself; everything else needs the reload for the page to see
+     * the new size.
+     */
+    private suspend fun applyPendingViewport(tab: Tab, action: BrowserAction) = withContext(Dispatchers.Main) {
+        if (!pendingViewportTabs.remove(tab.id)) return@withContext
+        val target = customViewportOverride() ?: tab.manager.profileFlow.value.viewportSize
+        if (tab.manager.appliedViewport == target) return@withContext
+        tab.manager.applyViewport(target.first, target.second)
+        if (action != BrowserAction.NAVIGATE) tab.manager.reloadAndWait()
     }
 
     private suspend fun handleSetViewport(input: BrowserActionInput): BrowserActionResult = withContext(Dispatchers.Main) {
         if (input.reset) {
-            resetSessionViewport()
+            val deferred = resetSessionViewport()
             val (w, h) = resolvedViewportSize()
-            return@withContext BrowserActionResult(text = "Viewport reset to default (${w}x$h)")
+            return@withContext BrowserActionResult(text = "Viewport reset to default (${w}x$h)" + ViewportApplyRule.deferredNote(deferred))
         }
         val w = input.viewportWidth
         val h = input.viewportHeight
@@ -1889,8 +2034,8 @@ class BrowserTabPool(private val context: Context) : BrowserTabPoolRegistry.Regi
                 "set_viewport requires positive --width and --height, or --reset to restore defaults"
             )
         }
-        setSessionViewport(w, h)
-        BrowserActionResult(text = "Viewport set to ${w}x$h (session override)")
+        val deferred = setSessionViewport(w, h)
+        BrowserActionResult(text = "Viewport set to ${w}x$h (session override)" + ViewportApplyRule.deferredNote(deferred))
     }
 
     // -- Disk Persistence --

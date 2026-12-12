@@ -5,4 +5,22 @@
 <resources>
     <string name="config_audit_detail_status">Status</string>
     <string name="config_audit_detail_reverted">Naibalik</string>
+    <string name="config_audit_summary_header">Buod ng mga inaprubahang pagbabago</string>
+    <string name="config_audit_detail_title">Mga Detalye ng Pagbabago</string>
+    <string name="config_audit_detail_changed_by">Binago ni/ng</string>
+    <string name="config_audit_detail_requested">Hiniling</string>
+    <string name="config_audit_detail_resolved">Nalutas</string>
+    <string name="config_audit_detail_note">Tala mula sa assistant</string>
+    <string name="config_audit_detail_what_changed">Ano ang nagbago</string>
+    <string name="config_audit_detail_predates">Mas nauna ang record na ito sa mga nababasang paglalarawan, kaya ang raw na pagbabago lang ang ipinapakita.</string>
+    <string name="config_audit_detail_raw">Raw na pagbabago</string>
+    <string name="config_audit_detail_setting">Setting</string>
+    <string name="config_audit_detail_before">Bago</string>
+    <string name="config_audit_detail_after">Pagkatapos</string>
+    <string name="config_audit_detail_revert">I-revert ang Pagbabagong Ito</string>
+    <string name="config_audit_revert_undoes">Ina-undo nito ang:</string>
+    <string name="config_audit_actor_assistant">Assistant</string>
+    <string name="config_audit_actor_you">Ikaw</string>
+    <string name="config_audit_actor_assistant_revert">Assistant (revert)</string>
+    <string name="config_audit_actor_you_revert">Ikaw (revert)</string>
 </resources>

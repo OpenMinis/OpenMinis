@@ -63,6 +63,33 @@ data class LLMModel(
      * tier the catalog declares.
      */
     val serviceTiers: List<String>? = null,
+    /**
+     * [FIX-261114-46] API paths the provider says this model is served
+     * through, from GitHub Copilot's `GET /models` (`supported_endpoints`,
+     * e.g. ["/responses"] or ["/chat/completions", "/v1/messages"]). Read by
+     * [com.openminis.app.provider.openai.EndpointRouting] to pick Chat
+     * Completions or the Responses API per model (OpenMinis#574). null = the
+     * provider said nothing (every other provider, and a Copilot model saved
+     * before this field): the request goes where it always went.
+     */
+    val supportedEndpoints: List<String>? = null,
+    /**
+     * [FIX-261126-02] The entry's user-set thinking ceiling
+     * (ModelOverrides.maxThinkingLevel), carried on the EFFECTIVE model
+     * (ModelEntry.model) so the request-time clamp
+     * (LLMProvider.clampThinkingLevel) honours it like the picker does
+     * (ModelEntry.effectiveMaxThinkingLevel). Without it a ceiling raised
+     * above the catalog's (an override on a model the catalog calls
+     * non-reasoning) was offered and shown, then cut back - to Off for a
+     * "non-reasoning" model - on the wire. Port of iOS 8cc76bb25.
+     *
+     * Runtime only: @Transient keeps it out of every kotlinx encoding, and the
+     * hand-written backup / sync encoders list their fields explicitly, so
+     * stored models, backups and sync payloads are unchanged. The override
+     * itself stays stored on the entry as before.
+     */
+    @kotlinx.serialization.Transient
+    val thinkingCeilingOverride: ThinkingLevel? = null,
 ) {
     companion object {
         // Anthropic — mirrors iOS LLMTypes.swift allAnthropic.
@@ -101,8 +128,17 @@ data class LLMModel(
         // this model.
         //
         // Reaching it also needs the claude-cli User-Agent at >= 2.1.251 (the
-        // pinned value is now 2.1.280, which Opus 5.5 requires) — see
+        // pinned value is now 2.1.321, which Fable 5.2 requires) — see
         // AnthropicProvider's fingerprint block.
+        // [PAR-261110-01] Claude Fable 5.2 (CLIProxyAPI registry 19a0a854):
+        // 1M context, 128K output, text + image in (the Anthropic default),
+        // thinking low…max and never off. parseClaudeVersion reads (5, 2), so it
+        // takes the 5-series wire path with no extra code: adaptive thinking, no
+        // `temperature`, xhigh effort, and "off" sent as adaptive + low effort
+        // (offThinking -> LOW_EFFORT), because it cannot be switched off. The
+        // Max ceiling comes from ThinkingLevelCatalog. Anthropic refuses it
+        // below claude-cli/2.1.290.
+        val claudeFable52 = LLMModel("claude-fable-5-2", "Claude Fable 5.2", "Anthropic", contextWindow = 1_000_000, maxOutputTokens = 128_000, supportsReasoning = true)
         val claudeFable51 = LLMModel("claude-fable-5-1", "Claude Fable 5.1", "Anthropic", contextWindow = 1_000_000, maxOutputTokens = 128_000, supportsReasoning = true)
         val claudeFable5 = LLMModel("claude-fable-5", "Claude Fable 5", "Anthropic", contextWindow = 1_000_000, maxOutputTokens = 128_000, supportsReasoning = true)
         // [T-anthropic-opus55-catalog] Claude Opus 5.5 — 5-series, so
@@ -123,7 +159,7 @@ data class LLMModel(
         // takes it; `disabled` 400s here, and an absent field thinks at the
         // default high effort (AnthropicProvider.offThinking answers
         // BETWEEN_TOOLS, [T-claude5-thinking-off]). Served under the unchanged
-        // claude-cli/2.1.280 fingerprint, the same one upstream uses for it.
+        // claude-cli fingerprint (2.1.280 then; 2.1.321 now).
         val claudeSonnet55 = LLMModel("claude-sonnet-5-5", "Claude Sonnet 5.5", "Anthropic", contextWindow = 1_000_000, maxOutputTokens = 128_000, supportsReasoning = true)
         // [T-anthropic-sonnet5-catalog-android] Claude Sonnet 5 — same 5-series
         // adaptive-thinking + no-temperature handling (parseClaudeVersion) and
@@ -133,7 +169,7 @@ data class LLMModel(
         val claudeHaiku45 = LLMModel("claude-haiku-4-5", "Claude Haiku 4.5", "Anthropic", contextWindow = 200_000, maxOutputTokens = 64_000, supportsReasoning = true)
 
         // Newest first, matching iOS's ordering (LLMTypes.swift `allAnthropic`).
-        val allAnthropic = listOf(claudeFable51, claudeFable5, claudeOpus55, claudeOpus48, claudeOpus46, claudeSonnet55, claudeSonnet5, claudeSonnet46, claudeHaiku45)
+        val allAnthropic = listOf(claudeFable52, claudeFable51, claudeFable5, claudeOpus55, claudeOpus48, claudeOpus46, claudeSonnet55, claudeSonnet5, claudeSonnet46, claudeHaiku45)
 
         // Gemini
         val gemini3Pro = LLMModel("gemini-3-pro-preview", "Gemini 3 Pro (Preview)", "Google")
@@ -333,6 +369,15 @@ data class LLMModel(
                 return 1_000_000
             }
             // OpenAI family
+            // [FEAT-261118-02] GPT-6.2 on an API key or a relay: 1.05M. Without
+            // this an uncatalogued gpt-6.2-* fell to the 128K default and
+            // compacted far too early. The Codex route never gets here - its
+            // entries carry their own smaller window.
+            // Named dash spellings only: a bare "gpt-6-2" would also match a
+            // dated id such as "gpt-6-2026-...".
+            if (lid.contains("gpt-6.2") || lid.contains("gpt-6-2-astra") || lid.contains("gpt-6-2-sol")) {
+                return 1_050_000
+            }
             if (lid.contains("gpt-3.5")) return 16_000
             if (lid.contains("gpt-4o") || lid.contains("gpt-4-turbo")) return 128_000
             if (lid.contains("gpt-5")) return 400_000

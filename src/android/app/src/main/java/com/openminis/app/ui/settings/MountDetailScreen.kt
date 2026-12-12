@@ -82,13 +82,16 @@ fun MountDetailScreen(
 
     var nameText by remember(entry.id) { mutableStateOf(entry.name) }
     var allowWrite by remember(entry.id) { mutableStateOf(entry.userAllowWrite) }
+    // [FEAT-261121-06] Ask before the shell deletes or replaces files here.
+    var confirmDestructive by remember(entry.id) { mutableStateOf(entry.confirmDestructive) }
     var showUnmountConfirm by remember { mutableStateOf(false) }
 
     val nameTrimmed = nameText.trim()
     val nameChanged = nameTrimmed != entry.name
     val nameValid = isValidMountName(nameText)
     val allowWriteChanged = allowWrite != entry.userAllowWrite
-    val hasChanges = nameChanged || allowWriteChanged
+    val confirmChanged = confirmDestructive != entry.confirmDestructive
+    val hasChanges = nameChanged || allowWriteChanged || confirmChanged
     val canSave = hasChanges && (!nameChanged || nameValid)
 
     Scaffold(
@@ -107,6 +110,7 @@ fun MountDetailScreen(
                             scope.launch {
                                 if (nameChanged) store.rename(entry.id, nameTrimmed)
                                 if (allowWriteChanged) store.setUserAllowWrite(entry.id, allowWrite)
+                                if (confirmChanged) store.setConfirmDestructive(entry.id, confirmDestructive)
                                 onBack()
                             }
                         },
@@ -114,16 +118,12 @@ fun MountDetailScreen(
                         Text(stringResource(R.string.save))
                     }
                 },
+                colors = com.openminis.app.ui.components.glassTopBarColors(),
             )
         },
     ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp),
-        ) {
+        // [UI-261113-16] The page runs behind the see-through top bar.
+        com.openminis.app.ui.components.GlassBarScrollColumn(padding = padding, modifier = Modifier.padding(horizontal = 16.dp)) {
             Spacer(Modifier.height(16.dp))
             HeaderCard(entry = entry)
 
@@ -183,6 +183,37 @@ fun MountDetailScreen(
                         onCheckedChange = { allowWrite = it },
                         // Disable when the OS-level grant itself isn't writable.
                         enabled = entry.isWritable,
+                    )
+                }
+            }
+
+            // [FEAT-261121-06] Only a folder the guest can write to can lose a file.
+            Spacer(Modifier.height(12.dp))
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.file_guard_mount_confirm),
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                        Text(
+                            text = stringResource(R.string.file_guard_mount_confirm_desc),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    SettingsSwitch(
+                        checked = confirmDestructive,
+                        onCheckedChange = { confirmDestructive = it },
+                        enabled = entry.isWritable && allowWrite,
                     )
                 }
             }

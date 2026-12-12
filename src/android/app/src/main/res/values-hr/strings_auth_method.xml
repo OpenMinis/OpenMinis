@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [PAR-261112-02] Add Provider > Auth Method: what each method is. -->
+<resources>
+    <string name="auth_desc_api_key_account">Upotrijebite API ključ sa svog %1$s računa</string>
+    <string name="auth_desc_api_key_xai">Upotrijebite API ključ iz svoje xAI Console (api.x.ai)</string>
+    <string name="auth_desc_api_key_openai">Podržava službeni OpenAI API i kompatibilne krajnje točke trećih strana</string>
+    <string name="auth_desc_api_key_responses">Podržava OpenAI Responses API i kompatibilne krajnje točke</string>
+    <string name="auth_desc_copilot_requires_github">GitHub Copilot zahtijeva prijavu putem GitHuba</string>
+    <string name="auth_desc_unsupported">Ova vrsta pružatelja usluge nije podržana na Androidu</string>
+    <string name="auth_desc_oauth_xai">Prijava putem xAI-ja (potreban SuperGrok ili X Premium+)</string>
+    <string name="auth_desc_oauth_kimi">Prijava Kimi računom (Coding Plan)</string>
+    <string name="auth_desc_oauth_github">Prijava putem GitHuba (potrebna pretplata na Copilot)</string>
+    <string name="auth_desc_oauth_claude">Prijavite se svojim Claude računom</string>
+    <string name="auth_desc_oauth_google">Prijavi se s Google za Cloud Code Assist</string>
+    <string name="auth_desc_oauth_codex">Prijavi se s OpenAI Codex</string>
+    <string name="auth_desc_oauth_openrouter">Prijavi se s OpenRouter</string>
+</resources>

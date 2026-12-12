@@ -60,15 +60,15 @@ class SessionForkManager(
         }
         val messages = chatRepository.loadMessages(sessionId)
         val dupTitle = "${source.title ?: "Chat"} (Copy)"
+        // Mirror iOS: the copy keeps the source's category so the session-list
+        // icon + colour stay consistent with the original. [FEAT-261113-06]
+        // And who chose it: a copy of a hand-picked icon is still hand-picked.
         val new = chatRepository.createSession(
             modelId = source.modelId,
             title = dupTitle,
+            category = source.category,
+            categorySource = source.categorySource,
         )
-        // Mirror iOS: carry over the source's category onto the copy so the
-        // session-list icon + colour stay consistent with the original.
-        if (source.category != null) {
-            chatRepository.updateSessionTitleAndCategory(new.id, dupTitle, source.category)
-        }
         // Carry over the user's per-session model binding (the "pinned model"
         // override) so duplicating a coding session pinned to GPT-5 stays
         // pinned to GPT-5 in the copy.
@@ -92,16 +92,24 @@ class SessionForkManager(
         // message ids + legacy sort_orders) can be remapped onto the freshly
         // minted duplicate messages. appendMessage returns the new MessageEntity
         // (id + sortOrder), so no re-query is needed. Aligns iOS e8ac8b82.
+        // [FIX-261105-13] The copy's own session folder, and media paths
+        // under the source's folder moved to the copy's.
+        val copiedFiles = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            SessionFolderCopy.copy(filesDir, sessionId, new.id)
+        }
+        AppLogger.info(TAG, "duplicateSession: copied $copiedFiles file(s) to ${new.id}")
         val oldToNewId = HashMap<String, String>()
         val oldToNewSort = HashMap<String, Int>()
         for (msg in messages) {
             val newMsg = chatRepository.appendMessage(
                 sessionId = new.id,
                 role = msg.role,
-                partsJson = msg.partsJson,
+                partsJson = com.openminis.app.backup.BackupRecordMapper.rebaseMediaPaths(msg.partsJson, sessionId, new.id),
                 // [T-usage-step1] Marked copied so the Usage page does not count it twice.
                 tokenUsage = com.openminis.app.usage.StoredUsageJson.markCopied(msg.tokenUsage),
                 reasoningContent = msg.reasoningContent,
+                // [FIX-261029-09] The copy re-sends the same prompts, times included.
+                sentTime = msg.sentTime,
             )
             oldToNewId[msg.id] = newMsg.id
             oldToNewSort[msg.id] = newMsg.sortOrder

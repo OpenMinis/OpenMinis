@@ -132,10 +132,10 @@ class ImageRealPipelineTest {
         assertEquals("image/png", part.mimeType)
         assertEquals("/var/minis/attachments/uploads/long.png", t.ingested.linuxPath)
         assertTrue(t.ingested.modelNote!!.contains("the original is 2760×21891 px, shown here at 252×2000 px"))
-        // Disk: the ORIGINAL twice (MediaStore + uploads), never the model copy.
+        // Disk [FIX-261121-11]: the ORIGINAL once (uploads) and the model copy beside it.
         val disk = onDisk()
         println("[REAL] S1' disk $disk")
-        assertEquals(listOf("media/<date>/sess-1/<uuid>.png ${raw.size}B", "minis-sessions/sess-1/attachments/uploads/long.png ${raw.size}B"), disk)
+        assertEquals(listOf("minis-sessions/sess-1/attachments/<uuid>.png ${part.data.size}B", "minis-sessions/sess-1/attachments/uploads/long.png ${raw.size}B"), disk)
         // Reload rebuilds the same model copy (same function, same original, same codec).
         val livePart = t.live.imageParts.single(); val rePart = t.rebuilt.imageParts.single()
         assertTrue(livePart.data.contentEquals(rePart.data))
@@ -169,7 +169,9 @@ class ImageRealPipelineTest {
         val rgba = F.png(200, 200, alpha = true)
         for ((name, raw, mime) in listOf(Triple("S4 exif6 400x200", exif, "image/jpeg"), Triple("S4 rgba png 200x200", rgba, "image/png"))) {
             val t = userTurn("x", raw, mime, "a")
-            assertSame("no downscale: the attachment bytes ARE the model bytes", raw, t.ingested.imagePart.data)
+            // [PERF-261121-08] The original is streamed to disk and the model copy read back from the
+            // stored file, so it is an equal array, no longer the same one.
+            org.junit.Assert.assertArrayEquals("no downscale: the attachment bytes ARE the model bytes", raw, t.ingested.imagePart.data)
             assertNull(t.ingested.modelNote)
             for ((_, imgs) in row(name, "live", listOf(t.live))) assertTrue(imgs.single().bytes.contentEquals(raw))
             for ((_, imgs) in row(name, "after-reload", listOf(t.rebuilt))) assertTrue(imgs.single().bytes.contentEquals(raw))
@@ -195,7 +197,7 @@ class ImageRealPipelineTest {
     @Test fun `S4 heic - real ingest keeps image-heic, gate placeholders it on all four (JVM)`() = ImageRealJvmCodec.with {
         val heic = F.heicHeaderOnly()
         val t = userTurn("x", heic, "image/heic", "a.heic")
-        assertSame(heic, t.ingested.imagePart.data)
+        org.junit.Assert.assertArrayEquals(heic, t.ingested.imagePart.data)
         assertEquals("image/heic", t.ingested.imagePart.mimeType)
         for ((label, msg) in listOf("live" to t.live, "after-reload" to t.rebuilt)) {
             for ((p, body) in ImageRealWire.all(listOf(msg))) {
@@ -240,12 +242,16 @@ class ImageRealPipelineTest {
 
     // ── S5: read_image ──────────────────────────────────────────────────────
 
-    /** (A) S5 / P-a7: real ReadImageTool.imageResult on a 2760×21891 PNG — FULL decode, floor fit 252×2000 JPEG q85; twice = two arrays; gone after reload. */
-    @Test fun `S5 read_image - real full decode, 252x2000 jpeg, twice is two copies, gone after reload (P-a7)`() = ImageRealJvmCodec.with { codec ->
+    /**
+     * (A) S5 / P-a7: real ReadImageTool.imageResult on a 2760×21891 PNG — floor fit 252×2000 JPEG q85; twice = two arrays; gone after reload.
+     * [FIX-261121-02] The decode is sampled (bounds first, then 1/8: 345×2737), no longer the full 2760×21891.
+     */
+    @Test fun `S5 read_image - real sampled decode, 252x2000 jpeg, twice is two copies, gone after reload (P-a7)`() = ImageRealJvmCodec.with { codec ->
         val file = java.io.File(files, "long.png").apply { writeBytes(F.png(2760, 21891)) }
         val first = ReadImageTool.imageResult(file, "/var/minis/workspace/long.png", "View")
         println("[REAL] S5 read_image codec ${codec.log}")
-        assertEquals("P-a7: decodeFile with no sampling", "decodeFile(full)", codec.log.first())
+        assertEquals("bounds first, then a sampled decode", listOf("boundsOfFile -> 2760x21891", "decodeFile(sample=8)"), codec.log.take(2))
+        assertFalse("no full decode", codec.log.contains("decodeFile(full)"))
         assertEquals("[/var/minis/workspace/long.png | 2760x21891 | ${file.length()} bytes]", first.output)
         assertEquals(ImageRealFixtures.Dim("jpeg", 252, 2000), F.dims(first.imageData!!))
         assertEquals("image/jpeg", first.imageMimeType)
@@ -380,10 +386,11 @@ class ImageRealPipelineTest {
         assertNull(ImageBudget.applyRequestBudget(history) { files }.plan)
     }
 
-    @Ignore("known gap P-a7: ReadImageTool decodes the whole file (decodeFile with no inSampleSize)")
-    @Test fun `desired - read_image decodes sampled`() = ImageRealJvmCodec.with { codec ->
+    /** [FIX-261121-02] Was the "desired" P-a7 row: read_image decodes sampled. */
+    @Test fun `read_image decodes sampled (P-a7 closed)`() = ImageRealJvmCodec.with { codec ->
         val file = java.io.File(files, "long.png").apply { writeBytes(F.png(2760, 21891)) }
         ReadImageTool.imageResult(file, "/x", "t")
-        assertTrue(codec.log.first().startsWith("decode(sample="))
+        assertTrue(codec.log.any { it.startsWith("decodeFile(sample=") })
+        assertFalse(codec.log.contains("decodeFile(full)"))
     }
 }

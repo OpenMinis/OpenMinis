@@ -322,4 +322,48 @@ class ChatSearchEngineTest {
         assertTrue(onRows.contains("searchJob?.takeIf { it.isActive }?.join()"))
         assertFalse("the signature is not taken on every tick", onRows.substringBefore("refreshJob = scope.launch").contains("signature("))
     }
+
+    // ── [FIX-261107-19] jump landing, measured from the top bar ──────────
+
+    // Lands a row by the delta and returns the gap left between the bar's
+    // bottom edge and the row's top (logical units, see ChatSearchJumpMath).
+    private fun gapAfterLanding(offset: Int, size: Int, end: Int, top: Int): Float {
+        val d = ChatSearchJumpMath.landingScrollDelta(offset, size, end, top)
+        return (end - top) - (offset - d + size)
+    }
+
+    @Test
+    fun jumpLandingPutsRowTopBelowBarWhateverTheViewport() {
+        val bar = 250
+        // Keyboard down (tall list) and keyboard up (half-height list): the
+        // row's top is below the bar by the same share of the visible height.
+        for (end in listOf(2200, 1100)) {
+            for (offset in listOf(0, 300, 1500, -400)) {
+                val gap = gapAfterLanding(offset, 180, end, bar)
+                assertEquals(ChatSearchJumpMath.TOP_GAP_FRACTION * (end - bar), gap, 0.5f)
+                assertTrue("row top below the bar", gap > 0f)
+            }
+        }
+    }
+
+    @Test
+    fun jumpLandingOldBottomAnchoredMathHidRowsOnShortViewport() {
+        // The old landing (row bottom at the content start, then up by 60% of
+        // the viewport) with the keyboard up: a 300 px row on a 1100 px
+        // viewport behind a 250 px bar ends with its top under the bar.
+        val end = 1100; val bar = 250; val size = 300
+        val oldOffsetAfter = 0 + 0.6f * end
+        val oldGap = (end - bar) - (oldOffsetAfter + size)
+        assertTrue("the old landing hid the row top", oldGap < 0f)
+        assertTrue(gapAfterLanding(0, size, end, bar) > 0f)
+    }
+
+    @Test
+    fun jumpLandingIsWiredIntoChatScreen() {
+        val src = listOf(java.io.File("src/main"), java.io.File("app/src/main")).first { it.isDirectory }
+            .resolve("java/com/openminis/app/ui/chat/ChatScreen.kt").readText()
+        val jump = src.substringAfter("chatSearch.navigations.collect").substringBefore("// messageId")
+        assertTrue(jump.contains("ChatSearchJumpMath.landingScrollDelta("))
+        assertTrue(jump.contains("afterContentPadding = info.afterContentPadding"))
+    }
 }

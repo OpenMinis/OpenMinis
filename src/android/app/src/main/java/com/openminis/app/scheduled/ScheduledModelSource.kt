@@ -16,6 +16,9 @@ import org.json.JSONObject
  * account. Accepted now, the same on iOS:
  *   - `entry:<entryId>` or a bare entry id -> that exact entry
  *   - `group:<groupId>` -> that group
+ *   - [FEAT-261125-42] a group's name, bare or after `group:`, in any letter
+ *     case (`"Light Models"`, `group:light models`) -> that group; a bare
+ *     group id too. A name two groups share is an error that lists their ids.
  *   - a bare model id -> the one visible entry serving it; two or more is an
  *     error that lists their entry ids instead of picking one
  * Anything else is an error at create time.
@@ -26,10 +29,21 @@ import org.json.JSONObject
 object ScheduledModelSource {
 
     data class EntryRef(val entryId: String, val modelId: String, val visible: Boolean)
-    data class GroupRef(val groupId: String)
+    data class GroupRef(val groupId: String, val name: String = "")
 
-    /** [bindingJson] goes to ScheduledTask.modelBinding, [modelId] to its legacy modelId. */
-    data class Resolved(val bindingJson: String, val modelId: String?, val display: String)
+    /**
+     * [bindingJson] goes to ScheduledTask.modelBinding, [modelId] to its legacy
+     * modelId. Exactly one of [entryId] / [groupId] is set; [groupName] with the
+     * latter.
+     */
+    data class Resolved(
+        val bindingJson: String,
+        val modelId: String?,
+        val display: String,
+        val entryId: String? = null,
+        val groupId: String? = null,
+        val groupName: String? = null,
+    )
 
     private const val LOOKUP_HINT = "run `minis-config get models` for entry ids, then pass entry:<id> or group:<id>"
 
@@ -38,10 +52,10 @@ object ScheduledModelSource {
         val s = raw.trim()
         require(s.isNotEmpty()) { "--model is empty; $LOOKUP_HINT" }
         if (s.startsWith("group:")) {
-            val gid = s.removePrefix("group:")
+            val gid = s.removePrefix("group:").trim()
             require(gid.isNotEmpty()) { "--model group id is empty" }
-            require(groups.any { it.groupId == gid }) { "--model: no model group with id '$gid'" }
-            return Resolved("""{"type":"group","groupId":"$gid"}""", null, "group:$gid")
+            return group(gid, groups)
+                ?: throw IllegalArgumentException("--model: no model group with id or name '$gid'$GROUP_HINT")
         }
         if (s.startsWith("entry:")) {
             val eid = s.removePrefix("entry:")
@@ -51,6 +65,7 @@ object ScheduledModelSource {
             return entry(e)
         }
         entries.firstOrNull { it.entryId == s }?.let { return entry(it) }
+        group(s, groups)?.let { return it }
         val serving = entries.filter { it.visible && it.modelId == s }
         return when (serving.size) {
             1 -> entry(serving.single())
@@ -90,11 +105,39 @@ object ScheduledModelSource {
         return entries.map { EntryRef(it.id, it.baseModel.id, it.id in visibleIds) }
     }
 
-    fun groupRefs(groups: List<ModelGroup>): List<GroupRef> = groups.map { GroupRef(it.id) }
+    fun groupRefs(groups: List<ModelGroup>): List<GroupRef> = groups.map { GroupRef(it.id, it.name) }
+
+    private const val GROUP_HINT = "; run `minis-config get groups` for group ids and names"
+
+    /**
+     * The group [key] names: by id (exact) first, then by name in any letter
+     * case. Null when none does.
+     * @throws IllegalArgumentException when two or more groups carry the name.
+     */
+    private fun group(key: String, groups: List<GroupRef>): Resolved? {
+        val g = groups.firstOrNull { it.groupId == key } ?: run {
+            val named = groups.filter { it.name.isNotBlank() && it.name.trim().equals(key, ignoreCase = true) }
+            if (named.size > 1) {
+                throw IllegalArgumentException(
+                    "--model: ${named.size} model groups are named '$key'; pick one: " +
+                        named.joinToString(", ") { "group:${it.groupId}" },
+                )
+            }
+            named.singleOrNull()
+        } ?: return null
+        return Resolved(
+            """{"type":"group","groupId":"${g.groupId}"}""",
+            null,
+            "group:${g.groupId}",
+            groupId = g.groupId,
+            groupName = g.name.takeIf { it.isNotBlank() },
+        )
+    }
 
     private fun entry(e: EntryRef) = Resolved(
         """{"type":"entry","entryId":"${e.entryId}"}""",
         e.modelId,
         "entry:${e.entryId}",
+        entryId = e.entryId,
     )
 }

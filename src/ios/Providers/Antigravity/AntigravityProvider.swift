@@ -9,6 +9,9 @@ private let logger = AppLogger(category: "AntigravityProvider")
 final class AntigravityProvider: LLMProvider {
     let name = "Antigravity"
     var model: LLMModel
+    /// [T-net-ios-phase3] Policy tag for Settings > Network ("prov:<instanceId>",
+    /// set by LLMProviderFactory). "default" follows the default route.
+    var networkTag = "default"
 
     private let authTokenProvider: () async throws -> String
     var projectID: String?
@@ -40,7 +43,7 @@ final class AntigravityProvider: LLMProvider {
         logFullRequest(request)
         #endif
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await NetworkSessionFactory.plain(tag: networkTag).data(for: request)
         try checkHTTPResponse(response, data: data)
 
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
@@ -69,11 +72,11 @@ final class AntigravityProvider: LLMProvider {
         logFullRequest(request)
         #endif
 
-        let (bytes, response) = try await URLSession.shared.bytes(for: request)
+        let (bytes, response) = try await NetworkSessionFactory.plain(tag: networkTag).bytes(for: request)
         try await checkStreamHTTPResponse(response, bytes: bytes)
 
         return AsyncThrowingStream { continuation in
-            let task = Task { [self] in
+            Task { [self] in
                 var started = false
                 do {
                     for try await line in bytes.lines {
@@ -105,7 +108,18 @@ final class AntigravityProvider: LLMProvider {
                     }
                 }
             }
-            continuation.onTermination = { _ in task.cancel() }
+            // [FIX-261103-11] The request's teardown waits its turn in
+            // LLMCancelGate (one at a time, 500 ms apart).
+            // [FIX-261106-01] It cancels the URLSession data task, not the
+            // pump's Swift Task: Task.cancel() runs AsyncBytes' cancellation
+            // handler on the gate's thread, racing the pump inside next(),
+            // which traps on iOS 16. The cancelled data task ends the pump
+            // through the ordinary -999 error path.
+            continuation.onTermination = { termination in
+                // [FIX-261107-01] Diagnostics only: the consumer cancelled this stream.
+                if case .cancelled = termination { NetCancelLog.note(.streamCancelled, site: "antigravity.streamMessage.end") }
+                LLMCancelGate.shared.cancel(bytes.task, source: "antigravity.streamMessage.end")
+            }
         }
     }
 
@@ -144,11 +158,11 @@ final class AntigravityProvider: LLMProvider {
         logFullRequest(request)
         #endif
 
-        let (bytes, response) = try await URLSession.shared.bytes(for: request)
+        let (bytes, response) = try await NetworkSessionFactory.plain(tag: networkTag).bytes(for: request)
         try await checkStreamHTTPResponse(response, bytes: bytes)
 
         return AsyncThrowingStream { continuation in
-            let task = Task {
+            Task {
                 do {
                     for try await line in bytes.lines {
                         guard !Task.isCancelled else { break }
@@ -171,7 +185,18 @@ final class AntigravityProvider: LLMProvider {
                     }
                 }
             }
-            continuation.onTermination = { _ in task.cancel() }
+            // [FIX-261103-11] The request's teardown waits its turn in
+            // LLMCancelGate (one at a time, 500 ms apart).
+            // [FIX-261106-01] It cancels the URLSession data task, not the
+            // pump's Swift Task: Task.cancel() runs AsyncBytes' cancellation
+            // handler on the gate's thread, racing the pump inside next(),
+            // which traps on iOS 16. The cancelled data task ends the pump
+            // through the ordinary -999 error path.
+            continuation.onTermination = { termination in
+                // [FIX-261107-01] Diagnostics only: the consumer cancelled this stream.
+                if case .cancelled = termination { NetCancelLog.note(.streamCancelled, site: "antigravity.streamWithTools.end") }
+                LLMCancelGate.shared.cancel(bytes.task, source: "antigravity.streamWithTools.end")
+            }
         }
     }
 
@@ -207,7 +232,7 @@ final class AntigravityProvider: LLMProvider {
         logFullRequest(request)
         #endif
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await NetworkSessionFactory.plain(tag: networkTag).data(for: request)
         try checkHTTPResponse(response, data: data)
 
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
@@ -230,12 +255,11 @@ final class AntigravityProvider: LLMProvider {
             return [:]
         }
 
-        if id.contains("gemini-3") {
-            if id.contains("flash") {
-                return ["thinkingLevel": "minimal"]
-            } else {
-                return ["thinkingLevel": "low"]
-            }
+        // [OpenMinis#470] Gemini 3 and later by major version (gemini-4-argon-high
+        // fell through to thinkingBudget, which Gemini 4 rejects). "minimal" only
+        // where accepted: 3.7+ Flash and Gemini 4 reject it.
+        if GeminiThinkingFamily.usesThinkingLevel(id) {
+            return ["thinkingLevel": GeminiThinkingFamily.acceptsMinimal(id) ? "minimal" : "low"]
         }
         if id.contains("2.5-pro") {
             return ["thinkingBudget": 128]
@@ -250,7 +274,7 @@ final class AntigravityProvider: LLMProvider {
     private func elevatedThinkingConfig(level: ThinkingLevel) -> [String: Any] {
         let id = model.id.lowercased()
         if id.contains("claude") { return [:] }  // Claude uses Anthropic-native thinking
-        if id.contains("gemini-3") {
+        if GeminiThinkingFamily.usesThinkingLevel(id) {  // [OpenMinis#470]
             let geminiLevel: String = switch level {
             case .off: "minimal"; case .low: "low"; case .medium: "medium"; case .high, .xhigh, .max, .ultra: "high"
             }
@@ -499,7 +523,7 @@ final class AntigravityProvider: LLMProvider {
             throw LLMError.invalidAPIKey(detail: "Antigravity HTTP \(http.statusCode): \(String(body.prefix(200)))")
         }
         if http.statusCode == 429 {
-            throw LLMError.rateLimited
+            throw LLMError.rateLimited(.from(response: http, body: body))
         }
         let transientStatusCodes: Set<Int> = [500, 502, 503, 504, 529]
         if transientStatusCodes.contains(http.statusCode) {
@@ -516,7 +540,7 @@ final class AntigravityProvider: LLMProvider {
             throw LLMError.invalidAPIKey(detail: "Antigravity HTTP \(http.statusCode): \(String(bodyStr.prefix(200)))")
         }
         if http.statusCode == 429 {
-            throw LLMError.rateLimited
+            throw LLMError.rateLimited(.from(response: http, body: data.flatMap { String(data: $0, encoding: .utf8) } ?? ""))
         }
 
         guard (200..<300).contains(http.statusCode) else {

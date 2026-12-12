@@ -80,11 +80,11 @@ class BackupBlobStore(stagingRoot: File, private val maxFileBytes: Long?) {
         if (!fileIndex.exists()) return
         var restored = 0
         fileIndex.bufferedReader().useLines { lines ->
-            for (line in lines) {
-                if (line.isBlank()) continue
-                val entry = runCatching {
-                    BackupFormat.json.decodeFromString(BackupFileIndexEntry.serializer(), line)
-                }.getOrNull() ?: continue
+            val decoded = BackupPathRules.decodeLines(lines)
+            if (decoded.rejected.isNotEmpty()) {
+                AppLogger.warning(TAG, "rehydrate: ${decoded.rejected.size} index line(s) not used (${BackupPathRules.summary(decoded.rejected)})")
+            }
+            for (entry in decoded.entries) {
                 val sha = entry.sha256 ?: continue
                 if (entry.skipped != null || entry.isDirectory == true) continue
                 if (!seen.add(sha)) continue

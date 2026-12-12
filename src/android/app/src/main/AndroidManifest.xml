@@ -49,6 +49,13 @@
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- [FEAT-261102-01] Only ever granted after the user turns on "Keep
+         accessibility online", through Shizuku's `pm grant`; never requested
+         at install time. Used solely to repair Minis' own entry in the enabled
+         accessibility list, and revoked when the switch goes off. -->
+    <uses-permission
+        android:name="android.permission.WRITE_SECURE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.READ_CALENDAR" />
     <uses-permission android:name="android.permission.WRITE_CALENDAR" />
@@ -545,6 +552,9 @@
         <!-- [T-android-user-ask-notify] Answers given in a user_ask notification
              (option buttons, Allow / Cancel, the "Other…" text reply). -->
         <receiver
+            android:name=".accessibility.KeepOnlineActionReceiver"
+            android:exported="false" />
+        <receiver
             android:name=".notification.UserAskNotificationReceiver"
             android:exported="false" />
 
@@ -609,6 +619,58 @@
                 android:name="android.accessibilityservice"
                 android:resource="@xml/minis_accessibility_service" />
         </service>
+
+        <!-- [FEAT-WIDGET-V1-ANDROID] Home-screen widgets. Both run in the app's
+             own process and read its database directly. They are redrawn by
+             the app when its data changes (widget/WidgetRefresher), not on a
+             timer. -->
+        <receiver
+            android:name=".widget.ChatsWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_chats_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_chats_info" />
+        </receiver>
+        <receiver
+            android:name=".widget.QuickWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_quick_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_quick_info" />
+        </receiver>
+        <!-- [FEAT-WIDGET-V1.5-ANDROID] Token usage, or one provider's balance. -->
+        <receiver
+            android:name=".widget.UsageWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_usage_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_usage_info" />
+        </receiver>
+        <service
+            android:name=".widget.ChatsWidgetService"
+            android:exported="false"
+            android:permission="android.permission.BIND_REMOTEVIEWS" />
+        <!-- Shown when a widget is placed and from "Reconfigure" (Android 12+). -->
+        <activity
+            android:name=".widget.WidgetConfigActivity"
+            android:exported="true"
+            android:theme="@style/Theme.Minis">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
 
     </application>
 </manifest>

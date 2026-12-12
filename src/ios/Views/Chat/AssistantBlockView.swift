@@ -27,7 +27,8 @@ struct AssistantBlockView: View {
     var body: some View {
         switch block.kind {
         case .text:
-            if !block.content.isEmpty {
+            // [FIX-261107-17] Not drawn when it would show nothing ("[]()").
+            if !AssistantTextVisibility.rendersNothing(block.content) {
                 textBlockView
                     .padding(.vertical, 2)
                     .background(
@@ -149,7 +150,15 @@ struct AssistantBlockView: View {
             blankTapEligible: blankTapEligible,
             onShareMessages: onShareMessages,
             onReadAloud: onReadAloud,
-            onSpeakText: onSpeakText
+            onSpeakText: onSpeakText,
+            // [FIX-261029-12] A long reply is several text blocks; "Copy Full
+            // Reply" reads them all when it is picked.
+            fullReplyBlocks: { [message] in
+                message.blocks.map {
+                    if case .text = $0.kind { return FullReplyCopy.Block(id: $0.id, isText: true, content: $0.content) }
+                    return FullReplyCopy.Block(id: $0.id, isText: false, content: "")
+                }
+            }
         )
         .fixedSize(horizontal: false, vertical: true)
         .modifier(MinisOpenURLHandler())
@@ -428,6 +437,9 @@ struct ToolCapsuleView: View {
                     Text(dur)
                         .font(.system(size: 11, weight: .regular, design: .monospaced))
                         .foregroundStyle(ChatColors.tertiaryText)
+                        // [FIX-261026-08] A capped capsule cuts its title,
+                        // never the duration.
+                        .fixedSize()
                 }
 
                 // Stop button for running commands
@@ -466,6 +478,11 @@ struct ToolCapsuleView: View {
                 Capsule()
                     .stroke(ChatColors.toolBorder, lineWidth: 0.5)
             )
+            // [FIX-261026-03] Measurable as the list's last line, for the
+            // tool preview tuck.
+            .background(TailLineMarker())
+            // [FIX-261026-08] Ends short of a trailing preview thumbnail.
+            .toolCapsuleWidthCap()
             .contentShape(Capsule())
             .onTapGesture {
                 detailBlock = block
@@ -741,6 +758,11 @@ struct ToolGroupRowView: View {
             .lineLimit(1)
             .padding(.horizontal, 4)
             .frame(height: Self.rowHeight)
+            // [FIX-261026-03] Measurable as the list's last line, for the
+            // tool preview tuck.
+            .background(TailLineMarker())
+            // [FIX-261026-08] Ends short of a trailing preview thumbnail.
+            .toolCapsuleWidthCap()
             .contentShape(Rectangle())
             .onTapGesture {
                 NotificationCenter.default.post(name: .toolGroupToggled, object: firstBlockId)
@@ -752,31 +774,6 @@ struct ToolGroupRowView: View {
             Spacer(minLength: 0)
         }
     }
-}
-
-extension Notification.Name {
-    static let thinkingBlockToggled = Notification.Name("thinkingBlockToggled")
-    /// [T-fold-consecutive-tools] Posted by `ToolGroupRowView` on tap.
-    /// `object` is the group's first folded block id (UUID); the message list
-    /// flips that group's expanded state and re-lays it out.
-    static let toolGroupToggled = Notification.Name("toolGroupToggled")
-    /// Posted when a long-press selection menu's "Add to Chat Input" action
-    /// fires. userInfo["text"] is the selected text to append. The active
-    /// chat's AIChatView listens and forwards to `vm.appendToInputText`.
-    static let chatInputAppendRequested = Notification.Name("chatInputAppendRequested")
-    /// Posted when an inline media attachment (image / video thumbnail /
-    /// audio waveform) finishes async loading and its intrinsic content
-    /// size changes. The collection view listens and invalidates self-sizing
-    /// caches so cells re-measure. notification.object is the source URL
-    /// string (for logging only — handler invalidates all visible cells).
-    /// [T-attachment-size-invalidate 2026-05-21]
-    static let minisAttachmentSizeChanged = Notification.Name("minisAttachmentSizeChanged")
-    /// Posted from a tool capsule's long-press menu "Re-run from here".
-    /// userInfo["blockId"] is the AssistantBlock.id (UUID) of the tapped
-    /// tool_use. The active AIChatView listens, maps the block to its
-    /// owning assistant message, finds the preceding user message, and
-    /// re-runs the agent loop from there. [T-ios-tool-bubble-longpress-menu]
-    static let rerunFromToolBlock = Notification.Name("rerunFromToolBlock")
 }
 
 /// Listens for `.rerunFromToolBlock` and drives the re-run. Extracted into
@@ -1046,11 +1043,28 @@ struct ThinkingBlockView: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 0) {
                             if isTruncated {
-                                Text("Showing last \(displayContent.count / 1000)K of \(total / 1000)K characters", comment: "Thinking window truncation hint")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(.secondary)
-                                    .padding(.horizontal, 12)
-                                    .padding(.bottom, 4)
+                                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                    Text("Showing last \(displayContent.count / 1000)K of \(total / 1000)K characters", comment: "Thinking window truncation hint")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(.secondary)
+                                    // [FEAT-261019-11 GH#467] Full text in a sheet,
+                                    // only once streaming ended: `isStreaming` is
+                                    // false for a finished block (and for one a
+                                    // later block already followed), so the entry
+                                    // never appears, and cannot be tapped, while
+                                    // this block is still growing.
+                                    if !isStreaming {
+                                        Button {
+                                            ThinkingFullSheet.present(text: block.content)
+                                        } label: {
+                                            Text("Show full thinking")
+                                                .font(.system(size: 11, weight: .medium))
+                                        }
+                                        .buttonStyle(.borderless)
+                                    }
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.bottom, 4)
                             }
                             // [T-thinking-stream-jank] textSelection(.enabled)
                             // makes SwiftUI Text substantially more expensive
@@ -1069,6 +1083,9 @@ struct ThinkingBlockView: View {
                                 }
                             }
                                 .frame(maxWidth: .infinity, alignment: .leading)
+                                // [FEAT-261105-13] Right-to-left thinking text reads
+                                // and aligns right-to-left; the header stays put.
+                                .contentTextDirection(displayContent)
                                 .padding(.horizontal, 12)
                                 .padding(.bottom, 10)
                                 .id("thinkingBottom")
@@ -1296,10 +1313,7 @@ struct TypingIndicator: View {
     /// Live Soul name so the indicator reads "<custom name> is thinking…" when
     /// the user has renamed the assistant in Soul settings. Updates via
     /// `.soulMdChanged` Notification — same wiring used by `AssistantSoulName`.
-    @State private var soulName: String = {
-        let n = SoulStore.cachedMetadata.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        return n.isEmpty ? "Minis" : n
-    }()
+    @State private var soulName: String = SoulDiag.nameForUI("TypingIndicator.init", trimmed: true)
 
     var body: some View {
         // The thinking-level badge that used to trail this indicator was
@@ -1315,8 +1329,7 @@ struct TypingIndicator: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .soulMdChanged)) { _ in
-            let n = SoulStore.cachedMetadata.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            soulName = n.isEmpty ? "Minis" : n
+            soulName = SoulDiag.nameForUI("TypingIndicator.onReceive", trimmed: true)
         }
         .font(.system(size: 15, weight: .medium))
         .foregroundStyle(ChatColors.tertiaryText)
@@ -1400,5 +1413,30 @@ private struct ToolCopyButton: View {
                 .foregroundStyle(copied ? accentColor : accentColor.opacity(0.4))
         }
         .animation(.easeInOut(duration: 0.15), value: copied)
+    }
+}
+
+// MARK: - [FIX-261107-17] Text that renders nothing
+
+/// Whether an assistant text block draws nothing at all, so the list gives it
+/// no row: no content, only whitespace, or only empty Markdown links (`[]()`).
+///
+/// Some models end every reply with a signature like "⚡[]()". When that is all
+/// the text before a tool call, the block was just "[]()": the renderer drew
+/// nothing, but the block was not empty, so it kept a full text row and left a
+/// blank gap between two tool capsules (a test iPhone Duo, 2026-11-07).
+enum AssistantTextVisibility {
+    /// Longer text always has something to show; this keeps the check cheap
+    /// on every snapshot pass.
+    static let maxInvisibleLength = 256
+
+    static func rendersNothing(_ content: String) -> Bool {
+        if content.isEmpty { return true }
+        guard content.utf8.count <= maxInvisibleLength else { return false }
+        var rest = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        while let r = rest.range(of: #"\[\s*\]\(\s*\)"#, options: .regularExpression) {
+            rest.removeSubrange(r)
+        }
+        return rest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 }

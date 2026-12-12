@@ -1,0 +1,25 @@
+{
+  "pow": {
+    "install_id": "00000000-0000-4000-8000-000000000001",
+    "day": "2026-11-15",
+    "bits": 16,
+    "nonce": "171102",
+    "sha256": "0000ce1c62e1c958bb389af15d5811e55fe434b20181bf19d586324a14cf7fc7",
+    "rule": "sha256(install_id|day|nonce) 前 bits 位为 0"
+  },
+  "version_key": {
+    "master_key": "test-master-key",
+    "platform": "android",
+    "app_ver": "1.16.0",
+    "hex": "ab7eb72f814b66d5f63f0bacb796e372b700cd976921552a922bd65d477e305f",
+    "rule": "HMAC-SHA256(master_key, platform|app_ver)"
+  },
+  "batch_sig": {
+    "ts": 1795000000,
+    "nonce": "00112233445566778899aabbccddeeff",
+    "body": "{\"v\":1,\"items\":[{\"day\":\"2026-11-14\",\"sessions\":5,\"fg_sec\":1830,\"features\":{\"shell\":12,\"browser\":3},\"app_ver\":\"1.16.0\",\"os\":\"Android 15\",\"channel\":\"release\",\"locale\":\"zh-CN\"}]}",
+    "body_sha256": "9bc47faddf0663f82ad870db2a18a70fc9aa77470dd7888a930c59f7b02b7c2b",
+    "signature": "79561e906566a98ea97afcf9f5bb7bc0fb72363b077ad56f5bc266bc0f49cb03",
+    "rule": "hex(HMAC-SHA256(version_key, ts.nonce.sha256hex(body)))；body 为发送的原始字节，gzip 之前计算"
+  }
+}

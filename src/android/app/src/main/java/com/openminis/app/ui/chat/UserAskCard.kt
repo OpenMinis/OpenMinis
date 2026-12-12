@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -163,6 +162,17 @@ internal data class UserAskTypography(val body: Float) {
      * CJK line still grows to its fallback font's metrics, as TaskCardChip's does.
      */
     val chipLineHeight get() = chip * CHIP_LINE_RATIO
+
+    /**
+     * [UI-261114-05] The option rows' own line heights. Without them the option
+     * title and its description inherited the chat body's 24sp line, so a
+     * 13.5sp description ran at 1.8x its size and a card with a few described
+     * options came out far taller than the iOS one, whose text keeps the
+     * system font's natural line. 1.3x sits between that natural line for
+     * Latin text (about 1.2x) and for CJK text (about 1.4x).
+     */
+    val optionTitleLineHeight get() = optionTitle * OPTION_LINE_RATIO
+    val optionDetailLineHeight get() = optionDetail * OPTION_LINE_RATIO
     val button get() = size(0.97f, 14f)
     val icon get() = size(1.03f, 15f)
 
@@ -170,6 +180,7 @@ internal data class UserAskTypography(val body: Float) {
         /** Chat body size at the default scale. */
         const val BODY_REFERENCE = 16.5f
         val MIN_TAP_HEIGHT = 44.dp
+        const val OPTION_LINE_RATIO = 1.3f
         val CHIP_LINE_RATIO = TaskCardMetrics.chipLineHeight.value / TaskCardMetrics.chipSize.value
         fun forScale(scale: Float) = UserAskTypography(BODY_REFERENCE * scale)
     }
@@ -296,7 +307,9 @@ private fun UserAskPendingCard(ask: PendingAsk, t: UserAskTypography) {
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         PendingHeader(ask, index, q, tint, t)
-        val bodyScroll = rememberScrollState()
+        // [PAR-261028-03] One scroll position per page, so a page opens at its
+        // top instead of wherever the previous page was left (iOS FIX-261025-26).
+        val bodyScroll = remember(ask.requestId, index) { androidx.compose.foundation.ScrollState(0) }
         val cardBg = tint.copy(alpha = 0.07f).compositeOver(ChatColors.background)
         Box {
         Column(
@@ -507,11 +520,11 @@ private fun OptionsBody(
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(o.label, fontSize = t.optionTitle.tsp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal, color = ChatColors.primaryText)
+                    Text(o.label, fontSize = t.optionTitle.tsp, lineHeight = t.optionTitleLineHeight.tsp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal, color = ChatColors.primaryText)
                     if (i == 0) Chip(stringResource(R.string.user_ask_recommended), tint, t)
                 }
                 o.description?.takeIf { it.isNotEmpty() }?.let {
-                    Text(it, fontSize = t.optionDetail.tsp, color = ChatColors.secondaryText)
+                    Text(it, fontSize = t.optionDetail.tsp, lineHeight = t.optionDetailLineHeight.tsp, color = ChatColors.secondaryText)
                 }
             }
         }
@@ -528,7 +541,7 @@ private fun OptionsBody(
     ) {
         Text(
             if (otherSelected) other else stringResource(if (q.isOpenEnded) R.string.user_ask_type_answer else R.string.user_ask_other),
-            fontSize = t.optionTitle.tsp,
+            fontSize = t.optionTitle.tsp, lineHeight = t.optionTitleLineHeight.tsp,
             fontWeight = if (otherSelected) FontWeight.SemiBold else FontWeight.Normal,
             color = if (otherSelected) ChatColors.primaryText else ChatColors.secondaryText,
             maxLines = 2, overflow = TextOverflow.Ellipsis,
@@ -544,7 +557,7 @@ private fun OptionsBody(
             },
         ) {
             Text(
-                stringResource(R.string.user_ask_you_decide), fontSize = t.optionTitle.tsp,
+                stringResource(R.string.user_ask_you_decide), fontSize = t.optionTitle.tsp, lineHeight = t.optionTitleLineHeight.tsp,
                 fontWeight = if (answer.delegated) FontWeight.SemiBold else FontWeight.Normal,
                 color = if (answer.delegated) ChatColors.primaryText else ChatColors.secondaryText,
             )
@@ -741,6 +754,11 @@ private fun InputDialog(
                             ),
                         )
                     },
+                    // [FIX-261122-01] (#601) A typed answer, note or
+                    // reason is prose, like a chat message.
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                        capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Sentences,
+                    ),
                     minLines = 3,
                     maxLines = 8,
                     modifier = Modifier.fillMaxWidth(),

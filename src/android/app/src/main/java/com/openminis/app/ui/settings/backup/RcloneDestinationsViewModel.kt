@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.openminis.app.backup.remote.RcloneBackendCatalog
 import com.openminis.app.backup.remote.RcloneBridge
+import com.openminis.app.backup.remote.BackupUrlFolderRule
 import com.openminis.app.backup.remote.RcloneBrowser
 import com.openminis.app.backup.remote.RcloneRemoteStore
 import com.openminis.app.logging.AppLogger
@@ -134,6 +135,14 @@ class RcloneDestinationsViewModel(app: Application) : AndroidViewModel(app) {
                     val r = store.update(
                         name = name,
                         newParams = values,
+                        // [PAR-261112-01] WebDAV: the folder is in the URL
+                        // just typed, so the separately stored one is cleared
+                        // in the same update and the probe below lists the
+                        // URL's own root. It used to list the OLD folder
+                        // under the NEW address, which is not there, so an
+                        // edited link could only be saved when the folder was
+                        // "/". A failed probe commits nothing: both stay.
+                        newPath = BackupUrlFolderRule.folderAfterConnectionEdit(backendOf(name)),
                         secret = secret,
                         allowInsecureTLS = allowInsecureTLS,
                         verify = { candidate, candidateSecret ->
@@ -165,6 +174,8 @@ class RcloneDestinationsViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
     }
+
+    private fun backendOf(name: String): String? = store.remote(name)?.backend
 
     /** Wraps a failed connection probe so it is told apart from a store error. */
     private class ProbeFailed(cause: Exception) : Exception(cause.message, cause)
@@ -302,6 +313,10 @@ class RcloneDestinationsViewModel(app: Application) : AndroidViewModel(app) {
         // actually succeeded. Null keeps the old behaviour (stop in the folder
         // browser); the restore host passes a save-and-return closure.
         onConnected: (() -> Unit)? = null,
+        // [PAR-261112-01] WebDAV as a backup destination has no folder
+        // browser (and so no New Folder button): the folder named in the URL
+        // is where backups go, and one that is not there yet is created.
+        createMissingFolder: Boolean = false,
     ) {
         if (_busy.value) return
         _busy.value = true
@@ -331,7 +346,15 @@ class RcloneDestinationsViewModel(app: Application) : AndroidViewModel(app) {
                         params = nonSecret, path = startPath,
                         allowInsecureTLS = allowInsecureTLS,
                     )
-                    val entries = RcloneBrowser.listDirectories(remote, startPath)
+                    val entries = try {
+                        RcloneBrowser.listDirectories(remote, startPath)
+                    } catch (e: Exception) {
+                        // A wrong address or password still fails here.
+                        if (!createMissingFolder || !BackupUrlFolderRule.isMissingFolder(e.message.orEmpty())) throw e
+                        AppLogger.info(TAG, "[Rclone] $displayName: the URL's folder is missing, creating it")
+                        store.createUrlFolder(remote, secret)
+                        RcloneBrowser.listDirectories(remote, startPath)
+                    }
                     BrowseState(remote, startPath, entries)
                 }
                 _browse.value = candidate

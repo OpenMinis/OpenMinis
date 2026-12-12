@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261111-08] Chat floating windows. -->
+<resources>
+    <string name="floating_window">Lumulutang na window</string>
+    <string name="floating_open">Buksan</string>
+    <string name="floating_close">Isara</string>
+    <string name="floating_icon_label">%1$s, lumulutang na window</string>
+    <string name="floating_preview_action">Silipin</string>
+    <string name="floating_settings_title">Mga lumulutang na window</string>
+    <string name="floating_settings_desc">Paliitin ang preview ng web page, larawan, video, audio o dokumento sa isang bilog na icon sa ibabaw ng chat. Naka-off: bumubukas at sumasara ang mga preview gaya ng dati.</string>
+    <string name="floating_pending_badge">May naghihintay na lumulutang na window</string>
+</resources>

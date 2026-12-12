@@ -177,6 +177,22 @@ enum BackupZipExtractor {
     /// `…-\(UUID())` directory, so there is no attacker-controlled symlink for
     /// entry N to follow. It guards the invariant for the day either of those
     /// stops being true.
+    /// [FEAT-261105-15] Extract only the top-level `manifest.json` (also one
+    /// directory down, for a package zipped with its folder), so the open
+    /// router can tell a handoff from a backup without unpacking the package.
+    /// Returns false when there is none.
+    static func extractManifest(_ zipURL: URL, to out: URL) throws -> Bool {
+        let handle = try FileHandle(forReadingFrom: zipURL)
+        defer { try? handle.close() }
+        let entries = try centralDirectory(handle: handle)
+        guard let entry = entries.first(where: { $0.name == "manifest.json" })
+                ?? entries.first(where: { $0.name.hasSuffix("/manifest.json") && $0.name.split(separator: "/").count == 2 })
+        else { return false }
+        try FileManager.default.createDirectory(at: out.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try writeEntry(entry, from: handle, to: out)
+        return true
+    }
+
     private static func safeDestination(for name: String, under root: URL) throws -> URL? {
         let components = name.split(separator: "/").map(String.init)
         guard !name.hasPrefix("/"), !components.contains("..") else { return nil }

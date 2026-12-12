@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- العربية (ar). Generated from the English base; keep keys in base order. -->
+<resources>
+    <string name="copy_code_block">نسخ الرمز</string>
+</resources>

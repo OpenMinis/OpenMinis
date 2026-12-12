@@ -121,6 +121,7 @@ fun SessionMcpsSheet(
     StandardChatSheet(
         title = detailServer?.id ?: stringResource(R.string.session_mcps_title),
         onDismiss = onDismiss,
+        grouped = true,
         // System back closes the detail page; on the list it closes the sheet.
         onBack = {
             if (detailId == null) false else {
@@ -209,6 +210,7 @@ fun SessionMcpsSheet(
                 } else {
                     SettingsSection(
                         footer = stringResource(R.string.session_mcps_footer),
+                        topGap = 0.dp,
                     ) {
                         filteredServers.forEachIndexed { index, server ->
                             val note = server.note?.trim().orEmpty()

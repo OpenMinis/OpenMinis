@@ -377,6 +377,8 @@ object SpeechRecognitionManager {
             return
         }
         VoicePipelineLog.event("manager.start", "engine" to engine.id)
+        // [FEAT-261115-03] Every capture starts here (panel, shortcut, hands-free re-arm).
+        com.openminis.app.ext.AppEvents.featureUsed(com.openminis.app.ext.AppFeature.VOICE)
 
         // [T-android-tts-stop-on-capture] Silence read-aloud BEFORE the engine
         // opens the mic. Done here rather than at the UI call sites so every

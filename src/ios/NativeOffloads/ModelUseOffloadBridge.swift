@@ -8,7 +8,6 @@
 
 import Foundation
 import os.log
-import UIKit
 import UniformTypeIdentifiers
 
 private let logger = AppLogger(category: "ModelUseOffload")
@@ -578,16 +577,17 @@ private let logger = AppLogger(category: "ModelUseOffload")
             logger.info("[ModelUseRoute] DECISION-INPUTS model=\(entry.model.id) modalities=[\(modalityList.joined(separator: ","))] instance=\(instance?.label ?? "<nil>") instanceCred=\(instance?.credentialType.rawValue ?? "<nil>") image_endpoint_mode=\(endpointModeStr) image_endpoint_resolved=\(endpointResolvedStr) cliEndpointOverride=\(cliEndpointPreview) providerIsOAuth=\(openAI.isOAuth) codexAccountIdPresent=\(openAI.codexAccountId != nil) customBaseURL=\(openAI.customBaseURL ?? "<nil>") forceResponsesAPI=\(openAI.forceResponsesAPI)")
 
             // Codex OAuth image generation — STRICTLY scoped to the Codex OAuth
-            // image models (gpt-image-2 and the 2.5 variants; see
+            // image models (gpt-image-2 and the 2.5 / 2.6 variants; see
             // LLMModel.allCodexOAuthImageModelIDs)
             // so this is a pure additive branch with zero regression on
             // normal OpenAI OAuth chat/responses flows (those models lack
             // .imageOutput and never reach this block anyway; the explicit
             // model-id gate makes the intent unambiguous). Generates via the
-            // image_generation tool on chatgpt.com/backend-api/codex/responses
-            // (NOT /v1/images/generations: a Codex OAuth token lacks the
-            // api.model.images.request scope on the public Images API, so that
-            // path 401s — see codex_oauth_image_generation_summary.md §11.1).
+            // Codex backend - /backend-api/codex/images/generations first, then
+            // the image_generation tool on /backend-api/codex/responses
+            // [FIX-261105-17] (NOT the public /v1/images/generations: a Codex
+            // OAuth token lacks the api.model.images.request scope there, so
+            // that path 401s — see codex_oauth_image_generation_summary.md §11.1).
             // Runs BEFORE the endpoint-mode probe so an OAuth instance never
             // even considers the /images path. [T-gpt-image2-codex-backend-route]
             //
@@ -600,32 +600,32 @@ private let logger = AppLogger(category: "ModelUseOffload")
             // [T-codex-gpt-image25-variants] Membership test rather than a
             // single-id compare, so the 2.5 variants route exactly like
             // gpt-image-2 does.
-            let isCodexImage = LLMModel.allCodexOAuthImageModelIDs.contains(entry.model.id)
+            // [FIX-261105-17] Family match: gpt-image-2 and every gpt-image-2.x.
+            let isCodexImage = LLMModel.isCodexImageModelID(entry.model.id)
                 && openAI.isOAuth
                 && openAI.customBaseURL == nil
                 && !openAI.forceResponsesAPI
             if isCodexImage {
-                let topModel = await Self.resolveCodexTopLevelModel(
+                // [FIX-261105-17] Default route: /codex/images/generations
+                // (no outer model), falling back to /codex/responses, whose
+                // outer model is tried from this list (at most 3).
+                let topCandidates = await Self.resolveCodexTopLevelCandidates(
                     forInstance: entry.providerInstanceId, inputJSON: inputJSON)
-                // size/quality/n aren't supported by the codex image_generation
-                // shape (auto only) — log that we're ignoring them.
+                #if DEBUG
+                openAI.codexImageRoute = Self.parseCodexImageRoute(inputJSON) ?? .auto
+                #endif
+                // size/quality/n aren't sent on either Codex endpoint (the
+                // backend decides) - log that we're ignoring them.
                 if imgConfig.size != nil || imgConfig.quality != nil || imgConfig.n != 1 {
-                    logger.info("🖼️ codex image_generation ignores size/quality/n (backend is auto-only): size=\(imgConfig.size ?? "nil") quality=\(imgConfig.quality ?? "nil") n=\(imgConfig.n)")
+                    logger.info("🖼️ codex image ignores size/quality/n (backend decides): size=\(imgConfig.size ?? "nil") quality=\(imgConfig.quality ?? "nil") n=\(imgConfig.n)")
                 }
-                logger.info("🖼️ image_endpoint=codex_responses model=\(entry.model.id) topLevel=\(topModel ?? "nil") inputImages=\(inputImages.count)")
-                logger.info("[ModelUseRoute] route=codex-oauth-image method=POST url=https://chatgpt.com/backend-api/codex/responses model=\(entry.model.id) topLevelModel=\(topModel ?? "<nil>")")
-                let response = try await openAI.generateImageViaCodexResponses(
+                logger.info("[ModelUseRoute] route=codex-oauth-image model=\(entry.model.id) codexRoute=\(openAI.codexImageRoute.rawValue) topLevelCandidates=[\(topCandidates.joined(separator: ","))] inputImages=\(inputImages.count)")
+                let response = try await openAI.generateImageViaCodex(
                     prompt: prompt,
                     inputImages: inputImages,
-                    topLevelModel: topModel,
-                    // [T-codex-gpt-image25-variants] Pass the selected image
-                    // model explicitly. It would default to the provider's bound
-                    // `model.id` (the same value today), but naming it here keeps
-                    // the tool object tied to the entry the user picked rather
-                    // than to however the provider happens to be constructed.
+                    topLevelCandidates: topCandidates,
                     imageModel: entry.model.id,
-                    size: imgConfig.size,
-                    quality: imgConfig.quality
+                    instanceId: entry.providerInstanceId
                 )
                 return Self.attachCallFeedback(try Self.buildMediaResult(
                     response: response, entry: entry,
@@ -1577,38 +1577,64 @@ private let logger = AppLogger(category: "ModelUseOffload")
         }
     }
 
-    /// Resolve the Codex text model that drives the image_generation tool. The
-    /// codex /responses body needs a `model` (it triggers the tool; it does not
-    /// affect image quality). Pick the highest-version `gpt-`-prefixed model
-    /// configured on the instance, so the freshest available Codex model is used
-    /// without hardcoding a version that may age out.
+    /// Resolve the outer text models a Codex Responses image request may try.
+    /// The codex /responses body needs a `model` (it triggers the tool; it does
+    /// not affect image quality), and the backend refuses any model the ChatGPT
+    /// account cannot use ("The 'gpt-5.5' model is not supported when using
+    /// Codex with a ChatGPT account"), so it cannot be a constant.
     ///
     /// Precedence:
-    ///   1. Explicit override — `generation_config.model` / top-level `chat_model`.
-    ///   2. Highest-version `gpt-*` (non-image) model on the instance.
-    ///   3. Fallback "gpt-5.5".
+    ///   1. Explicit override - `generation_config.model` / top-level
+    ///      `chat_model` - is the only candidate.
+    ///   2. The instance's `gpt-*` (non-image) models, highest version first,
+    ///      after the one that worked last time [FIX-261105-17].
+    ///   3. Fallback "gpt-5.5" when none is listed.
+    /// At most `OpenAIProvider.codexImageMaxTopLevelAttempts` entries.
     @MainActor
-    private static func resolveCodexTopLevelModel(forInstance instanceId: String,
-                                                  inputJSON: String) -> String? {
+    private static func resolveCodexTopLevelCandidates(forInstance instanceId: String,
+                                                       inputJSON: String) -> [String] {
         if let data = inputJSON.data(using: .utf8),
            let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             let explicit = (parsed["chat_model"] as? String)
                 ?? ((parsed["generation_config"] as? [String: Any])?["model"] as? String)
-            if let explicit, !explicit.isEmpty { return explicit }
+            if let explicit, !explicit.isEmpty { return [explicit] }
         }
 
         let models = ProviderConfigStore.shared.entries(for: instanceId).map(\.model)
-        let candidates = models.filter {
-            $0.id.hasPrefix("gpt-")
-                && !$0.capabilities.supportedModalities.contains(.imageOutput)
-        }
-        if let latest = candidates.max(by: {
-            gptVersionTuple($0.id).lexicographicallyPrecedes(gptVersionTuple($1.id))
-        }) {
-            return latest.id
-        }
-        return "gpt-5.5"
+        let ranked = codexImageTopLevelRanking(models.map {
+            (id: $0.id, imageOutput: $0.capabilities.supportedModalities.contains(.imageOutput))
+        })
+        return OpenAIProvider.codexImageTopLevelCandidates(
+            rankedTextModels: ranked,
+            cached: OpenAIProvider.cachedCodexImageTopLevel(instanceId: instanceId))
     }
+
+    /// [FIX-261105-17] The instance's `gpt-*` text models, highest version
+    /// first, list order breaking ties; image models (`gpt-image-*`, or any
+    /// model with image output) never drive the tool.
+    static func codexImageTopLevelRanking(_ models: [(id: String, imageOutput: Bool)]) -> [String] {
+        var seen = Set<String>()
+        let eligible = models.enumerated().filter { _, m in
+            m.id.hasPrefix("gpt-") && !m.id.hasPrefix("gpt-image") && !m.imageOutput && seen.insert(m.id).inserted
+        }
+        return eligible.sorted { a, b in
+            let va = gptVersionTuple(a.element.id), vb = gptVersionTuple(b.element.id)
+            if va != vb { return vb.lexicographicallyPrecedes(va) }
+            return a.offset < b.offset
+        }.map(\.element.id)
+    }
+
+    #if DEBUG
+    /// [FIX-261105-17] Debug-only `codex_image_route` input key
+    /// (`auto` | `images` | `responses`) to compare the two Codex endpoints.
+    private static func parseCodexImageRoute(_ json: String) -> OpenAIProvider.CodexImageRoute? {
+        guard let data = json.data(using: .utf8),
+              let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let raw = parsed["codex_image_route"] as? String
+        else { return nil }
+        return OpenAIProvider.CodexImageRoute(rawValue: raw.lowercased())
+    }
+    #endif
 
     /// Extract the first dotted-number run from a `gpt-` model id as a comparable
     /// tuple, e.g. "gpt-5.5" → [5,5], "gpt-5.3-codex" → [5,3], "gpt-5" → [5].
@@ -2000,7 +2026,7 @@ private let logger = AppLogger(category: "ModelUseOffload")
 
         // Image format conversion via UIImage
         if baseMime.hasPrefix("image/") && isImageExtension(targetExtension) {
-            guard let image = UIImage(data: data) else { return data }
+            guard let image = PlatformImage(data: data) else { return data }
             switch targetExtension {
             case "png":
                 return image.pngData() ?? data

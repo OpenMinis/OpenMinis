@@ -12,7 +12,6 @@
 import AVFoundation
 import AVKit
 import Combine
-import GameController
 import PhotosUI
 import QuickLook
 import QuickLook
@@ -41,10 +40,33 @@ final class SendPrimaryActionBox {
 /// stored closures capture only this one reference.
 @MainActor
 final class ComposerActionChannel {
-    enum Action { case returnKey, arrowUp, arrowDown, tab, caret(Int), submitAfterVoice, releaseFocus }
+    enum Action {
+        case returnKey, arrowUp, arrowDown, tab, caret(Int), submitAfterVoice, releaseFocus
+        /// [T-ios-crash-objectdestroy-sendbutton-uaf] The send button's two
+        /// taps, and the message list's callbacks that need AIChatView state.
+        /// Same reason as the key callbacks: ChatSendButton and
+        /// CollectionViewMessageListV3 stored closures that captured the
+        /// whole AIChatView (`destroy for ChatSendButton` /
+        /// `destroy for CollectionViewMessageListV3` in iOS 16 crash reports).
+        case send, enqueue
+        case openSoulSettings, editMessage(UUID), compactMessage(UUID), shareMessage(UUID)
+        /// [T-ios-crash-navmenu-installer-uaf] The navigation bar's "..." menu
+        /// (`destroy for ChatNavMenuBarItemInstaller`, 1.16(4) iOS 16.2).
+        case menu(ChatMenuAction)
+    }
     var handler: ((Action) -> Bool)?
     /// Returns the handler's "consumed" answer (false when not wired yet, so
     /// an early arrow/tab key keeps its default text-view behaviour).
     @discardableResult
     func send(_ action: Action) -> Bool { handler?(action) ?? false }
+}
+
+/// [T-ios-crash-navmenu-installer-uaf] One "..." menu action, sent through
+/// ComposerActionChannel and run by AIChatView.handleMenuAction.
+enum ChatMenuAction {
+    case newChat, compact, clearChat, forceSync, forcePull
+    case openTerminal, openBrowser, browseFiles, skills, mcps, memories
+    case setSpeak(Bool), setEnhancedCache(Bool), setSpeedTier(SpeedTier)
+    case setKeepAwake(Bool), setScreenSaverNow(Bool)
+    case tokenUsage, copyRequests, copySessionData, share, searchInChat
 }

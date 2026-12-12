@@ -1,6 +1,5 @@
 import Combine
 import Foundation
-import UIKit
 
 private let logger = AppLogger(category: "AIChatVM")
 
@@ -18,7 +17,10 @@ final class SessionActivityTracker: ObservableObject {
     /// "processing ends → entry clears" invariant that Live Activity relies
     /// on.
     @Published var activeSessions: Set<String> = [] {
-        didSet { recomputeBusy() }   // [T-scheduled-active-session]
+        didSet {
+            recomputeBusy()   // [T-scheduled-active-session]
+            KeepAlive.agentRunsChanged(running: !activeSessions.isEmpty)
+        }
     }
     /// Maps a sidebar draft ID to its real session ID after ensureSession
     /// migrates from draft→real. Allows sidebar proxy rows that still
@@ -48,6 +50,18 @@ final class SessionActivityTracker: ObservableObject {
     @Published private(set) var delegatingSessions: Set<String> = []
     /// `activeSessions ∪ scheduledSessions ∪ delegatingSessions`.
     @Published private(set) var busySessions: Set<String> = []
+    /// [FIX-261028-01] Sub agents' own conversations
+    /// (`AgentJobRegistry.subAgentSessionIds`). A running sub agent's view
+    /// model puts its id in `activeSessions` beside its parent; the app-icon
+    /// badge counts the parent only. Nothing else reads this, and no other
+    /// set here changes because of it. Published: a sub agent's run session
+    /// can be known after its view model is already active.
+    @Published private(set) var subAgentSessions: Set<String> = []
+
+    /// Pushed by `AgentJobRegistry.jobsDidChange()` with the job sessions.
+    func setSubAgentSessions(_ ids: Set<String>) {
+        if ids != subAgentSessions { subAgentSessions = ids }
+    }
 
     /// Pushed by `AgentJobRegistry.jobsDidChange()` after every job change.
     func setJobSessions(scheduled: Set<String>, delegating: Set<String>) {
@@ -62,7 +76,7 @@ final class SessionActivityTracker: ObservableObject {
         // When nothing is busy any more, keep-alive's deactivation finishes the
         // activity instead; an empty push first would hard-end it.
         if scheduledChanged, !busySessions.isEmpty {
-            BackgroundKeepAliveManager.shared.updateLiveActivityIfNeeded(source: "scheduledSessions")
+            KeepAlive.LiveActivity.updateIfNeeded(source: "scheduledSessions")
         }
     }
 
@@ -117,6 +131,11 @@ final class SessionActivityTracker: ObservableObject {
         /// agent doing ten browser_use operations in a row never changes its
         /// name, so a picker keyed on that would see it as idle the whole time.
         var lastActivity: Date = .distantPast
+        /// [T-bka-continued-card-title] The run has called a tool or begun its
+        /// reply (thinking alone does not count). The continued-processing
+        /// card switches from the assistant's name to the conversation title
+        /// then. Cleared with the rest of the entry when the loop ends.
+        var hasStarted: Bool = false
     }
     @Published var sessionToolInfo: [String: SessionToolInfo] = [:]
 
@@ -141,6 +160,9 @@ final class SessionActivityTracker: ObservableObject {
         let statusChanged = info.toolStatus != toolStatus
         info.toolName = toolName
         info.toolStatus = toolStatus
+        if !toolName.isEmpty, toolName != "thinking" {
+            info.hasStarted = true
+        }
         if nameChanged {
             info.lastToolChange = Date()
         }
@@ -160,21 +182,21 @@ final class SessionActivityTracker: ObservableObject {
             throttledUpdateWorkItem?.cancel()
             throttledUpdateWorkItem = nil
             lastLiveActivityPush = Date()
-            BackgroundKeepAliveManager.shared.updateLiveActivityIfNeeded(source: "toolNameChange")
+            KeepAlive.LiveActivity.updateIfNeeded(source: "toolNameChange")
         } else {
             let elapsed = Date().timeIntervalSince(lastLiveActivityPush)
             if elapsed >= Self.liveActivityThrottleInterval {
                 throttledUpdateWorkItem?.cancel()
                 throttledUpdateWorkItem = nil
                 lastLiveActivityPush = Date()
-                BackgroundKeepAliveManager.shared.updateLiveActivityIfNeeded(source: "toolStatusChange")
+                KeepAlive.LiveActivity.updateIfNeeded(source: "toolStatusChange")
             } else if throttledUpdateWorkItem == nil {
                 let delay = Self.liveActivityThrottleInterval - elapsed
                 let work = DispatchWorkItem { [weak self] in
                     guard let self else { return }
                     self.lastLiveActivityPush = Date()
                     self.throttledUpdateWorkItem = nil
-                    BackgroundKeepAliveManager.shared.updateLiveActivityIfNeeded(source: "toolStatusThrottled")
+                    KeepAlive.LiveActivity.updateIfNeeded(source: "toolStatusThrottled")
                 }
                 throttledUpdateWorkItem = work
                 DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
@@ -194,7 +216,7 @@ final class SessionActivityTracker: ObservableObject {
         guard info.title != title else { return }
         info.title = title
         sessionToolInfo[sessionId] = info
-        BackgroundKeepAliveManager.shared.updateLiveActivityIfNeeded(source: "titleChange")
+        KeepAlive.LiveActivity.updateIfNeeded(source: "titleChange")
     }
 
     /// Thread-safe mirror of `activeSessions` + `draftAliases`, readable from
@@ -322,13 +344,13 @@ final class KeepScreenAwakeController {
         // across a background→foreground cycle if iOS ever keeps us
         // scheduled longer than expected).
         backgroundObserver = NotificationCenter.default.addObserver(
-            forName: UIApplication.didEnterBackgroundNotification,
+            forName: AppLifecycle.didEnterBackground,
             object: nil, queue: .main
         ) { _ in
             KeepScreenAwakeController.shared.onScenePhaseChanged(background: true)
         }
         foregroundObserver = NotificationCenter.default.addObserver(
-            forName: UIApplication.willEnterForegroundNotification,
+            forName: AppLifecycle.willEnterForeground,
             object: nil, queue: .main
         ) { _ in
             // [T-ios-scenephase-active-sigkill] Defer the foreground transition
@@ -364,7 +386,7 @@ final class KeepScreenAwakeController {
         // [T-always-on] A chat switched off from its … menu ("Keep Screen
         // Awake (This Chat)") does not keep the screen on by itself.
         let sessionCount = SessionActivityTracker.shared.activeSessions
-            .filter { !AlwaysOnController.shared.isOverriddenOff($0) }.count
+            .filter { !KeepAlive.AlwaysOn.isOverriddenOff($0) }.count
         let hasRunningTask = sessionCount > 0
         // Three ways to release the lock:
         //   - user turned the setting off
@@ -607,7 +629,7 @@ final class ViewModelCache {
         // and ThumbnailCache use. Drops every non-processing cached VM (and
         // its messages / history / parsed-markdown trees).
         NotificationCenter.default.addObserver(
-            forName: UIApplication.didReceiveMemoryWarningNotification,
+            forName: AppLifecycle.didReceiveMemoryWarning,
             object: nil,
             queue: .main
         ) { [weak self] _ in
@@ -698,6 +720,10 @@ final class ViewModelCache {
         guard cache[sessionId] != nil else { return }
         staleSessionIds.insert(sessionId)
     }
+
+    /// [FEAT-261030-08] An existing ViewModel, without counting it as used
+    /// (the LRU order stays): for observers that only look.
+    func peek(_ sessionId: String) -> AIChatViewModel? { cache[sessionId] }
 
     /// Get an existing cached ViewModel without creating a new one.
     func get(for sessionId: String) -> AIChatViewModel? {
@@ -834,6 +860,13 @@ final class ViewModelCache {
         parkedNewChats.remove(vm, now: parkedDraftClock())
     }
 
+    /// [INV-261108-02 round 3] The view model a new chat (draft id
+    /// "__new__…") ended up as, once it has a session: cached under that
+    /// session's id, with `draftId` still set.
+    func vm(forDraftId draftId: String) -> AIChatViewModel? {
+        cache.values.first { $0.draftId == draftId }
+    }
+
     /// Move a draft ViewModel into the cache once its session ID is assigned.
     func cacheDraft(_ vm: AIChatViewModel, sessionId: String) {
         cache[sessionId] = vm
@@ -953,7 +986,13 @@ final class ViewModelCache {
         // are keyed by message, on a static), so under real pressure they have
         // to be dropped explicitly or the warning frees far less than it looks.
         // Every VM that stays resident rebuilds its renderers lazily.
+        // The UIKit Markdown renderers are iOS only; the Mac message list
+        // keeps its own cache.
+        #if os(iOS)
         let renderers = SelectableMarkdownView.dropAllRenderers()
+        #else
+        let renderers = 0
+        #endif
         logger.info("🔄SESSION ViewModelCache memory-warning evicted \(victims.count) VM(s), \(self.cache.count) remain, dropped \(renderers) renderer(s)")
     }
 
@@ -1106,7 +1145,15 @@ final class ViewModelCache {
         let visible = sessions.filter { !$0.isChild }
         guard !visible.isEmpty else { return }   // never replace a good seed with nothing
         recentSessionsSeed = Array(visible.prefix(MoveToSeedLimit))
+        sessionSeeds = Dictionary(visible.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     }
+
+    /// [UI-261102-07] The list's copy of a session, for a chat page's first
+    /// frame. The page's own query takes over when it returns; until then it
+    /// showed the default name in grey, which turned into the real title in one
+    /// frame as the push ended. Same rules as `recentSessionsSeed`: main actor,
+    /// a placeholder and not a second source of truth.
+    private(set) static var sessionSeeds: [String: ChatSession] = [:]
 
     /// Cap on the stored seed. Matches the sheet's own `recentLimit`: holding
     /// more would just be retained memory the picker never shows.

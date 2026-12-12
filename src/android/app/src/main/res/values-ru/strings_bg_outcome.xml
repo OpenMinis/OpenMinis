@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+    <!-- [T-bgnotif-outcome] Background notification body for a run that ended unfinished (iOS 387bca64c). -->
+<resources>
+    <string name="notif_task_paused_body">Задача приостановлена. Откройте сеанс, чтобы продолжить.</string>
+</resources>

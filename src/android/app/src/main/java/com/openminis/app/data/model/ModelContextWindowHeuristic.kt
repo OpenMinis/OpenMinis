@@ -45,6 +45,11 @@ internal fun inferContextWindowTokens(model: LLMModel): Int {
 
     if (idLower.startsWith("claude-") || idLower.contains("/claude-")) return 200_000
 
+    // [FEAT-261118-02] GPT-6.2: 1.05M, the loop's number.
+    if (listOf("gpt-6.2", "gpt-6-2-astra", "gpt-6-2-sol").any { idLower.startsWith(it) || idLower.contains("/$it") }) {
+        return 1_050_000
+    }
+
     if (idLower.startsWith("gpt-4o") || idLower.contains("/gpt-4o")) return 128_000
     if (idLower.startsWith("gpt-4-turbo") || idLower.contains("/gpt-4-turbo")) return 128_000
     // gpt-5 stays ahead of the bare gpt-4 / codex rows below, matching the

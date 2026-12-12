@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="notif_task_paused_body">Sarcină în pauză. Deschide sesiunea pentru a continua.</string>
+</resources>

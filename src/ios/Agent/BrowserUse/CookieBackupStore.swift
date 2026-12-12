@@ -127,8 +127,7 @@ final class CookieBackupStore {
     /// a `.lastVisit.json` sibling. Created on demand; excluded from backup so
     /// the login state never leaves this device.
     private var backupDirURL: URL {
-        let dir = FileManager.default.urls(for: .applicationSupportDirectory,
-                                           in: .userDomainMask)[0]
+        let dir = AppDirectories.applicationSupport
             .appendingPathComponent("BrowserCookieBackup", isDirectory: true)
         if !FileManager.default.fileExists(atPath: dir.path) {
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -372,8 +371,7 @@ final class CookieBackupStore {
     /// stale plaintext copy lingers. (The per-domain .txt files are the
     /// current format and are read directly by `allCookieFiles`.)
     private func migrateLegacyJSONIfNeeded(into entries: inout [BackupCookie]) {
-        let legacyJSON = FileManager.default
-            .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let legacyJSON = AppDirectories.applicationSupport
             .appendingPathComponent("BrowserCookieBackup.json")
         guard let data = try? Data(contentsOf: legacyJSON),
               let legacy = try? JSONDecoder().decode([BackupCookie].self, from: data) else { return }

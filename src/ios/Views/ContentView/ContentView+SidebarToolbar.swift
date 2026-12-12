@@ -230,6 +230,24 @@ extension ContentView {
         return scaled.withRenderingMode(.alwaysTemplate)
     }()
 
+    /// [UI-261025-02] Whether the bottom-bar group (search, new chat) is up:
+    /// one column, not selecting, past onboarding.
+    /// [FIX-261027-01] And only in the system's vertical bar (iPhone Duo's
+    /// outer screen). The trial put them in the bottom bar on every iPhone,
+    /// where they became one small capsule in the middle of the bottom edge;
+    /// one column on a horizontal bar has the floating buttons in the bottom
+    /// corners again (fabRow, in the stack list's bottom inset).
+    var showsHomeBottomBarItems: Bool {
+        homeUsesVerticalBar && !isWideLayout && !isSelecting
+            && !hidesFABForOnboarding(listIsEmpty: filteredSessions.isEmpty)
+    }
+
+    /// [UI-261025-05] The home list shows read replies as an item of the
+    /// system's vertical bar, so the floating capsule steps aside
+    /// (SpeechCapsulePlacement, owner "home"). Not on a horizontal bar, in two
+    /// columns, or while the group is down - the capsule is as before there.
+    var homeBarOwnsSpeechControls: Bool { homeUsesVerticalBar && showsHomeBottomBarItems }
+
     @ToolbarContentBuilder
     var sidebarToolbarContent: some ToolbarContent {
         ToolbarItem(placement: .principal) {
@@ -248,10 +266,13 @@ extension ContentView {
                     if #available(iOS 17.0, *) { return SyncV2Bootstrap.isEnabled }
                     return false
                 }()
-                // Title text comes from SOUL.md (falls back to "Minis"). The
-                // leading sync indicator floats as an overlay so it doesn't
-                // take layout space — title stays perfectly centered in the
-                // navigation bar regardless of whether the indicator is visible.
+                // Title text comes from SOUL.md (falls back to "Minis").
+                // [FEAT-261020-10] The sync indicator used to float as a
+                // zero-width overlay hung off the name's leading edge, so the
+                // name was centred but the "[indicator] name" the eye reads was
+                // not, and the network pills below looked off-axis. It now
+                // takes layout space in the name row, and the row as a whole is
+                // centred over the pills.
                 // When iCloud sync isn't enabled the title is a plain Text;
                 // wrapping it in a `.disabled` Button would drain SwiftUI's
                 // default disabled-button tint into the label and render the
@@ -275,19 +296,6 @@ extension ContentView {
                     // under the buttons. One line, shrink a little, then ellipse.
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
-                    .overlay(alignment: .leading) {
-                        if canOpenSync {
-                            Button {
-                                activeToolSheet = .syncMigrationDetail
-                            } label: {
-                                titleSyncIndicator(for: migrationSubtitle)
-                                    .contentShape(Rectangle())
-                                    .padding(4)
-                            }
-                            .buttonStyle(.plain)
-                            .offset(x: -27)
-                        }
-                    }
                 // [T-ios-migration-timer-toolbar-uaf-crash] The migration-subtitle
                 // refresh driver used to live HERE, on this `titleLabel` Text inside
                 // the churny toolbar principal item. That item rebuilds whenever
@@ -302,39 +310,39 @@ extension ContentView {
 
                 // [T-ios-ipad-sidebar-title-offcentre] Claim the width the bar
                 // will give us and centre inside it, instead of letting the
-                // item collapse to the title's intrinsic size.
+                // item collapse to the title's intrinsic size. On iPad mini
+                // portrait (split layout, 340pt sidebar column carrying ~150pt
+                // of buttons) UIKit otherwise pins the shrunken item toward the
+                // leading side.
                 //
-                // Why this is needed on iPad mini portrait specifically: at
-                // 744pt the window clears `compactThreshold` (700), so the app
-                // uses `splitLayout`. A NavigationSplitView lays each column's
-                // bar out independently, so the principal item is centred
-                // within the SIDEBAR column — 340pt at its minimum — not the
-                // window. That column also carries the gear (leading) plus the
-                // alarm and terminal-menu buttons (trailing), roughly 150pt of
-                // chrome once margins are counted. UIKit resolves the squeeze
-                // by yielding the centre and pinning the shrunken principal
-                // item toward the leading side, which is the "title pushed to
-                // the left" the report describes.
-                //
-                // `maxWidth: .infinity` makes the item take the space the bar
-                // offers rather than only its text width, so `.center` then has
-                // something to centre within; the title sits mid-column and the
-                // sync dot keeps riding it as a zero-layout overlay. On wider
-                // columns (iPad landscape, larger iPads) this is a no-op — the
-                // item was already getting its full width there.
-                Group {
-                    if canOpenSync {
-                        Button {
-                            activeToolSheet = .syncMigrationDetail
-                        } label: {
+                // [FEAT-261020-10] Centring within that width was still not
+                // centring on the screen: the width is the gap between one
+                // leading button (gear) and two trailing ones (alarm, terminal
+                // menu), so its centre - and the name and pills with it - sat
+                // left of the bar's centre line. NavBarCenteredTitle claims the
+                // same width and then shifts the content onto the bar's centre,
+                // capped so a long name never slides under a button.
+                // [FEAT-261020-03] Tailscale / proxy pills under the name;
+                // the view renders nothing when neither is in use.
+                NavBarCenteredTitle {
+                    VStack(spacing: 1) {
+                        if canOpenSync {
+                            Button {
+                                activeToolSheet = .syncMigrationDetail
+                            } label: {
+                                HStack(spacing: 6) {
+                                    titleSyncIndicator(for: migrationSubtitle)
+                                    titleLabel
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        } else {
                             titleLabel
                         }
-                        .buttonStyle(.plain)
-                    } else {
-                        titleLabel
+                        NetworkStatusBadges()
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .center)
             }
         }
         ToolbarItem(placement: .topBarLeading) {
@@ -347,10 +355,21 @@ extension ContentView {
                 Button {
                     activeToolSheet = .settings
                 } label: {
-                    Image(systemName: "gear")
+                    // [UI-261024-01] Title + symbol: the bar shows the symbol,
+                    // the system overflow menu and VoiceOver the title.
+                    Label {
+                        Text("Settings")
+                    } icon: {
+                        Image(systemName: "gear")
+                            // [FIX-261024-07] A mounted folder needs re-selecting.
+                            .overlay(alignment: .topTrailing) {
+                                MountReauthorizationDot().offset(x: 3, y: -3)
+                            }
+                    }
                 }
             }
         }
+        .minisVisibilityPriority(.high)
         ToolbarItem(placement: .topBarTrailing) {
             if isSelecting {
                 Button(selectedIds.count == sessions.count ? "Deselect All" : "Select All") {
@@ -364,11 +383,11 @@ extension ContentView {
                 Button {
                     showAlarmList = true
                 } label: {
-                    Image(systemName: "alarm")
-                        .font(.system(size: 15, weight: .medium))
+                    Label("Alarms", systemImage: "alarm")
                 }
             }
         }
+        .minisVisibilityPriority(.low)
         ToolbarItem(placement: .topBarTrailing) {
             if !isSelecting {
                 Menu {
@@ -419,9 +438,38 @@ extension ContentView {
                     // already correct — which is why only this one broke.
                     // A pre-scaled UIImage makes the intrinsic size 24pt at the
                     // source, independent of SwiftUI layout.
-                    Image(uiImage: Self.terminalCircleIcon)
+                    Label {
+                        Text("Tools")
+                    } icon: {
+                        Image(uiImage: Self.terminalCircleIcon)
+                    }
                 }
             }
         }
+        .minisVisibilityPriority(.standard)
+        // [UI-261025-02] Search and new chat as bottom-bar items, search
+        // first: in iPhone Duo's vertical bar the system stacks them at the
+        // bottom of the column (search above new chat, as Messages), on a
+        // horizontal bar they sit in the bottom bar. One group, no spacers;
+        // the group outranks every other item, so when the column runs short
+        // the others overflow first. Not while selecting (the selection
+        // toolbar owns the bottom), nor before onboarding has a model group
+        // to chat with (as the floating buttons did).
+        ToolbarItemGroup(placement: .bottomBar) {
+            // [UI-261025-04] One column only; two columns use the floating
+            // buttons (fabRow). [FIX-261027-01] And only in the vertical bar.
+            if showsHomeBottomBarItems {
+                // [UI-261025-05] In the vertical bar, read replies' controls
+                // (while they exist) sit above search: added and removed at
+                // the top of the group, so search and new chat stay put at
+                // the column's bottom edge.
+                if homeBarOwnsSpeechControls && speechPresence.isActive {
+                    ReadRepliesBarItem()
+                }
+                homeSearchToolbarButton
+                homeNewChatToolbarButton
+            }
+        }
+        .minisVisibilityPriority(.highest)
     }
 }

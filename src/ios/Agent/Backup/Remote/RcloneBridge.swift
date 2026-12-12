@@ -73,6 +73,65 @@ enum RcloneBridge {
         } catch {
             logger.warning("[Rclone] couldn't set timeouts: \(error.localizedDescription)")
         }
+        applyNetworkProxy()
+    }
+
+    /// [T-net-ios-phase3] Settings > Network, "Backup" scope.
+    ///
+    /// rclone's global HTTPProxy (fs/fshttp/http.go) is set to the app's local
+    /// SOCKS5 entry with the backup tag, or cleared when the route is direct
+    /// or the entry is down. It covers HTTP-based backends (WebDAV, S3, cloud
+    /// drives). Network mounts (netfs) share rclone's global options and so
+    /// follow the same route. A remote rclone already built keeps its
+    /// transport until its fs cache entry expires.
+    ///
+    /// [FEAT-261021-14 G2] SFTP and FTP dial through rclone's own dialer, not
+    /// an http.Transport, so HTTPProxy never reached them. The same entry is
+    /// now set as their `socks_proxy` (deps/rclone-mobile/rcloneroute, the way
+    /// `--sftp-socks-proxy` would), and a change clears rclone's fs cache so
+    /// built remotes reconnect on the new route. SMB has no proxy option in
+    /// rclone and stays direct (owner's decision, 2026-10-21).
+    static func applyNetworkProxy() {
+        let ep = NetworkRuntime.shared.snapshot.endpoint(for: NetworkScope.backup.tag)
+        applySocksProxy(ep.map { "\($0.tag):\($0.password)@\($0.host):\($0.port)" } ?? "")
+        let proxy = ep.map { "socks5://\($0.tag):\($0.password)@\($0.host):\($0.port)" } ?? ""
+        proxyLock.lock(); defer { proxyLock.unlock() }
+        guard proxy != lastAppliedProxy else { return }
+        do {
+            _ = try rpcUnchecked("options/set", ["main": ["HTTPProxy": proxy]])
+            lastAppliedProxy = proxy
+            logger.info("[Net][Backup] rclone HTTPProxy \(proxy.isEmpty ? "cleared → direct" : "→ socks5://backup:<password>@127.0.0.1:\(NetworkRuntime.shared.snapshot.port ?? 0) route=\(NetworkRuntime.shared.snapshot.route(for: NetworkScope.backup.tag).raw)") (HTTP backends; SMB stays direct)")
+        } catch {
+            logger.warning("[Net][Backup] couldn't set rclone HTTPProxy: \(error.localizedDescription)")
+        }
+    }
+
+    private static var lastAppliedProxy = ""
+    private static let proxyLock = NSLock()
+
+    /// SFTP / FTP `socks_proxy`: "user:pass@host:port", "" = unset (direct).
+    private static func applySocksProxy(_ socks: String) {
+        proxyLock.lock(); defer { proxyLock.unlock() }
+        guard socks != lastAppliedSocks else { return }
+        guard let raw = socks.withCString({ MinisRcloneSetSocks(UnsafeMutablePointer(mutating: $0)) }) else { return }
+        defer { MinisTsFreeString(raw) }
+        let reply = String(cString: raw)
+        guard reply.hasPrefix("{\"ok\":true") else {
+            logger.warning("[Net][Backup] couldn't set rclone SFTP/FTP socks_proxy: \(reply)")
+            return
+        }
+        lastAppliedSocks = socks
+        let snap = NetworkRuntime.shared.snapshot
+        logger.info("[Net][Backup] rclone SFTP/FTP socks_proxy \(socks.isEmpty ? "unset → direct" : "→ backup:<password>@127.0.0.1:\(snap.port ?? 0) route=\(snap.route(for: NetworkScope.backup.tag).raw)"); fs cache cleared")
+    }
+
+    private static var lastAppliedSocks = ""
+
+    /// Re-applies the backup route after a Settings > Network change, only if
+    /// rclone is already running (never starts it just for this).
+    static func applyNetworkProxyIfInitialised() {
+        guard initialised else { return }
+        applyNetworkProxy()
     }
 
     /// How long to wait for a server to accept a connection.

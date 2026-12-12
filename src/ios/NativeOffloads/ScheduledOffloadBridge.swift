@@ -39,7 +39,7 @@ private let logger = AppLogger(category: "ScheduledOffload")
         }
         let prompt = str("prompt") ?? ""
         let label = str("label")
-        let modelEntryId = str("model")
+        let modelArg = str("model")
         // [T-scheduled-thinking-level] Validated here rather than silently
         // coerced: a typo like `--thinking hgih` must not quietly run the job
         // at `off` for the rest of its schedule.
@@ -95,8 +95,25 @@ private let logger = AppLogger(category: "ScheduledOffload")
         default:
             return error("--target must be new|follow-up|rerun|child-of-current")
         }
-        if case .rerun = target {} else if prompt.isEmpty {
+        // [FIX-261107-09] Spaces and line breaks alone count as no prompt, as
+        // on Android (isBlank) and Windows: a fire of one would carry no task.
+        if case .rerun = target {} else if prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return error("--prompt required (except for rerun target)")
+        }
+
+        // ── Model [OpenMinis#445] ────────────────────────────────────────
+        // Resolved and checked now: the raw flag used to be stored as the
+        // entry id, so `entry:<id>` or a bare model id matched nothing and
+        // every fire quietly ran on the default model.
+        var modelEntryId: String? = nil
+        if let raw = modelArg {
+            guard case .new = target else {
+                return error("--model only applies to --target new; a follow-up, rerun or child-of-current fire runs in an existing chat and keeps that chat's model")
+            }
+            switch resolveModelArg(raw) {
+            case .success(let id): modelEntryId = id
+            case .failure(let f): return error("--model: \(f.message)")
+            }
         }
 
         // ── Preset first step [T-scheduled-preset-tool] ──────────────────
@@ -231,7 +248,7 @@ private let logger = AppLogger(category: "ScheduledOffload")
             return ["created": registry.jobDict(job),
                     "delivery": delivery,
                     "deliveryTarget": ScheduledTargetDelivery.summary(destination, defaulted: targetDefaulted),
-                    "note": "Best effort: this timer lives only while the Minis app process is alive. A reminder notification is registered as insurance; for guaranteed background execution use an Apple Shortcuts automation."] as NSDictionary
+                    "note": "The task is saved: if Minis is killed it is restored at the next launch, and a run missed meanwhile runs once then (a calendar time missed by more than 30 minutes is skipped). Nothing runs while the app is not running; a reminder notification is registered as insurance. For guaranteed execution at an exact time with the app closed, use an Apple Shortcuts automation."] as NSDictionary
         }
     }
 
@@ -307,6 +324,26 @@ private let logger = AppLogger(category: "ScheduledOffload")
     }
 
     // MARK: - parsing
+
+    /// `--model` to an entry id. A job carries one entry id only (no group
+    /// field in its synced/backed-up record), so `group:` is refused here
+    /// rather than silently dropped; Android binds groups.
+    private static func resolveModelArg(_ raw: String) -> Result<String, ModelSourceRef.Failure> {
+        onMain {
+            let store = ProviderConfigStore.shared
+            let entries = store.config.modelEntries.map {
+                ModelSourceRef.Entry(id: $0.id, modelId: $0.baseModel.id,
+                                     visible: !$0.isHidden && (store.instance(for: $0.providerInstanceId)?.isEnabled ?? false))
+            }
+            switch ModelSourceRef.resolve(raw, entries: entries, groupIds: store.config.modelGroups.map(\.id),
+                                          normalize: { store.normalizeEntryRef($0) }, allowBare: true) {
+            case .success(.entry(let id)): return .success(id)
+            case .success(.group): return .failure(ModelSourceRef.Failure(message:
+                "group:<id> is not supported for scheduled tasks on iOS yet; pass entry:<id> (see `minis-config get models`)"))
+            case .failure(let f): return .failure(f)
+            }
+        }
+    }
 
     private static func error(_ message: String) -> NSDictionary {
         ["ok": false, "error": "invalid_args", "message": message]

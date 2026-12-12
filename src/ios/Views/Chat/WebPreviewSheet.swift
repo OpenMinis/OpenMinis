@@ -12,6 +12,8 @@ import SwiftUI
 import UIKit
 import WebKit
 
+private let webPreviewLogger = AppLogger(category: "WebPreview")
+
 // MARK: - Shared WebView Holder (reused across sheet ↔ fullscreen)
 
 /// Owns a single WKWebView and publishes its navigation state.
@@ -27,7 +29,23 @@ final class WebViewHolder: NSObject, ObservableObject {
     /// error overlay + Retry. Cleared when a load starts or finishes.
     @Published var loadError: WebLoadError?
 
+    /// [FIX-261102-06] The page handles its own touches (see
+    /// `WebPreviewPageScript`). Read synchronously by the sheet's dismiss
+    /// arbitration, so not @Published.
+    private(set) var pageOwnsGestures = false
+    /// [FEAT-261102-02] For the current touch: whether it landed in an inner
+    /// scroller that is not at its top. nil until the page answers; each
+    /// touch starts unknown, so a late answer is never the last touch's.
+    /// Read synchronously by the dismiss arbitration, so not @Published.
+    private(set) var touchInScrolledContainer: Bool?
+
+    /// [FEAT-261102-02] UIKit has a new touch; the page's answer follows.
+    func noteTouchBegan() { touchInScrolledContainer = nil }
+
     private var observations: [NSKeyValueObservation] = []
+    /// [FEAT-261108-03] Whether `setDesktopMode(true)` is in effect, so a
+    /// floating window can go back to the mobile site when it shrinks.
+    private(set) var desktopModeActive = false
 
     /// Pending navigation request — deferred until `startIfNeeded()` is
     /// called by the hosting SwiftUI view in `.onAppear`. See the comment
@@ -53,6 +71,8 @@ final class WebViewHolder: NSObject, ObservableObject {
         // BrowserUseManager so minis:// HTML opened from chat (which routes
         // through this holder, not the agent browser) can print too.
         config.userContentController.addUserScript(BrowserUseManager.printBridgeScript())
+        config.userContentController.addUserScript(
+            WKUserScript(source: WebPreviewPageScript.source, injectionTime: .atDocumentStart, forMainFrameOnly: false))
 
         if localFile {
             let prefs = config.preferences
@@ -93,6 +113,7 @@ final class WebViewHolder: NSObject, ObservableObject {
             WeakScriptMessageHandler(self),
             name: BrowserUseManager.printMessageHandlerName
         )
+        config.userContentController.add(WeakScriptMessageHandler(self), name: WebPreviewPageScript.handlerName)
 
         // Follow whatever the user picked in Browser Settings, using the
         // same UserDefaults keys as `BrowserTabPool.init`. Without this
@@ -222,6 +243,7 @@ final class WebViewHolder: NSObject, ObservableObject {
     /// user's configured Browser Settings profile. Reloads the page so the
     /// server-side UA sniffing actually re-runs.
     func setDesktopMode(_ enabled: Bool) {
+        desktopModeActive = enabled
         if enabled {
             webView.customUserAgent = UserAgentProfile.desktopSafari.userAgentString
         } else {
@@ -255,10 +277,137 @@ extension WebViewHolder {
 extension WebViewHolder: WKScriptMessageHandler {
     func userContentController(_ userContentController: WKUserContentController,
                                didReceive message: WKScriptMessage) {
+        if message.name == WebPreviewPageScript.handlerName {
+            handlePageMessage(message.body)
+            return
+        }
         guard message.name == BrowserUseManager.printMessageHandlerName else { return }
         printPage()
     }
+
+    /// [FIX-261102-06] Page errors reach the app log (a page that failed to
+    /// run was otherwise silent), and a page that takes over touches gets them.
+    private func handlePageMessage(_ body: Any) {
+        guard let m = body as? [String: Any], let kind = m["kind"] as? String else { return }
+        switch kind {
+        case "log":
+            let level = m["level"] as? String ?? "?"
+            webPreviewLogger.warning("[WebPage] \(level): \(m["text"] as? String ?? "")")
+        case "gestures":
+            webPreviewLogger.info("[WebPage] page owns its gestures (\(m["why"] as? String ?? "?"))")
+            setPageOwnsGestures(true)
+        case "touch":
+            touchInScrolledContainer = m["innerScrolled"] as? Bool
+        default:
+            break
+        }
+    }
+
+    /// A swipe from the edge of a page that drags must stay the page's.
+    private func setPageOwnsGestures(_ owns: Bool) {
+        pageOwnsGestures = owns
+        webView.allowsBackForwardNavigationGestures = !owns
+    }
 }
+
+// BEGIN WebPreviewPageScript
+/// [FIX-261102-06] Runs in every preview page before the page's own scripts.
+///
+/// Reports errors, and whether the page handles touches itself, so the native
+/// gestures can step aside. A page counts when it says so in a way the browser
+/// honours: `touch-action: none`, a touch listener that can cancel, or a
+/// `gesturechange` listener. A pointer listener alone does not: without
+/// `touch-action: none` the browser takes the drag from it anyway, and buttons
+/// use them. The claim is per page: a new navigation starts unclaimed.
+enum WebPreviewPageScript {
+    static let handlerName = "minisPreviewPage"
+    static let source = #"""
+(function () {
+    var handler = window.webkit && webkit.messageHandlers && webkit.messageHandlers.minisPreviewPage;
+    if (!handler || window.__minisPreviewPage) { return; }
+    window.__minisPreviewPage = true;
+    function post(m) { try { handler.postMessage(m); } catch (e) {} }
+
+    var logged = 0;
+    function log(level, text) {
+        if (logged >= 50) { return; }
+        logged += 1;
+        post({ kind: 'log', level: level, text: String(text).slice(0, 500) });
+    }
+    var consoleError = console.error;
+    console.error = function () {
+        try { log('console.error', Array.prototype.map.call(arguments, String).join(' ')); } catch (e) {}
+        return consoleError.apply(this, arguments);
+    };
+    // Capturing: a script or image that fails to load does not bubble.
+    addEventListener('error', function (e) {
+        var t = e.target;
+        log('error', e.message ? e.message + ' (' + e.filename + ':' + e.lineno + ')'
+                               : 'failed to load ' + ((t && (t.src || t.href)) || 'a resource'));
+    }, true);
+    addEventListener('unhandledrejection', function (e) {
+        log('rejection', (e.reason && e.reason.message) || e.reason);
+    });
+
+    var claimed = false;
+    function claim(why) {
+        if (claimed) { return; }
+        claimed = true;
+        post({ kind: 'gestures', why: why });
+    }
+    function ownsTouches(el) {
+        return el && el.nodeType === 1 && getComputedStyle(el).touchAction === 'none';
+    }
+    var add = EventTarget.prototype.addEventListener;
+    EventTarget.prototype.addEventListener = function (type, listener, options) {
+        try {
+            var passive = options && typeof options === 'object' ? options.passive : undefined;
+            // On window and document Safari makes touch listeners passive unless told otherwise.
+            var root = this === window || this === document;
+            var active = passive === false || (passive === undefined && !root);
+            if ((type === 'touchmove' || type === 'touchstart') && active) { claim(type + ' listener'); }
+            if (type === 'gesturechange') { claim('gesturechange listener'); }
+        } catch (e) {}
+        return add.apply(this, arguments);
+    };
+    function scan() {
+        var all = document.getElementsByTagName('*');
+        for (var i = 0; i < all.length && i < 3000; i++) {
+            if (ownsTouches(all[i])) { claim('touch-action: none'); return; }
+        }
+    }
+    add.call(window, 'load', function () { scan(); setTimeout(scan, 1000); });
+    // Set later, from script: seen at the first touch on it, for the next drag.
+    add.call(window, 'pointerdown', function (e) {
+        for (var el = e.target; el && !claimed; el = el.parentElement) {
+            if (ownsTouches(el)) { claim('touch-action: none'); }
+        }
+    }, true);
+
+    // Whether a touch landed in something that scrolls by itself and is not
+    // at its top, for the sheet's pull-down. The top document's own scroller
+    // is the web view's scroll view, which the app reads directly; in a frame
+    // it is an inner scroller like any other.
+    function inScrolledContainer(target) {
+        var page = window === window.top ? document.scrollingElement : null;
+        for (var el = target; el && el.nodeType === 1; el = el.parentElement) {
+            if (el === page || el.scrollTop <= 0 || el.scrollHeight <= el.clientHeight) { continue; }
+            var y = getComputedStyle(el).overflowY;
+            if (y === 'auto' || y === 'scroll') { return true; }
+        }
+        return false;
+    }
+    function reportTouch(e) {
+        var inner = false;
+        try { inner = inScrolledContainer(e.target); } catch (err) {}
+        post({ kind: 'touch', innerScrolled: inner });
+    }
+    add.call(window, 'touchstart', reportTouch, { capture: true, passive: true });
+    add.call(window, 'pointerdown', reportTouch, { capture: true, passive: true });
+})();
+"""#
+}
+// END WebPreviewPageScript
 
 // MARK: - Shared "More" menu
 
@@ -283,6 +432,8 @@ struct WebPreviewMoreMenu: View {
     /// the entry is hidden (Safari shortcut sheets aren't reachable from
     /// inside our app anyway).
     var onAddToHomeScreen: (() -> Void)? = nil
+    /// [FEAT-261108-03] Moves the page into a floating window; nil hides it.
+    var onFloat: (() -> Void)? = nil
 
     var body: some View {
         Menu {
@@ -311,6 +462,13 @@ struct WebPreviewMoreMenu: View {
                     onCollapse()
                 } label: {
                     Label(AppLocalized("Exit Fullscreen"), systemImage: "arrow.down.right.and.arrow.up.left")
+                }
+            }
+            if let onFloat {
+                Button {
+                    onFloat()
+                } label: {
+                    Label(AppLocalized("Floating Window"), systemImage: "pip.enter")
                 }
             }
             if let onAddToHomeScreen {
@@ -382,6 +540,8 @@ extension WebViewHolder: WKNavigationDelegate {
     // after a response started. A real load starting/finishing clears it.
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         if loadError != nil { loadError = nil }
+        // [FIX-261102-06] The next page says for itself.
+        if pageOwnsGestures { setPageOwnsGestures(false) }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -520,10 +680,22 @@ extension WebViewHolder: WKUIDelegate {
 }
 
 /// Thin representable that places an existing WKWebView into SwiftUI without re-creating it.
+/// [FEAT-261108-05] A slot of WebViewPlacement, the one owner of web view
+/// moves, so a preview, its full-screen form and a floating window never
+/// fight over the same WKWebView.
 struct ReusableWebView: UIViewRepresentable {
     let webView: WKWebView
-    func makeUIView(context: Context) -> WKWebView { webView }
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
+    func makeUIView(context: Context) -> WebViewSlotView {
+        let slot = WebViewSlotView(kind: .sheet, webView: webView)
+        WebViewPlacement.shared.claim(slot)
+        return slot
+    }
+    func updateUIView(_ uiView: WebViewSlotView, context: Context) {
+        WebViewPlacement.shared.claim(uiView)
+    }
+    static func dismantleUIView(_ uiView: WebViewSlotView, coordinator: ()) {
+        WebViewPlacement.shared.release(uiView)
+    }
 }
 
 // MARK: - Sheet dismiss arbitration (gesture layer, synchronous)
@@ -552,11 +724,16 @@ struct ReusableWebView: UIViewRepresentable {
 /// A pull-down that STARTS on the nav bar (outside the web view) is left to the
 /// original delegate → the sheet still dismisses there; the toolbar xmark and
 /// the "…" menu Close are unaffected.
+///
+/// [FEAT-261102-02] A touch on the page no longer always stays with the page:
+/// see `SheetPullRules`.
 final class SheetDismissArbiter: NSObject, UIGestureRecognizerDelegate {
     private weak var webView: WKWebView?
     private weak var dismissPan: UIPanGestureRecognizer?
     private weak var originalDelegate: UIGestureRecognizerDelegate?
     private var retries = 0
+    /// What the page says about its touches, for `SheetPullRules`.
+    weak var holder: WebViewHolder?
 
     func attach(to webView: WKWebView) {
         self.webView = webView
@@ -629,7 +806,7 @@ final class SheetDismissArbiter: NSObject, UIGestureRecognizerDelegate {
             // Synchronous veto: if the touch is inside the live web content,
             // the page owns this gesture — don't let the sheet dismiss begin.
             let loc = gestureRecognizer.location(in: webView)
-            if webView.bounds.contains(loc) {
+            if webView.bounds.contains(loc), !allowsDismiss(webView: webView) {
                 return false
             }
         }
@@ -640,6 +817,18 @@ final class SheetDismissArbiter: NSObject, UIGestureRecognizerDelegate {
             return originalDelegate.gestureRecognizerShouldBegin?(gestureRecognizer) ?? true
         }
         return true
+    }
+
+    private func allowsDismiss(webView: WKWebView) -> Bool {
+        guard let pan = dismissPan, let holder else { return false }
+        let velocity = pan.velocity(in: webView), moved = pan.translation(in: webView)
+        return SheetPullRules.allowsDismiss(
+            pageOwnsGestures: holder.pageOwnsGestures,
+            direction: SheetPullRules.Pull(velocityX: velocity.x, velocityY: velocity.y,
+                                           movedX: moved.x, movedY: moved.y),
+            contentOffsetY: webView.scrollView.contentOffset.y,
+            adjustedTopInset: webView.scrollView.adjustedContentInset.top,
+            touchInScrolledContainer: holder.touchInScrolledContainer)
     }
 
     // Forward the other delegate callbacks the system relies on, so chaining
@@ -662,24 +851,76 @@ final class SheetDismissArbiter: NSObject, UIGestureRecognizerDelegate {
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldReceive touch: UITouch) -> Bool {
-        originalDelegate?.gestureRecognizer?(gestureRecognizer, shouldReceive: touch) ?? true
+        // [FEAT-261102-02] Before the touch can reach the page.
+        if gestureRecognizer === dismissPan { holder?.noteTouchBegan() }
+        return originalDelegate?.gestureRecognizer?(gestureRecognizer, shouldReceive: touch) ?? true
     }
 }
+
+// BEGIN SheetPullRules
+/// [FEAT-261102-02] Who gets a pull that starts on a previewed page: the sheet
+/// or the page. The page comes first, and the sheet gets what the page would
+/// have no use for:
+///
+/// 1. A page that handles its own touches (a 3D view, a map) keeps them all.
+/// 2. A downward pull with the page at its top, and nothing under the finger
+///    still able to scroll up, closes the sheet.
+/// 3. Everything else is the page's: mid-page, an upward or sideways drag, an
+///    inner scroller (a chat, a code block) away from its top.
+///
+/// `touchInScrolledContainer` is nil when the page's answer has not arrived:
+/// that goes to the page too, as a lost pull costs less than a closed sheet.
+enum SheetPullRules {
+    /// Slack on "at the top": a page at rest can sit a fraction of a point off.
+    static let topTolerance: CGFloat = 1
+
+    /// A pull. The velocity says the direction; at the very start of a
+    /// gesture it can still be zero, and then the distance moved does.
+    struct Pull {
+        var velocityX: CGFloat, velocityY: CGFloat
+        var movedX: CGFloat, movedY: CGFloat
+
+        var isDownward: Bool {
+            let useVelocity = velocityX != 0 || velocityY != 0
+            let x = useVelocity ? velocityX : movedX
+            let y = useVelocity ? velocityY : movedY
+            return y > 0 && y >= abs(x)
+        }
+    }
+
+    static func isAtTop(contentOffsetY: CGFloat, adjustedTopInset: CGFloat) -> Bool {
+        contentOffsetY <= -adjustedTopInset + topTolerance
+    }
+
+    static func allowsDismiss(pageOwnsGestures: Bool,
+                              direction: Pull,
+                              contentOffsetY: CGFloat,
+                              adjustedTopInset: CGFloat,
+                              touchInScrolledContainer: Bool?) -> Bool {
+        if pageOwnsGestures { return false }
+        guard direction.isDownward,
+              isAtTop(contentOffsetY: contentOffsetY, adjustedTopInset: adjustedTopInset) else { return false }
+        return touchInScrolledContainer == false
+    }
+}
+// END SheetPullRules
 
 /// Installs a `SheetDismissArbiter` on the shared WKWebView's sheet dismiss pan.
 /// Zero-size overlay — purely a hook onto the presentation gesture layer.
 struct WebViewDismissArbiterGate: UIViewRepresentable {
-    let webView: WKWebView
+    let holder: WebViewHolder
 
     func makeCoordinator() -> SheetDismissArbiter { SheetDismissArbiter() }
 
     func makeUIView(context: Context) -> UIView {
-        context.coordinator.attach(to: webView)
+        context.coordinator.holder = holder
+        context.coordinator.attach(to: holder.webView)
         return UIView(frame: .zero)
     }
 
     func updateUIView(_ uiView: UIView, context: Context) {
-        context.coordinator.attach(to: webView)
+        context.coordinator.holder = holder
+        context.coordinator.attach(to: holder.webView)
     }
 
     static func dismantleUIView(_ uiView: UIView, coordinator: SheetDismissArbiter) {
@@ -704,8 +945,10 @@ struct MinisSafariView: View {
 
     @State private var showShareSheet: Bool = false
 
-    init(url: URL, localFile: Bool, onCollapse: (() -> Void)? = nil) {
-        _holder = StateObject(wrappedValue: WebViewHolder(url: url, localFile: localFile))
+    /// [FEAT-261108-03 G11] `holder`: a floating window's page, opened again
+    /// from its icon in full screen - the same web view, no reload.
+    init(url: URL, localFile: Bool, onCollapse: (() -> Void)? = nil, holder: WebViewHolder? = nil) {
+        _holder = StateObject(wrappedValue: holder ?? WebViewHolder(url: url, localFile: localFile))
         self.shareURL = url
         self.isLocalFile = localFile
         self.onCollapse = onCollapse
@@ -763,6 +1006,16 @@ struct MinisSafariView: View {
                     exitFullscreen(returnToSheet: true)
                 } label: {
                     Label(AppLocalized("Exit Fullscreen"), systemImage: "arrow.down.right.and.arrow.up.left")
+                }
+            }
+            // [FEAT-261108-03] Full screen -> floating window, same web view.
+            if FloatingWindowStore.shared.canFloatInActiveChat {
+                Button {
+                    let content = FloatingWebContent(holder: holder, url: shareURL, isLocalFile: isLocalFile)
+                    content.opensFullScreen = true   // [G11] reopens in full screen
+                    if FloatingWindowStore.shared.openInActiveChat(content, after: 0.45) { dismiss() }
+                } label: {
+                    Label(AppLocalized("Floating Window"), systemImage: "pip.enter")
                 }
             }
             Button {
@@ -846,12 +1099,17 @@ struct MinisLinkPreviewView: View {
     @StateObject private var holder: WebViewHolder
     @State private var showShareSheet = false
     @State private var desktopMode: Bool = false
+    /// [FEAT-261108-03] A long pull-down floats the page (FloatingPullRules).
+    @StateObject private var pull = FloatingSheetPullState()
 
-    init(url: URL, browserPool: BrowserTabPool?, onExpand: ((WebViewHolder) -> Void)? = nil) {
+    /// [FEAT-261108-03 G10] `holder`: a floating window's page, opened again
+    /// from its icon - the same web view, no reload.
+    init(url: URL, browserPool: BrowserTabPool?, onExpand: ((WebViewHolder) -> Void)? = nil,
+         holder: WebViewHolder? = nil) {
         self.url = url
         self.browserPool = browserPool
         self.onExpand = onExpand
-        _holder = StateObject(wrappedValue: WebViewHolder(url: url, localFile: false))
+        _holder = StateObject(wrappedValue: holder ?? WebViewHolder(url: url, localFile: false))
     }
 
     var body: some View {
@@ -862,7 +1120,7 @@ struct MinisLinkPreviewView: View {
                 // layer (synchronous, no SwiftUI round-trip) so a fast flick
                 // inside the content can't be hijacked into a dismiss.
                 .background(
-                    WebViewDismissArbiterGate(webView: holder.webView)
+                    WebViewDismissArbiterGate(holder: holder)
                         .frame(width: 0, height: 0)
                 )
                 // [T-ios-webview-error-ui] Safari-style error overlay + Retry.
@@ -872,6 +1130,12 @@ struct MinisLinkPreviewView: View {
                     }
                 }
                 .onAppear { holder.startIfNeeded() }
+                // [FEAT-261108-03] Pull down to float: the pull's length,
+                // its hint, and the float when the sheet goes away after one.
+                .background(FloatingSheetPullGate(state: pull).frame(width: 0, height: 0))
+                .overlay(alignment: .top) { FloatingPullHint(hint: pull.hint).padding(.top, 8) }
+                .onDisappear { if pull.consumeFloatOnDismiss() { floatAfterPull() } }
+                .onAppear { pull.onArmedButStayed = { floatPage() } }
                 // Only ignore the keyboard inset — keeping the top safe area
                 // so the NavigationStack's navigation bar reliably pushes
                 // page content down instead of floating over it. Used to be
@@ -888,8 +1152,16 @@ struct MinisLinkPreviewView: View {
                 .toolbarBackground(.visible, for: .navigationBar)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button { dismiss() } label: {
+                        Button { pull.disarm(); dismiss() } label: {
                             Image(systemName: "xmark")
+                        }
+                    }
+                    if canFloat {
+                        ToolbarItem(placement: .primaryAction) {
+                            Button { floatPage() } label: {
+                                Image(systemName: "pip.enter")
+                            }
+                            .accessibilityLabel(AppLocalized("Floating Window"))
                         }
                     }
                     ToolbarItem(placement: .primaryAction) {
@@ -899,7 +1171,8 @@ struct MinisLinkPreviewView: View {
                             allowOpenInSafari: true,
                             desktopMode: $desktopMode,
                             showShareSheet: $showShareSheet,
-                            onExpand: { onExpand?(holder) }
+                            onExpand: { onExpand?(holder) },
+                            onFloat: canFloat ? { floatPage() } : nil
                         )
                     }
                 }
@@ -921,5 +1194,21 @@ struct MinisLinkPreviewView: View {
         .sheet(isPresented: $showShareSheet) {
             MinisShareSheet(url: url)
         }
+    }
+
+    /// [FEAT-261108-03] Offered only in a local chat with floating windows on;
+    /// a remote chat keeps the sheet.
+    private var canFloat: Bool { FloatingWindowStore.shared.canFloatInActiveChat }
+
+    /// The sheet goes away and the same web view moves into a floating window.
+    private func floatPage() {
+        let content = FloatingWebContent(holder: holder, url: url, isLocalFile: false)
+        if FloatingWindowStore.shared.openInActiveChat(content, after: 0.45) { dismiss() }
+    }
+
+    /// The sheet was pulled away: it is already gone, so the page moves now.
+    private func floatAfterPull() {
+        let content = FloatingWebContent(holder: holder, url: url, isLocalFile: false)
+        FloatingWindowStore.shared.openInActiveChat(content, after: 0.1)
     }
 }

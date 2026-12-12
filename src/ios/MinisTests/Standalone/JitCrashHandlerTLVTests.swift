@@ -141,5 +141,73 @@ check("bss canaries set at install and checked on a timer, logged once",
 check("JIT recovery path unchanged",
       kernel.contains("uc->uc_mcontext->__ss.__pc = (uint64_t)jit_crash_trampoline;") && kernel.contains("=== iSH GUEST CRASH: signal %d ==="))
 
+// [FIX-261104-35] Crash 2026-11-04 16:45: a Swift cooperative thread (NOT the
+// main thread) faulted re-initialising StreamStallWatchdog.Waiter's zeroed
+// metadata, and jit_crash_handler+124 jumped to PC 0 with x0 = the in_jit TLV
+// descriptor, x8 = 0. The main-thread early-out above did not cover it.
+print("\n4. TlvThunkGuard (compiled from ISHKernel.m)")
+if let guardBlock = between(kernel, "// BEGIN TlvThunkGuard", "// END TlvThunkGuard") {
+    let tlvProgram = """
+    #include <stdio.h>
+    #include <stdbool.h>
+    #include <signal.h>
+    #include <string.h>
+    #include <unistd.h>
+    #include <pthread.h>
+    __thread volatile int tv_flag;
+    __thread volatile long tv_other;
+    \(guardBlock)
+    static bool intact(void) {
+        const struct tlv_descriptor_view *const d[] = { TLV_DESCRIPTOR_OF(tv_flag), TLV_DESCRIPTOR_OF(tv_other) };
+        return tlv_descriptors_intact(d, 2);
+    }
+    /* The handler's order: check the thunks, and only then read TLS. */
+    static void handler(int sig, siginfo_t *info, void *ctx) {
+        if (!intact()) _exit(42);     /* forwarded: the real fault is kept */
+        _exit(tv_flag ? 43 : 44);     /* would have called the thunk */
+    }
+    static void *worker(void *arg) {
+        tv_flag = 1;
+        printf("R before=%d\\n", intact());
+        fflush(stdout);
+        /* What the crash showed: the descriptor's thunk word reads 0. */
+        struct tlv_descriptor_view *d = (struct tlv_descriptor_view *)TLV_DESCRIPTOR_OF(tv_other);
+        d->thunk = NULL;
+        printf("R after=%d\\n", intact());
+        fflush(stdout);
+        *(volatile int *)arg = 1;     /* SIGSEGV on this (non-main) thread */
+        return NULL;
+    }
+    int main(void) {
+        struct sigaction sa; memset(&sa, 0, sizeof sa);
+        sa.sa_sigaction = handler; sa.sa_flags = SA_SIGINFO;
+        sigaction(SIGSEGV, &sa, NULL); sigaction(SIGBUS, &sa, NULL);
+        pthread_t t; pthread_create(&t, NULL, worker, NULL); pthread_join(t, NULL);
+        return 0;
+    }
+    """
+    let tsrc = tmp.appendingPathComponent("tlv.c"), tbin = tmp.appendingPathComponent("tlv")
+    try? tlvProgram.write(to: tsrc, atomically: true, encoding: .utf8)
+    let (tc, tcOut) = run("/usr/bin/xcrun", ["clang", "-O1", "-arch", "arm64", tsrc.path, "-o", tbin.path])
+    check("TlvThunkGuard block compiles standalone (arm64)", tc == 0)
+    if tc != 0 { print(tcOut) }
+    let (status, tout) = run(tbin.path, [])
+    check("thunks intact on a live thread", tout.contains("R before=1"))
+    check("a zeroed thunk is detected without calling it", tout.contains("R after=0"))
+    check("a fault after the wipe is forwarded, not a jump to PC 0 (exit 42)", status == 42)
+} else {
+    check("TlvThunkGuard block found", false)
+}
+// [FIX-261107-06] Now also every TLV descriptor of the image (minis_tlv_state).
+let tlvGuardIdx = handler.range(of: "if (!jit_handler_tlv_intact() || minis_tlv_state() == 0) {")?.lowerBound
+check("every thread: the thunk check runs after the main-thread forward and before in_jit",
+      mainIdx != nil && tlvGuardIdx != nil && tlvIdx != nil && mainIdx! < tlvGuardIdx! && tlvGuardIdx! < tlvIdx!)
+let intactFn = between(kernel, "static bool jit_handler_tlv_intact(void) {", "\n}\n") ?? ""
+for v in ["in_jit", "jit_frame", "jit_saved_pc", "jit_last_host_fault", "jit_last_x7", "jit_last_x10", "jit_crash_count", "ish_thread_marker"] {
+    check("the check covers `\(v)`", intactFn.contains("TLV_DESCRIPTOR_OF(\(v))"))
+}
+check("the canary timer logs a zeroed thunk once",
+      kernel.contains("if (!tlv_reported && !jit_handler_tlv_intact()) {") && kernel.contains("[BssCanary] ⚠️ __thread_vars TLV descriptor thunk(s) read 0"))
+
 print(failures == 0 ? "\n✅ ALL PASSED" : "\n❌ \(failures) FAILED")
 exit(failures == 0 ? 0 : 1)

@@ -181,6 +181,13 @@ static int reminders_handler(int argc, char **argv,
 
     BOOL compact = noff_has_flag(argc, argv, "--compact");
     BOOL quiet = noff_has_flag(argc, argv, "-q") || noff_has_flag(argc, argv, "--quiet");
+    // [FEAT-261030-05] Its commands are CalendarOffload's calendar_cmd_*
+    // helpers, so it accepts what they read.
+    {
+        int bad = noff_reject_unknown_options(argc, argv, TOOL_NAME, noff_get_subcommand(argc, argv) ?: @"unknown",
+                                              calendar_known_options(), stdout_fd, compact, quiet);
+        if (bad >= 0) return bad;
+    }
 
     NSString *subcmd = noff_get_subcommand(argc, argv);
     if (!subcmd) {
@@ -192,20 +199,24 @@ static int reminders_handler(int argc, char **argv,
         return NOFF_EXIT_INVALID_ARGS;
     }
 
-    if ([subcmd isEqualToString:@"list"])     return calendar_cmd_reminders(argc, argv, stdout_fd, compact, quiet);
-    if ([subcmd isEqualToString:@"lists"])    return calendar_cmd_reminder_lists(argc, argv, stdout_fd, compact, quiet);   // [T-issue282-list-id]
-    if ([subcmd isEqualToString:@"read"])     return calendar_cmd_read_reminder(argc, argv, stdout_fd, compact, quiet);    // [T-issue282-read-by-id]
-    if ([subcmd isEqualToString:@"create"])   return calendar_cmd_remind(argc, argv, stdout_fd, stderr_fd, compact, quiet);
-    if ([subcmd isEqualToString:@"update"])   return calendar_cmd_update_reminder(argc, argv, stdout_fd, compact, quiet);
-    if ([subcmd isEqualToString:@"complete"]) return calendar_cmd_complete_reminder(argc, argv, stdout_fd, compact, quiet);
-    if ([subcmd isEqualToString:@"delete"])   return calendar_cmd_delete_reminder(argc, argv, stdout_fd, compact, quiet);
+    // [T-calendar-store-serial] Shares the one lock with apple-calendar: both
+    // tools use the same EKEventStore.
+    return calendar_store_serialized(TOOL_NAME, subcmd, stdout_fd, compact, quiet, ^int{
+        if ([subcmd isEqualToString:@"list"])     return calendar_cmd_reminders(argc, argv, stdout_fd, compact, quiet);
+        if ([subcmd isEqualToString:@"lists"])    return calendar_cmd_reminder_lists(argc, argv, stdout_fd, compact, quiet);   // [T-issue282-list-id]
+        if ([subcmd isEqualToString:@"read"])     return calendar_cmd_read_reminder(argc, argv, stdout_fd, compact, quiet);    // [T-issue282-read-by-id]
+        if ([subcmd isEqualToString:@"create"])   return calendar_cmd_remind(argc, argv, stdout_fd, stderr_fd, compact, quiet);
+        if ([subcmd isEqualToString:@"update"])   return calendar_cmd_update_reminder(argc, argv, stdout_fd, compact, quiet);
+        if ([subcmd isEqualToString:@"complete"]) return calendar_cmd_complete_reminder(argc, argv, stdout_fd, compact, quiet);
+        if ([subcmd isEqualToString:@"delete"])   return calendar_cmd_delete_reminder(argc, argv, stdout_fd, compact, quiet);
 
-    noff_emit_help(stderr_fd, HELP_TEXT);
-    NSDictionary *err = noff_json_error(TOOL_NAME, subcmd,
-                                         NOFF_ERR_INVALID_ARGS,
-                                         [NSString stringWithFormat:@"Unknown command '%@'. Valid commands: list, lists, read, create, update, complete, delete. Use --help for details.", subcmd]);
-    noff_emit_json(stdout_fd, err, compact, quiet);
-    return NOFF_EXIT_INVALID_ARGS;
+        noff_emit_help(stderr_fd, HELP_TEXT);
+        NSDictionary *err = noff_json_error(TOOL_NAME, subcmd,
+                                             NOFF_ERR_INVALID_ARGS,
+                                             [NSString stringWithFormat:@"Unknown command '%@'. Valid commands: list, lists, read, create, update, complete, delete. Use --help for details.", subcmd]);
+        noff_emit_json(stdout_fd, err, compact, quiet);
+        return NOFF_EXIT_INVALID_ARGS;
+    });
 }
 
 void reminders_offload_register(void) {

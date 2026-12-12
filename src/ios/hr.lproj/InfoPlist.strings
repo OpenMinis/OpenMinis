@@ -1,7 +1,7 @@
 /* Info.plist permission strings — Hrvatski */
 
-"NSLocationWhenInUseUsageDescription" = "Minis koristi tvoju lokaciju kako bi u povijesti sesija zabilježio gdje su agentske sesije pokrenute.";
-"NSLocationAlwaysAndWhenInUseUsageDescription" = "Minis koristi lokaciju u pozadini kako bi agentski zadaci nastavili raditi dok je aplikacija u pozadini. Podaci o lokaciji koriste se isključivo za bilježenje povijesti sesija.";
+"NSLocationWhenInUseUsageDescription" = "Minis koristi tvoju lokaciju kad je zadatku potrebna, primjerice za provjeru vremenske prognoze, pronalaženje obližnjih mjesta ili planiranje rute. Tvoja se lokacija šalje samo pružatelju AI usluge kojeg si odabrao za taj razgovor.";
+"NSLocationAlwaysAndWhenInUseUsageDescription" = "Dopusti aplikaciji Minis da koristi tvoju lokaciju dok se zadaci izvode u pozadini, primjerice zakazani zadaci kojima je potrebna tvoja trenutna lokacija, poput podsjetnika na vremensku prognozu. Tvoja se lokacija šalje samo pružatelju AI usluge kojeg si odabrao.";
 "NSCalendarsUsageDescription" = "Minis koristi pristup Kalendaru kako bi AI agent mogao provjeriti tvoj raspored i dostupnost te u tvoje ime stvarati događaje.";
 "NSCalendarsFullAccessUsageDescription" = "Minis koristi pristup Kalendaru kako bi AI agent mogao provjeriti tvoj raspored i dostupnost te u tvoje ime stvarati događaje.";
 "NSRemindersUsageDescription" = "Minis koristi pristup Podsjetnicima kako bi AI agent mogao pretraživati i u tvoje ime stvarati podsjetnike.";

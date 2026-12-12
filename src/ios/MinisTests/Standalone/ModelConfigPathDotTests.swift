@@ -273,7 +273,7 @@ check("the legacy decoder exists", src.contains("private static func decodeLegac
 check("decode is a single-pass scan", src.contains("var it = segment.makeIterator()"))
 check("no encoder is left in the app (paths are raw)", !src.contains("pathSegment"))
 checkEq("every field path interpolates the raw id",
-        src.components(separatedBy: "path: \"models.\\(id).").count - 1, 12)
+        src.components(separatedBy: "path: \"models.\\(id).").count - 1, 14)   // +2: temperatureOverride, topPOverride
 check("childIds publishes raw ids", src.contains("modelEntries.map(\\.id)"))
 check("add() returns the raw id", src.contains("        return entry.id\n"))
 check("lookup tries the raw id before decoding",

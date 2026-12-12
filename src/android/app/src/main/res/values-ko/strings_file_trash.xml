@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261121-07] The Trash for files the assistant deletes in a protected
+     folder: the dialog's extra wording, Settings > Storage > Trash, the page
+     that lists what is in it, and the confirmation for the `trash` command. -->
+<resources>
+    <string name="file_trash_title_cannot">휴지통으로 이동할 수 없음</string>
+    <string name="file_trash_consequence_cannot">이 파일들은 휴지통에 넣을 수 없습니다(공간이 없거나, 한도를 초과했거나, 하드 링크이거나, 복사에 실패했습니다). 허용하면 영구적으로 삭제됩니다.</string>
+    <string name="file_trash_consequence_trash">허용된 파일은 휴지통으로 이동하며 %1$s 동안 보관됩니다.</string>
+    <string name="file_trash_consequence_cross">이 폴더는 앱 자체 저장 공간 밖에 있습니다. 파일이 휴지통으로 복사되므로 시간이 걸릴 수 있습니다.</string>
+    <string name="file_trash_move">휴지통으로 이동</string>
+    <string name="file_trash_delete_permanently">영구 삭제</string>
+    <plurals name="file_trash_days">
+        <item quantity="other">%d일</item>
+    </plurals>
+    <plurals name="file_trash_items">
+        <item quantity="other">%d개 항목</item>
+    </plurals>
+    <string name="file_trash_header">휴지통</string>
+    <string name="file_trash_keep_for">보관 기간</string>
+    <string name="file_trash_size_limit">크기 제한</string>
+    <string name="file_trash_no_limit">제한 없음</string>
+    <string name="file_trash_in_trash">휴지통 내용</string>
+    <string name="file_trash_empty_state">비어 있음</string>
+    <string name="file_trash_items_size">%1$s · %2$s</string>
+    <string name="file_trash_empty_button">휴지통 비우기</string>
+    <string name="file_trash_any_size">크기 제한 없음</string>
+    <string name="file_trash_footer">켜면 보호된 폴더에서 어시스턴트가 삭제한 파일은 삭제를 허용한 후 이곳으로 이동하고, 위 기간이 지나거나 휴지통이 크기 제한을 넘으면 완전히 삭제됩니다. 외부 폴더의 파일은 앱 자체 저장 공간으로 복사되므로 시간과 공간이 필요합니다. 크기 제한은 이 파일에도 적용되며, %1$s를 넘는 파일은 복사되지 않고 영구 삭제할지 묻습니다. 휴지통은 이 기기에만 있으며 백업에 포함되지 않습니다.</string>
+    <string name="file_trash_turn_off_title">휴지통을 끌까요?</string>
+    <string name="file_trash_turn_off_message">휴지통에 %1$s이(가) 있습니다. 앞으로 삭제하는 파일은 보관되지 않습니다.</string>
+    <string name="file_trash_turn_off_keep">만료될 때까지 파일 유지</string>
+    <string name="file_trash_turn_off_empty">지금 휴지통 비우기</string>
+    <string name="file_trash_empty_title">휴지통을 비울까요?</string>
+    <string name="file_trash_empty_message">%1$s이(가) 영구적으로 삭제됩니다. 이 작업은 되돌릴 수 없습니다.</string>
+    <string name="file_trash_group_time">시간</string>
+    <string name="file_trash_group_asker">요청자</string>
+    <string name="file_trash_group_folder">폴더</string>
+    <string name="file_trash_deleted_files">삭제된 파일</string>
+    <string name="file_trash_is_empty">휴지통이 비어 있습니다.</string>
+    <string name="file_trash_ended_chat">종료된 채팅</string>
+    <string name="file_trash_unknown">알 수 없음</string>
+    <string name="file_trash_batch_title">삭제</string>
+    <string name="file_trash_files">파일</string>
+    <plurals name="file_trash_orphans">
+        <item quantity="other">기록이 없는 파일 %d개(만료될 때까지 보관)</item>
+    </plurals>
+    <string name="file_trash_incomplete">이 명령이 삭제한 항목이 모두 여기에 있지는 않습니다. 일부 파일은 보관할 수 없었습니다.</string>
+    <string name="file_trash_restore">복원</string>
+    <string name="file_trash_restore_all">모두 복원</string>
+    <string name="file_trash_restore_to_shared">공유 폴더로 복원</string>
+    <string name="file_trash_batch_footer">복원하면 파일이 원래 위치로 돌아갑니다. 같은 이름이 이미 있으면 새 이름으로 복원되며 아무것도 덮어쓰지 않습니다. 공유 폴더로 복원하면 /var/minis/shared/Restored from Trash에 저장됩니다.</string>
+    <string name="file_trash_delete_title">영구 삭제할까요?</string>
+    <string name="file_trash_cannot_undo">이 작업은 되돌릴 수 없습니다.</string>
+    <plurals name="file_trash_restored">
+        <item quantity="other">%d개 항목을 복원했습니다.</item>
+    </plurals>
+    <plurals name="file_trash_restored_renamed">
+        <item quantity="other">원래 이름이 이미 사용 중이어서 %d개의 이름이 변경되었습니다.</item>
+    </plurals>
+    <plurals name="file_trash_restore_failed">
+        <item quantity="other">%d개를 복원하지 못했습니다. 원래 폴더가 없거나 공간이 부족합니다. 공유 폴더로 복원을 사용하세요.</item>
+    </plurals>
+    <!-- [FEAT-261121-08] The offer to turn the Trash on, and a long copy's progress. -->
+    <string name="file_trash_turn_on_allow">휴지통 켜고 허용</string>
+    <string name="file_trash_suggest_caption">삭제된 파일은 %1$s 동안 보관되며 설정 › 저장 공간 › 휴지통에서 복원할 수 있습니다.</string>
+    <string name="file_trash_allow_without">이번만 휴지통 없이 허용</string>
+    <string name="file_trash_dont_suggest">휴지통 다시 제안하지 않기</string>
+    <string name="file_trash_now_on">휴지통이 켜졌습니다. 설정 › 저장 공간 › 휴지통에서 관리하세요.</string>
+    <string name="file_trash_moving">휴지통으로 이동 중</string>
+    <string name="file_trash_progress_now">%1$d 완료 · %2$s · 현재 %3$s (%4$s / %5$s)</string>
+    <string name="file_trash_progress">%1$d 완료 · %2$s</string>
+    <string name="file_trash_cli_title">휴지통에서 삭제할까요?</string>
+    <string name="file_trash_cli_message">어시스턴트가 휴지통에서 %1$s(%2$s)을(를) 영구 삭제하도록 요청했습니다. 이 작업은 되돌릴 수 없습니다.</string>
+</resources>

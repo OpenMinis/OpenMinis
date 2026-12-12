@@ -180,7 +180,7 @@ for n in ["static let encryptedReasoningMarker", "static let responsesAPIProvide
           "func convertMessagesResponsesAPI(_ messages: [AgentMessage]) -> [[String: Any]] {", "static func sanitizeResponsesToolPairing(",
           "func flattenChatCompletionsMessages(", "private func convertSingleMessageChatCompletions(",
           "private static func globallyDedupeToolCallIds(", "private static func sanitizeToolCallAdjacency(",
-          "private static func splitResponsesAPIIds(", "private static func capChatId(", "private static func capResponsesId(",
+          "private static func splitResponsesAPIIds(", "private static func capResponsesId(",
           "private static let maxChatCompletionsIdLength", "private static let maxResponsesAPIIdLength"] { emit(decl(OAI, n)) }
 emit("}")
 emit("final class GeminiAgentProvider {\n    let model: LLMModel\n    var toolCallMetadataMap: [String: ToolCallMetadata] = [:]\n    init(model: LLMModel) { self.model = model }")

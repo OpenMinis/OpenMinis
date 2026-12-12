@@ -709,7 +709,8 @@ object CtxScenarios {
                 r.facts["uploads"] = r.session.uploadsDir.list()?.sorted()
                 r.facts["mediaFiles"] = r.session.mediaStore.mediaBaseDir.walkTopDown().count { it.isFile }
                 Expect.eq("uploads after edit + retry", listOf("photo.jpg", "photo_1.jpg"), r.session.uploadsDir.list()?.sorted())
-                Expect.eq("media files after edit + retry", 2, r.session.mediaStore.mediaBaseDir.walkTopDown().count { it.isFile })
+                // [FIX-261121-11] An image keeps no original in the media store.
+                Expect.eq("media files after edit + retry", 0, r.session.mediaStore.mediaBaseDir.walkTopDown().count { it.isFile })
                 for (ph in r.phases) Expect.dims(ph, "1200x900")
                 Expect.textContains(r.live, "/var/minis/attachments/uploads/photo_1.jpg")
             },
@@ -742,15 +743,17 @@ object CtxScenarios {
 
         CtxScenario(
             "C30", "a media file is missing at restart",
-            catalogCurrent = "both platforms drop the image silently, no placeholder (verified)", catalogDesired = "visible placeholder",
+            catalogCurrent = "Android [FIX-261121-11]: an image stored once with both its files gone leaves a placeholder line; iOS drops it silently", catalogDesired = "visible placeholder",
             build = { s -> s.user("Photo", listOf(CtxKit.image("lost.jpg", CtxKit.jpeg(1200, 900), "image/jpeg"))) },
-            beforeRestart = { s, _ -> s.mediaRefs(s.rows.last()).forEach { it.first.delete() } },
+            // The stored copy and the original: nothing of the image is left.
+            beforeRestart = { s, _ -> val row = s.rows.last(); s.mediaRefs(row).forEach { it.first.delete() }; s.originals(row).forEach { it.delete() } },
             current = { r ->
                 Expect.dims(r.live, "1200x900")
-                Expect.noImages(r.restarted!!); Expect.placeholders(r.restarted, 0)
+                Expect.noImages(r.restarted!!)
                 Expect.eq("restart history images", 0, r.restarted.historyImages)
+                Expect.textContains(r.restarted, "it is missing from this device")
             },
-            desired = listOf(CtxDesired("a missing image leaves a visible placeholder", CtxDesired.Kind.GAP, "P-a3") { r ->
+            desired = listOf(CtxDesired("a missing image leaves a visible placeholder", CtxDesired.Kind.HOLDS, "P-a3") { r ->
                 ALL.all { r.restarted!!.placeholders(it).isNotEmpty() || r.restarted.allText(it).contains("missing") }
             }),
         ),
@@ -774,26 +777,32 @@ object CtxScenarios {
             catalogCurrent = "to test", catalogDesired = "no image lost",
             build = { s -> s.user("Keep this photo", listOf(CtxKit.image("keep.jpg", CtxKit.jpeg(1200, 900), "image/jpeg"))) },
             beforeRestart = { s, r ->
-                // Fork on the same device: rows copied, media shared by relative path.
+                // The backup is taken first: it carries the session folder,
+                // never filesDir/media.
+                s.exportSessionFolderTo(java.io.File(s.root, "other-device").apply { mkdirs() })
+                // Fork on the same device: the folder copied, `<sid>/` paths moved.
                 s.duplicate("fork").use { fork ->
                     r.facts["fork.images"] = CtxRequestView.historyImages(fork.history)
-                    // Deleting the SOURCE session wipes its media dirs (MediaStore.deleteSessionMedia).
-                    s.mediaStore.deleteSessionMedia(s.sid)
+                    // Deleting the SOURCE session wipes its media dirs and its folder.
+                    s.deleteFiles()
                     fork.restartOn(s.filesDir)
                     r.facts["fork.imagesAfterSourceDeleted"] = CtxRequestView.historyImages(fork.history)
                 }
             },
-            // Backup → restore on another device: the rows travel, filesDir/media does not.
-            restart = { s -> s.restartOn(java.io.File(s.root, "other-device").apply { mkdirs() }) },
+            // Backup → restore on another device: the rows and the session
+            // folder travel, filesDir/media does not.
+            restart = { s -> s.restartOn(java.io.File(s.root, "other-device")) },
             current = { r ->
                 Expect.dims(r.live, "1200x900")
                 Expect.eq("fork sees the image", 1, r.facts["fork.images"])
-                Expect.eq("fork after the source is deleted", 0, r.facts["fork.imagesAfterSourceDeleted"])
-                Expect.noImages(r.restarted!!); Expect.placeholders(r.restarted, 0)
+                // [FIX-261121-11] The stored copy is in the session folder,
+                // which a duplicate copies and a backup carries.
+                Expect.eq("fork after the source is deleted", 1, r.facts["fork.imagesAfterSourceDeleted"])
+                Expect.dims(r.restarted!!, "1200x900")
             },
             desired = listOf(
-                CtxDesired("a fork keeps its images after the source is deleted", CtxDesired.Kind.GAP, "C32") { r -> r.facts["fork.imagesAfterSourceDeleted"] == 1 },
-                CtxDesired("a backup restore keeps images", CtxDesired.Kind.GAP, "C32") { r -> r.restarted!!.images(A).isNotEmpty() },
+                CtxDesired("a fork keeps its images after the source is deleted", CtxDesired.Kind.HOLDS, "C32") { r -> r.facts["fork.imagesAfterSourceDeleted"] == 1 },
+                CtxDesired("a backup restore keeps images", CtxDesired.Kind.HOLDS, "C32") { r -> r.restarted!!.images(A).isNotEmpty() },
             ),
             note = "Rename: Android has no attachment / session-file rename that rewrites mediaRefs (session id moves only on draft → real), so there is nothing to test.",
         ),

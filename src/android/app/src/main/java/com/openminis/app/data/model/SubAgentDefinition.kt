@@ -309,29 +309,56 @@ object SubAgentRoster {
      *  - the built-in is never touched, and nothing is deleted.
      * The result is normalized (count bound, dense sortOrder).
      */
+    /** [FIX-261116-B-Android] What a restore did with one sub agent of the package. */
+    data class BackupOutcome(val name: String, val outcome: String, val reason: String? = null, val id: String = "")
+
     fun mergeBackup(
         local: List<SubAgentDefinition>,
         incoming: List<SubAgentDefinition>,
         log: ((String) -> Unit)? = null,
+        /** [FIX-261116-B-Android] One entry per incoming agent, for the restore record. */
+        outcomes: MutableList<BackupOutcome>? = null,
     ): BackupMerge {
         val out = local.toMutableList()
         var written = 0
         var skipped = 0
+        // Ids this merge put into the roster, to see which of them survive normalize.
+        val applied = LinkedHashMap<String, Pair<String, String>>()
         for (r in incoming) {
-            if (r.isBuiltIn || r.id == SubAgentDefinition.BUILT_IN_ID) { skipped++; continue }
+            if (r.isBuiltIn || r.id == SubAgentDefinition.BUILT_IN_ID) {
+                skipped++
+                outcomes?.add(BackupOutcome(r.name, "skipped", "the built-in agent is not restored", r.id))
+                continue
+            }
             val at = out.indexOfFirst { it.id == r.id }
             if (at >= 0) {
-                if (r.updatedAt > out[at].updatedAt) { out[at] = r.copy(isBuiltIn = false); written++ } else skipped++
+                if (r.updatedAt > out[at].updatedAt) {
+                    out[at] = r.copy(isBuiltIn = false); written++
+                    applied[r.id] = r.name to "updated"
+                } else {
+                    skipped++
+                    outcomes?.add(BackupOutcome(r.name, "kept", "the agent on this device is the same or newer", r.id))
+                }
                 continue
             }
             if (out.any { nameKey(it.name) == nameKey(r.name) }) {
                 log?.invoke("backup sub agent '${r.name}' skipped: a local agent already has that name")
                 skipped++
+                outcomes?.add(BackupOutcome(r.name, "skipped", "another agent on this device already has that name", r.id))
                 continue
             }
             out.add(r.copy(isBuiltIn = false))
             written++
+            applied[r.id] = r.name to "restored"
         }
-        return BackupMerge(normalize(out, log), written, skipped)
+        val roster = normalize(out, log)
+        if (outcomes != null) {
+            val kept = roster.map { it.id }.toSet()
+            for ((id, entry) in applied) {
+                outcomes += if (id in kept) BackupOutcome(entry.first, entry.second, id = id)
+                else BackupOutcome(entry.first, "skipped", "dropped by the roster rules (name or the ${SubAgentLimits.MAX_COUNT} agent limit)", id)
+            }
+        }
+        return BackupMerge(roster, written, skipped)
     }
 }

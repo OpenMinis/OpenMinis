@@ -109,18 +109,34 @@ object ProviderUsageParser {
         )
     }
 
-    /** OpenAI Responses API / Codex: input_tokens includes the cached part. */
+    /**
+     * OpenAI Responses API / Codex: input_tokens includes the cached part.
+     * [FIX-261029-07] Azure (GPT-5.6+ / GPT-6) also reports the write,
+     * input_tokens_details.cache_write_tokens, inside input_tokens (GH #504:
+     * 2,963 in, 0 read, 2,960 written); it is taken out the same way as on
+     * Chat. Without a write field this is the old rule.
+     */
     fun openAIResponses(u: JSONObject): UsageChunk {
         val total = UsageNumbers.provider(u, "input_tokens")
-        val cacheRead = u.optJSONObject("input_tokens_details")?.let { UsageNumbers.provider(it, "cached_tokens") }
-        val input = total?.let { t -> cacheRead?.let { (t - it).takeIf { d -> d >= 0 } } ?: t }
+        val details = u.optJSONObject("input_tokens_details")
+        val cacheRead = details?.let { UsageNumbers.provider(it, "cached_tokens") }
+        val cacheWrite = details?.let { UsageNumbers.provider(it, "cache_write_tokens") }
+        val cr = cacheRead ?: 0
+        val cw = cacheWrite ?: 0
+        val input = total?.let {
+            when {
+                it - cr - cw >= 0 -> it - cr - cw
+                it - cr >= 0 -> it - cr
+                else -> it
+            }
+        }
         return UsageChunk(
             input = input,
             cacheRead = cacheRead,
-            cacheWrite = null,
+            cacheWrite = cacheWrite,
             output = UsageNumbers.provider(u, "output_tokens"),
             reasoning = u.optJSONObject("output_tokens_details")?.let { UsageNumbers.provider(it, "reasoning_tokens") },
-            cacheKeyPresent = cacheRead != null,
+            cacheKeyPresent = cacheRead != null || cacheWrite != null,
             contextTokens = total,
         )
     }

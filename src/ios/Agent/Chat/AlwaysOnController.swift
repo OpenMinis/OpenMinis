@@ -327,7 +327,7 @@ final class AlwaysOnController: ObservableObject {
             MainActor.assumeIsolated { AlwaysOnController.shared.refresh(reason: "voiceover") }
         })
         // Background: synchronous, like KeepScreenAwakeController (no view-graph risk).
-        observers.append(center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
+        observers.append(center.addObserver(forName: AppLifecycle.didEnterBackground, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated {
                 let c = AlwaysOnController.shared
                 c.appInBackground = true
@@ -335,7 +335,7 @@ final class AlwaysOnController: ObservableObject {
             }
         })
         // Control Center, an incoming call, the app switcher: hide, keep the lease.
-        observers.append(center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { _ in
+        observers.append(center.addObserver(forName: AppLifecycle.willResignActive, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated {
                 let c = AlwaysOnController.shared
                 c.appActive = false
@@ -345,7 +345,7 @@ final class AlwaysOnController: ObservableObject {
             }
         })
         // Coming back: deferred off the notification ([T-ios-scenephase-active-sigkill]).
-        observers.append(center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+        observers.append(center.addObserver(forName: AppLifecycle.didBecomeActive, object: nil, queue: .main) { _ in
             Task { @MainActor in
                 await Task.yield()
                 let c = AlwaysOnController.shared

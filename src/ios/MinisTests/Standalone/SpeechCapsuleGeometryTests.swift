@@ -75,6 +75,15 @@ out("R_TINY", { switch G.restoreDecision(saved: .zero, savedWindowHeight: nil, w
     case .apply: return "apply"; case .discard(let r): return "discard \(r)" } }())
 out("CLAMP_EMPTY_AXIS", "\(G.clamp(CGSize(width: 50, height: 50), into: tiny))")
 
+// ---- [T-tts-capsule-home-fab] Edge snap after a drag.
+func snap(_ x: CGFloat, _ y: CGFloat) -> CGSize { G.snapToSideEdge(CGSize(width: x, height: y), into: bounds) }
+let midX = (bounds.minX + bounds.maxX) / 2
+out("SNAP_RIGHT", snap(midX + 10, -100) == CGSize(width: bounds.maxX, height: -100))
+out("SNAP_LEFT", snap(midX - 10, -100) == CGSize(width: bounds.minX, height: -100))
+out("SNAP_CLAMPS_Y", snap(0, -100000).height == bounds.minY && snap(0, 100000).height == bounds.maxY)
+out("SNAP_OUTSIDE_X", snap(-100000, -50).width == bounds.minX && snap(100000, -50).width == bounds.maxX)
+out("SNAP_EMPTY_AXIS", G.snapToSideEdge(CGSize(width: 50, height: 50), into: tiny) == CGSize(width: 0, height: 0))
+
 // ---- Cramped placement (the tall voice panel + keyboard).
 let rt = restTop
 let p1 = G.placement(requiredLift: 300, restingTop: rt, topLimit: limit, wasCramped: false)
@@ -168,6 +177,20 @@ check("restore judges the saved value and can discard it", view.contains("Speech
 check("reset forgets the saved offset", view.contains("VoiceOutputPreferences.capsuleAnchorOffset = nil\n        withAnimation(.easeInOut(duration: 0.25)) { dragOffset = .zero }"))
 check("enabling read-replies self-heals the position", view.contains("if enabled { healPositionIfNeeded(reason: \"enabled\") }"))
 check("the window height is saved with the offset", view.contains("VoiceOutputPreferences.capsuleAnchorWindowHeight = Self.windowBounds().height"))
+
+print("\n6. Home floating buttons, badge, edge snap  [T-tts-capsule-home-fab]")
+check("a drag ending mid-screen snaps to the nearer side (right)", r["SNAP_RIGHT"] == "true")
+check("…or the left", r["SNAP_LEFT"] == "true")
+check("snap keeps the height, clamped into the window", r["SNAP_CLAMPS_Y"] == "true")
+check("snap pulls an out-of-window x back to that edge", r["SNAP_OUTSIDE_X"] == "true")
+check("no horizontal room: resting corner", r["SNAP_EMPTY_AXIS"] == "true")
+check("drag end snaps before the offset is saved",
+      view.contains("let snapped = SpeechCapsuleGeometry.snapToSideEdge(dragOffset, into: b)")
+      && view.range(of: "snapToSideEdge(dragOffset")!.lowerBound < view.range(of: "VoiceOutputPreferences.capsuleAnchorOffset = dragOffset")!.lowerBound)
+check("speed badge is an overlay (not in the button's layout)",
+      view.contains(".overlay(alignment: .bottomTrailing) {\n            if state.speechSpeed > 1.0 {"))
+let fab = source("Views/ContentView/ContentView+FAB.swift")
+check("home FAB row is an obstacle for the capsule", fab.contains(".frame(height: 56)") && fab.contains(".capsuleProtectedFrame(\"homeFAB\")"))
 
 print(failures == 0 ? "\n✅ ALL PASSED" : "\n❌ \(failures) FAILED")
 exit(failures == 0 ? 0 : 1)

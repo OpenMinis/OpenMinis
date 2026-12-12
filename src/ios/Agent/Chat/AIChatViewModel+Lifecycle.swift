@@ -18,7 +18,6 @@ import CryptoKit
 import Foundation
 import ImageIO
 import SQLite3
-import UIKit
 import os.log
 
 private let logger = AppLogger(category: "AIChatVM")
@@ -41,9 +40,9 @@ extension AIChatViewModel {
     func markLongBackgroundBrowserTasks() {
         defer { bgHintBackgroundEntryDate = nil }
         guard let bgEntry = bgHintBackgroundEntryDate else { return }
-        guard !BackgroundKeepAliveManager.shared.enhancedBackgroundEffective else { return }
+        guard !KeepAlive.enhancedBackgroundEffective else { return }
         let now = Date()
-        if let lastTick = BackgroundKeepAliveManager.shared.continuedLastBackgroundTick, lastTick >= bgEntry {
+        if let lastTick = KeepAlive.continuedLastBackgroundTick, lastTick >= bgEntry {
             markToolsThatRanOnContinuedTask(from: bgEntry, to: lastTick, now: now)
         }
         for msg in messages where msg.role == .assistant {
@@ -146,7 +145,9 @@ extension AIChatViewModel {
             // The per-message renderer lives in a STATIC cache that VM
             // eviction never reached (it is keyed by message id, not session),
             // so it has to be dropped explicitly or it outlives everything.
+            #if os(iOS)
             SelectableMarkdownView.dropRenderer(for: msg.id)
+            #endif
         }
         if cleared > 0 { logger.info("♻️ releaseRenderState session=\(self.sessionId ?? "nil") cleared=\(cleared) block cache(s)") }
     }

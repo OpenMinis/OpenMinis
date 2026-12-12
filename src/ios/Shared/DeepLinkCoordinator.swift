@@ -29,6 +29,16 @@ enum SettingsDeepLinkTarget: Equatable {
     case about
     case permissions
     case environments
+    // [T-net-ios-phase2] minis://settings/network
+    case network
+    // [T-ios-network-section] Settings > Network's other rows:
+    // minis://settings/tailscale, /proxy (/proxies), /dns (/container-dns).
+    case tailscale
+    case proxies
+    /// [FIX-261019-30] One proxy's editor (minis://settings/proxy?id=…), where
+    /// the user can stop using a proxy that keeps failing.
+    case proxyDetail(proxyId: String)
+    case containerDns
     /// [T-mcp-oauth-deeplink] MCP Integrations list / a specific server's
     /// edit form (where the Authorize button lives).
     case mcpIntegrations

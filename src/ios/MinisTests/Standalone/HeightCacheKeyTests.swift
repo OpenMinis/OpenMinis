@@ -278,7 +278,8 @@ check("the bare-NSLayoutManager fallback is still there", src.contains("lm.ensur
 check("the precalc seed is still called", src.contains("layout.setPrecalcHeight(height + 4, at: i)"))
 
 // The cache must be content-keyed now, and NOT identity-keyed.
-check("the cache is the content-keyed LRU", src.contains("HeightLRU(capacity: 300)"))
+// [PERF-261103-01] One process-wide cache, so a reopened chat hits it.
+check("the cache is the content-keyed LRU", src.contains("static var attrStringHeightCache = HeightLRU(capacity: 4000)"))
 check("no ObjectIdentifier key remains for it", !src.contains("ObjectIdentifier(attrStr)"))
 // Font size must be in the key, or a Dynamic Type change would collide now
 // that the cache survives reconfigureAllCells.

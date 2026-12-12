@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="usage_range_today">Vandaag</string>
+    <string name="usage_range_7d">7 dagen</string>
+    <string name="usage_range_30d">30 dagen</string>
+    <string name="usage_range_all">Alles</string>
+    <string name="usage_range_caption_fmt">%1$s · lokale tijd</string>
+    <string name="usage_total_tokens">Totaal aantal tokens (incl. cache)</string>
+    <string name="usage_non_cached_fmt">Excl. cache-lezingen %1$s</string>
+    <string name="usage_daily_avg_fmt">Daggemiddelde %1$s</string>
+    <string name="usage_active_days_fmt">Actief %1$d/%2$d dagen</string>
+    <string name="usage_seg_input">Invoer</string>
+    <string name="usage_seg_cache_write">Cache schrijven</string>
+    <string name="usage_seg_cache_read">Cache lezen</string>
+    <string name="usage_seg_output">Uitvoer</string>
+    <string name="usage_cache_hit">Cache-hitratio</string>
+    <string name="usage_cache_basis_fmt">Gebaseerd op %1$s invoer</string>
+    <string name="usage_trend">Trend</string>
+    <string name="usage_trend_peak_fmt">Piek %1$s</string>
+    <string name="usage_today_short">Vandaag</string>
+    <string name="usage_a11y_chart_fmt">Gebruiksgrafiek. Totaal %1$s tokens, hoogste %2$s op %3$s</string>
+    <string name="usage_dim_provider">Providers</string>
+    <string name="usage_dim_model">Modellen</string>
+    <string name="usage_merge_models">Zelfde model samenvoegen</string>
+    <plurals name="usage_n_models">
+        <item quantity="one">%1$d model</item>
+        <item quantity="other">%1$d modellen</item>
+    </plurals>
+    <plurals name="usage_n_providers">
+        <item quantity="one">%1$d provider</item>
+        <item quantity="other">%1$d providers</item>
+    </plurals>
+    <string name="usage_other_fmt">Overig (%1$d)</string>
+    <string name="usage_removed_instances">Verwijderde instanties</string>
+    <string name="usage_instance_unknown">Instantie niet geregistreerd</string>
+    <string name="usage_unknown_provider">Onbekend</string>
+    <string name="usage_unknown_model">Onbekend model</string>
+    <string name="usage_raw_ids_fmt">Ruwe ID\'s: %1$s</string>
+    <string name="usage_detail_fresh_input">Nieuwe invoer</string>
+    <string name="usage_empty_all">Nog geen gebruiksgegevens. Tokengebruik verschijnt hier nadat je hebt gechat.</string>
+    <string name="usage_empty_range">Geen gebruik in deze periode</string>
+    <string name="usage_show_all">Alle tijd tonen</string>
+    <string name="usage_error">Gebruik kon niet worden gelezen</string>
+    <string name="usage_retry">Opnieuw</string>
+    <string name="usage_note_retained">Gebaseerd op de chats die je nog hebt; verwijderde chats worden niet meegeteld.</string>
+    <string name="usage_note_background">Exclusief achtergrondaanroepen zoals titelgeneratie en contextcompressie.</string>
+    <string name="usage_counting_header">Tellen</string>
+    <string name="usage_counting_footer">Het gebruik wordt berekend uit je chats telkens als deze pagina opent. Deze keuzes wijzigen alleen wat op dit apparaat wordt geteld; er wordt geen chat of cijfer verwijderd.</string>
+    <string name="usage_new_period">Nieuwe periode starten</string>
+    <string name="usage_new_period_hint">Tel vanaf nu, bijv. aan het begin van een factureringsperiode.</string>
+    <string name="usage_counting_since_fmt">Geteld sinds %1$s. Tik om opnieuw vanaf nu te beginnen.</string>
+    <string name="usage_count_all_again">Al het gebruik weer meetellen</string>
+    <string name="usage_hide_removed">Verwijderde providers verbergen</string>
+    <string name="usage_hide_removed_hint">Laat het gebruik weg van providers die je hebt verwijderd in Instellingen → Providers.</string>
+    <string name="usage_new_period_confirm_title">Nieuwe periode starten?</string>
+    <string name="usage_new_period_confirm_body">Gebruik van vóór nu wordt op deze pagina niet meer geteld. Er wordt niets verwijderd: met “Al het gebruik weer meetellen” krijg je het terug.</string>
+    <string name="usage_new_period_confirm">Starten</string>
+</resources>

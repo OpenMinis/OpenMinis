@@ -6,9 +6,6 @@ import android.content.Context
 import android.os.Build
 import android.util.Log
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 /**
  * [OpenMinis#363] Recover the PREVIOUS process death from the system, after
@@ -57,8 +54,6 @@ object ExitInfoCollector {
      * one crash cannot fill the user's logs directory.
      */
     internal const val MAX_TRACE_BYTES = 256 * 1024
-
-    private val STAMP_FMT = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US)
 
     /**
      * Write a log file for every not-yet-seen crash/ANR exit record.
@@ -130,7 +125,7 @@ object ExitInfoCollector {
 
     private fun writeReport(context: Context, info: ApplicationExitInfo): Boolean {
         val dir = File(context.filesDir, "logs").also { it.mkdirs() }
-        val out = File(dir, "exitinfo-${STAMP_FMT.format(Date(info.timestamp))}.log")
+        val out = File(dir, "exitinfo-${CrashStamp.file(info.timestamp)}.log")
         // A record's timestamp is its identity; if the file is already there
         // (two processes racing, or a high-water write that did not stick)
         // leave it alone rather than rewriting it.
@@ -138,8 +133,8 @@ object ExitInfoCollector {
 
         val body = buildString {
             appendLine("=== Minis Process Exit Report ===")
-            appendLine("Collected: ${STAMP_FMT.format(Date())}")
-            appendLine("Exit time: ${STAMP_FMT.format(Date(info.timestamp))}")
+            appendLine("Collected: ${CrashStamp.timeLine(System.currentTimeMillis())}")
+            appendLine("Exit time: ${CrashStamp.timeLine(info.timestamp)}")
             appendLine("Reason: ${reasonName(info.reason)}")
             appendLine("Status: ${info.status}")
             appendLine("Importance: ${info.importance}")

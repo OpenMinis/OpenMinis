@@ -35,7 +35,7 @@ struct MessageContextMenuPreview: View {
     private let maxCardWidth: CGFloat = 360
     /// Long messages cap the platter to this fraction of screen height and
     /// scroll inside; short messages size to content (min of the two).
-    private var maxCardHeight: CGFloat { UIScreen.main.bounds.height * 0.55 }
+    private var maxCardHeight: CGFloat { SceneMetrics.bounds.height * 0.55 }
 
     @State private var contentSize: CGSize = .zero
 
@@ -441,6 +441,9 @@ struct ChatMessageRow: View {
                 if !userDisplayText.isEmpty {
                     HStack(spacing: 6) {
                         SearchHighlightText(userDisplayText, key: searchKey())
+                            // [FEAT-261105-13] Arabic / Persian text reads right-to-left
+                            // inside the bubble; the bubble stays on the right.
+                            .contentTextDirection(userDisplayText)
                             .font(.system(size: FontSettings.shared.scaledMessage(16.5)))
                             .foregroundStyle(message.isQueued ? ChatColors.secondaryText : ChatColors.primaryText)
                             .padding(.horizontal, 14)
@@ -638,7 +641,7 @@ struct ChatMessageRow: View {
                     // systemInfo rows. Editing one without the other is how
                     // the clock shipped twice without ever being on screen.
                     if showUsage, let completedAt = message.completedAt {
-                        Text(Self.completedAtFormatter.string(from: completedAt))
+                        Text(CompletedAtFormat.string(from: completedAt))
                             .font(.system(size: 10, design: .monospaced))
                             .foregroundStyle(ChatColors.tertiaryText)
                             .opacity(usageContentVisible ? 1 : 0)
@@ -742,22 +745,7 @@ struct ChatMessageRow: View {
         }
     }
 
-    /// [T-usage-capsule-time] 24-hour HH:mm for the capsule's completion clock.
-    ///
-    /// `en_US_POSIX` is not cosmetic: a bare `dateFormat = "HH:mm"` is still
-    /// resolved against the device locale, and a region on a 12-hour clock
-    /// renders it as 12-hour — so on those devices "22:30" would come out
-    /// "10:30" with no AM/PM to tell them apart. Pinning the locale is what
-    /// makes 24-hour actually mean 24-hour.
-    ///
-    /// Static because a DateFormatter is expensive to build and this runs per
-    /// message per render pass.
-    private static let completedAtFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = "HH:mm"
-        return f
-    }()
+    // [FIX-261108-08] The time is CompletedAtFormat (BridgedAssistantFooterV3.swift): month, day and 24-hour time.
 
     @ViewBuilder
     private func usageCapsule(_ usage: TokenUsage) -> some View {

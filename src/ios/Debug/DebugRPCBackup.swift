@@ -148,11 +148,18 @@ enum DebugRPCBackup {
                     // incomplete package instead of only seeing "success".
                     "notDownloadedInPackage": c.notDownloadedInPackage,
                     "missingBlobs": c.missingBlobs,
+                    // [FIX-261030-02] Unsafe package paths not restored.
+                    "rejectedCount": c.rejectedCount,
+                    "directoriesCreated": c.directoriesCreated,
+                    "rejected": c.rejected,
                 ]
                 if let f = c.failed { d["failed"] = f }
                 return d
             },
             "warnings": report.warnings,
+            // [FIX-261030-04] files.index lines not used, and why.
+            "indexLinesRejected": report.indexLinesRejected,
+            "indexLineReasons": BackupFileIndexEntry.summary(report.indexLineReasons),
         ]
     }
 

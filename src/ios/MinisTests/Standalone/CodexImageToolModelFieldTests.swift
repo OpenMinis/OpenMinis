@@ -45,11 +45,20 @@ func json(_ obj: Any) -> String {
 let gptImage2 = "gpt-image-2"
 let gptImage25Sunburst = "gpt-image-2.5-sunburst"
 let gptImage25Flare = "gpt-image-2.5-flare"
-let allCodexOAuthImageModelIDs: Set<String> = [gptImage2, gptImage25Sunburst, gptImage25Flare]
+let gptImage26Sunburst = "gpt-image-2.6-sunburst"
+let gptImage26Flare = "gpt-image-2.6-flare"
+let allCodexOAuthImageModelIDs: Set<String> = [gptImage2, gptImage25Sunburst, gptImage25Flare,
+                                               gptImage26Sunburst, gptImage26Flare]
+let namedVariants = [gptImage25Sunburst, gptImage25Flare, gptImage26Sunburst, gptImage26Flare]
 
-/// LLMModel.codexImageToolNeedsExplicitModel — an exact-id match, not a prefix.
+/// LLMModel.isCodexImageModelID — [FIX-261105-17] a family match.
+func isCodexImageModelID(_ modelId: String) -> Bool {
+    modelId == gptImage2 || modelId.hasPrefix("gpt-image-2.") || modelId.hasPrefix("gpt-image-2-")
+}
+
+/// LLMModel.codexImageToolNeedsExplicitModel — every family member but the base.
 func codexImageToolNeedsExplicitModel(_ modelId: String) -> Bool {
-    modelId == gptImage25Sunburst || modelId == gptImage25Flare
+    isCodexImageModelID(modelId) && modelId != gptImage2
 }
 
 /// The two model-carrying fields of the Codex image request, as the builder
@@ -64,34 +73,44 @@ func codexImageBody(boundModelId: String, topLevelModel: String?, imageModel: St
         "model": topLevelModel ?? boundModelId,
         "tools": [imageTool],
         "tool_choice": "auto",
-        "reasoning": ["effort": "low"],
         "store": false,
     ]
 }
 
 /// ModelUseOffloadBridge's routing gate.
 func routesToCodexImage(modelId: String, isOAuth: Bool, customBaseURL: String?, forceResponsesAPI: Bool) -> Bool {
-    allCodexOAuthImageModelIDs.contains(modelId) && isOAuth && customBaseURL == nil && !forceResponsesAPI
+    isCodexImageModelID(modelId) && isOAuth && customBaseURL == nil && !forceResponsesAPI
 }
 
-print("▶️  1. the predicate names only the 2.5 variants")
+print("▶️  1. the predicate names every family member except gpt-image-2")
 do {
     check("gpt-image-2.5-sunburst → needs an explicit model", codexImageToolNeedsExplicitModel(gptImage25Sunburst))
     check("gpt-image-2.5-flare → needs an explicit model", codexImageToolNeedsExplicitModel(gptImage25Flare))
+    check("gpt-image-2.6-sunburst → needs an explicit model", codexImageToolNeedsExplicitModel(gptImage26Sunburst))
+    check("gpt-image-2.6-flare → needs an explicit model", codexImageToolNeedsExplicitModel(gptImage26Flare))
     check("gpt-image-2 (the base) → does NOT", !codexImageToolNeedsExplicitModel(gptImage2))
-    // Exact match, deliberately: a prefix or `contains` test would sweep in ids
-    // the backend has never been probed with.
-    check("gpt-image-2.5 (bare, no variant) → no", !codexImageToolNeedsExplicitModel("gpt-image-2.5"))
-    check("gpt-image-2.5-sunburst-preview → no (not a probed id)", !codexImageToolNeedsExplicitModel("gpt-image-2.5-sunburst-preview"))
+    // [FIX-261105-17] Family match: new 2.x variants route and name themselves
+    // without another edit here; other families stay out.
+    check("gpt-image-2.6-sunburst (next release) → yes", codexImageToolNeedsExplicitModel("gpt-image-2.6-sunburst"))
+    check("gpt-image-2.6-flare → yes", codexImageToolNeedsExplicitModel("gpt-image-2.6-flare"))
+    check("gpt-image-2-2026-04-21 (dated snapshot) → yes", codexImageToolNeedsExplicitModel("gpt-image-2-2026-04-21"))
+    check("gpt-image-20 → no (not the 2 family)", !codexImageToolNeedsExplicitModel("gpt-image-20"))
+    check("gpt-image-1.5 → no", !codexImageToolNeedsExplicitModel("gpt-image-1.5"))
     check("GPT-Image-2.5-Sunburst (case) → no (ids are compared verbatim)", !codexImageToolNeedsExplicitModel("GPT-Image-2.5-Sunburst"))
     check("gpt-image-3 (future) → no", !codexImageToolNeedsExplicitModel("gpt-image-3"))
+    check("gpt-image-2 is in the family", isCodexImageModelID(gptImage2))
+    check("gpt-image-2.6-sunburst is in the family", isCodexImageModelID("gpt-image-2.6-sunburst"))
+    check("gpt-image-20 is not", !isCodexImageModelID("gpt-image-20"))
     check("a Codex text model → no", !codexImageToolNeedsExplicitModel("gpt-5.5"))
     check("empty id → no", !codexImageToolNeedsExplicitModel(""))
     // Every id the predicate claims must also be routable to this path at all,
     // or the tool object would be built for a model that never gets there.
     check("every needs-explicit id is in allCodexOAuthImageModelIDs",
-          allCodexOAuthImageModelIDs.filter(codexImageToolNeedsExplicitModel) == [gptImage25Sunburst, gptImage25Flare].reduce(into: Set<String>()) { $0.insert($1) })
-    checkEq("the routing set is exactly the three image models", allCodexOAuthImageModelIDs.sorted(), [gptImage2, gptImage25Flare, gptImage25Sunburst].sorted())
+          allCodexOAuthImageModelIDs.filter(codexImageToolNeedsExplicitModel) == Set(namedVariants))
+    check("every built-in id is in the routing family", allCodexOAuthImageModelIDs.allSatisfy(isCodexImageModelID))
+    checkEq("the built-in set is exactly the five image models", allCodexOAuthImageModelIDs.sorted(),
+            [gptImage2, gptImage25Flare, gptImage25Sunburst, gptImage26Flare, gptImage26Sunburst].sorted())
+    check("no bare gpt-image-2.6 entry", !allCodexOAuthImageModelIDs.contains("gpt-image-2.6"))
 }
 
 print("▶️  2. on the wire: the two model fields never cross")
@@ -106,6 +125,13 @@ do {
     checkEq("2.5 flare: same shape", json(flare["tools"]!), #"[{"model":"gpt-image-2.5-flare","type":"image_generation"}]"#)
     checkEq("…own text driver preserved", flare["model"] as? String, "gpt-5.6-sol")
 
+    // [FEAT-261106-01] The 2.6 pair has the 2.5 shape.
+    for m in [gptImage26Sunburst, gptImage26Flare] {
+        let b = codexImageBody(boundModelId: m, topLevelModel: "gpt-6.1-terra", imageModel: m)
+        checkEq("\(m): tool names the image model", json(b["tools"]!), #"[{"model":"\#(m)","type":"image_generation"}]"#)
+        checkEq("\(m): body[\"model\"] stays the text driver", b["model"] as? String, "gpt-6.1-terra")
+    }
+
     let base = codexImageBody(boundModelId: gptImage2, topLevelModel: "gpt-5.5", imageModel: gptImage2)
     checkEq("gpt-image-2: the tool object stays BARE (shipped path unchanged)",
             json(base["tools"]!), #"[{"type":"image_generation"}]"#)
@@ -117,13 +143,13 @@ do {
     let defaulted = codexImageBody(boundModelId: gptImage25Flare, topLevelModel: "gpt-5.5", imageModel: nil)
     checkEq("imageModel nil falls back to the bound model id", json(defaulted["tools"]!), #"[{"model":"gpt-image-2.5-flare","type":"image_generation"}]"#)
     let defaultedBase = codexImageBody(boundModelId: gptImage2, topLevelModel: nil, imageModel: nil)
-    checkEq("both nil on gpt-image-2: bare tool, model = the bound id", json(defaultedBase), #"{"model":"gpt-image-2","reasoning":{"effort":"low"},"store":false,"tool_choice":"auto","tools":[{"type":"image_generation"}]}"#)
+    checkEq("both nil on gpt-image-2: bare tool, model = the bound id", json(defaultedBase), #"{"model":"gpt-image-2","store":false,"tool_choice":"auto","tools":[{"type":"image_generation"}]}"#)
 
     // The rest of the fingerprint is fixed for every variant — it is part of the
     // codex_cli shape and must not vary with the image model.
-    for m in [gptImage2, gptImage25Sunburst, gptImage25Flare] {
+    for m in [gptImage2] + namedVariants {
         let b = codexImageBody(boundModelId: m, topLevelModel: "gpt-5.5", imageModel: m)
-        check("\(m): reasoning effort low", json(b["reasoning"]!) == #"{"effort":"low"}"#)
+        check("\(m): no reasoning field (it would become the image complexity)", b["reasoning"] == nil)
         check("\(m): tool_choice auto, store false", (b["tool_choice"] as? String) == "auto" && (b["store"] as? Bool) == false)
         check("\(m): exactly one tool", (b["tools"] as? [[String: Any]])?.count == 1)
     }
@@ -131,7 +157,7 @@ do {
 
 print("▶️  3. the routing gate is the same for all three")
 do {
-    for m in [gptImage2, gptImage25Sunburst, gptImage25Flare] {
+    for m in [gptImage2] + namedVariants {
         check("\(m) on an OAuth instance with no custom base → codex image path",
               routesToCodexImage(modelId: m, isOAuth: true, customBaseURL: nil, forceResponsesAPI: false))
         check("\(m) with an API key → NOT this path", !routesToCodexImage(modelId: m, isOAuth: false, customBaseURL: nil, forceResponsesAPI: false))
@@ -148,16 +174,35 @@ do {
     let op = source("Providers/OpenAI/OpenAIProvider.swift")
     let bridge = source("NativeOffloads/ModelUseOffloadBridge.swift")
     if types.isEmpty || op.isEmpty || bridge.isEmpty { print("  ⏭  sources not readable") } else {
-        check("predicate is an exact two-id compare", types.contains("modelId == gptImage25Sunburst.id || modelId == gptImage25Flare.id"))
+        check("family match", types.contains("modelId == gptImage2.id || modelId.hasPrefix(\"gpt-image-2.\") || modelId.hasPrefix(\"gpt-image-2-\")"))
+        check("predicate = family minus the base", types.contains("isCodexImageModelID(modelId) && modelId != gptImage2.id"))
         check("the routing set carries all three", types.contains("gptImage2.id, gptImage25Sunburst.id, gptImage25Flare.id,"))
-        for (name, id) in [("gptImage2", "gpt-image-2"), ("gptImage25Sunburst", "gpt-image-2.5-sunburst"), ("gptImage25Flare", "gpt-image-2.5-flare")] {
+        check("…and the 2.6 pair", types.contains("gptImage26Sunburst.id, gptImage26Flare.id,"))
+        check("the 2.6 pair is listed for Codex OAuth", types.contains(".gptImage26Sunburst, .gptImage26Flare,"))
+        for (name, id) in [("gptImage2", "gpt-image-2"), ("gptImage25Sunburst", "gpt-image-2.5-sunburst"), ("gptImage25Flare", "gpt-image-2.5-flare"),
+                         ("gptImage26Sunburst", "gpt-image-2.6-sunburst"), ("gptImage26Flare", "gpt-image-2.6-flare")] {
             check("\(name) id is still \(id)", types.contains("id: \"\(id)\","))
         }
         check("the tool object is named only behind the predicate", op.contains("if LLMModel.codexImageToolNeedsExplicitModel(resolvedImageModel) {\n            imageTool[\"model\"] = resolvedImageModel"))
         check("resolvedImageModel defaults to the bound model", op.contains("let resolvedImageModel = imageModel ?? model.id"))
+        // [FIX-261105-14] The real request body, read from the builder itself.
+        if let fs = op.range(of: "func generateImageViaCodexResponses("),
+           let bs = op.range(of: "let body: [String: Any] = [", range: fs.upperBound..<op.endIndex),
+           let be = op.range(of: "\n        ]\n", range: bs.upperBound..<op.endIndex) {
+            let body = String(op[bs.upperBound..<be.lowerBound])
+            check("codex image body sends no reasoning", !body.contains("\"reasoning\""))
+            check("codex image body sends no complexity", !body.contains("complexity"))
+            for key in ["\"model\": topLevelModel ?? model.id,", "\"instructions\":", "\"input\": input,", "\"store\": false,",
+                        "\"tools\": [imageTool],", "\"include\": [],", "\"tool_choice\": \"auto\",",
+                        "\"parallel_tool_calls\": true,", "\"stream\": true,"] {
+                check("codex image body keeps \(key)", body.contains(key))
+            }
+        } else {
+            check("codex image body found in OpenAIProvider.swift", false)
+        }
         check("body[\"model\"] is the topLevel/text model, never the image one", op.contains("\"model\": topLevelModel ?? model.id,"))
         check("the two are documented as different things", op.contains("// only for the 2.5 variants. `body[\"model\"]` is a different thing"))
-        check("the bridge gates on set membership, not one id", bridge.contains("LLMModel.allCodexOAuthImageModelIDs.contains(entry.model.id)"))
+        check("the bridge gates on the family", bridge.contains("let isCodexImage = LLMModel.isCodexImageModelID(entry.model.id)"))
         check("…plus OAuth, no custom base, no forced Responses", bridge.contains("&& openAI.isOAuth\n                && openAI.customBaseURL == nil\n                && !openAI.forceResponsesAPI"))
         check("the bridge passes the picked entry as imageModel", bridge.contains("imageModel: entry.model.id,"))
     }

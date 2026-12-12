@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261121-07] The Trash for files the assistant deletes in a protected
+     folder: the dialog's extra wording, Settings > Storage > Trash, the page
+     that lists what is in it, and the confirmation for the `trash` command. -->
+<resources>
+    <string name="file_trash_title_cannot">Tidak Dapat Dialihkan ke Tong Sampah</string>
+    <string name="file_trash_consequence_cannot">Fail ini tidak boleh diletakkan dalam Tong Sampah (tiada ruang, melebihi had, merupakan pautan keras, atau penyalinan gagal). Jika anda membenarkan, fail akan dipadam secara kekal.</string>
+    <string name="file_trash_consequence_trash">Fail yang dibenarkan akan dialihkan ke Tong Sampah dan disimpan selama %1$s.</string>
+    <string name="file_trash_consequence_cross">Folder ini berada di luar storan aplikasi sendiri: fail disalin ke Tong Sampah, yang mungkin mengambil sedikit masa.</string>
+    <string name="file_trash_move">Alihkan ke Tong Sampah</string>
+    <string name="file_trash_delete_permanently">Padam Secara Kekal</string>
+    <plurals name="file_trash_days">
+        <item quantity="other">%d hari</item>
+    </plurals>
+    <plurals name="file_trash_items">
+        <item quantity="other">%d item</item>
+    </plurals>
+    <string name="file_trash_header">Tong Sampah</string>
+    <string name="file_trash_keep_for">Simpan Selama</string>
+    <string name="file_trash_size_limit">Had Saiz</string>
+    <string name="file_trash_no_limit">Tiada Had</string>
+    <string name="file_trash_in_trash">Dalam Tong Sampah</string>
+    <string name="file_trash_empty_state">Kosong</string>
+    <string name="file_trash_items_size">%1$s · %2$s</string>
+    <string name="file_trash_empty_button">Kosongkan Tong Sampah</string>
+    <string name="file_trash_any_size">sebarang saiz</string>
+    <string name="file_trash_footer">Apabila dihidupkan, fail yang dipadam oleh pembantu dalam folder terlindung dialihkan ke sini selepas anda membenarkan pemadaman, dan dibuang sepenuhnya selepas tempoh di atas atau apabila Tong Sampah melebihi had saiznya. Fail dalam folder luaran disalin ke storan aplikasi sendiri, yang memerlukan masa dan ruang; had saiz turut terpakai kepadanya, dan satu fail yang melebihi %1$s tidak disalin - anda kemudian akan ditanya sama ada mahu memadamnya secara kekal. Tong Sampah hanya wujud pada peranti ini dan bukan sebahagian daripada sandaran.</string>
+    <string name="file_trash_turn_off_title">Matikan Tong Sampah?</string>
+    <string name="file_trash_turn_off_message">Tong Sampah mengandungi %1$s. Pemadaman baharu tidak akan disimpan lagi.</string>
+    <string name="file_trash_turn_off_keep">Simpan Fail Sehingga Tamat Tempoh</string>
+    <string name="file_trash_turn_off_empty">Kosongkan Tong Sampah Sekarang</string>
+    <string name="file_trash_empty_title">Kosongkan Tong Sampah?</string>
+    <string name="file_trash_empty_message">%1$s akan dipadam secara kekal. Tindakan ini tidak boleh dibuat asal.</string>
+    <string name="file_trash_group_time">Masa</string>
+    <string name="file_trash_group_asker">Diminta oleh</string>
+    <string name="file_trash_group_folder">Folder</string>
+    <string name="file_trash_deleted_files">Fail yang Dipadam</string>
+    <string name="file_trash_is_empty">Tong Sampah kosong.</string>
+    <string name="file_trash_ended_chat">Sembang yang telah tamat</string>
+    <string name="file_trash_unknown">Tidak diketahui</string>
+    <string name="file_trash_batch_title">Pemadaman</string>
+    <string name="file_trash_files">Fail</string>
+    <plurals name="file_trash_orphans">
+        <item quantity="other">%d fail tanpa rekod (disimpan sehingga tamat tempoh)</item>
+    </plurals>
+    <string name="file_trash_incomplete">Bukan semua yang dipadam oleh arahan ini ada di sini: sesetengah fail tidak dapat disimpan.</string>
+    <string name="file_trash_restore">Pulihkan</string>
+    <string name="file_trash_restore_all">Pulihkan Semua</string>
+    <string name="file_trash_restore_to_shared">Pulihkan ke Folder Dikongsi</string>
+    <string name="file_trash_batch_footer">Pulihkan meletakkan semula fail di lokasi asalnya. Fail yang namanya sudah digunakan dikembalikan dengan nama baharu; tiada apa yang diganti. Pulihkan ke Folder Dikongsi meletakkannya di /var/minis/shared/Restored from Trash.</string>
+    <string name="file_trash_delete_title">Padam secara kekal?</string>
+    <string name="file_trash_cannot_undo">Tindakan ini tidak boleh dibuat asal.</string>
+    <plurals name="file_trash_restored">
+        <item quantity="other">%d item dipulihkan.</item>
+    </plurals>
+    <plurals name="file_trash_restored_renamed">
+        <item quantity="other">%d item diberi nama baharu kerana nama asal sudah digunakan.</item>
+    </plurals>
+    <plurals name="file_trash_restore_failed">
+        <item quantity="other">%d item tidak dapat dipulihkan: folder asalnya sudah tiada atau tiada ruang. Gunakan Pulihkan ke Folder Dikongsi.</item>
+    </plurals>
+    <!-- [FEAT-261121-08] The offer to turn the Trash on, and a long copy's progress. -->
+    <string name="file_trash_turn_on_allow">Hidupkan Tong Sampah dan Benarkan</string>
+    <string name="file_trash_suggest_caption">Fail yang dipadam disimpan selama %1$s dan boleh dipulihkan di Tetapan › Storan › Tong Sampah.</string>
+    <string name="file_trash_allow_without">Benarkan Sekali Tanpa Tong Sampah</string>
+    <string name="file_trash_dont_suggest">Jangan Cadangkan Tong Sampah Lagi</string>
+    <string name="file_trash_now_on">Tong Sampah dihidupkan. Urus di Tetapan › Storan › Tong Sampah.</string>
+    <string name="file_trash_moving">Mengalihkan ke Tong Sampah</string>
+    <string name="file_trash_progress_now">%1$d selesai · %2$s · kini %3$s (%4$s daripada %5$s)</string>
+    <string name="file_trash_progress">%1$d selesai · %2$s</string>
+    <string name="file_trash_cli_title">Padam daripada Tong Sampah?</string>
+    <string name="file_trash_cli_message">Pembantu meminta untuk memadam %1$s (%2$s) secara kekal daripada Tong Sampah. Tindakan ini tidak boleh dibuat asal.</string>
+</resources>

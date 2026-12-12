@@ -96,7 +96,11 @@ struct ProviderInstance: Identifiable, Codable, Hashable {
         providerType = ProviderType.decoded(typeRaw)
         unknownProviderTypeRaw = (providerType == .unsupported) ? typeRaw : nil
         credentialType = try c.decode(ProviderCredential.self, forKey: .credentialType)
-        isEnabled = try c.decode(Bool.self, forKey: .isEnabled)
+        // [T-b01-xplat-decode] Android writes no field equal to its default
+        // (kotlinx encodeDefaults = false), so an enabled instance arrives
+        // without the key. Absent means enabled there; a value of the wrong
+        // type still throws.
+        isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
         createdAt = try c.decode(Date.self, forKey: .createdAt)
         customBaseURL = try c.decodeIfPresent(String.self, forKey: .customBaseURL)
         appendV1Suffix = try c.decodeIfPresent(Bool.self, forKey: .appendV1Suffix) ?? true

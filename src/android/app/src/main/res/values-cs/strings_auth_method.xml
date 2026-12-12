@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [PAR-261112-02] Add Provider > Auth Method: what each method is. -->
+<resources>
+    <string name="auth_desc_api_key_account">Použijte klíč API ze svého účtu %1$s</string>
+    <string name="auth_desc_api_key_xai">Použijte klíč API ze své xAI Console (api.x.ai)</string>
+    <string name="auth_desc_api_key_openai">Podporuje oficiální API OpenAI a kompatibilní koncové body třetích stran</string>
+    <string name="auth_desc_api_key_responses">Podporuje OpenAI Responses API a kompatibilní koncové body</string>
+    <string name="auth_desc_copilot_requires_github">GitHub Copilot vyžaduje přihlášení přes GitHub</string>
+    <string name="auth_desc_unsupported">Tento typ poskytovatele není na Androidu podporován</string>
+    <string name="auth_desc_oauth_xai">Přihlásit se přes xAI (vyžaduje SuperGrok nebo X Premium+)</string>
+    <string name="auth_desc_oauth_kimi">Přihlásit se účtem Kimi (Coding Plan)</string>
+    <string name="auth_desc_oauth_github">Přihlásit se přes GitHub (vyžaduje předplatné Copilot)</string>
+    <string name="auth_desc_oauth_claude">Přihlas se svým účtem Claude</string>
+    <string name="auth_desc_oauth_google">Přihlásit se přes Google pro Cloud Code Assist</string>
+    <string name="auth_desc_oauth_codex">Přihlásit se přes OpenAI Codex</string>
+    <string name="auth_desc_oauth_openrouter">Přihlásit se přes OpenRouter</string>
+</resources>

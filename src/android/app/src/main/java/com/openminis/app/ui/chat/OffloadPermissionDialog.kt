@@ -36,8 +36,10 @@ import com.openminis.app.ui.components.MinisTextButton
  *   • Deny in this session  — refuse + remember, so the agent can't
  *     spam the same dialog after the user already said no.
  *
- * Dismissing via tap-outside or system back maps to DENY_SESSION too;
- * a silent dismiss should not invite the agent to keep retrying.
+ * [FIX-261111-02, #540] Dismissing via tap-outside or system back answers
+ * DENY_ONCE: this call is refused and nothing is remembered, so the next
+ * call asks again. A dismissal is not a decision about the whole session;
+ * only the explicit "Deny in this session" button records one.
  */
 @Composable
 fun OffloadPermissionDialog() {
@@ -46,7 +48,7 @@ fun OffloadPermissionDialog() {
 
     AlertDialog(
         onDismissRequest = {
-            OffloadPermissionManager.respondToRequest(OffloadPermissionManager.Response.DENY_SESSION)
+            OffloadPermissionManager.respondToRequest(OffloadPermissionManager.Response.DENY_ONCE)
         },
         title = {
             Text(
@@ -101,7 +103,7 @@ fun OffloadPermissionDialog() {
                 ) {
                     Text(stringResource(R.string.offload_perm_allow_once))
                 }
-                // Deny in this session — refuse + remember.
+                // Deny in this session — refuse + remember (DENY_SESSION, cached).
                 MinisTextButton(
                     onClick = { OffloadPermissionManager.respondToRequest(OffloadPermissionManager.Response.DENY_SESSION) },
                     modifier = Modifier.fillMaxWidth(),

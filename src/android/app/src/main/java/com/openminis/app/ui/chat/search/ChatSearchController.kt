@@ -14,6 +14,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -102,6 +103,18 @@ internal class ChatSearchController(
     /** The row [key] in the rows last published (before folding), or null. */
     fun rowFor(key: String): FlatChatItem? = rows.firstOrNull { it.key == key }
 
+    /** [PAR-261117-01] The rows last published, for a jump that is not a search (a sub agent's card). */
+    fun publishedRows(): List<FlatChatItem> = rows
+
+    /**
+     * [PAR-261117-01] Scroll the list to the row [rowKey], landing it as a
+     * search result lands. No query, no highlight; the search bar stays as
+     * it is.
+     */
+    fun jumpToRow(rowKey: String) {
+        _navigations.tryEmit(ChatSearchMatch(ChatSearchUnitKey(rowKey, ChatSearchUnits.BODY), 0))
+    }
+
     /** The rows (before tool folding) as last published by the list pipeline. Main thread. */
     private var rows: List<FlatChatItem> = emptyList()
     private var searchedSignature: Int? = null
@@ -121,6 +134,13 @@ internal class ChatSearchController(
      * otherwise the field takes focus with the previous query kept.
      */
     fun activate(prefill: String? = null) {
+        // [FEAT-261112-04] The bar takes over: a jump still pending is dropped
+        // and the landing's highlight goes.
+        cancelJump()
+        if (jumpShown) {
+            jumpShown = false
+            if (!isActive) highlight = ChatSearchHighlight.NONE
+        }
         val trimmed = prefill?.let { ChatSearchMatcher.normalizedQuery(it) }.orEmpty()
         if (!isActive) {
             isActive = true
@@ -180,6 +200,7 @@ internal class ChatSearchController(
         // when the bar was never opened, so the O(rows) signature is taken
         // only when a refresh is about to decide.
         rows = newRows
+        if (jump != null && jumpJob?.isActive != true) pumpJump()
         if (!isActive || ChatSearchMatcher.normalizedQuery(query).isEmpty()) return
         if (refreshJob?.isActive == true) return
         refreshJob = scope.launch {
@@ -303,6 +324,98 @@ internal class ChatSearchController(
 
     private fun navigateToCurrent() {
         currentMatch?.let { _navigations.tryEmit(it) }
+    }
+
+    // ── Landing on a session-list search result ───────────────────────────
+
+    private class Jump(val terms: List<String>, val canLoadOlder: () -> Boolean, val loadOlder: () -> Unit)
+
+    private var jump: Jump? = null
+    private var jumpJob: Job? = null
+    private var jumpTimeout: Job? = null
+    private var jumpShown = false
+
+    /**
+     * [FEAT-261112-04] The chat was opened from a session-list result that
+     * quoted a message holding one of [terms]: land on that message
+     * ([ChatSearchJump.target]) and highlight the keyword in it, without
+     * opening the bar (iOS showJump, 61e429a3e).
+     *
+     * Answered as soon as the rows hold the target. A long chat shows only its
+     * newest messages: while the target is not among them and [canLoadOlder],
+     * [loadOlder] is called and the next rows are tried. No hit and nothing
+     * older: the request is spent and the chat stays where it opened. The list
+     * is scrolled once ([navigations]); nothing follows the reader after that.
+     */
+    fun requestJump(terms: List<String>, canLoadOlder: () -> Boolean, loadOlder: () -> Unit) {
+        cancelJump()
+        if (isActive || terms.none { it.isNotEmpty() }) return
+        val j = Jump(terms, canLoadOlder, loadOlder)
+        jump = j
+        jumpTimeout = scope.launch {
+            delay(ChatSearchJumpRequests.TTL_MS)
+            if (jump === j) {
+                AppLogger.info(TAG, "[ChatSearch] jump lapsed")
+                jump = null
+            }
+        }
+        pumpJump()
+    }
+
+    private fun cancelJump() {
+        jump = null
+        jumpJob?.cancel()
+        jumpJob = null
+        jumpTimeout?.cancel()
+        jumpTimeout = null
+    }
+
+    private fun pumpJump() {
+        jumpJob = scope.launch {
+            var loads = 0
+            while (true) {
+                val j = jump ?: return@launch
+                val snapshot = rows
+                if (snapshot.isEmpty()) return@launch // onRows pumps again
+                val target = withContext(background) { ChatSearchJump.target(snapshot, j.terms) }
+                if (jump !== j) return@launch
+                if (target != null) {
+                    jump = null
+                    jumpTimeout?.cancel()
+                    AppLogger.info(TAG, "[ChatSearch] jump target row=${target.rowKey.take(48)} olderLoads=$loads rows=${snapshot.size}")
+                    land(snapshot, target)
+                    return@launch
+                }
+                if (rows !== snapshot) continue // the rows moved on while this ran
+                if (j.canLoadOlder()) {
+                    loads++
+                    j.loadOlder()
+                    if (rows === snapshot) return@launch // onRows pumps again
+                    continue
+                }
+                AppLogger.info(TAG, "[ChatSearch] jump: no row shows a keyword rows=${snapshot.size} olderLoads=$loads")
+                jump = null
+                jumpTimeout?.cancel()
+                return@launch
+            }
+        }
+    }
+
+    private suspend fun land(snapshot: List<FlatChatItem>, target: ChatSearchJump.Target) {
+        val result = withContext(background) {
+            val units = ChatSearchUnits.build(snapshot.filter { it.key == target.rowKey }, source)?.first.orEmpty()
+            ChatSearchEngine.search(units, ChatSearchMatcher.normalizedQuery(target.term))
+        } ?: ChatSearchResult.EMPTY
+        if (isActive) return // the user opened Search in Chat meanwhile
+        // A tool card whose line does not show the keyword (a hit in its
+        // input) is landed on with no mark.
+        val current = result.matches.firstOrNull()
+        highlight = if (current == null) ChatSearchHighlight.NONE
+            else ChatSearchHighlight(ChatSearchMatcher.normalizedQuery(target.term), result.countByUnit, current)
+        jumpShown = current != null
+        // The list may not be collecting yet right after the chat opens.
+        _navigations.subscriptionCount.first { it > 0 }
+        _navigations.emit(current ?: ChatSearchMatch(ChatSearchUnitKey(target.rowKey, ChatSearchUnits.BODY), 0))
     }
 
     // ── Notices ───────────────────────────────────────────────────────────

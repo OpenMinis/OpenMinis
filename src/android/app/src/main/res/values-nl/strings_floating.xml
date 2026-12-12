@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261111-08] Chat floating windows. -->
+<resources>
+    <string name="floating_window">Zwevend venster</string>
+    <string name="floating_open">Openen</string>
+    <string name="floating_close">Sluiten</string>
+    <string name="floating_icon_label">%1$s, zwevend venster</string>
+    <string name="floating_preview_action">Voorbeeld</string>
+    <string name="floating_settings_title">Zwevende vensters</string>
+    <string name="floating_settings_desc">Verklein een voorbeeld van een webpagina, afbeelding, video, audio of document tot een rond pictogram boven de chat. Uit: voorbeelden openen en sluiten zoals voorheen.</string>
+    <string name="floating_pending_badge">Zwevend venster wacht</string>
+</resources>

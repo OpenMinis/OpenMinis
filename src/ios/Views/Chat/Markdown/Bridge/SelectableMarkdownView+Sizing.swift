@@ -60,7 +60,7 @@ extension SelectableMarkdownView {
             }
         }
         #endif
-        let width = proposal.width ?? UIScreen.main.bounds.width
+        let width = proposal.width ?? SceneMetrics.bounds.width
         // [T-table-layout-true-width] With no proposed width this measures at the
         // screen width, and once the view is laid out a proposal that differs
         // from its bounds is SwiftUI's outer-width probe ([JitterFix]). Neither

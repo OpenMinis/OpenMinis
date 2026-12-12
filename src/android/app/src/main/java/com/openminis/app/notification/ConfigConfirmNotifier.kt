@@ -56,6 +56,7 @@ class ConfigConfirmNotifier(
 
         val nm = NotificationManagerCompat.from(context)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !nm.areNotificationsEnabled()) {
+            NotificationPermissionFlow.noteBlocked("config-confirm", change.id)
             return false
         }
 
@@ -99,7 +100,7 @@ class ConfigConfirmNotifier(
             AppLogger.info(TAG, "bg-notify post id=${change.id} bodyLen=${body.length}")
             true
         } catch (se: SecurityException) {
-            AppLogger.info(TAG, "notify denied (POST_NOTIFICATIONS not granted)")
+            NotificationPermissionFlow.noteBlocked("config-confirm", change.id)
             false
         }
     }

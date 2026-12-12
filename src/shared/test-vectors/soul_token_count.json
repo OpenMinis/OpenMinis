@@ -1,0 +1,81 @@
+{
+ "_comment": "FEAT-261107-02 (GH#499): SOUL body token count, identical on iOS (SoulStore.tokenCount), Android (SoulStore.tokenCount) and Windows (chat::soul::token_count). Each CJK glyph or CJK punctuation mark = 1; each whitespace-delimited run of other text = 1; mixed text adds both. limit is the TEMPORARY cap; a trimmed body over it is not loaded.",
+ "limit": 3000,
+ "cases": [
+  {
+   "name": "empty",
+   "text": "",
+   "tokens": 0
+  },
+  {
+   "name": "whitespace only",
+   "text": "  \n\t ",
+   "tokens": 0
+  },
+  {
+   "name": "english",
+   "text": "hello world",
+   "tokens": 2
+  },
+  {
+   "name": "english with ascii punctuation",
+   "text": "a,b.c d",
+   "tokens": 2
+  },
+  {
+   "name": "chinese",
+   "text": "你好世界",
+   "tokens": 4
+  },
+  {
+   "name": "chinese punctuation",
+   "text": "你好，世界。",
+   "tokens": 6
+  },
+  {
+   "name": "mixed",
+   "text": "hello 你好世界",
+   "tokens": 5
+  },
+  {
+   "name": "glyph closes a word",
+   "text": "ab你cd",
+   "tokens": 3
+  },
+  {
+   "name": "japanese and korean",
+   "text": "こんにちは 안녕",
+   "tokens": 7
+  },
+  {
+   "name": "newlines and full-width punctuation",
+   "text": "第一行\n第二行 line two\r\nthird！",
+   "tokens": 10
+  },
+  {
+   "name": "mixed with tab",
+   "text": "Mixed 中英 text, with 标点。And\ttabs",
+   "tokens": 10
+  },
+  {
+   "name": "ideographic space counts as CJK punctuation",
+   "text": "全角　空格",
+   "tokens": 5
+  },
+  {
+   "name": "emoji is a word",
+   "text": "emoji 😀 ok",
+   "tokens": 3
+  },
+  {
+   "name": "non-breaking space separates",
+   "text": "a b",
+   "tokens": 2
+  },
+  {
+   "name": "cjk extension b",
+   "text": "𠀀𠀁 x",
+   "tokens": 3
+  }
+ ]
+}

@@ -56,8 +56,16 @@ data class FileItem(
             }
         }
 
-    val formattedSize: String
-        get() = Formatter.formatFileSize(null, size)
+    /**
+     * [FIX-261121-04] (OpenMinis/OpenMinis#593) The size as the system
+     * writes it ("1.50 MB", units in the user's language). It needs a
+     * context: this was a property that called the system formatter with
+     * none, and Android answers a null context with an empty string - on a
+     * device every size in the file browser and the file preview was blank
+     * (Robolectric and the previews gave the same empty string, nothing
+     * crashed, so it went unseen).
+     */
+    fun formattedSize(context: android.content.Context): String = FileSizeText.format(context, size)
 
     /** Whether this file can be previewed inline (text, image, etc.) */
     val isPreviewable: Boolean
@@ -173,6 +181,8 @@ data class FileBrowserUiState(
     val items: List<FileItem> = emptyList(),
     val pathComponents: List<String> = emptyList(),
     val isLoading: Boolean = false,
+    /** [FIX-261116-B-Android] A pull to refresh is reading the folder. */
+    val isRefreshing: Boolean = false,
     val isEmpty: Boolean = false,
     val canGoBack: Boolean = false,
     val currentPath: String = "",
@@ -451,10 +461,38 @@ class FileBrowserViewModel(
         return items.sortedWith(final)
     }
 
-    private fun loadItems() {
-        _uiState.value = _uiState.value.copy(isLoading = true)
+    /**
+     * [FIX-261116-B-Android] Read the current folder again, in place.
+     *
+     * The listing was only read when the page opened, on moving between
+     * folders and after the user's own delete: a page left open while the
+     * agent wrote files, or one kept in memory and shown again
+     * (FilePreviewHolder.fileBrowserViewModel), went on showing the old
+     * folder. Called when the page returns to the front, when a tool that can
+     * write files finishes, and by a pull ([byUser], which shows the
+     * indicator). No full-page spinner, so rows do not blink away, and the
+     * state changes only if the folder did.
+     */
+    fun refresh(byUser: Boolean = false) {
+        if (_uiState.value.isLoading) return
+        loadItems(inPlace = true, byUser = byUser)
+    }
+
+    private fun loadItems(inPlace: Boolean = false, byUser: Boolean = false) {
+        _uiState.value = if (inPlace) _uiState.value.copy(isRefreshing = byUser) else _uiState.value.copy(isLoading = true)
         val hostPath = currentHostPath
+        val startedAt = android.os.SystemClock.uptimeMillis()
         viewModelScope.launch(Dispatchers.IO) {
+            // [FIX-261116-B-Android] A pull keeps its indicator for a moment.
+            // A folder is read in a few milliseconds; with isRefreshing going
+            // true and false inside one frame, PullToRefreshBox never saw the
+            // true and left the indicator sitting on the list (seen on a
+            // Pixel 6). Only for a pull: the automatic re-reads show nothing.
+            suspend fun settlePull() {
+                if (!byUser) return
+                val left = MIN_PULL_INDICATOR_MS - (android.os.SystemClock.uptimeMillis() - startedAt)
+                if (left > 0) kotlinx.coroutines.delay(left)
+            }
             try {
                 // Resolve symlinks for listing but keep logical path for breadcrumbs
                 val resolvedPath = try {
@@ -473,17 +511,27 @@ class FileBrowserViewModel(
                     ?.mapNotNull { FileItem.from(it) }
                     ?: emptyList()
 
+                // The user moved to another folder while this one was read.
+                if (inPlace && currentHostPath != hostPath) {
+                    settlePull()
+                    _uiState.value = _uiState.value.copy(isRefreshing = false)
+                    return@launch
+                }
+                settlePull()
                 rawItems = files
                 val sorted = applySort(files, _uiState.value)
                 _uiState.value = _uiState.value.copy(
                     items = sorted,
                     isLoading = false,
+                    isRefreshing = false,
                     isEmpty = sorted.isEmpty(),
                 )
             } catch (e: Exception) {
+                settlePull()
                 _uiState.value = _uiState.value.copy(
                     items = emptyList(),
                     isLoading = false,
+                    isRefreshing = false,
                     isEmpty = true,
                     errorMessage = e.message,
                 )
@@ -523,6 +571,8 @@ class FileBrowserViewModel(
         val dateFormatter = SimpleDateFormat("MMM d, yyyy HH:mm", Locale.getDefault())
 
         /** SharedPreferences file for FileBrowser display options. */
+        /** [FIX-261116-B-Android] How long a pull shows its indicator at least. */
+        const val MIN_PULL_INDICATOR_MS = 600L
         const val PREFS_NAME = "file_browser_prefs"
         /** Key for the "show hidden files" toggle. Persists across app launches. */
         const val PREF_KEY_SHOW_HIDDEN = "file_browser_show_hidden"
@@ -531,4 +581,12 @@ class FileBrowserViewModel(
             return if (timestamp > 0) dateFormatter.format(Date(timestamp)) else "—"
         }
     }
+}
+
+/**
+ * [FIX-261121-04] A byte count for display. The one place the sandbox
+ * screens format a size, so none of them can pass a null context again.
+ */
+internal object FileSizeText {
+    fun format(context: android.content.Context, bytes: Long): String = Formatter.formatFileSize(context, bytes)
 }

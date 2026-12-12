@@ -72,6 +72,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.layout.onGloballyPositioned
+import com.openminis.app.ui.floating.floatingObstacle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -84,6 +85,7 @@ import kotlin.math.roundToInt
 import com.openminis.app.ui.components.rememberDecorativeTick
 import com.openminis.app.ui.components.decorativePhase
 import androidx.compose.ui.graphics.graphicsLayer
+import com.openminis.app.ui.chat.chatGlass
 
 /**
  * [T-android-tts-capsule] Floating speech-player control for "Read replies"
@@ -133,7 +135,7 @@ import androidx.compose.ui.graphics.graphicsLayer
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SpeechPlayerCapsule(
+internal fun SpeechPlayerCapsule(
     modifier: Modifier = Modifier,
     /**
      * [T-android-tts-capsule-avoid] Pixels of UI stacked at the host Box's
@@ -155,6 +157,11 @@ fun SpeechPlayerCapsule(
     additionalObstructionDp: androidx.compose.ui.unit.Dp = 0.dp,
     /** [T-android-picker-provider-edit] Open a provider's settings from the voice picker; null hides the button. */
     onEditProvider: ((instanceId: String) -> Unit)? = null,
+    /**
+     * [UI-261103-05] The chat's recorded list, so the speaker is the same glass
+     * as the scroll buttons below it. Null: the plain surface.
+     */
+    backdrop: com.openminis.app.ui.chat.ChatBackdrop? = null,
 ) {
     val context = LocalContext.current
     LaunchedEffect(Unit) { VoiceOutputState.init(context) }
@@ -169,6 +176,17 @@ fun SpeechPlayerCapsule(
     // on the chip IMMEDIATELY after selection (iOS refreshModelLabel reads the
     // configured selection), not only once the first utterance speaks.
     val systemVoiceLabel by VoiceOutputState.systemVoiceLabel.collectAsState()
+    // [FIX-261104-09] The voice picked in the picker, re-read whenever the
+    // provider config changes (picking one bumps its revision), so the chip
+    // shows a new pick at once instead of after the next reading.
+    val voiceRepo = (context.applicationContext as? com.openminis.app.MinisApp)?.providerRepositoryOrNull
+    @Suppress("UNCHECKED_CAST")
+    val voiceConfig by remember(voiceRepo) {
+        (voiceRepo?.config ?: kotlinx.coroutines.flow.MutableStateFlow(null)) as kotlinx.coroutines.flow.StateFlow<Any?>
+    }.collectAsState()
+    val configuredLabel = remember(voiceRepo, voiceConfig) {
+        voiceRepo?.resolveVoiceOutputEntry()?.second?.model?.let { it.displayName.ifBlank { it.id } }
+    }
 
     // Visible whenever read-replies is ON (so it can be turned off from
     // anywhere) or something is actively playing/synthesizing.
@@ -317,10 +335,15 @@ fun SpeechPlayerCapsule(
         Box(
             Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 16.dp, bottom = 12.dp + animatedLift)
+                // [UI-261103-05] The scroll buttons' end padding: one column, one
+                // centre line (it was 16dp beside their 12dp, 40dp beside 36dp).
+                // The host Box is the chat pane, so this box's width is the pane's.
+                .padding(end = 12.dp + com.openminis.app.ui.chat.chatFabEndInset(maxWidth), bottom = 12.dp + animatedLift)
                 // x is always 0: the capsule stays pinned to the resting edge.
                 .offset { IntOffset(0, dragY.toInt()) }
                 .onGloballyPositioned { capsuleH = it.size.height }
+                // [FEAT-261111-08] Floating icons keep clear of the capsule.
+                .floatingObstacle("speechCapsule")
                 // [T-android-tts-capsule-drag] Drag lives on the OUTER box, not
                 // on the inner AnimatedContent children: those are swapped on
                 // every compact↔expanded transition, which would cancel an
@@ -391,6 +414,7 @@ fun SpeechPlayerCapsule(
                                 onMuteToggle = { VoiceOutputState.setMuted(!muted); bumpIdle() },
                                 onVolumeChange = { VoiceOutputState.setVolume(it, persist = false); bumpIdle() },
                                 onVolumeChangeFinished = { VoiceOutputState.persistVolume() },
+                                backdrop = backdrop,
                                 modifier = Modifier.padding(bottom = 8.dp),
                             )
                         }
@@ -399,13 +423,18 @@ fun SpeechPlayerCapsule(
                             synthesizing = synthesizing,
                             speed = speed,
                             volumeOpen = showVolume,
-                            modelLabel = modelLabel
-                                ?: systemVoiceLabel
-                                ?: stringResource(R.string.tts_capsule_system_engine),
+                            modelLabel = capsuleModelLabel(
+                                busy = speaking || synthesizing,
+                                active = modelLabel,
+                                configured = configuredLabel,
+                                systemVoice = systemVoiceLabel,
+                                systemDefault = stringResource(R.string.tts_capsule_system_engine),
+                            ),
                             onSpeakerTap = { showVolume = !showVolume; bumpIdle() },
                             onModelTap = { showModelPicker = true; bumpIdle() },
                             onSpeedTap = { VoiceOutputState.nextSpeed(); bumpIdle() },
                             onClose = { VoiceOutputState.setEnabled(false) },
+                            backdrop = backdrop,
                             modifier = Modifier.onSizeChanged { capsuleWidthPx = it.width },
                         )
                     }
@@ -416,6 +445,7 @@ fun SpeechPlayerCapsule(
                         speed = speed,
                         onTap = { expanded = true; bumpIdle() },
                         onDoubleTap = { VoiceOutputState.setMuted(!muted) },
+                        backdrop = backdrop,
                     )
                 }
             }
@@ -448,6 +478,29 @@ fun SpeechPlayerCapsule(
     }
 }
 
+/**
+ * [UI-261103-05] The speaker's diameter and the capsule's height: the scroll
+ * buttons' 36dp (ChatGlassCircleButton), so the three stack as one column.
+ */
+private val SPEAKER_SIZE = 36.dp
+
+/** Alpha of the speaker's light-theme edge line, over black. */
+internal const val SPEAKER_LIGHT_EDGE_ALPHA = 0.10f
+
+/**
+ * [UI-261114-06] A faint dark hairline round the speaker, its expanded capsule
+ * and its volume bar in the light theme. The glass rim is a white highlight,
+ * so over a white page or a pale card the disc had no visible edge and only
+ * its soft shadow hinted at it. The dark theme keeps the rim alone, and with
+ * glass off chatGlass already draws its own border.
+ */
+@Composable
+private fun Modifier.speakerLightEdge(backdrop: com.openminis.app.ui.chat.ChatBackdrop?, shape: androidx.compose.ui.graphics.Shape): Modifier {
+    val glassy = backdrop != null && com.openminis.app.ui.chat.LocalGlassPolicy.current.glassy
+    if (!glassy || com.openminis.app.ui.theme.ChatColors.isDark) return this
+    return border(0.5.dp, Color.Black.copy(alpha = SPEAKER_LIGHT_EDGE_ALPHA), shape)
+}
+
 @Composable
 private fun CompactSpeaker(
     muted: Boolean,
@@ -455,13 +508,14 @@ private fun CompactSpeaker(
     speed: Float,
     onTap: () -> Unit,
     onDoubleTap: () -> Unit,
+    backdrop: com.openminis.app.ui.chat.ChatBackdrop?,
 ) {
     Box {
         Box(
             Modifier
-                .size(40.dp)
-                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.92f), CircleShape)
-                .border(0.5.dp, Color.Gray.copy(alpha = 0.25f), CircleShape)
+                .size(SPEAKER_SIZE)
+                .chatGlass(backdrop, CircleShape)
+                .speakerLightEdge(backdrop, CircleShape)
                 .pointerInput(muted) {
                     detectTapGestures(
                         onDoubleTap = { onDoubleTap() },
@@ -470,7 +524,7 @@ private fun CompactSpeaker(
                 },
             contentAlignment = Alignment.Center,
         ) {
-            SpeakerGlyph(muted = muted, synthesizing = synthesizing, ring = 40.dp)
+            SpeakerGlyph(muted = muted, synthesizing = synthesizing, ring = SPEAKER_SIZE)
         }
         // Speed badge, bottom-trailing, only when >1× (iOS compactButton).
         //
@@ -509,10 +563,11 @@ private fun ExpandedCapsule(
     onModelTap: () -> Unit,
     onSpeedTap: () -> Unit,
     onClose: () -> Unit,
+    backdrop: com.openminis.app.ui.chat.ChatBackdrop?,
     modifier: Modifier = Modifier,
 ) {
     // [T-android-tts-capsule-height] Height is PINNED to the compact button's
-    // 40dp so expand↔collapse is a pure width morph with no vertical jump.
+    // size ([SPEAKER_SIZE], 40dp before UI-261103-05) so expand↔collapse is a pure width morph with no vertical jump.
     // Letting content drive the height made the capsule ~56dp: Compose Text
     // reserves the font's full ascent/descent leading (includeFontPadding) on
     // top of the padding — the same inflation the read-replies pill had to
@@ -522,9 +577,9 @@ private fun ExpandedCapsule(
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
-            .height(40.dp)
-            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.95f), RoundedCornerShape(50))
-            .border(0.5.dp, Color.Gray.copy(alpha = 0.25f), RoundedCornerShape(50))
+            .height(SPEAKER_SIZE)
+            .chatGlass(backdrop, RoundedCornerShape(50), com.openminis.app.ui.chat.GLASS_BAR)
+            .speakerLightEdge(backdrop, RoundedCornerShape(50))
             .padding(horizontal = 14.dp),
     ) {
         // [T-readaloud-volume-bar] Speaker = show / hide the volume bar above;
@@ -635,6 +690,7 @@ private fun VolumeBar(
     onMuteToggle: () -> Unit,
     onVolumeChange: (Float) -> Unit,
     onVolumeChangeFinished: () -> Unit,
+    backdrop: com.openminis.app.ui.chat.ChatBackdrop?,
     modifier: Modifier = Modifier,
 ) {
     val percent = (volume * 100).roundToInt()
@@ -644,9 +700,9 @@ private fun VolumeBar(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
             .width(width)
-            .height(40.dp)
-            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.95f), RoundedCornerShape(50))
-            .border(0.5.dp, Color.Gray.copy(alpha = 0.25f), RoundedCornerShape(50))
+            .height(SPEAKER_SIZE)
+            .chatGlass(backdrop, RoundedCornerShape(50), com.openminis.app.ui.chat.GLASS_BAR)
+            .speakerLightEdge(backdrop, RoundedCornerShape(50))
             .padding(horizontal = 14.dp),
     ) {
         Box(
@@ -725,3 +781,19 @@ private fun SpeakerGlyph(muted: Boolean, synthesizing: Boolean, ring: androidx.c
         }
     }
 }
+
+/**
+ * [FIX-261104-09] The capsule chip's model name. While reading: the voice that
+ * is actually speaking ([active], which names the system engine on a
+ * fallback), else the selected one. Otherwise the SELECTED voice, so a pick in
+ * the picker shows at once; it used to show the last voice that had spoken
+ * until the next reading.
+ */
+internal fun capsuleModelLabel(
+    busy: Boolean,
+    active: String?,
+    configured: String?,
+    systemVoice: String?,
+    systemDefault: String,
+): String =
+    (if (busy) active else null) ?: configured ?: systemVoice ?: systemDefault

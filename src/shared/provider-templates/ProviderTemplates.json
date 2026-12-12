@@ -1,0 +1,1753 @@
+[
+  {
+    "endpoints" : [
+      {
+        "appendV1" : true,
+        "baseURL" : "https://api.deepseek.com/v1",
+        "baseURLMarkers" : [
+
+        ],
+        "isDashScope" : false,
+        "keyApplyURL" : "https://platform.deepseek.com/api_keys",
+        "kind" : "chat",
+        "label" : "Chat, Pay as you go, OpenAI-compatible",
+        "plan" : "payg",
+        "providerType" : "openAI"
+      },
+      {
+        "appendV1" : true,
+        "baseURL" : "https://api.deepseek.com/anthropic",
+        "baseURLMarkers" : [
+
+        ],
+        "isDashScope" : false,
+        "keyApplyURL" : "https://platform.deepseek.com/api_keys",
+        "kind" : "chat",
+        "label" : "Chat, Pay as you go, Anthropic-compatible",
+        "plan" : "payg",
+        "providerType" : "anthropic"
+      },
+      {
+        "appendV1" : true,
+        "baseURL" : "https://api.deepseek.com",
+        "baseURLMarkers" : [
+          "api.deepseek.com"
+        ],
+        "capability" : "Recognition + synthesis",
+        "isDashScope" : false,
+        "keyApplyURL" : "https://platform.deepseek.com/api_keys",
+        "kind" : "voice",
+        "label" : "Voice, Pay as you go, OpenAI-compatible",
+        "mockModels" : [
+          {
+            "displayName" : "stella（女声）",
+            "id" : "stella",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "tide（男声）",
+            "id" : "tide",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "DeepSeek ASR",
+            "id" : "deepseek-asr",
+            "modality" : "audioInput"
+          }
+        ],
+        "note" : "DeepSeek: speech synthesis is billed by character (a Chinese character counts as 2) and speech recognition by audio length. See DeepSeek's website for current prices.",
+        "plan" : "payg",
+        "providerType" : "openAI"
+      }
+    ],
+    "group" : "cloud",
+    "id" : "deepseek",
+    "keyApplyURL" : "https://platform.deepseek.com/api_keys",
+    "keyGuide" : {
+      "en" : "Sign up at platform.deepseek.com, top up, then create a key under API keys.",
+      "urls" : {
+        "" : "https://platform.deepseek.com/api_keys"
+      },
+      "zh" : "在 platform.deepseek.com 注册并充值，在「API keys」里创建密钥。",
+      "zhHant" : "在 platform.deepseek.com 註冊並充值，在「API keys」裡創建密鑰。"
+    },
+    "monogram" : "D",
+    "name" : "DeepSeek",
+    "nameZh" : "DeepSeek",
+    "noKey" : false,
+    "tint" : "blue"
+  },
+  {
+    "endpoints" : [
+      {
+        "appendV1" : true,
+        "baseURL" : "https://api.moonshot.cn/v1",
+        "baseURLMarkers" : [
+
+        ],
+        "isDashScope" : false,
+        "keyApplyURL" : "https://platform.kimi.com/console/api-keys",
+        "kind" : "chat",
+        "label" : "Chat, China, Pay as you go, OpenAI-compatible",
+        "plan" : "payg",
+        "providerType" : "openAI",
+        "region" : "cn"
+      },
+      {
+        "appendV1" : true,
+        "baseURL" : "https://api.moonshot.cn/anthropic",
+        "baseURLMarkers" : [
+
+        ],
+        "isDashScope" : false,
+        "keyApplyURL" : "https://platform.kimi.com/console/api-keys",
+        "kind" : "chat",
+        "label" : "Chat, China, Pay as you go, Anthropic-compatible",
+        "plan" : "payg",
+        "providerType" : "anthropic",
+        "region" : "cn"
+      },
+      {
+        "appendV1" : true,
+        "baseURL" : "https://api.moonshot.ai/v1",
+        "baseURLMarkers" : [
+
+        ],
+        "isDashScope" : false,
+        "keyApplyURL" : "https://platform.kimi.ai/console/api-keys",
+        "kind" : "chat",
+        "label" : "Chat, International, Pay as you go, OpenAI-compatible",
+        "plan" : "payg",
+        "providerType" : "openAI",
+        "region" : "global"
+      },
+      {
+        "appendV1" : true,
+        "baseURL" : "https://api.moonshot.ai/anthropic",
+        "baseURLMarkers" : [
+
+        ],
+        "isDashScope" : false,
+        "keyApplyURL" : "https://platform.kimi.ai/console/api-keys",
+        "kind" : "chat",
+        "label" : "Chat, International, Pay as you go, Anthropic-compatible",
+        "plan" : "payg",
+        "providerType" : "anthropic",
+        "region" : "global"
+      }
+    ],
+    "group" : "cloud",
+    "id" : "moonshot",
+    "keyGuide" : {
+      "en" : "Sign up on the Kimi platform, then create a key under API Keys. Use the site that matches your account.",
+      "urls" : {
+        "cn" : "https://platform.kimi.com/console/api-keys",
+        "global" : "https://platform.kimi.ai/console/api-keys"
+      },
+      "zh" : "在 Kimi 开放平台注册，在「API Key 管理」创建密钥。国内站与国际站账号不通用。",
+      "zhHant" : "在 Kimi 開放平台註冊，在「API Key 管理」創建密鑰。國內站與國際站賬號不通用。"
+    },
+    "monogram" : "K",
+    "name" : "Moonshot (Kimi)",
+    "nameZh" : "月之暗面 Kimi",
+    "noKey" : false,
+    "note" : "Kimi Code (the coding subscription) has its own provider type above, signed in with OAuth.",
+    "tint" : "indigo"
+  },
+  {
+    "endpoints" : [
+      {
+        "appendV1" : false,
+        "baseURL" : "https://open.bigmodel.cn/api/paas/v4",
+        "baseURLMarkers" : [
+
+        ],
+        "isDashScope" : false,
+        "keyApplyURL" : "https://open.bigmodel.cn/usercenter/proj-mgmt/apikeys",
+        "kind" : "chat",
+        "label" : "Chat, China, Pay as you go, OpenAI-compatible",
+        "plan" : "payg",
+        "providerType" : "openAI",
+        "region" : "cn"
+      },
+      {
+        "appendV1" : true,
+        "baseURL" : "https://open.bigmodel.cn/api/anthropic",
+        "baseURLMarkers" : [
+
+        ],
+        "isDashScope" : false,
+        "keyApplyURL" : "https://open.bigmodel.cn/usercenter/proj-mgmt/apikeys",
+        "kind" : "chat",
+        "label" : "Chat, China, Pay as you go, Anthropic-compatible",
+        "plan" : "payg",
+        "providerType" : "anthropic",
+        "region" : "cn"
+      },
+      {
+        "appendV1" : false,
+        "baseURL" : "https://open.bigmodel.cn/api/coding/paas/v4",
+        "baseURLMarkers" : [
+
+        ],
+        "isDashScope" : false,
+        "keyApplyURL" : "https://open.bigmodel.cn/usercenter/proj-mgmt/apikeys",
+        "kind" : "chat",
+        "label" : "Chat, China, Coding Plan, OpenAI-compatible",
+        "plan" : "coding",
+        "providerType" : "openAI",
+        "region" : "cn"
+      },
+      {
+        "appendV1" : false,
+        "baseURL" : "https://api.z.ai/api/paas/v4",
+        "baseURLMarkers" : [
+
+        ],
+        "isDashScope" : false,
+        "keyApplyURL" : "https://z.ai/manage-apikey/apikey-list",
+        "kind" : "chat",
+        "label" : "Chat, International, Pay as you go, OpenAI-compatible",
+        "plan" : "payg",
+        "providerType" : "openAI",
+        "region" : "global"
+      },
+      {
+        "appendV1" : true,
+        "baseURL" : "https://api.z.ai/api/anthropic",
+        "baseURLMarkers" : [
+
+        ],
+        "isDashScope" : false,
+        "keyApplyURL" : "https://z.ai/manage-apikey/apikey-list",
+        "kind" : "chat",
+        "label" : "Chat, International, Pay as you go, Anthropic-compatible",
+        "plan" : "payg",
+        "providerType" : "anthropic",
+        "region" : "global"
+      },
+      {
+        "appendV1" : false,
+        "baseURL" : "https://api.z.ai/api/coding/paas/v4",
+        "baseURLMarkers" : [
+
+        ],
+        "isDashScope" : false,
+        "keyApplyURL" : "https://z.ai/manage-apikey/apikey-list",
+        "kind" : "chat",
+        "label" : "Chat, International, Coding Plan, OpenAI-compatible",
+        "plan" : "coding",
+        "providerType" : "openAI",
+        "region" : "global"
+      }
+    ],
+    "group" : "cloud",
+    "id" : "zhipu",
+    "keyGuide" : {
+      "en" : "Sign up on BigModel (China) or Z.ai (international), then create a key. Coding Plan keys need the Coding Plan option.",
+      "urls" : {
+        "cn" : "https://open.bigmodel.cn/usercenter/proj-mgmt/apikeys",
+        "global" : "https://z.ai/manage-apikey/apikey-list"
+      },
+      "zh" : "在智谱 BigModel（国内）或 Z.ai（国际）注册并创建 API Key。Coding Plan 的 key 要选 Coding Plan 套餐。",
+      "zhHant" : "在智譜 BigModel（國內）或 Z.ai（國際）註冊並創建 API Key。Coding Plan 的 key 要選 Coding Plan 套餐。"
+    },
+    "monogram" : "Z",
+    "name" : "Zhipu GLM",
+    "nameZh" : "智谱 GLM",
+    "noKey" : false,
+    "note" : "A GLM Coding Plan key works only with the Coding Plan option; with Pay as you go it is refused with HTTP 429 (code 1113).",
+    "tint" : "blue"
+  },
+  {
+    "endpoints" : [
+      {
+        "appendV1" : true,
+        "baseURL" : "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "baseURLMarkers" : [
+
+        ],
+        "isDashScope" : true,
+        "keyApplyURL" : "https://bailian.console.aliyun.com/?tab=model#/api-key",
+        "kind" : "chat",
+        "label" : "Chat, China, Pay as you go, OpenAI-compatible",
+        "plan" : "payg",
+        "providerType" : "openAI",
+        "region" : "cn"
+      },
+      {
+        "appendV1" : true,
+        "baseURL" : "https://dashscope.aliyuncs.com/apps/anthropic",
+        "baseURLMarkers" : [
+
+        ],
+        "isDashScope" : true,
+        "keyApplyURL" : "https://bailian.console.aliyun.com/?tab=model#/api-key",
+        "kind" : "chat",
+        "label" : "Chat, China, Pay as you go, Anthropic-compatible",
+        "plan" : "payg",
+        "providerType" : "anthropic",
+        "region" : "cn"
+      },
+      {
+        "appendV1" : true,
+        "baseURL" : "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+        "baseURLMarkers" : [
+
+        ],
+        "isDashScope" : true,
+        "keyApplyURL" : "https://modelstudio.console.alibabacloud.com/?tab=playground#/api-key",
+        "kind" : "chat",
+        "label" : "Chat, International, Pay as you go, OpenAI-compatible",
+        "plan" : "payg",
+        "providerType" : "openAI",
+        "region" : "global"
+      },
+      {
+        "appendV1" : true,
+        "baseURL" : "https://dashscope-intl.aliyuncs.com/apps/anthropic",
+        "baseURLMarkers" : [
+
+        ],
+        "isDashScope" : true,
+        "keyApplyURL" : "https://modelstudio.console.alibabacloud.com/?tab=playground#/api-key",
+        "kind" : "chat",
+        "label" : "Chat, International, Pay as you go, Anthropic-compatible",
+        "plan" : "payg",
+        "providerType" : "anthropic",
+        "region" : "global"
+      },
+      {
+        "appendV1" : true,
+        "baseURL" : "https://coding.dashscope.aliyuncs.com/v1",
+        "baseURLMarkers" : [
+
+        ],
+        "isDashScope" : true,
+        "keyApplyURL" : "https://bailian.console.aliyun.com/?tab=model#/api-key",
+        "kind" : "chat",
+        "label" : "Chat, China, Coding Plan, OpenAI-compatible",
+        "plan" : "coding",
+        "providerType" : "openAI",
+        "region" : "cn"
+      },
+      {
+        "appendV1" : true,
+        "baseURL" : "https://coding-intl.dashscope.aliyuncs.com/v1",
+        "baseURLMarkers" : [
+
+        ],
+        "isDashScope" : true,
+        "keyApplyURL" : "https://modelstudio.console.alibabacloud.com/?tab=playground#/api-key",
+        "kind" : "chat",
+        "label" : "Chat, International, Coding Plan, OpenAI-compatible",
+        "plan" : "coding",
+        "providerType" : "openAI",
+        "region" : "global"
+      },
+      {
+        "appendV1" : true,
+        "baseURL" : "https://dashscope.aliyuncs.com/compatible-mode",
+        "baseURLMarkers" : [
+          "dashscope",
+          "maas.aliyuncs.com"
+        ],
+        "capability" : "Recognition + synthesis",
+        "isDashScope" : false,
+        "keyApplyURL" : "https://bailian.console.aliyun.com/?tab=model#/api-key",
+        "kind" : "voice",
+        "label" : "Voice, China, Pay as you go, OpenAI-compatible",
+        "mockModels" : [
+          {
+            "displayName" : "Qwen3 ASR Flash",
+            "id" : "qwen3-asr-flash",
+            "modality" : "audioInput"
+          },
+          {
+            "displayName" : "CosyVoice v2",
+            "id" : "cosyvoice-v2",
+            "modality" : "audioOutput"
+          }
+        ],
+        "plan" : "payg",
+        "providerType" : "openAI",
+        "region" : "cn"
+      }
+    ],
+    "group" : "cloud",
+    "id" : "alibaba",
+    "keyGuide" : {
+      "en" : "Open Model Studio (Bailian), activate the service, then create an API key.",
+      "urls" : {
+        "cn" : "https://bailian.console.aliyun.com/?tab=model#/api-key",
+        "global" : "https://modelstudio.console.alibabacloud.com/?tab=playground#/api-key"
+      },
+      "zh" : "打开阿里云百炼，开通服务后创建 API Key。",
+      "zhHant" : "打開阿里雲百煉，開通服務後創建 API Key。"
+    },
+    "monogram" : "Q",
+    "name" : "Alibaba Bailian",
+    "nameZh" : "阿里云百炼",
+    "noKey" : false,
+    "symbol" : "mic.and.signal.meter",
+    "tint" : "orange"
+  },
+  {
+    "defaultRegion" : "global",
+    "endpoints" : [
+      {
+        "appendV1" : true,
+        "baseURL" : "https://api.minimax.io/anthropic",
+        "baseURLMarkers" : [
+
+        ],
+        "isDashScope" : false,
+        "keyApplyURL" : "https://platform.minimax.io/user-center/basic-information/interface-key",
+        "kind" : "chat",
+        "label" : "Chat, International, Pay as you go, Anthropic-compatible",
+        "plan" : "payg",
+        "providerType" : "anthropic",
+        "region" : "global"
+      },
+      {
+        "appendV1" : true,
+        "baseURL" : "https://api.minimax.io/v1",
+        "baseURLMarkers" : [
+
+        ],
+        "isDashScope" : false,
+        "keyApplyURL" : "https://platform.minimax.io/user-center/basic-information/interface-key",
+        "kind" : "chat",
+        "label" : "Chat, International, Pay as you go, OpenAI-compatible",
+        "plan" : "payg",
+        "providerType" : "openAI",
+        "region" : "global"
+      },
+      {
+        "appendV1" : true,
+        "baseURL" : "https://api.minimaxi.com/anthropic",
+        "baseURLMarkers" : [
+
+        ],
+        "isDashScope" : false,
+        "keyApplyURL" : "https://platform.minimaxi.com/user-center/basic-information/interface-key",
+        "kind" : "chat",
+        "label" : "Chat, China, Pay as you go, Anthropic-compatible",
+        "plan" : "payg",
+        "providerType" : "anthropic",
+        "region" : "cn"
+      },
+      {
+        "appendV1" : true,
+        "baseURL" : "https://api.minimaxi.com/v1",
+        "baseURLMarkers" : [
+
+        ],
+        "isDashScope" : false,
+        "keyApplyURL" : "https://platform.minimaxi.com/user-center/basic-information/interface-key",
+        "kind" : "chat",
+        "label" : "Chat, China, Pay as you go, OpenAI-compatible",
+        "plan" : "payg",
+        "providerType" : "openAI",
+        "region" : "cn"
+      },
+      {
+        "appendV1" : false,
+        "baseURL" : "https://api.minimax.io",
+        "baseURLMarkers" : [
+          "minimax"
+        ],
+        "capability" : "Speech synthesis (TTS)",
+        "isDashScope" : false,
+        "keyApplyURL" : "https://platform.minimax.io/user-center/basic-information/interface-key",
+        "kind" : "voice",
+        "label" : "Voice, International, Pay as you go, Anthropic-compatible",
+        "mockModels" : [
+          {
+            "displayName" : "MiniMax Speech 2.8 HD",
+            "id" : "speech-2.8-hd",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "MiniMax Speech 2.8 Turbo",
+            "id" : "speech-2.8-turbo",
+            "modality" : "audioOutput"
+          }
+        ],
+        "plan" : "payg",
+        "providerType" : "anthropic",
+        "region" : "global"
+      }
+    ],
+    "group" : "cloud",
+    "id" : "minimax",
+    "keyGuide" : {
+      "en" : "Sign up on the MiniMax platform and create an interface key. Use the site that matches your account.",
+      "urls" : {
+        "cn" : "https://platform.minimaxi.com/user-center/basic-information/interface-key",
+        "global" : "https://platform.minimax.io/user-center/basic-information/interface-key"
+      },
+      "zh" : "在 MiniMax 开放平台注册并创建接口密钥。国内站与国际站账号不通用。",
+      "zhHant" : "在 MiniMax 開放平台註冊並創建接口密鑰。國內站與國際站賬號不通用。"
+    },
+    "monogram" : "M",
+    "name" : "MiniMax",
+    "nameZh" : "MiniMax",
+    "noKey" : false,
+    "symbol" : "waveform",
+    "tint" : "pink"
+  },
+  {
+    "endpoints" : [
+      {
+        "appendV1" : false,
+        "baseURL" : "https://ark.cn-beijing.volces.com/api/v3",
+        "baseURLMarkers" : [
+
+        ],
+        "isDashScope" : false,
+        "keyApplyURL" : "https://ark.volcengine.com/region:cn-beijing/apikey",
+        "kind" : "chat",
+        "label" : "Chat, Pay as you go, OpenAI-compatible",
+        "plan" : "payg",
+        "providerType" : "openAI"
+      },
+      {
+        "appendV1" : false,
+        "baseURL" : "https://ark.cn-beijing.volces.com/api/coding/v3",
+        "baseURLMarkers" : [
+
+        ],
+        "isDashScope" : false,
+        "keyApplyURL" : "https://ark.volcengine.com/region:cn-beijing/apikey",
+        "kind" : "chat",
+        "label" : "Chat, Coding Plan, OpenAI-compatible",
+        "plan" : "coding",
+        "providerType" : "openAI"
+      },
+      {
+        "appendV1" : false,
+        "baseURL" : "https://openspeech.bytedance.com",
+        "baseURLMarkers" : [
+          "openspeech.bytedance",
+          "volcano"
+        ],
+        "capability" : "Recognition + synthesis",
+        "isDashScope" : false,
+        "keyApplyURL" : "https://console.volcengine.com/speech/new",
+        "kind" : "voice",
+        "label" : "Voice, Pay as you go, OpenAI-compatible",
+        "mockModels" : [
+          {
+            "displayName" : "Doubao ASR (bigmodel)",
+            "id" : "bigmodel",
+            "modality" : "audioInput"
+          },
+          {
+            "displayName" : "Doubao ASR 2.0 (hourly)",
+            "id" : "volc.seedasr.sauc.duration",
+            "modality" : "audioInput"
+          },
+          {
+            "displayName" : "Doubao ASR 2.0 (file)",
+            "id" : "volc.seedasr.auc",
+            "modality" : "audioInput"
+          },
+          {
+            "displayName" : "灿灿 (通用, 女)",
+            "id" : "zh_female_cancan_uranus_bigtts",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "Vivi (表现力, 女)",
+            "id" : "zh_female_vv_uranus_bigtts",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "刘飞 (通用, 男)",
+            "id" : "zh_male_liufei_uranus_bigtts",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "云舟 (清爽, 男)",
+            "id" : "zh_male_m191_uranus_bigtts",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "爽快思思 (爽朗, 女)",
+            "id" : "zh_female_shuangkuaisisi_moon_bigtts",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "撒娇女友 (撒娇, 女)",
+            "id" : "zh_female_sajiaonvyou_moon_bigtts",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "高冷御姐 (御姐, 女)",
+            "id" : "zh_female_gaolengyujie_moon_bigtts",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "爽快思思 (多语, 女)",
+            "id" : "multi_female_shuangkuaisisi_moon_bigtts",
+            "modality" : "audioOutput"
+          }
+        ],
+        "note" : "Enter the API Key from the Volcano Engine new console; with the old console, enter APP ID;Access Token. For recognition, a newly opened account picks Doubao ASR 2.0 (hourly) or (file); for the concurrent edition, add volc.seedasr.sauc.concurrent as a custom model.",
+        "plan" : "payg",
+        "providerType" : "openAI"
+      }
+    ],
+    "group" : "cloud",
+    "id" : "doubao",
+    "keyApplyURL" : "https://ark.volcengine.com/region:cn-beijing/apikey",
+    "keyGuide" : {
+      "en" : "Open Volcano Ark, activate the models you need, then create an API key.",
+      "urls" : {
+        "" : "https://ark.volcengine.com/region:cn-beijing/apikey"
+      },
+      "zh" : "打开火山方舟，开通所需模型后创建 API Key。",
+      "zhHant" : "打開火山方舟，開通所需模型後創建 API Key。"
+    },
+    "monogram" : "V",
+    "name" : "Doubao (Volcano)",
+    "nameZh" : "豆包（火山引擎）",
+    "noKey" : false,
+    "note" : "Chat uses a Volcano Ark API key; voice uses a key from the Doubao Speech console. They are different keys.",
+    "symbol" : "mic.and.signal.meter",
+    "tint" : "blue"
+  },
+  {
+    "endpoints" : [
+      {
+        "appendV1" : true,
+        "baseURL" : "https://api.stepfun.com/v1",
+        "baseURLMarkers" : [
+
+        ],
+        "isDashScope" : false,
+        "keyApplyURL" : "https://platform.stepfun.com/interface-key",
+        "kind" : "chat",
+        "label" : "Chat, China, Pay as you go, OpenAI-compatible",
+        "plan" : "payg",
+        "providerType" : "openAI",
+        "region" : "cn"
+      },
+      {
+        "appendV1" : true,
+        "baseURL" : "https://api.stepfun.com/step_plan/v1",
+        "baseURLMarkers" : [
+
+        ],
+        "isDashScope" : false,
+        "keyApplyURL" : "https://platform.stepfun.com/interface-key",
+        "kind" : "chat",
+        "label" : "Chat, China, Step Plan, OpenAI-compatible",
+        "plan" : "coding",
+        "planLabel" : "Step Plan",
+        "providerType" : "openAI",
+        "region" : "cn"
+      },
+      {
+        "appendV1" : true,
+        "baseURL" : "https://api.stepfun.ai/v1",
+        "baseURLMarkers" : [
+
+        ],
+        "isDashScope" : false,
+        "keyApplyURL" : "https://platform.stepfun.ai/interface-key",
+        "kind" : "chat",
+        "label" : "Chat, International, Pay as you go, OpenAI-compatible",
+        "plan" : "payg",
+        "providerType" : "openAI",
+        "region" : "global"
+      },
+      {
+        "appendV1" : true,
+        "baseURL" : "https://api.stepfun.ai/step_plan/v1",
+        "baseURLMarkers" : [
+
+        ],
+        "isDashScope" : false,
+        "keyApplyURL" : "https://platform.stepfun.ai/interface-key",
+        "kind" : "chat",
+        "label" : "Chat, International, Step Plan, OpenAI-compatible",
+        "plan" : "coding",
+        "planLabel" : "Step Plan",
+        "providerType" : "openAI",
+        "region" : "global"
+      }
+    ],
+    "group" : "cloud",
+    "id" : "stepfun",
+    "keyGuide" : {
+      "en" : "Sign up on the StepFun platform and create an interface key.",
+      "urls" : {
+        "cn" : "https://platform.stepfun.com/interface-key",
+        "global" : "https://platform.stepfun.ai/interface-key"
+      },
+      "zh" : "在阶跃星辰开放平台注册并创建接口密钥。",
+      "zhHant" : "在階躍星辰開放平台註冊並創建接口密鑰。"
+    },
+    "monogram" : "S",
+    "name" : "StepFun",
+    "nameZh" : "阶跃星辰",
+    "noKey" : false,
+    "tint" : "teal"
+  },
+  {
+    "endpoints" : [
+      {
+        "appendV1" : true,
+        "baseURL" : "https://api.xiaomimimo.com/v1",
+        "baseURLMarkers" : [
+
+        ],
+        "isDashScope" : false,
+        "keyApplyURL" : "https://platform.xiaomimimo.com/#/console/api-keys",
+        "kind" : "chat",
+        "label" : "Chat, Pay as you go, OpenAI-compatible",
+        "plan" : "payg",
+        "providerType" : "openAI"
+      },
+      {
+        "appendV1" : true,
+        "baseURL" : "https://token-plan-cn.xiaomimimo.com/v1",
+        "baseURLMarkers" : [
+
+        ],
+        "isDashScope" : false,
+        "keyApplyURL" : "https://platform.xiaomimimo.com/#/console/api-keys",
+        "kind" : "chat",
+        "label" : "Chat, Token Plan, OpenAI-compatible",
+        "plan" : "token",
+        "providerType" : "openAI"
+      },
+      {
+        "appendV1" : true,
+        "baseURL" : "https://api.xiaomimimo.com",
+        "baseURLMarkers" : [
+          "xiaomimimo"
+        ],
+        "capability" : "Recognition + synthesis",
+        "isDashScope" : false,
+        "keyApplyURL" : "https://platform.xiaomimimo.com/#/console/api-keys",
+        "kind" : "voice",
+        "label" : "Voice, Pay as you go, OpenAI-compatible",
+        "mockModels" : [
+          {
+            "displayName" : "MiMo ASR v2.5",
+            "id" : "mimo-v2.5-asr",
+            "modality" : "audioInput"
+          },
+          {
+            "displayName" : "MiMo 默认 (Auto)",
+            "id" : "mimo_default",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "冰糖 (中文, 女)",
+            "id" : "冰糖",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "茉莉 (中文, 女)",
+            "id" : "茉莉",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "苏打 (中文, 男)",
+            "id" : "苏打",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "白桦 (中文, 男)",
+            "id" : "白桦",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "Mia (EN, F)",
+            "id" : "Mia",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "Chloe (EN, F)",
+            "id" : "Chloe",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "Milo (EN, M)",
+            "id" : "Milo",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "Dean (EN, M)",
+            "id" : "Dean",
+            "modality" : "audioOutput"
+          }
+        ],
+        "plan" : "payg",
+        "providerType" : "openAI"
+      }
+    ],
+    "group" : "cloud",
+    "id" : "mimo",
+    "keyApplyURL" : "https://platform.xiaomimimo.com/#/console/api-keys",
+    "keyGuide" : {
+      "en" : "Sign up on the Xiaomi MiMo platform and create an API key.",
+      "urls" : {
+        "" : "https://platform.xiaomimimo.com/#/console/api-keys"
+      },
+      "zh" : "在小米 MiMo 开放平台注册并创建 API Key。",
+      "zhHant" : "在小米 MiMo 開放平台註冊並創建 API Key。"
+    },
+    "monogram" : "Mi",
+    "name" : "Xiaomi MiMo",
+    "nameZh" : "小米 MiMo",
+    "noKey" : false,
+    "symbol" : "mic.and.signal.meter",
+    "tint" : "orange"
+  },
+  {
+    "endpoints" : [
+      {
+        "appendV1" : true,
+        "baseURL" : "https://api.siliconflow.cn/v1",
+        "baseURLMarkers" : [
+
+        ],
+        "isDashScope" : false,
+        "keyApplyURL" : "https://cloud.siliconflow.cn/account/ak",
+        "kind" : "chat",
+        "label" : "Chat, China, Pay as you go, OpenAI-compatible",
+        "plan" : "payg",
+        "providerType" : "openAI",
+        "region" : "cn"
+      },
+      {
+        "appendV1" : true,
+        "baseURL" : "https://api.siliconflow.com/v1",
+        "baseURLMarkers" : [
+
+        ],
+        "isDashScope" : false,
+        "keyApplyURL" : "https://cloud.siliconflow.com/account/ak",
+        "kind" : "chat",
+        "label" : "Chat, International, Pay as you go, OpenAI-compatible",
+        "plan" : "payg",
+        "providerType" : "openAI",
+        "region" : "global"
+      }
+    ],
+    "group" : "cloud",
+    "id" : "siliconflow",
+    "keyGuide" : {
+      "en" : "Sign up on SiliconFlow and create a key under API Keys.",
+      "urls" : {
+        "cn" : "https://cloud.siliconflow.cn/account/ak",
+        "global" : "https://cloud.siliconflow.com/account/ak"
+      },
+      "zh" : "在硅基流动注册，在「API 密钥」创建密钥。",
+      "zhHant" : "在硅基流動註冊，在「API 密鑰」創建密鑰。"
+    },
+    "monogram" : "SF",
+    "name" : "SiliconFlow",
+    "nameZh" : "硅基流动",
+    "noKey" : false,
+    "tint" : "purple"
+  },
+  {
+    "endpoints" : [
+      {
+        "appendV1" : true,
+        "baseURL" : "https://api.groq.com/openai/v1",
+        "baseURLMarkers" : [
+
+        ],
+        "isDashScope" : false,
+        "keyApplyURL" : "https://console.groq.com/keys",
+        "kind" : "chat",
+        "label" : "Chat, Pay as you go, OpenAI-compatible",
+        "plan" : "payg",
+        "providerType" : "openAI"
+      }
+    ],
+    "group" : "cloud",
+    "id" : "groq",
+    "keyApplyURL" : "https://console.groq.com/keys",
+    "keyGuide" : {
+      "en" : "Sign up at console.groq.com and create a key under API Keys.",
+      "urls" : {
+        "" : "https://console.groq.com/keys"
+      },
+      "zh" : "在 console.groq.com 注册并创建 API Key。",
+      "zhHant" : "在 console.groq.com 註冊並創建 API Key。"
+    },
+    "monogram" : "G",
+    "name" : "Groq",
+    "nameZh" : "Groq",
+    "noKey" : false,
+    "tint" : "orange"
+  },
+  {
+    "endpoints" : [
+      {
+        "appendV1" : true,
+        "baseURL" : "https://api.mistral.ai/v1",
+        "baseURLMarkers" : [
+
+        ],
+        "isDashScope" : false,
+        "keyApplyURL" : "https://console.mistral.ai/api-keys",
+        "kind" : "chat",
+        "label" : "Chat, Pay as you go, OpenAI-compatible",
+        "plan" : "payg",
+        "providerType" : "openAI"
+      }
+    ],
+    "group" : "cloud",
+    "id" : "mistral",
+    "keyApplyURL" : "https://console.mistral.ai/api-keys",
+    "keyGuide" : {
+      "en" : "Sign up at console.mistral.ai, add billing, then create a key.",
+      "urls" : {
+        "" : "https://console.mistral.ai/api-keys"
+      },
+      "zh" : "在 console.mistral.ai 注册并开通计费后创建 API Key。",
+      "zhHant" : "在 console.mistral.ai 註冊並開通計費後創建 API Key。"
+    },
+    "monogram" : "M",
+    "name" : "Mistral",
+    "nameZh" : "Mistral",
+    "noKey" : false,
+    "tint" : "orange"
+  },
+  {
+    "endpoints" : [
+      {
+        "appendV1" : true,
+        "baseURL" : "https://api.together.xyz/v1",
+        "baseURLMarkers" : [
+
+        ],
+        "isDashScope" : false,
+        "keyApplyURL" : "https://api.together.ai/settings/api-keys",
+        "kind" : "chat",
+        "label" : "Chat, Pay as you go, OpenAI-compatible",
+        "plan" : "payg",
+        "providerType" : "openAI"
+      }
+    ],
+    "group" : "cloud",
+    "id" : "together",
+    "keyApplyURL" : "https://api.together.ai/settings/api-keys",
+    "keyGuide" : {
+      "en" : "Sign up at together.ai and create a key under Settings → API keys.",
+      "urls" : {
+        "" : "https://api.together.ai/settings/api-keys"
+      },
+      "zh" : "在 together.ai 注册，于设置的 API keys 里创建密钥。",
+      "zhHant" : "在 together.ai 註冊，於設置的 API keys 裡創建密鑰。"
+    },
+    "monogram" : "T",
+    "name" : "Together AI",
+    "nameZh" : "Together AI",
+    "noKey" : false,
+    "tint" : "blue"
+  },
+  {
+    "endpoints" : [
+      {
+        "appendV1" : true,
+        "baseURL" : "https://api.fireworks.ai/inference/v1",
+        "baseURLMarkers" : [
+
+        ],
+        "isDashScope" : false,
+        "keyApplyURL" : "https://app.fireworks.ai/settings/users/api-keys",
+        "kind" : "chat",
+        "label" : "Chat, Pay as you go, OpenAI-compatible",
+        "plan" : "payg",
+        "providerType" : "openAI"
+      }
+    ],
+    "group" : "cloud",
+    "id" : "fireworks",
+    "keyApplyURL" : "https://app.fireworks.ai/settings/users/api-keys",
+    "keyGuide" : {
+      "en" : "Sign up at fireworks.ai and create a key under API Keys.",
+      "urls" : {
+        "" : "https://app.fireworks.ai/settings/users/api-keys"
+      },
+      "zh" : "在 fireworks.ai 注册并创建 API Key。",
+      "zhHant" : "在 fireworks.ai 註冊並創建 API Key。"
+    },
+    "monogram" : "F",
+    "name" : "Fireworks AI",
+    "nameZh" : "Fireworks AI",
+    "noKey" : false,
+    "tint" : "purple"
+  },
+  {
+    "endpoints" : [
+      {
+        "appendV1" : true,
+        "baseURL" : "https://api.cerebras.ai/v1",
+        "baseURLMarkers" : [
+
+        ],
+        "isDashScope" : false,
+        "keyApplyURL" : "https://cloud.cerebras.ai/platform",
+        "kind" : "chat",
+        "label" : "Chat, Pay as you go, OpenAI-compatible",
+        "plan" : "payg",
+        "providerType" : "openAI"
+      }
+    ],
+    "group" : "cloud",
+    "id" : "cerebras",
+    "keyApplyURL" : "https://cloud.cerebras.ai/platform",
+    "keyGuide" : {
+      "en" : "Sign up at cloud.cerebras.ai and create a key under API Keys.",
+      "urls" : {
+        "" : "https://cloud.cerebras.ai/platform"
+      },
+      "zh" : "在 cloud.cerebras.ai 注册并创建 API Key。",
+      "zhHant" : "在 cloud.cerebras.ai 註冊並創建 API Key。"
+    },
+    "monogram" : "C",
+    "name" : "Cerebras",
+    "nameZh" : "Cerebras",
+    "noKey" : false,
+    "tint" : "orange"
+  },
+  {
+    "endpoints" : [
+      {
+        "appendV1" : false,
+        "baseURL" : "https://opencode.ai/zen/v1",
+        "baseURLMarkers" : [
+
+        ],
+        "isDashScope" : false,
+        "keyApplyURL" : "https://opencode.ai/zen",
+        "kind" : "chat",
+        "label" : "Chat, Zen, OpenAI-compatible",
+        "plan" : "payg",
+        "planLabel" : "Zen",
+        "providerType" : "openAI"
+      },
+      {
+        "appendV1" : false,
+        "baseURL" : "https://opencode.ai/zen/go/v1",
+        "baseURLMarkers" : [
+
+        ],
+        "isDashScope" : false,
+        "keyApplyURL" : "https://opencode.ai/go",
+        "kind" : "chat",
+        "label" : "Chat, Go, OpenAI-compatible",
+        "plan" : "coding",
+        "planLabel" : "Go",
+        "providerType" : "openAI"
+      }
+    ],
+    "group" : "cloud",
+    "id" : "opencode",
+    "keyApplyURL" : "https://opencode.ai/auth",
+    "keyGuide" : {
+      "en" : "Sign in at opencode.ai and create an API key in the console. Zen is pay-as-you-go; Go is a separate subscription — a Zen key does not include Go.",
+      "urls" : {
+        "" : "https://opencode.ai/auth"
+      },
+      "zh" : "在 opencode.ai 注册并登录，Zen 为按量付费（充值后在控制台创建 API Key），Go 需要单独订阅。Zen 的 key 不包含 Go 权限。",
+      "zhHant" : "在 opencode.ai 註冊並登錄，Zen 為按量付費（充值後在控制台創建 API Key），Go 需要單獨訂閱。Zen 的 key 不包含 Go 權限。"
+    },
+    "monogram" : "OC",
+    "name" : "OpenCode",
+    "nameZh" : "OpenCode",
+    "noKey" : false,
+    "note" : "Some models (Claude, GPT and others) use other OpenCode interfaces; a few models in the list may not work for chat.",
+    "tint" : "gray"
+  },
+  {
+    "endpoints" : [
+      {
+        "appendV1" : true,
+        "baseURL" : "https://integrate.api.nvidia.com/v1",
+        "baseURLMarkers" : [
+
+        ],
+        "isDashScope" : false,
+        "keyApplyURL" : "https://build.nvidia.com/settings/api-keys",
+        "kind" : "chat",
+        "label" : "Chat, Pay as you go, OpenAI-compatible",
+        "plan" : "payg",
+        "providerType" : "openAI"
+      }
+    ],
+    "group" : "cloud",
+    "id" : "nvidia",
+    "keyApplyURL" : "https://build.nvidia.com/settings/api-keys",
+    "keyGuide" : {
+      "en" : "Sign in at build.nvidia.com and generate an API key.",
+      "urls" : {
+        "" : "https://build.nvidia.com/settings/api-keys"
+      },
+      "zh" : "登录 build.nvidia.com 并生成 API Key。",
+      "zhHant" : "登錄 build.nvidia.com 並生成 API Key。"
+    },
+    "monogram" : "N",
+    "name" : "NVIDIA NIM",
+    "nameZh" : "NVIDIA NIM",
+    "noKey" : false,
+    "tint" : "green"
+  },
+  {
+    "endpoints" : [
+      {
+        "appendV1" : true,
+        "baseURL" : "https://router.huggingface.co/v1",
+        "baseURLMarkers" : [
+
+        ],
+        "isDashScope" : false,
+        "keyApplyURL" : "https://huggingface.co/settings/tokens",
+        "kind" : "chat",
+        "label" : "Chat, Pay as you go, OpenAI-compatible",
+        "plan" : "payg",
+        "providerType" : "openAI"
+      }
+    ],
+    "group" : "cloud",
+    "id" : "huggingface",
+    "keyApplyURL" : "https://huggingface.co/settings/tokens",
+    "keyGuide" : {
+      "en" : "Sign up at huggingface.co and create a token with inference permission.",
+      "urls" : {
+        "" : "https://huggingface.co/settings/tokens"
+      },
+      "zh" : "在 huggingface.co 注册，创建带 Inference 权限的 Token。",
+      "zhHant" : "在 huggingface.co 註冊，創建帶 Inference 權限的 Token。"
+    },
+    "monogram" : "HF",
+    "name" : "Hugging Face",
+    "nameZh" : "Hugging Face",
+    "noKey" : false,
+    "tint" : "yellow"
+  },
+  {
+    "endpoints" : [
+      {
+        "appendV1" : true,
+        "baseURL" : "https://api-inference.modelscope.cn/v1",
+        "baseURLMarkers" : [
+
+        ],
+        "isDashScope" : false,
+        "keyApplyURL" : "https://modelscope.cn/my/myaccesstoken",
+        "kind" : "chat",
+        "label" : "Chat, Pay as you go, OpenAI-compatible",
+        "plan" : "payg",
+        "providerType" : "openAI"
+      }
+    ],
+    "group" : "cloud",
+    "id" : "modelscope",
+    "keyApplyURL" : "https://modelscope.cn/my/myaccesstoken",
+    "keyGuide" : {
+      "en" : "Sign in to ModelScope and copy your access token (bind Alibaba Cloud once).",
+      "urls" : {
+        "" : "https://modelscope.cn/my/myaccesstoken"
+      },
+      "zh" : "登录魔搭社区，复制「访问令牌」（需先绑定阿里云账号）。",
+      "zhHant" : "登錄魔搭社區，複製「訪問令牌」（需先綁定阿里雲賬號）。"
+    },
+    "monogram" : "MS",
+    "name" : "ModelScope",
+    "nameZh" : "魔搭 ModelScope",
+    "noKey" : false,
+    "tint" : "indigo"
+  },
+  {
+    "endpoints" : [
+      {
+        "appendV1" : false,
+        "baseURL" : "https://qianfan.baidubce.com/v2",
+        "baseURLMarkers" : [
+
+        ],
+        "isDashScope" : false,
+        "keyApplyURL" : "https://console.bce.baidu.com/iam/#/iam/apikey/list",
+        "kind" : "chat",
+        "label" : "Chat, Pay as you go, OpenAI-compatible",
+        "plan" : "payg",
+        "providerType" : "openAI"
+      }
+    ],
+    "group" : "cloud",
+    "id" : "qianfan",
+    "keyApplyURL" : "https://console.bce.baidu.com/iam/#/iam/apikey/list",
+    "keyGuide" : {
+      "en" : "Sign in to Baidu Cloud, open Qianfan, then create an API key.",
+      "urls" : {
+        "" : "https://console.bce.baidu.com/iam/#/iam/apikey/list"
+      },
+      "zh" : "登录百度智能云，开通千帆后创建 API Key。",
+      "zhHant" : "登錄百度智能雲，開通千帆後創建 API Key。"
+    },
+    "monogram" : "B",
+    "name" : "Baidu Qianfan",
+    "nameZh" : "百度千帆",
+    "noKey" : false,
+    "tint" : "blue"
+  },
+  {
+    "endpoints" : [
+      {
+        "appendV1" : true,
+        "baseURL" : "https://api.longcat.chat/openai/v1",
+        "baseURLMarkers" : [
+
+        ],
+        "isDashScope" : false,
+        "keyApplyURL" : "https://longcat.chat/platform/api_keys",
+        "kind" : "chat",
+        "label" : "Chat, Pay as you go, OpenAI-compatible",
+        "plan" : "payg",
+        "providerType" : "openAI"
+      },
+      {
+        "appendV1" : true,
+        "baseURL" : "https://api.longcat.chat/anthropic",
+        "baseURLMarkers" : [
+
+        ],
+        "isDashScope" : false,
+        "keyApplyURL" : "https://longcat.chat/platform/api_keys",
+        "kind" : "chat",
+        "label" : "Chat, Pay as you go, Anthropic-compatible",
+        "plan" : "payg",
+        "providerType" : "anthropic"
+      }
+    ],
+    "group" : "cloud",
+    "id" : "longcat",
+    "keyApplyURL" : "https://longcat.chat/platform/api_keys",
+    "keyGuide" : {
+      "en" : "Sign in to LongCat and create a key under API Keys.",
+      "urls" : {
+        "" : "https://longcat.chat/platform/api_keys"
+      },
+      "zh" : "登录美团 LongCat 开放平台，在「API Keys」创建密钥。",
+      "zhHant" : "登錄美團 LongCat 開放平台，在「API Keys」創建密鑰。"
+    },
+    "monogram" : "L",
+    "name" : "Meituan LongCat",
+    "nameZh" : "美团 LongCat",
+    "noKey" : false,
+    "tint" : "yellow"
+  },
+  {
+    "endpoints" : [
+      {
+        "appendV1" : false,
+        "baseURL" : "https://api.elevenlabs.io",
+        "baseURLMarkers" : [
+          "elevenlabs"
+        ],
+        "capability" : "Speech synthesis (TTS)",
+        "isDashScope" : false,
+        "keyApplyURL" : "https://elevenlabs.io/app/settings/api-keys",
+        "kind" : "voice",
+        "label" : "Voice, Pay as you go, OpenAI-compatible",
+        "mockModels" : [
+          {
+            "displayName" : "Rachel (EN, F)",
+            "id" : "21m00Tcm4TlvDq8ikWAM",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "Adam (EN, M)",
+            "id" : "pNInz6obpgDQGcFmaJgB",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "Bella (EN, F)",
+            "id" : "EXAVITQu4vr4xnSDxMaL",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "Antoni (EN, M)",
+            "id" : "ErXwobaYiN019PkySvjV",
+            "modality" : "audioOutput"
+          }
+        ],
+        "plan" : "payg",
+        "providerType" : "openAI"
+      }
+    ],
+    "group" : "cloud",
+    "id" : "elevenlabs",
+    "keyApplyURL" : "https://elevenlabs.io/app/settings/api-keys",
+    "keyGuide" : {
+      "en" : "Sign up at elevenlabs.io and create a key under Settings → API keys.",
+      "urls" : {
+        "" : "https://elevenlabs.io/app/settings/api-keys"
+      },
+      "zh" : "在 elevenlabs.io 注册，于设置的 API keys 里创建密钥。",
+      "zhHant" : "在 elevenlabs.io 註冊，於設置的 API keys 裡創建密鑰。"
+    },
+    "name" : "ElevenLabs",
+    "nameZh" : "ElevenLabs",
+    "noKey" : false,
+    "symbol" : "waveform",
+    "tint" : "black"
+  },
+  {
+    "endpoints" : [
+      {
+        "appendV1" : false,
+        "baseURL" : "https://api.fish.audio/compat/v1",
+        "baseURLMarkers" : [
+          "fish.audio"
+        ],
+        "capability" : "Recognition + synthesis",
+        "isDashScope" : false,
+        "keyApplyURL" : "https://fish.audio/app/api-keys/",
+        "kind" : "voice",
+        "label" : "Voice, Pay as you go, OpenAI-compatible",
+        "mockModels" : [
+          {
+            "displayName" : "Fish S2.1 Pro (Free)",
+            "id" : "fish-audio/s2.1-pro-free",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "Fish S2.1 Pro",
+            "id" : "fish-audio/s2.1-pro",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "Fish Transcribe-1 (ASR)",
+            "id" : "fish-audio/transcribe-1",
+            "modality" : "audioInput"
+          }
+        ],
+        "note" : "Copy a voice ID from the voice library on fish.audio (or from a voice you cloned) and paste it under Add Custom Model of this provider. For free development use fish-audio/s2.1-pro-free.",
+        "plan" : "payg",
+        "providerType" : "openAI"
+      }
+    ],
+    "group" : "cloud",
+    "id" : "fishaudio",
+    "keyApplyURL" : "https://fish.audio/app/api-keys/",
+    "keyGuide" : {
+      "en" : "Sign up at fish.audio and create a key under API.",
+      "urls" : {
+        "" : "https://fish.audio/app/api-keys/"
+      },
+      "zh" : "在 fish.audio 注册并创建 API Key。",
+      "zhHant" : "在 fish.audio 註冊並創建 API Key。"
+    },
+    "name" : "Fish Audio",
+    "nameZh" : "Fish Audio",
+    "noKey" : false,
+    "symbol" : "fish",
+    "tint" : "teal"
+  },
+  {
+    "endpoints" : [
+      {
+        "appendV1" : false,
+        "baseURL" : "https://api.deepgram.com",
+        "baseURLMarkers" : [
+          "deepgram"
+        ],
+        "capability" : "Recognition + synthesis",
+        "isDashScope" : false,
+        "keyApplyURL" : "https://console.deepgram.com/",
+        "kind" : "voice",
+        "label" : "Voice, Pay as you go, OpenAI-compatible",
+        "mockModels" : [
+          {
+            "displayName" : "Nova-2 (ASR)",
+            "id" : "nova-2",
+            "modality" : "audioInput"
+          },
+          {
+            "displayName" : "Nova-3 (ASR)",
+            "id" : "nova-3",
+            "modality" : "audioInput"
+          },
+          {
+            "displayName" : "Aura Asteria (TTS, EN F)",
+            "id" : "aura-asteria-en",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "Aura Luna (TTS, EN F)",
+            "id" : "aura-luna-en",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "Aura Orion (TTS, EN M)",
+            "id" : "aura-orion-en",
+            "modality" : "audioOutput"
+          }
+        ],
+        "plan" : "payg",
+        "providerType" : "openAI"
+      }
+    ],
+    "group" : "cloud",
+    "id" : "deepgram",
+    "keyApplyURL" : "https://console.deepgram.com/",
+    "keyGuide" : {
+      "en" : "Sign up at console.deepgram.com and create a key under API Keys.",
+      "urls" : {
+        "" : "https://console.deepgram.com/"
+      },
+      "zh" : "在 console.deepgram.com 注册并创建 API Key。",
+      "zhHant" : "在 console.deepgram.com 註冊並創建 API Key。"
+    },
+    "name" : "Deepgram",
+    "nameZh" : "Deepgram",
+    "noKey" : false,
+    "symbol" : "mic.and.signal.meter",
+    "tint" : "green"
+  },
+  {
+    "endpoints" : [
+      {
+        "appendV1" : false,
+        "baseURL" : "https://eastasia.tts.speech.microsoft.com",
+        "baseURLMarkers" : [
+          "tts.speech.microsoft.com"
+        ],
+        "capability" : "Speech synthesis (TTS)",
+        "isDashScope" : false,
+        "keyApplyURL" : "https://portal.azure.com/",
+        "kind" : "voice",
+        "label" : "Voice, Pay as you go, OpenAI-compatible",
+        "mockModels" : [
+          {
+            "displayName" : "Xiaoxiao (ZH, F)",
+            "id" : "zh-CN-XiaoxiaoNeural",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "Yunxi (ZH, M)",
+            "id" : "zh-CN-YunxiNeural",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "Yunyang (ZH, M)",
+            "id" : "zh-CN-YunyangNeural",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "Xiaoyi (ZH, F)",
+            "id" : "zh-CN-XiaoyiNeural",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "Xiaochen (ZH, F)",
+            "id" : "zh-CN-XiaochenNeural",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "Xiaohan (ZH, F)",
+            "id" : "zh-CN-XiaohanNeural",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "Xiaomeng (ZH, F)",
+            "id" : "zh-CN-XiaomengNeural",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "Xiaomo (ZH, F)",
+            "id" : "zh-CN-XiaomoNeural",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "Xiaorui (ZH, F)",
+            "id" : "zh-CN-XiaoruiNeural",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "Xiaoshuang (ZH, F, Child)",
+            "id" : "zh-CN-XiaoshuangNeural",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "Xiaoyou (ZH, F, Child)",
+            "id" : "zh-CN-XiaoyouNeural",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "Xiaozhen (ZH, F)",
+            "id" : "zh-CN-XiaozhenNeural",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "Yunfeng (ZH, M)",
+            "id" : "zh-CN-YunfengNeural",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "Yunhao (ZH, M)",
+            "id" : "zh-CN-YunhaoNeural",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "Yunjian (ZH, M)",
+            "id" : "zh-CN-YunjianNeural",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "Yunxia (ZH, M)",
+            "id" : "zh-CN-YunxiaNeural",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "Yunye (ZH, M)",
+            "id" : "zh-CN-YunyeNeural",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "Yunze (ZH, M)",
+            "id" : "zh-CN-YunzeNeural",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "HiuMaan (HK, F)",
+            "id" : "zh-HK-HiuMaanNeural",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "WanLung (HK, M)",
+            "id" : "zh-HK-WanLungNeural",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "HiuGaai (HK, F)",
+            "id" : "zh-HK-HiuGaaiNeural",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "HsiaoChen (TW, F)",
+            "id" : "zh-TW-HsiaoChenNeural",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "YunJhe (TW, M)",
+            "id" : "zh-TW-YunJheNeural",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "HsiaoYu (TW, F)",
+            "id" : "zh-TW-HsiaoYuNeural",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "Jenny (EN, F)",
+            "id" : "en-US-JennyNeural",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "Guy (EN, M)",
+            "id" : "en-US-GuyNeural",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "Aria (EN, F)",
+            "id" : "en-US-AriaNeural",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "Davis (EN, M)",
+            "id" : "en-US-DavisNeural",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "Ava (EN, F)",
+            "id" : "en-US-AvaNeural",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "Andrew (EN, M)",
+            "id" : "en-US-AndrewNeural",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "Emma (EN, F)",
+            "id" : "en-US-EmmaNeural",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "Brian (EN, M)",
+            "id" : "en-US-BrianNeural",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "Nanami (JA, F)",
+            "id" : "ja-JP-NanamiNeural",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "Keita (JA, M)",
+            "id" : "ja-JP-KeitaNeural",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "Aoi (JA, F)",
+            "id" : "ja-JP-AoiNeural",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "Daichi (JA, M)",
+            "id" : "ja-JP-DaichiNeural",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "Shiori (JA, F)",
+            "id" : "ja-JP-ShioriNeural",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "SunHi (KO, F)",
+            "id" : "ko-KR-SunHiNeural",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "InJoon (KO, M)",
+            "id" : "ko-KR-InJoonNeural",
+            "modality" : "audioOutput"
+          }
+        ],
+        "note" : "Enter the Azure Speech Services subscription key. Set the base URL to your region, e.g. https://eastasia.tts.speech.microsoft.com",
+        "plan" : "payg",
+        "providerType" : "openAI"
+      }
+    ],
+    "group" : "cloud",
+    "id" : "azure-tts",
+    "keyApplyURL" : "https://portal.azure.com/",
+    "keyGuide" : {
+      "en" : "Create an Azure Speech resource, then copy its key and region.",
+      "urls" : {
+        "" : "https://portal.azure.com/"
+      },
+      "zh" : "在 Azure 创建「语音服务」资源，复制密钥和区域。",
+      "zhHant" : "在 Azure 創建「語音服務」資源，複製密鑰和區域。"
+    },
+    "name" : "Azure TTS",
+    "nameZh" : "Azure TTS",
+    "noKey" : false,
+    "symbol" : "cloud",
+    "tint" : "blue"
+  },
+  {
+    "endpoints" : [
+      {
+        "appendV1" : false,
+        "baseURL" : "https://iat-api.xfyun.cn",
+        "baseURLMarkers" : [
+          "xfyun"
+        ],
+        "capability" : "Recognition + synthesis",
+        "isDashScope" : false,
+        "keyApplyURL" : "https://console.xfyun.cn/services/iat",
+        "kind" : "voice",
+        "label" : "Voice, Pay as you go, OpenAI-compatible",
+        "mockModels" : [
+          {
+            "displayName" : "iFlytek IAT (ASR)",
+            "id" : "iat",
+            "modality" : "audioInput"
+          },
+          {
+            "displayName" : "讯飞·晓燕 (TTS, 中文女)",
+            "id" : "xiaoyan",
+            "modality" : "audioOutput"
+          },
+          {
+            "displayName" : "讯飞·许久 (TTS, 中文男)",
+            "id" : "aisjiuxu",
+            "modality" : "audioOutput"
+          }
+        ],
+        "note" : "iFlytek needs App ID and API Secret — enter them as \"appId;apiKey;apiSecret\" in the API Key field.",
+        "plan" : "payg",
+        "providerType" : "openAI"
+      }
+    ],
+    "group" : "cloud",
+    "id" : "xunfei",
+    "keyApplyURL" : "https://console.xfyun.cn/services/iat",
+    "keyGuide" : {
+      "en" : "Sign up at console.xfyun.cn, create an app, then copy APPID, APIKey and APISecret.",
+      "urls" : {
+        "" : "https://console.xfyun.cn/services/iat"
+      },
+      "zh" : "在 console.xfyun.cn 注册并创建应用，复制 APPID、APIKey、APISecret。",
+      "zhHant" : "在 console.xfyun.cn 註冊並創建應用，複製 APPID、APIKey、APISecret。"
+    },
+    "name" : "iFlytek (Xunfei)",
+    "nameZh" : "讯飞",
+    "noKey" : false,
+    "symbol" : "mic",
+    "tint" : "indigo"
+  },
+  {
+    "endpoints" : [
+      {
+        "appendV1" : true,
+        "baseURL" : "http://localhost:11434/v1",
+        "baseURLMarkers" : [
+
+        ],
+        "isDashScope" : false,
+        "kind" : "chat",
+        "label" : "Chat, Pay as you go, OpenAI-compatible",
+        "plan" : "payg",
+        "providerType" : "openAI"
+      }
+    ],
+    "group" : "local",
+    "id" : "ollama",
+    "name" : "Ollama",
+    "nameZh" : "Ollama",
+    "noKey" : true,
+    "note" : "Runs on your own computer: replace localhost with that computer's address on your network.",
+    "symbol" : "desktopcomputer",
+    "tint" : "gray"
+  },
+  {
+    "endpoints" : [
+      {
+        "appendV1" : true,
+        "baseURL" : "http://localhost:1234/v1",
+        "baseURLMarkers" : [
+
+        ],
+        "isDashScope" : false,
+        "kind" : "chat",
+        "label" : "Chat, Pay as you go, OpenAI-compatible",
+        "plan" : "payg",
+        "providerType" : "openAI"
+      }
+    ],
+    "group" : "local",
+    "id" : "lmstudio",
+    "name" : "LM Studio",
+    "nameZh" : "LM Studio",
+    "noKey" : true,
+    "note" : "Runs on your own computer: replace localhost with that computer's address on your network.",
+    "symbol" : "desktopcomputer",
+    "tint" : "purple"
+  }
+]

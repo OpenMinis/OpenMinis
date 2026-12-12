@@ -1,5 +1,8 @@
 {
- "_about": "FEAT-261024-06 (was FEAT-261024-04) / PAR-261023-01 section 3.3: shared cases for partitionWithUnread, MIRROR semantics. An unread chat keeps its own row in its place (Pinned / group / date bucket, with its red dot) and also gets a mirror row in the Unread section, id unread:<sessionId>. Both rows read one unread state; once it is gone the mirror row stays, read (readAt), below the unread rows, until a return to the foreground (or a cold start) finds it read more than 15 minutes ago, or the chat runs for 300 ms (FEAT-261025-01). readAt is optional, {id: readAt}; a read row has read=true; readCount counts them (at most 10, outside maxVisible). lifecycle cases replay events through UnreadRetention.reduce (unread, read, markAllRead, undo, runStart, runEnd, tick, foreground, coldStart) and expect the resulting unread, readAt and the partition's section with default options. No lifted list, no group counts. Defaults: search=false, enabled=true, maxVisible=5, collapsed=false, showAll=false. source is none | pinned | folder:<id> (the label shows that folder's current name). Times are any monotonic number. mirrored lists every chat the section mirrors, hidden and folded ones included.",
+ "_about": "FEAT-261024-06 (was FEAT-261024-04) / PAR-261023-01 section 3.3: shared cases for partitionWithUnread, MIRROR semantics. An unread chat keeps its own row in its place (Pinned / group / date bucket, with its red dot) and also gets a mirror row in the Unread section, id unread:<sessionId>. Both rows read one unread state; once it is gone the mirror row stays, read (readAt), below the unread rows, until 30 minutes after it was read (UI-261031-02, 15 before; the lifecycle cases pass retention 900 explicitly) (FEAT-261025-01; FIX-261030-18: on time, by a timer, a return to the foreground or a cold start; running no longer releases it, and a chat unread again never expires). readAt is optional, {id: readAt}; a read row has read=true; readCount counts them (at most 10, outside maxVisible). lifecycle cases replay events through UnreadRetention.reduce (unread, read, markAllRead, undo, expire, foreground, coldStart; expire, foreground and coldStart carry retention) and expect the resulting unread, readAt and the partition's section with default options. No lifted list, no group counts. Defaults: search=false, enabled=true, maxVisible=5, collapsed=false, showAll=false. source is none | pinned | folder:<id> (the label shows that folder's current name). Times are any monotonic number. mirrored lists every chat the section mirrors, hidden and folded ones included.",
+ "specVersion": 2,
+ "mode": "recent",
+ "_mode": "FEAT-261107-09: the rules the apps ship. \"recent\": the recent block (v2). \"unread\": cases + lifecycle (v1), still the reference for the Unread mode the apps keep behind the switch. Every driver runs both.",
  "cases": [
   {
    "id": "1",
@@ -2521,7 +2524,7 @@
   },
   {
    "id": "R2",
-   "name": "in the foreground it never expires, however long",
+   "name": "in the foreground it stays until 15 minutes after the read",
    "sessions": [
     {
      "id": "A",
@@ -2564,8 +2567,9 @@
      "at": 200
     },
     {
-     "type": "tick",
-     "at": 3800
+     "type": "expire",
+     "at": 1099.9,
+     "retention": 900
     }
    ],
    "expect": {
@@ -2588,7 +2592,7 @@
      "collapsed": false
     }
    },
-   "note": "No timer: an hour in the foreground still shows the read row."
+   "note": "FIX-261030-18: the expiry timer firing early (or a stray expire) drops nothing before readAt + retention."
   },
   {
    "id": "R3",
@@ -3226,7 +3230,7 @@
   },
   {
    "id": "R12",
-   "name": "kept chat starts running: it leaves after the 300 ms debounce",
+   "name": "in the foreground it leaves on time, 15 minutes after the read",
    "sessions": [
     {
      "id": "A",
@@ -3269,13 +3273,9 @@
      "at": 200
     },
     {
-     "type": "runStart",
-     "id": "A",
-     "at": 300
-    },
-    {
-     "type": "tick",
-     "at": 300.3
+     "type": "expire",
+     "at": 1100,
+     "retention": 900
     }
    ],
    "expect": {
@@ -3283,11 +3283,11 @@
     "readAt": {},
     "section": null
    },
-   "note": "Its own row stays where it is."
+   "note": "FIX-261030-18: the expiry timer, no return to the foreground needed. Its own row stays where it is."
   },
   {
    "id": "R13",
-   "name": "a running blip shorter than the debounce: it stays",
+   "name": "unread again at 14:59: still there at 15:00, as an unread row",
    "sessions": [
     {
      "id": "A",
@@ -3330,44 +3330,40 @@
      "at": 200
     },
     {
-     "type": "runStart",
+     "type": "unread",
      "id": "A",
-     "at": 300
+     "at": 1099
     },
     {
-     "type": "runEnd",
-     "id": "A",
-     "at": 300.2
-    },
-    {
-     "type": "tick",
-     "at": 300.5
+     "type": "expire",
+     "at": 1100,
+     "retention": 900
     }
    ],
    "expect": {
-    "unread": {},
-    "readAt": {
-     "A": 200
+    "unread": {
+     "A": 1099
     },
+    "readAt": {},
     "section": {
      "rows": [
       {
        "id": "A",
        "rowId": "unread:A",
-       "source": "none",
-       "read": true
+       "source": "none"
       }
      ],
      "hiddenCount": 0,
-     "totalUnread": 0,
-     "readCount": 1,
+     "totalUnread": 1,
+     "readCount": 0,
      "collapsed": false
     }
-   }
+   },
+   "note": "The new reply drops the read time, so the expiry finds nothing to drop. Unread wins."
   },
   {
    "id": "R14",
-   "name": "still within the debounce: it stays",
+   "name": "unread, read again later: 15 minutes count from the new read",
    "sessions": [
     {
      "id": "A",
@@ -3410,247 +3406,25 @@
      "at": 200
     },
     {
-     "type": "runStart",
+     "type": "unread",
      "id": "A",
-     "at": 300
+     "at": 1000
     },
     {
-     "type": "tick",
-     "at": 300.1
+     "type": "read",
+     "id": "A",
+     "at": 1050
+    },
+    {
+     "type": "expire",
+     "at": 1100,
+     "retention": 900
     }
    ],
    "expect": {
     "unread": {},
     "readAt": {
-     "A": 200
-    },
-    "section": {
-     "rows": [
-      {
-       "id": "A",
-       "rowId": "unread:A",
-       "source": "none",
-       "read": true
-      }
-     ],
-     "hiddenCount": 0,
-     "totalUnread": 0,
-     "readCount": 1,
-     "collapsed": false
-    }
-   }
-  },
-  {
-   "id": "R15",
-   "name": "the run ends with a new reply: unread, back in as an unread row",
-   "sessions": [
-    {
-     "id": "A",
-     "updatedAt": 10
-    },
-    {
-     "id": "B",
-     "updatedAt": 20
-    },
-    {
-     "id": "C",
-     "updatedAt": 30,
-     "folderId": "F1"
-    },
-    {
-     "id": "P",
-     "updatedAt": 40,
-     "pinned": true
-    }
-   ],
-   "folders": [
-    {
-     "id": "F1",
-     "name": "Work"
-    },
-    {
-     "id": "F2",
-     "name": "A very long group name"
-    }
-   ],
-   "events": [
-    {
-     "type": "unread",
-     "id": "A",
-     "at": 100
-    },
-    {
-     "type": "read",
-     "id": "A",
-     "at": 200
-    },
-    {
-     "type": "runStart",
-     "id": "A",
-     "at": 300
-    },
-    {
-     "type": "tick",
-     "at": 300.3
-    },
-    {
-     "type": "runEnd",
-     "id": "A",
-     "at": 400
-    },
-    {
-     "type": "unread",
-     "id": "A",
-     "at": 400
-    }
-   ],
-   "expect": {
-    "unread": {
-     "A": 400
-    },
-    "readAt": {},
-    "section": {
-     "rows": [
-      {
-       "id": "A",
-       "rowId": "unread:A",
-       "source": "none"
-      }
-     ],
-     "hiddenCount": 0,
-     "totalUnread": 1,
-     "readCount": 0,
-     "collapsed": false
-    }
-   }
-  },
-  {
-   "id": "R16",
-   "name": "an unread chat that starts running keeps its row",
-   "sessions": [
-    {
-     "id": "A",
-     "updatedAt": 10
-    },
-    {
-     "id": "B",
-     "updatedAt": 20
-    },
-    {
-     "id": "C",
-     "updatedAt": 30,
-     "folderId": "F1"
-    },
-    {
-     "id": "P",
-     "updatedAt": 40,
-     "pinned": true
-    }
-   ],
-   "folders": [
-    {
-     "id": "F1",
-     "name": "Work"
-    },
-    {
-     "id": "F2",
-     "name": "A very long group name"
-    }
-   ],
-   "events": [
-    {
-     "type": "unread",
-     "id": "A",
-     "at": 100
-    },
-    {
-     "type": "runStart",
-     "id": "A",
-     "at": 200
-    },
-    {
-     "type": "tick",
-     "at": 205
-    }
-   ],
-   "expect": {
-    "unread": {
-     "A": 100
-    },
-    "readAt": {},
-    "section": {
-     "rows": [
-      {
-       "id": "A",
-       "rowId": "unread:A",
-       "source": "none"
-      }
-     ],
-     "hiddenCount": 0,
-     "totalUnread": 1,
-     "readCount": 0,
-     "collapsed": false
-    }
-   }
-  },
-  {
-   "id": "R17",
-   "name": "already running when read: the debounce counts from the read",
-   "sessions": [
-    {
-     "id": "A",
-     "updatedAt": 10
-    },
-    {
-     "id": "B",
-     "updatedAt": 20
-    },
-    {
-     "id": "C",
-     "updatedAt": 30,
-     "folderId": "F1"
-    },
-    {
-     "id": "P",
-     "updatedAt": 40,
-     "pinned": true
-    }
-   ],
-   "folders": [
-    {
-     "id": "F1",
-     "name": "Work"
-    },
-    {
-     "id": "F2",
-     "name": "A very long group name"
-    }
-   ],
-   "events": [
-    {
-     "type": "unread",
-     "id": "A",
-     "at": 100
-    },
-    {
-     "type": "runStart",
-     "id": "A",
-     "at": 150
-    },
-    {
-     "type": "read",
-     "id": "A",
-     "at": 200
-    },
-    {
-     "type": "tick",
-     "at": 200.2
-    }
-   ],
-   "expect": {
-    "unread": {},
-    "readAt": {
-     "A": 200
+     "A": 1050
     },
     "section": {
      "rows": [
@@ -3667,11 +3441,11 @@
      "collapsed": false
     }
    },
-   "note": "Then a tick at 200.3 releases it (R12)."
+   "note": "The first read would have expired at 1100; the second read keeps it until 1950."
   },
   {
-   "id": "R18",
-   "name": "a run that ended before the return does not matter; the return judges by readAt",
+   "id": "R15",
+   "name": "read again later: it leaves 15 minutes after the new read",
    "sessions": [
     {
      "id": "A",
@@ -3714,31 +3488,97 @@
      "at": 200
     },
     {
-     "type": "runStart",
+     "type": "unread",
      "id": "A",
-     "at": 300
+     "at": 1000
     },
     {
-     "type": "runEnd",
+     "type": "read",
      "id": "A",
-     "at": 300.1
+     "at": 1050
     },
     {
-     "type": "foreground",
-     "at": 800,
+     "type": "expire",
+     "at": 1950,
+     "retention": 900
+    }
+   ],
+   "expect": {
+    "unread": {},
+    "readAt": {},
+    "section": null
+   }
+  },
+  {
+   "id": "R16",
+   "name": "one expiry, two read rows: the due one leaves, the other waits for its own time",
+   "sessions": [
+    {
+     "id": "A",
+     "updatedAt": 10
+    },
+    {
+     "id": "B",
+     "updatedAt": 20
+    },
+    {
+     "id": "C",
+     "updatedAt": 30,
+     "folderId": "F1"
+    },
+    {
+     "id": "P",
+     "updatedAt": 40,
+     "pinned": true
+    }
+   ],
+   "folders": [
+    {
+     "id": "F1",
+     "name": "Work"
+    },
+    {
+     "id": "F2",
+     "name": "A very long group name"
+    }
+   ],
+   "events": [
+    {
+     "type": "unread",
+     "id": "A",
+     "at": 50
+    },
+    {
+     "type": "unread",
+     "id": "B",
+     "at": 60
+    },
+    {
+     "type": "read",
+     "id": "A",
+     "at": 200
+    },
+    {
+     "type": "read",
+     "id": "B",
+     "at": 500
+    },
+    {
+     "type": "expire",
+     "at": 1100,
      "retention": 900
     }
    ],
    "expect": {
     "unread": {},
     "readAt": {
-     "A": 200
+     "B": 500
     },
     "section": {
      "rows": [
       {
-       "id": "A",
-       "rowId": "unread:A",
+       "id": "B",
+       "rowId": "unread:B",
        "source": "none",
        "read": true
       }
@@ -3749,6 +3589,4919 @@
      "collapsed": false
     }
    }
+  },
+  {
+   "id": "R17",
+   "name": "Undo of Mark All as Read: back to unread, no expiry applies",
+   "sessions": [
+    {
+     "id": "A",
+     "updatedAt": 10
+    },
+    {
+     "id": "B",
+     "updatedAt": 20
+    },
+    {
+     "id": "C",
+     "updatedAt": 30,
+     "folderId": "F1"
+    },
+    {
+     "id": "P",
+     "updatedAt": 40,
+     "pinned": true
+    }
+   ],
+   "folders": [
+    {
+     "id": "F1",
+     "name": "Work"
+    },
+    {
+     "id": "F2",
+     "name": "A very long group name"
+    }
+   ],
+   "events": [
+    {
+     "type": "unread",
+     "id": "A",
+     "at": 100
+    },
+    {
+     "type": "unread",
+     "id": "B",
+     "at": 200
+    },
+    {
+     "type": "markAllRead",
+     "at": 300
+    },
+    {
+     "type": "undo"
+    },
+    {
+     "type": "expire",
+     "at": 1200,
+     "retention": 900
+    }
+   ],
+   "expect": {
+    "unread": {
+     "A": 100,
+     "B": 200
+    },
+    "readAt": {},
+    "section": {
+     "rows": [
+      {
+       "id": "B",
+       "rowId": "unread:B",
+       "source": "none"
+      },
+      {
+       "id": "A",
+       "rowId": "unread:A",
+       "source": "none"
+      }
+     ],
+     "hiddenCount": 0,
+     "totalUnread": 2,
+     "readCount": 0,
+     "collapsed": false
+    }
+   },
+   "note": "Mark All as Read set readAt for both; Undo cleared them, so the expiry at its old time drops nothing."
+  },
+  {
+   "id": "R18",
+   "name": "a return to the foreground never drops a chat that is unread again",
+   "sessions": [
+    {
+     "id": "A",
+     "updatedAt": 10
+    },
+    {
+     "id": "B",
+     "updatedAt": 20
+    },
+    {
+     "id": "C",
+     "updatedAt": 30,
+     "folderId": "F1"
+    },
+    {
+     "id": "P",
+     "updatedAt": 40,
+     "pinned": true
+    }
+   ],
+   "folders": [
+    {
+     "id": "F1",
+     "name": "Work"
+    },
+    {
+     "id": "F2",
+     "name": "A very long group name"
+    }
+   ],
+   "events": [
+    {
+     "type": "unread",
+     "id": "A",
+     "at": 100
+    },
+    {
+     "type": "read",
+     "id": "A",
+     "at": 200
+    },
+    {
+     "type": "unread",
+     "id": "A",
+     "at": 1000
+    },
+    {
+     "type": "foreground",
+     "at": 1200,
+     "retention": 900
+    }
+   ],
+   "expect": {
+    "unread": {
+     "A": 1000
+    },
+    "readAt": {},
+    "section": {
+     "rows": [
+      {
+       "id": "A",
+       "rowId": "unread:A",
+       "source": "none"
+      }
+     ],
+     "hiddenCount": 0,
+     "totalUnread": 1,
+     "readCount": 0,
+     "collapsed": false
+    }
+   }
+  },
+  {
+   "id": "R19",
+   "name": "Mark All as Read, then the expiry: every row leaves together",
+   "sessions": [
+    {
+     "id": "A",
+     "updatedAt": 10
+    },
+    {
+     "id": "B",
+     "updatedAt": 20
+    },
+    {
+     "id": "C",
+     "updatedAt": 30,
+     "folderId": "F1"
+    },
+    {
+     "id": "P",
+     "updatedAt": 40,
+     "pinned": true
+    }
+   ],
+   "folders": [
+    {
+     "id": "F1",
+     "name": "Work"
+    },
+    {
+     "id": "F2",
+     "name": "A very long group name"
+    }
+   ],
+   "events": [
+    {
+     "type": "unread",
+     "id": "A",
+     "at": 100
+    },
+    {
+     "type": "unread",
+     "id": "B",
+     "at": 200
+    },
+    {
+     "type": "markAllRead",
+     "at": 300
+    },
+    {
+     "type": "expire",
+     "at": 1200,
+     "retention": 900
+    }
+   ],
+   "expect": {
+    "unread": {},
+    "readAt": {},
+    "section": null
+   }
   }
- ]
+ ],
+ "aboveFold": {
+  "_about": "FEAT-261028-02: the Unread section shows only when the rows above the date buckets - pinned chats outside groups plus group cards (each card counts 1, folded or open, however many members) - number more than enableAbove (4), i.e. 5 or more. Below that there is no section, no mirror row and no kept read row; the chats' own rows keep their red dots. The setting off or a search still hides it whatever the count. cases: aboveFold is computed from sessions and folders (UnreadPartition.aboveFoldCount) and passed to the partition; expect.aboveFold checks the count. crossing: the same chats partitioned with each step's explicit aboveFoldCount; section true/false is whether one shows. In the app a change of the count reaches the list through the 200 ms batch, as row inserts or deletes plus the header in the section's fixed place (FIX-261023-02).",
+  "enableAbove": 4,
+  "cases": [
+   {
+    "id": "af1",
+    "name": "nothing pinned, no groups: no section, the dot is enough",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "B",
+      "updatedAt": 20
+     }
+    ],
+    "folders": [],
+    "unread": {
+     "A": 100
+    },
+    "expect": {
+     "aboveFold": 0,
+     "section": null,
+     "mirrored": []
+    }
+   },
+   {
+    "id": "af2",
+    "name": "4 above (2 pinned + 2 groups): no section",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "P1",
+      "updatedAt": 41,
+      "pinned": true
+     },
+     {
+      "id": "P2",
+      "updatedAt": 42,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Group 1"
+     },
+     {
+      "id": "F2",
+      "name": "Group 2"
+     }
+    ],
+    "unread": {
+     "A": 100
+    },
+    "expect": {
+     "aboveFold": 4,
+     "section": null,
+     "mirrored": []
+    }
+   },
+   {
+    "id": "af3",
+    "name": "5 above (3 pinned + 2 groups): the section shows",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "P1",
+      "updatedAt": 41,
+      "pinned": true
+     },
+     {
+      "id": "P2",
+      "updatedAt": 42,
+      "pinned": true
+     },
+     {
+      "id": "P3",
+      "updatedAt": 43,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Group 1"
+     },
+     {
+      "id": "F2",
+      "name": "Group 2"
+     }
+    ],
+    "unread": {
+     "A": 100
+    },
+    "expect": {
+     "aboveFold": 5,
+     "section": {
+      "rows": [
+       {
+        "id": "A",
+        "rowId": "unread:A",
+        "source": "none"
+       }
+      ],
+      "hiddenCount": 0,
+      "totalUnread": 1,
+      "readCount": 0,
+      "collapsed": false
+     },
+     "mirrored": [
+      "A"
+     ]
+    }
+   },
+   {
+    "id": "af4",
+    "name": "5 groups, none pinned, some empty: each group card counts 1",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "C",
+      "updatedAt": 30,
+      "folderId": "F1"
+     },
+     {
+      "id": "D",
+      "updatedAt": 31,
+      "folderId": "F1"
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Group 1"
+     },
+     {
+      "id": "F2",
+      "name": "Group 2"
+     },
+     {
+      "id": "F3",
+      "name": "Group 3"
+     },
+     {
+      "id": "F4",
+      "name": "Group 4"
+     },
+     {
+      "id": "F5",
+      "name": "Group 5"
+     }
+    ],
+    "unread": {
+     "A": 100
+    },
+    "expect": {
+     "aboveFold": 5,
+     "section": {
+      "rows": [
+       {
+        "id": "A",
+        "rowId": "unread:A",
+        "source": "none"
+       }
+      ],
+      "hiddenCount": 0,
+      "totalUnread": 1,
+      "readCount": 0,
+      "collapsed": false
+     },
+     "mirrored": [
+      "A"
+     ]
+    }
+   },
+   {
+    "id": "af5",
+    "name": "a pinned chat inside a group counts once, as its group; a pinned sub agent never counts",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "P1",
+      "updatedAt": 41,
+      "pinned": true
+     },
+     {
+      "id": "P2",
+      "updatedAt": 42,
+      "pinned": true
+     },
+     {
+      "id": "P3",
+      "updatedAt": 43,
+      "pinned": true
+     },
+     {
+      "id": "P9",
+      "updatedAt": 49,
+      "pinned": true,
+      "folderId": "F1"
+     },
+     {
+      "id": "K",
+      "updatedAt": 50,
+      "pinned": true,
+      "parentId": "P1"
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Group 1"
+     }
+    ],
+    "unread": {
+     "A": 100
+    },
+    "expect": {
+     "aboveFold": 4,
+     "section": null,
+     "mirrored": []
+    }
+   },
+   {
+    "id": "af6",
+    "name": "a pinned chat filed in a group this device does not have shows in Pinned and counts",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "P1",
+      "updatedAt": 41,
+      "pinned": true
+     },
+     {
+      "id": "P2",
+      "updatedAt": 42,
+      "pinned": true
+     },
+     {
+      "id": "P3",
+      "updatedAt": 43,
+      "pinned": true
+     },
+     {
+      "id": "P4",
+      "updatedAt": 44,
+      "pinned": true
+     },
+     {
+      "id": "P9",
+      "updatedAt": 49,
+      "pinned": true,
+      "folderId": "F404"
+     }
+    ],
+    "folders": [],
+    "unread": {
+     "A": 100
+    },
+    "expect": {
+     "aboveFold": 5,
+     "section": {
+      "rows": [
+       {
+        "id": "A",
+        "rowId": "unread:A",
+        "source": "none"
+       }
+      ],
+      "hiddenCount": 0,
+      "totalUnread": 1,
+      "readCount": 0,
+      "collapsed": false
+     },
+     "mirrored": [
+      "A"
+     ]
+    }
+   },
+   {
+    "id": "af7",
+    "name": "setting off: no section however many are above",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "P1",
+      "updatedAt": 41,
+      "pinned": true
+     },
+     {
+      "id": "P2",
+      "updatedAt": 42,
+      "pinned": true
+     },
+     {
+      "id": "P3",
+      "updatedAt": 43,
+      "pinned": true
+     },
+     {
+      "id": "P4",
+      "updatedAt": 44,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Group 1"
+     },
+     {
+      "id": "F2",
+      "name": "Group 2"
+     },
+     {
+      "id": "F3",
+      "name": "Group 3"
+     },
+     {
+      "id": "F4",
+      "name": "Group 4"
+     }
+    ],
+    "unread": {
+     "A": 100
+    },
+    "enabled": false,
+    "expect": {
+     "aboveFold": 8,
+     "section": null,
+     "mirrored": []
+    }
+   },
+   {
+    "id": "af8",
+    "name": "searching: no section however many are above",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "P1",
+      "updatedAt": 41,
+      "pinned": true
+     },
+     {
+      "id": "P2",
+      "updatedAt": 42,
+      "pinned": true
+     },
+     {
+      "id": "P3",
+      "updatedAt": 43,
+      "pinned": true
+     },
+     {
+      "id": "P4",
+      "updatedAt": 44,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Group 1"
+     },
+     {
+      "id": "F2",
+      "name": "Group 2"
+     },
+     {
+      "id": "F3",
+      "name": "Group 3"
+     },
+     {
+      "id": "F4",
+      "name": "Group 4"
+     }
+    ],
+    "unread": {
+     "A": 100
+    },
+    "search": true,
+    "expect": {
+     "aboveFold": 8,
+     "section": null,
+     "mirrored": []
+    }
+   },
+   {
+    "id": "af9",
+    "name": "4 above: a read chat is not kept either",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "R",
+      "updatedAt": 11
+     },
+     {
+      "id": "P1",
+      "updatedAt": 41,
+      "pinned": true
+     },
+     {
+      "id": "P2",
+      "updatedAt": 42,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Group 1"
+     },
+     {
+      "id": "F2",
+      "name": "Group 2"
+     }
+    ],
+    "unread": {
+     "A": 100
+    },
+    "readAt": {
+     "R": 90
+    },
+    "expect": {
+     "aboveFold": 4,
+     "section": null,
+     "mirrored": []
+    }
+   },
+   {
+    "id": "af10",
+    "name": "5 above: the read chat is kept below the unread one",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "R",
+      "updatedAt": 11
+     },
+     {
+      "id": "P1",
+      "updatedAt": 41,
+      "pinned": true
+     },
+     {
+      "id": "P2",
+      "updatedAt": 42,
+      "pinned": true
+     },
+     {
+      "id": "P3",
+      "updatedAt": 43,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Group 1"
+     },
+     {
+      "id": "F2",
+      "name": "Group 2"
+     }
+    ],
+    "unread": {
+     "A": 100
+    },
+    "readAt": {
+     "R": 90
+    },
+    "expect": {
+     "aboveFold": 5,
+     "section": {
+      "rows": [
+       {
+        "id": "A",
+        "rowId": "unread:A",
+        "source": "none"
+       },
+       {
+        "id": "R",
+        "rowId": "unread:R",
+        "source": "none",
+        "read": true
+       }
+      ],
+      "hiddenCount": 0,
+      "totalUnread": 1,
+      "readCount": 1,
+      "collapsed": false
+     },
+     "mirrored": [
+      "A",
+      "R"
+     ]
+    }
+   }
+  ],
+  "crossing": [
+   {
+    "id": "afX",
+    "name": "crossing the threshold up and down: the section comes and goes with the count",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     }
+    ],
+    "folders": [],
+    "unread": {
+     "A": 100
+    },
+    "steps": [
+     {
+      "aboveFoldCount": 0,
+      "section": false
+     },
+     {
+      "aboveFoldCount": 4,
+      "section": false
+     },
+     {
+      "aboveFoldCount": 5,
+      "section": true
+     },
+     {
+      "aboveFoldCount": 6,
+      "section": true
+     },
+     {
+      "aboveFoldCount": 5,
+      "section": true
+     },
+     {
+      "aboveFoldCount": 4,
+      "section": false
+     },
+     {
+      "aboveFoldCount": 3,
+      "section": false
+     },
+     {
+      "aboveFoldCount": 5,
+      "section": true
+     }
+    ]
+   },
+   {
+    "id": "afY",
+    "name": "crossing with the setting off: never a section",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     }
+    ],
+    "folders": [],
+    "unread": {
+     "A": 100
+    },
+    "enabled": false,
+    "steps": [
+     {
+      "aboveFoldCount": 4,
+      "section": false
+     },
+     {
+      "aboveFoldCount": 5,
+      "section": false
+     },
+     {
+      "aboveFoldCount": 9,
+      "section": false
+     },
+     {
+      "aboveFoldCount": 4,
+      "section": false
+     }
+    ]
+   }
+  ]
+ },
+ "unreadVisibility": {
+  "_about": "FIX-261028-10: an unread mark only stands on a chat the home list shows. A sub agent's own conversation (sessions.parent_session_id set) is never a row there and can never be opened and read, so it is never marked unread from any source (a finished turn, Mark as Unread, Undo, a push, the debug server) - a sub agent finishing makes its parent unread instead - and a mark found on one is dropped with its kept read row. A mark on a session that no longer exists is dropped at a cold start and at every return to the foreground (not right after a write: the row may still be being saved). The app-icon badge, the Unread section, the group cards and the debug listing all count this one set, so badge = visible unread (+ running conversations). kinds: visible | subAgent | missing; an id with no kind was not looked up and is kept. drop: the marks to remove.",
+  "cases": [
+   {
+    "id": "v1",
+    "name": "a sub agent's mark goes, a home-list chat's stays",
+    "ids": [
+     "A",
+     "EF25"
+    ],
+    "kinds": {
+     "A": "visible",
+     "EF25": "subAgent"
+    },
+    "dropMissing": false,
+    "drop": [
+     "EF25"
+    ]
+   },
+   {
+    "id": "v2",
+    "name": "cold start: a deleted chat's mark goes too",
+    "ids": [
+     "A",
+     "EF25",
+     "GONE"
+    ],
+    "kinds": {
+     "A": "visible",
+     "EF25": "subAgent",
+     "GONE": "missing"
+    },
+    "dropMissing": true,
+    "drop": [
+     "EF25",
+     "GONE"
+    ]
+   },
+   {
+    "id": "v3",
+    "name": "right after a write a missing row is kept",
+    "ids": [
+     "GONE"
+    ],
+    "kinds": {
+     "GONE": "missing"
+    },
+    "dropMissing": false,
+    "drop": []
+   },
+   {
+    "id": "v4",
+    "name": "an id not looked up is kept",
+    "ids": [
+     "X"
+    ],
+    "kinds": {},
+    "dropMissing": true,
+    "drop": []
+   },
+   {
+    "id": "v5",
+    "name": "the reported phone: one mark, on a sub agent - badge 0 after the purge",
+    "ids": [
+     "EF255982-356E-4779-8B49-1203021E653E"
+    ],
+    "kinds": {
+     "EF255982-356E-4779-8B49-1203021E653E": "subAgent"
+    },
+    "dropMissing": true,
+    "drop": [
+     "EF255982-356E-4779-8B49-1203021E653E"
+    ]
+   }
+  ]
+ },
+ "recent": {
+  "_about": "FEAT-261107-09 (spec v2): the home-list section at the top is temporarily RECENT / 最近 instead of Unread, the same on iOS, macOS, Android and Windows. The top-level `mode` says which rules ship: \"recent\" = this block, \"unread\" = the v1 blocks above (cases, lifecycle), kept unchanged so a revert is one switch per platform (mode constant + window + activity counting); keep both code paths and keep running both suites. Same mirror semantics as v1 (row id unread:<sessionId>, own row stays in place), same sub agent exclusion, same search / select / setting-off hiding, same above-fold gate (enableAbove 4, unchanged; cases may pass aboveFoldCount explicitly, absent = no gate). MEMBERSHIP: a chat is in the section iff (a) it is unread (never expires), or (b) it is running now, or (c) it has a local activity time in activeAt (the store drops it windowSeconds = 3600 after the last activity, unless unread or running). Membership NEVER reads session.updatedAt (only a tiebreak). ACTIVITY is a separate LOCAL timestamp per chat (activeAt, kept next to the unread marks, never synced, never backed up): activeAt = max of every unread / read / markAllRead / active / runStart / runEnd time; it is not updatedAt because passive writes move updatedAt forward: iCloud sync merges (iOS ChatStore+SyncRemoteSessions, Windows minis-storage chat_store/sync.rs) and backup restore (all three) write the remote / package updatedAt when newer, and the iOS Handoff replace import sets it to now - none of that may make a chat recent. Store activeAt with the unread marks (iOS SessionBadgeStore UserDefaults, Android SessionUnreadStore prefs, Windows UnreadStore device setting), never in the session row, never in a sync record or the app's backup package. EVENTS (reduce over state {unread: id->unreadAt, activeAt: id->t, running: set, undo}): unread(id,at) a reply landed while away / Mark as Unread: unreadAt kept if already unread, activeAt=max; read(id,at) opened or Mark as Read: ONLY if unread - unread removed, activeAt=max; otherwise a no-op, so re-opening never renews; markAllRead(at): snapshot unread for undo, activeAt=max(at) for each, unread cleared; undo: restore the snapshot's unread entries not unread now, activeAt untouched; active(id,at): any other local change of the chat - a message sent or received while it is open, a rename, an edit or delete of a message, a new chat - activeAt=max, unread untouched; runStart(id,at): running += id, activeAt=max; runEnd(id,at): running -= id, activeAt=max (the platform still sends unread after it when nobody is looking, as today); remoteUpdate(id,at): an iCloud sync merge, import or backup restore touched the chat - a NO-OP, it must not touch activeAt; expire(at,retention) the foreground timer for the earliest due row, foreground(at,retention) a return to the app, coldStart(at,retention): drop activeAt entries with at - activeAt >= retention whose chat is neither unread nor running (exactly at the hour it leaves); coldStart first clears running (no run survives the process) and the undo snapshot. Next expiry = min(activeAt + window) over chats neither unread nor running. The unreadVisibility purge drops a sub agent's or deleted chat's activeAt with its mark. PARTITION(sessions, folders, unread, activeAt, running, options): rows = unread chats by unreadAt desc, then every other member by activeAt desc (missing = 0) - a running row is NOT lifted, it sorts by its activeAt like a read row (pinned); ties updatedAt desc, then id. Row flags: read=true for a member that is neither unread nor running (grey, no dot, still opens); running=true for any running member (unread included; an unread row keeps its dot and normal colour). CAP: one total over the combined list - limit = showAll ? all : max(1, maxVisible) (3/5/10, default 5); hiddenCount = members past the limit, unread or not; there is no separate read cap (v1 maxRead 10 is gone in this mode). totalUnread = unread members (the header badge); readCount = members that are not unread (grey + running), before folding; collapsed: rows [] and hiddenCount 0, counts kept. mirrored = every member, hidden ones included. Case format: cases add activeAt {id: t} and running [ids] to v1's unread; lifecycle cases replay events from an empty state and expect unread, activeAt, running (sorted) and the section with default options (retention is always passed, 3600). Defaults as v1: search=false, enabled=true, maxVisible=5, collapsed=false, showAll=false. Rows omit read / running when false.",
+  "version": 2,
+  "windowSeconds": 3600.0,
+  "maxVisibleOptions": [
+   3,
+   5,
+   10
+  ],
+  "defaultMaxVisible": 5,
+  "events": [
+   "unread",
+   "read",
+   "markAllRead",
+   "undo",
+   "active",
+   "runStart",
+   "runEnd",
+   "remoteUpdate",
+   "expire",
+   "foreground",
+   "coldStart"
+  ],
+  "cases": [
+   {
+    "id": "r1",
+    "name": "nothing unread, active or running: no section",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "B",
+      "updatedAt": 20
+     },
+     {
+      "id": "C",
+      "updatedAt": 30,
+      "folderId": "F1"
+     },
+     {
+      "id": "P",
+      "updatedAt": 40,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "unread": {},
+    "activeAt": {},
+    "running": [],
+    "expect": {
+     "section": null,
+     "mirrored": []
+    }
+   },
+   {
+    "id": "r2",
+    "name": "unread chat: normal row with its dot, counted in the header",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "B",
+      "updatedAt": 20
+     },
+     {
+      "id": "C",
+      "updatedAt": 30,
+      "folderId": "F1"
+     },
+     {
+      "id": "P",
+      "updatedAt": 40,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "unread": {
+     "A": 100
+    },
+    "activeAt": {},
+    "running": [],
+    "expect": {
+     "section": {
+      "rows": [
+       {
+        "id": "A",
+        "rowId": "unread:A",
+        "source": "none"
+       }
+      ],
+      "hiddenCount": 0,
+      "totalUnread": 1,
+      "readCount": 0,
+      "collapsed": false
+     },
+     "mirrored": [
+      "A"
+     ]
+    }
+   },
+   {
+    "id": "r3",
+    "name": "active within the hour, read: a read (grey) row, header count 0",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "B",
+      "updatedAt": 20
+     },
+     {
+      "id": "C",
+      "updatedAt": 30,
+      "folderId": "F1"
+     },
+     {
+      "id": "P",
+      "updatedAt": 40,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "unread": {},
+    "activeAt": {
+     "A": 300
+    },
+    "running": [],
+    "expect": {
+     "section": {
+      "rows": [
+       {
+        "id": "A",
+        "rowId": "unread:A",
+        "source": "none",
+        "read": true
+       }
+      ],
+      "hiddenCount": 0,
+      "totalUnread": 0,
+      "readCount": 1,
+      "collapsed": false
+     },
+     "mirrored": [
+      "A"
+     ]
+    }
+   },
+   {
+    "id": "r4",
+    "name": "running: a normal-colour row, not read, not counted in the header",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "B",
+      "updatedAt": 20
+     },
+     {
+      "id": "C",
+      "updatedAt": 30,
+      "folderId": "F1"
+     },
+     {
+      "id": "P",
+      "updatedAt": 40,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "unread": {},
+    "activeAt": {
+     "A": 300
+    },
+    "running": [
+     "A"
+    ],
+    "expect": {
+     "section": {
+      "rows": [
+       {
+        "id": "A",
+        "rowId": "unread:A",
+        "source": "none",
+        "running": true
+       }
+      ],
+      "hiddenCount": 0,
+      "totalUnread": 0,
+      "readCount": 1,
+      "collapsed": false
+     },
+     "mirrored": [
+      "A"
+     ]
+    }
+   },
+   {
+    "id": "r5",
+    "name": "running with no activity time yet: still shown, sorted as time 0",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "B",
+      "updatedAt": 20
+     },
+     {
+      "id": "C",
+      "updatedAt": 30,
+      "folderId": "F1"
+     },
+     {
+      "id": "P",
+      "updatedAt": 40,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "unread": {},
+    "activeAt": {
+     "B": 300
+    },
+    "running": [
+     "A"
+    ],
+    "expect": {
+     "section": {
+      "rows": [
+       {
+        "id": "B",
+        "rowId": "unread:B",
+        "source": "none",
+        "read": true
+       },
+       {
+        "id": "A",
+        "rowId": "unread:A",
+        "source": "none",
+        "running": true
+       }
+      ],
+      "hiddenCount": 0,
+      "totalUnread": 0,
+      "readCount": 2,
+      "collapsed": false
+     },
+     "mirrored": [
+      "A",
+      "B"
+     ]
+    },
+    "note": "The store bumps activeAt at runStart, so this is a guard, not the usual path."
+   },
+   {
+    "id": "r6",
+    "name": "order: unread by unreadAt desc first, then the rest by activeAt desc",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "B",
+      "updatedAt": 20
+     },
+     {
+      "id": "C",
+      "updatedAt": 30,
+      "folderId": "F1"
+     },
+     {
+      "id": "P",
+      "updatedAt": 40,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "unread": {
+     "A": 100,
+     "B": 200
+    },
+    "activeAt": {
+     "C": 50,
+     "P": 400
+    },
+    "running": [],
+    "expect": {
+     "section": {
+      "rows": [
+       {
+        "id": "B",
+        "rowId": "unread:B",
+        "source": "none"
+       },
+       {
+        "id": "A",
+        "rowId": "unread:A",
+        "source": "none"
+       },
+       {
+        "id": "P",
+        "rowId": "unread:P",
+        "source": "pinned",
+        "read": true
+       },
+       {
+        "id": "C",
+        "rowId": "unread:C",
+        "source": "folder:F1",
+        "read": true
+       }
+      ],
+      "hiddenCount": 0,
+      "totalUnread": 2,
+      "readCount": 2,
+      "collapsed": false
+     },
+     "mirrored": [
+      "A",
+      "B",
+      "C",
+      "P"
+     ]
+    }
+   },
+   {
+    "id": "r7",
+    "name": "a running read row is not lifted: it sorts by its activeAt among the read rows",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "B",
+      "updatedAt": 20
+     },
+     {
+      "id": "C",
+      "updatedAt": 30,
+      "folderId": "F1"
+     },
+     {
+      "id": "P",
+      "updatedAt": 40,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "unread": {},
+    "activeAt": {
+     "A": 300,
+     "B": 500,
+     "C": 400
+    },
+    "running": [
+     "A"
+    ],
+    "expect": {
+     "section": {
+      "rows": [
+       {
+        "id": "B",
+        "rowId": "unread:B",
+        "source": "none",
+        "read": true
+       },
+       {
+        "id": "C",
+        "rowId": "unread:C",
+        "source": "folder:F1",
+        "read": true
+       },
+       {
+        "id": "A",
+        "rowId": "unread:A",
+        "source": "none",
+        "running": true
+       }
+      ],
+      "hiddenCount": 0,
+      "totalUnread": 0,
+      "readCount": 3,
+      "collapsed": false
+     },
+     "mirrored": [
+      "A",
+      "B",
+      "C"
+     ]
+    },
+    "note": "Pinned decision: no separate running group. B (500) > C (400) > running A (300)."
+   },
+   {
+    "id": "r8",
+    "name": "unread and running: an unread row (dot), running too; sorted by unreadAt",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "B",
+      "updatedAt": 20
+     },
+     {
+      "id": "C",
+      "updatedAt": 30,
+      "folderId": "F1"
+     },
+     {
+      "id": "P",
+      "updatedAt": 40,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "unread": {
+     "A": 100,
+     "B": 200
+    },
+    "activeAt": {
+     "A": 900
+    },
+    "running": [
+     "A"
+    ],
+    "expect": {
+     "section": {
+      "rows": [
+       {
+        "id": "B",
+        "rowId": "unread:B",
+        "source": "none"
+       },
+       {
+        "id": "A",
+        "rowId": "unread:A",
+        "source": "none",
+        "running": true
+       }
+      ],
+      "hiddenCount": 0,
+      "totalUnread": 2,
+      "readCount": 0,
+      "collapsed": false
+     },
+     "mirrored": [
+      "A",
+      "B"
+     ]
+    }
+   },
+   {
+    "id": "r9",
+    "name": "an id both unread and active is unread",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "B",
+      "updatedAt": 20
+     },
+     {
+      "id": "C",
+      "updatedAt": 30,
+      "folderId": "F1"
+     },
+     {
+      "id": "P",
+      "updatedAt": 40,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "unread": {
+     "A": 500
+    },
+    "activeAt": {
+     "A": 600
+    },
+    "running": [],
+    "expect": {
+     "section": {
+      "rows": [
+       {
+        "id": "A",
+        "rowId": "unread:A",
+        "source": "none"
+       }
+      ],
+      "hiddenCount": 0,
+      "totalUnread": 1,
+      "readCount": 0,
+      "collapsed": false
+     },
+     "mirrored": [
+      "A"
+     ]
+    }
+   },
+   {
+    "id": "r10",
+    "name": "same activeAt: updatedAt desc, then id",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "B",
+      "updatedAt": 20
+     },
+     {
+      "id": "C",
+      "updatedAt": 30,
+      "folderId": "F1"
+     },
+     {
+      "id": "P",
+      "updatedAt": 40,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "unread": {},
+    "activeAt": {
+     "A": 300,
+     "B": 300,
+     "C": 300
+    },
+    "running": [],
+    "expect": {
+     "section": {
+      "rows": [
+       {
+        "id": "C",
+        "rowId": "unread:C",
+        "source": "folder:F1",
+        "read": true
+       },
+       {
+        "id": "B",
+        "rowId": "unread:B",
+        "source": "none",
+        "read": true
+       },
+       {
+        "id": "A",
+        "rowId": "unread:A",
+        "source": "none",
+        "read": true
+       }
+      ],
+      "hiddenCount": 0,
+      "totalUnread": 0,
+      "readCount": 3,
+      "collapsed": false
+     },
+     "mirrored": [
+      "A",
+      "B",
+      "C"
+     ]
+    }
+   },
+   {
+    "id": "r11",
+    "name": "cap: 3 unread + 4 recent, maxVisible 5 - one total, unread first, the rest behind Show N More",
+    "sessions": [
+     {
+      "id": "S00",
+      "updatedAt": 0
+     },
+     {
+      "id": "S01",
+      "updatedAt": 1
+     },
+     {
+      "id": "S02",
+      "updatedAt": 2
+     },
+     {
+      "id": "S03",
+      "updatedAt": 3
+     },
+     {
+      "id": "S04",
+      "updatedAt": 4
+     },
+     {
+      "id": "S05",
+      "updatedAt": 5
+     },
+     {
+      "id": "S06",
+      "updatedAt": 6
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "unread": {
+     "S00": 100,
+     "S01": 101,
+     "S02": 102
+    },
+    "activeAt": {
+     "S03": 200,
+     "S04": 201,
+     "S05": 202,
+     "S06": 203
+    },
+    "running": [],
+    "expect": {
+     "section": {
+      "rows": [
+       {
+        "id": "S02",
+        "rowId": "unread:S02",
+        "source": "none"
+       },
+       {
+        "id": "S01",
+        "rowId": "unread:S01",
+        "source": "none"
+       },
+       {
+        "id": "S00",
+        "rowId": "unread:S00",
+        "source": "none"
+       },
+       {
+        "id": "S06",
+        "rowId": "unread:S06",
+        "source": "none",
+        "read": true
+       },
+       {
+        "id": "S05",
+        "rowId": "unread:S05",
+        "source": "none",
+        "read": true
+       }
+      ],
+      "hiddenCount": 2,
+      "totalUnread": 3,
+      "readCount": 4,
+      "collapsed": false
+     },
+     "mirrored": [
+      "S00",
+      "S01",
+      "S02",
+      "S03",
+      "S04",
+      "S05",
+      "S06"
+     ]
+    }
+   },
+   {
+    "id": "r12",
+    "name": "cap: 7 unread + 2 recent - the recent rows fold behind the unread ones",
+    "sessions": [
+     {
+      "id": "S00",
+      "updatedAt": 0
+     },
+     {
+      "id": "S01",
+      "updatedAt": 1
+     },
+     {
+      "id": "S02",
+      "updatedAt": 2
+     },
+     {
+      "id": "S03",
+      "updatedAt": 3
+     },
+     {
+      "id": "S04",
+      "updatedAt": 4
+     },
+     {
+      "id": "S05",
+      "updatedAt": 5
+     },
+     {
+      "id": "S06",
+      "updatedAt": 6
+     },
+     {
+      "id": "S07",
+      "updatedAt": 7
+     },
+     {
+      "id": "S08",
+      "updatedAt": 8
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "unread": {
+     "S00": 100,
+     "S01": 101,
+     "S02": 102,
+     "S03": 103,
+     "S04": 104,
+     "S05": 105,
+     "S06": 106
+    },
+    "activeAt": {
+     "S07": 300,
+     "S08": 301
+    },
+    "running": [],
+    "expect": {
+     "section": {
+      "rows": [
+       {
+        "id": "S06",
+        "rowId": "unread:S06",
+        "source": "none"
+       },
+       {
+        "id": "S05",
+        "rowId": "unread:S05",
+        "source": "none"
+       },
+       {
+        "id": "S04",
+        "rowId": "unread:S04",
+        "source": "none"
+       },
+       {
+        "id": "S03",
+        "rowId": "unread:S03",
+        "source": "none"
+       },
+       {
+        "id": "S02",
+        "rowId": "unread:S02",
+        "source": "none"
+       }
+      ],
+      "hiddenCount": 4,
+      "totalUnread": 7,
+      "readCount": 2,
+      "collapsed": false
+     },
+     "mirrored": [
+      "S00",
+      "S01",
+      "S02",
+      "S03",
+      "S04",
+      "S05",
+      "S06",
+      "S07",
+      "S08"
+     ]
+    }
+   },
+   {
+    "id": "r13",
+    "name": "Show N More expanded: every row, unread then recent",
+    "sessions": [
+     {
+      "id": "S00",
+      "updatedAt": 0
+     },
+     {
+      "id": "S01",
+      "updatedAt": 1
+     },
+     {
+      "id": "S02",
+      "updatedAt": 2
+     },
+     {
+      "id": "S03",
+      "updatedAt": 3
+     },
+     {
+      "id": "S04",
+      "updatedAt": 4
+     },
+     {
+      "id": "S05",
+      "updatedAt": 5
+     },
+     {
+      "id": "S06",
+      "updatedAt": 6
+     },
+     {
+      "id": "S07",
+      "updatedAt": 7
+     },
+     {
+      "id": "S08",
+      "updatedAt": 8
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "unread": {
+     "S00": 100,
+     "S01": 101,
+     "S02": 102,
+     "S03": 103,
+     "S04": 104,
+     "S05": 105,
+     "S06": 106
+    },
+    "activeAt": {
+     "S07": 300,
+     "S08": 301
+    },
+    "running": [],
+    "showAll": true,
+    "expect": {
+     "section": {
+      "rows": [
+       {
+        "id": "S06",
+        "rowId": "unread:S06",
+        "source": "none"
+       },
+       {
+        "id": "S05",
+        "rowId": "unread:S05",
+        "source": "none"
+       },
+       {
+        "id": "S04",
+        "rowId": "unread:S04",
+        "source": "none"
+       },
+       {
+        "id": "S03",
+        "rowId": "unread:S03",
+        "source": "none"
+       },
+       {
+        "id": "S02",
+        "rowId": "unread:S02",
+        "source": "none"
+       },
+       {
+        "id": "S01",
+        "rowId": "unread:S01",
+        "source": "none"
+       },
+       {
+        "id": "S00",
+        "rowId": "unread:S00",
+        "source": "none"
+       },
+       {
+        "id": "S08",
+        "rowId": "unread:S08",
+        "source": "none",
+        "read": true
+       },
+       {
+        "id": "S07",
+        "rowId": "unread:S07",
+        "source": "none",
+        "read": true
+       }
+      ],
+      "hiddenCount": 0,
+      "totalUnread": 7,
+      "readCount": 2,
+      "collapsed": false
+     },
+     "mirrored": [
+      "S00",
+      "S01",
+      "S02",
+      "S03",
+      "S04",
+      "S05",
+      "S06",
+      "S07",
+      "S08"
+     ]
+    }
+   },
+   {
+    "id": "r14",
+    "name": "maxVisible 3 over recent rows only",
+    "sessions": [
+     {
+      "id": "S00",
+      "updatedAt": 0
+     },
+     {
+      "id": "S01",
+      "updatedAt": 1
+     },
+     {
+      "id": "S02",
+      "updatedAt": 2
+     },
+     {
+      "id": "S03",
+      "updatedAt": 3
+     },
+     {
+      "id": "S04",
+      "updatedAt": 4
+     },
+     {
+      "id": "S05",
+      "updatedAt": 5
+     },
+     {
+      "id": "S06",
+      "updatedAt": 6
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "unread": {},
+    "activeAt": {
+     "S00": 200,
+     "S01": 201,
+     "S02": 202,
+     "S03": 203,
+     "S04": 204,
+     "S05": 205,
+     "S06": 206
+    },
+    "running": [],
+    "maxVisible": 3,
+    "expect": {
+     "section": {
+      "rows": [
+       {
+        "id": "S06",
+        "rowId": "unread:S06",
+        "source": "none",
+        "read": true
+       },
+       {
+        "id": "S05",
+        "rowId": "unread:S05",
+        "source": "none",
+        "read": true
+       },
+       {
+        "id": "S04",
+        "rowId": "unread:S04",
+        "source": "none",
+        "read": true
+       }
+      ],
+      "hiddenCount": 4,
+      "totalUnread": 0,
+      "readCount": 7,
+      "collapsed": false
+     },
+     "mirrored": [
+      "S00",
+      "S01",
+      "S02",
+      "S03",
+      "S04",
+      "S05",
+      "S06"
+     ]
+    }
+   },
+   {
+    "id": "r15",
+    "name": "maxVisible 10 with 12 recent rows: 10 shown, 2 hidden (no separate read cap)",
+    "sessions": [
+     {
+      "id": "R00",
+      "updatedAt": 0
+     },
+     {
+      "id": "R01",
+      "updatedAt": 1
+     },
+     {
+      "id": "R02",
+      "updatedAt": 2
+     },
+     {
+      "id": "R03",
+      "updatedAt": 3
+     },
+     {
+      "id": "R04",
+      "updatedAt": 4
+     },
+     {
+      "id": "R05",
+      "updatedAt": 5
+     },
+     {
+      "id": "R06",
+      "updatedAt": 6
+     },
+     {
+      "id": "R07",
+      "updatedAt": 7
+     },
+     {
+      "id": "R08",
+      "updatedAt": 8
+     },
+     {
+      "id": "R09",
+      "updatedAt": 9
+     },
+     {
+      "id": "R10",
+      "updatedAt": 10
+     },
+     {
+      "id": "R11",
+      "updatedAt": 11
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "unread": {},
+    "activeAt": {
+     "R00": 100,
+     "R01": 101,
+     "R02": 102,
+     "R03": 103,
+     "R04": 104,
+     "R05": 105,
+     "R06": 106,
+     "R07": 107,
+     "R08": 108,
+     "R09": 109,
+     "R10": 110,
+     "R11": 111
+    },
+    "running": [],
+    "maxVisible": 10,
+    "expect": {
+     "section": {
+      "rows": [
+       {
+        "id": "R11",
+        "rowId": "unread:R11",
+        "source": "none",
+        "read": true
+       },
+       {
+        "id": "R10",
+        "rowId": "unread:R10",
+        "source": "none",
+        "read": true
+       },
+       {
+        "id": "R09",
+        "rowId": "unread:R09",
+        "source": "none",
+        "read": true
+       },
+       {
+        "id": "R08",
+        "rowId": "unread:R08",
+        "source": "none",
+        "read": true
+       },
+       {
+        "id": "R07",
+        "rowId": "unread:R07",
+        "source": "none",
+        "read": true
+       },
+       {
+        "id": "R06",
+        "rowId": "unread:R06",
+        "source": "none",
+        "read": true
+       },
+       {
+        "id": "R05",
+        "rowId": "unread:R05",
+        "source": "none",
+        "read": true
+       },
+       {
+        "id": "R04",
+        "rowId": "unread:R04",
+        "source": "none",
+        "read": true
+       },
+       {
+        "id": "R03",
+        "rowId": "unread:R03",
+        "source": "none",
+        "read": true
+       },
+       {
+        "id": "R02",
+        "rowId": "unread:R02",
+        "source": "none",
+        "read": true
+       }
+      ],
+      "hiddenCount": 2,
+      "totalUnread": 0,
+      "readCount": 12,
+      "collapsed": false
+     },
+     "mirrored": [
+      "R00",
+      "R01",
+      "R02",
+      "R03",
+      "R04",
+      "R05",
+      "R06",
+      "R07",
+      "R08",
+      "R09",
+      "R10",
+      "R11"
+     ]
+    }
+   },
+   {
+    "id": "r16",
+    "name": "Show N More with 12 recent rows: all 12 (the old cap of 10 read rows is gone)",
+    "sessions": [
+     {
+      "id": "R00",
+      "updatedAt": 0
+     },
+     {
+      "id": "R01",
+      "updatedAt": 1
+     },
+     {
+      "id": "R02",
+      "updatedAt": 2
+     },
+     {
+      "id": "R03",
+      "updatedAt": 3
+     },
+     {
+      "id": "R04",
+      "updatedAt": 4
+     },
+     {
+      "id": "R05",
+      "updatedAt": 5
+     },
+     {
+      "id": "R06",
+      "updatedAt": 6
+     },
+     {
+      "id": "R07",
+      "updatedAt": 7
+     },
+     {
+      "id": "R08",
+      "updatedAt": 8
+     },
+     {
+      "id": "R09",
+      "updatedAt": 9
+     },
+     {
+      "id": "R10",
+      "updatedAt": 10
+     },
+     {
+      "id": "R11",
+      "updatedAt": 11
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "unread": {},
+    "activeAt": {
+     "R00": 100,
+     "R01": 101,
+     "R02": 102,
+     "R03": 103,
+     "R04": 104,
+     "R05": 105,
+     "R06": 106,
+     "R07": 107,
+     "R08": 108,
+     "R09": 109,
+     "R10": 110,
+     "R11": 111
+    },
+    "running": [],
+    "showAll": true,
+    "expect": {
+     "section": {
+      "rows": [
+       {
+        "id": "R11",
+        "rowId": "unread:R11",
+        "source": "none",
+        "read": true
+       },
+       {
+        "id": "R10",
+        "rowId": "unread:R10",
+        "source": "none",
+        "read": true
+       },
+       {
+        "id": "R09",
+        "rowId": "unread:R09",
+        "source": "none",
+        "read": true
+       },
+       {
+        "id": "R08",
+        "rowId": "unread:R08",
+        "source": "none",
+        "read": true
+       },
+       {
+        "id": "R07",
+        "rowId": "unread:R07",
+        "source": "none",
+        "read": true
+       },
+       {
+        "id": "R06",
+        "rowId": "unread:R06",
+        "source": "none",
+        "read": true
+       },
+       {
+        "id": "R05",
+        "rowId": "unread:R05",
+        "source": "none",
+        "read": true
+       },
+       {
+        "id": "R04",
+        "rowId": "unread:R04",
+        "source": "none",
+        "read": true
+       },
+       {
+        "id": "R03",
+        "rowId": "unread:R03",
+        "source": "none",
+        "read": true
+       },
+       {
+        "id": "R02",
+        "rowId": "unread:R02",
+        "source": "none",
+        "read": true
+       },
+       {
+        "id": "R01",
+        "rowId": "unread:R01",
+        "source": "none",
+        "read": true
+       },
+       {
+        "id": "R00",
+        "rowId": "unread:R00",
+        "source": "none",
+        "read": true
+       }
+      ],
+      "hiddenCount": 0,
+      "totalUnread": 0,
+      "readCount": 12,
+      "collapsed": false
+     },
+     "mirrored": [
+      "R00",
+      "R01",
+      "R02",
+      "R03",
+      "R04",
+      "R05",
+      "R06",
+      "R07",
+      "R08",
+      "R09",
+      "R10",
+      "R11"
+     ]
+    }
+   },
+   {
+    "id": "r17",
+    "name": "maxVisible below 1 shows one",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "B",
+      "updatedAt": 20
+     },
+     {
+      "id": "C",
+      "updatedAt": 30,
+      "folderId": "F1"
+     },
+     {
+      "id": "P",
+      "updatedAt": 40,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "unread": {
+     "A": 100
+    },
+    "activeAt": {
+     "B": 300
+    },
+    "running": [],
+    "maxVisible": 0,
+    "expect": {
+     "section": {
+      "rows": [
+       {
+        "id": "A",
+        "rowId": "unread:A",
+        "source": "none"
+       }
+      ],
+      "hiddenCount": 1,
+      "totalUnread": 1,
+      "readCount": 1,
+      "collapsed": false
+     },
+     "mirrored": [
+      "A",
+      "B"
+     ]
+    }
+   },
+   {
+    "id": "r18",
+    "name": "collapsed: no rows, no Show N More, counts kept",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "B",
+      "updatedAt": 20
+     },
+     {
+      "id": "C",
+      "updatedAt": 30,
+      "folderId": "F1"
+     },
+     {
+      "id": "P",
+      "updatedAt": 40,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "unread": {
+     "A": 100
+    },
+    "activeAt": {
+     "B": 300,
+     "C": 200
+    },
+    "running": [
+     "C"
+    ],
+    "collapsed": true,
+    "expect": {
+     "section": {
+      "rows": [],
+      "hiddenCount": 0,
+      "totalUnread": 1,
+      "readCount": 2,
+      "collapsed": true
+     },
+     "mirrored": [
+      "A",
+      "B",
+      "C"
+     ]
+    }
+   },
+   {
+    "id": "r19",
+    "name": "search hides the section",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "B",
+      "updatedAt": 20
+     },
+     {
+      "id": "C",
+      "updatedAt": 30,
+      "folderId": "F1"
+     },
+     {
+      "id": "P",
+      "updatedAt": 40,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "unread": {
+     "A": 100
+    },
+    "activeAt": {
+     "B": 300
+    },
+    "running": [
+     "C"
+    ],
+    "search": true,
+    "expect": {
+     "section": null,
+     "mirrored": []
+    }
+   },
+   {
+    "id": "r20",
+    "name": "select mode hides it too (callers pass it as search)",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "B",
+      "updatedAt": 20
+     },
+     {
+      "id": "C",
+      "updatedAt": 30,
+      "folderId": "F1"
+     },
+     {
+      "id": "P",
+      "updatedAt": 40,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "unread": {},
+    "activeAt": {
+     "B": 300
+    },
+    "running": [
+     "C"
+    ],
+    "search": true,
+    "expect": {
+     "section": null,
+     "mirrored": []
+    }
+   },
+   {
+    "id": "r21",
+    "name": "setting off: no section",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "B",
+      "updatedAt": 20
+     },
+     {
+      "id": "C",
+      "updatedAt": 30,
+      "folderId": "F1"
+     },
+     {
+      "id": "P",
+      "updatedAt": 40,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "unread": {
+     "A": 100
+    },
+    "activeAt": {
+     "B": 300
+    },
+    "running": [],
+    "enabled": false,
+    "expect": {
+     "section": null,
+     "mirrored": []
+    }
+   },
+   {
+    "id": "r22",
+    "name": "a sub agent is never shown, active or running",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "B",
+      "updatedAt": 20
+     },
+     {
+      "id": "C",
+      "updatedAt": 30,
+      "folderId": "F1"
+     },
+     {
+      "id": "P",
+      "updatedAt": 40,
+      "pinned": true
+     },
+     {
+      "id": "K",
+      "updatedAt": 60,
+      "parentId": "A"
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "unread": {},
+    "activeAt": {
+     "K": 300
+    },
+    "running": [
+     "K"
+    ],
+    "expect": {
+     "section": null,
+     "mirrored": []
+    }
+   },
+   {
+    "id": "r23",
+    "name": "ids no longer in the list are ignored",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "B",
+      "updatedAt": 20
+     },
+     {
+      "id": "C",
+      "updatedAt": 30,
+      "folderId": "F1"
+     },
+     {
+      "id": "P",
+      "updatedAt": 40,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "unread": {
+     "GONE3": 500
+    },
+    "activeAt": {
+     "A": 300,
+     "GONE": 400
+    },
+    "running": [
+     "GONE2"
+    ],
+    "expect": {
+     "section": {
+      "rows": [
+       {
+        "id": "A",
+        "rowId": "unread:A",
+        "source": "none",
+        "read": true
+       }
+      ],
+      "hiddenCount": 0,
+      "totalUnread": 0,
+      "readCount": 1,
+      "collapsed": false
+     },
+     "mirrored": [
+      "A"
+     ]
+    }
+   },
+   {
+    "id": "r24",
+    "name": "recent rows keep their source label",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "B",
+      "updatedAt": 20
+     },
+     {
+      "id": "C",
+      "updatedAt": 30,
+      "folderId": "F1"
+     },
+     {
+      "id": "P",
+      "updatedAt": 40,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "unread": {},
+    "activeAt": {
+     "C": 300,
+     "P": 400
+    },
+    "running": [
+     "C"
+    ],
+    "expect": {
+     "section": {
+      "rows": [
+       {
+        "id": "P",
+        "rowId": "unread:P",
+        "source": "pinned",
+        "read": true
+       },
+       {
+        "id": "C",
+        "rowId": "unread:C",
+        "source": "folder:F1",
+        "running": true
+       }
+      ],
+      "hiddenCount": 0,
+      "totalUnread": 0,
+      "readCount": 2,
+      "collapsed": false
+     },
+     "mirrored": [
+      "C",
+      "P"
+     ]
+    }
+   },
+   {
+    "id": "r25",
+    "name": "a synced / imported chat with a new updatedAt but no local activity is not shown",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "S",
+      "updatedAt": 999999
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "unread": {},
+    "activeAt": {},
+    "running": [],
+    "expect": {
+     "section": null,
+     "mirrored": []
+    },
+    "note": "Membership never reads updatedAt: only unread, activeAt and running put a chat in."
+   },
+   {
+    "id": "r26",
+    "name": "above-fold gate unchanged: 4 above, no section even with a running chat",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "B",
+      "updatedAt": 20
+     },
+     {
+      "id": "C",
+      "updatedAt": 30,
+      "folderId": "F1"
+     },
+     {
+      "id": "P",
+      "updatedAt": 40,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "unread": {
+     "B": 100
+    },
+    "activeAt": {
+     "A": 300
+    },
+    "running": [
+     "A"
+    ],
+    "aboveFoldCount": 4,
+    "expect": {
+     "section": null,
+     "mirrored": []
+    }
+   },
+   {
+    "id": "r27",
+    "name": "above-fold gate unchanged: 5 above, the section shows",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "B",
+      "updatedAt": 20
+     },
+     {
+      "id": "C",
+      "updatedAt": 30,
+      "folderId": "F1"
+     },
+     {
+      "id": "P",
+      "updatedAt": 40,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "unread": {
+     "B": 100
+    },
+    "activeAt": {
+     "A": 300
+    },
+    "running": [
+     "A"
+    ],
+    "aboveFoldCount": 5,
+    "expect": {
+     "section": {
+      "rows": [
+       {
+        "id": "B",
+        "rowId": "unread:B",
+        "source": "none"
+       },
+       {
+        "id": "A",
+        "rowId": "unread:A",
+        "source": "none",
+        "running": true
+       }
+      ],
+      "hiddenCount": 0,
+      "totalUnread": 1,
+      "readCount": 1,
+      "collapsed": false
+     },
+     "mirrored": [
+      "A",
+      "B"
+     ]
+    }
+   },
+   {
+    "id": "r28",
+    "name": "a duplicate session id is mirrored once",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 1
+     },
+     {
+      "id": "A",
+      "updatedAt": 2
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "unread": {},
+    "activeAt": {
+     "A": 300
+    },
+    "running": [],
+    "expect": {
+     "section": {
+      "rows": [
+       {
+        "id": "A",
+        "rowId": "unread:A",
+        "source": "none",
+        "read": true
+       }
+      ],
+      "hiddenCount": 0,
+      "totalUnread": 0,
+      "readCount": 1,
+      "collapsed": false
+     },
+     "mirrored": [
+      "A"
+     ]
+    }
+   }
+  ],
+  "lifecycle": [
+   {
+    "id": "L1",
+    "name": "run starts: in the section at once, normal colour",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "B",
+      "updatedAt": 20
+     },
+     {
+      "id": "C",
+      "updatedAt": 30,
+      "folderId": "F1"
+     },
+     {
+      "id": "P",
+      "updatedAt": 40,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "events": [
+     {
+      "type": "runStart",
+      "id": "A",
+      "at": 100
+     }
+    ],
+    "expect": {
+     "unread": {},
+     "activeAt": {
+      "A": 100
+     },
+     "running": [
+      "A"
+     ],
+     "section": {
+      "rows": [
+       {
+        "id": "A",
+        "rowId": "unread:A",
+        "source": "none",
+        "running": true
+       }
+      ],
+      "hiddenCount": 0,
+      "totalUnread": 0,
+      "readCount": 1,
+      "collapsed": false
+     }
+    }
+   },
+   {
+    "id": "L2",
+    "name": "run ends while the user is away: unread row with its dot",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "B",
+      "updatedAt": 20
+     },
+     {
+      "id": "C",
+      "updatedAt": 30,
+      "folderId": "F1"
+     },
+     {
+      "id": "P",
+      "updatedAt": 40,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "events": [
+     {
+      "type": "runStart",
+      "id": "A",
+      "at": 100
+     },
+     {
+      "type": "runEnd",
+      "id": "A",
+      "at": 200
+     },
+     {
+      "type": "unread",
+      "id": "A",
+      "at": 200
+     }
+    ],
+    "expect": {
+     "unread": {
+      "A": 200
+     },
+     "activeAt": {
+      "A": 200
+     },
+     "running": [],
+     "section": {
+      "rows": [
+       {
+        "id": "A",
+        "rowId": "unread:A",
+        "source": "none"
+       }
+      ],
+      "hiddenCount": 0,
+      "totalUnread": 1,
+      "readCount": 0,
+      "collapsed": false
+     }
+    },
+    "note": "The platform sends unread after runEnd when nobody is looking, as today."
+   },
+   {
+    "id": "L3",
+    "name": "run ends while the user watches: a read (grey) row, timed from the end",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "B",
+      "updatedAt": 20
+     },
+     {
+      "id": "C",
+      "updatedAt": 30,
+      "folderId": "F1"
+     },
+     {
+      "id": "P",
+      "updatedAt": 40,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "events": [
+     {
+      "type": "runStart",
+      "id": "A",
+      "at": 100
+     },
+     {
+      "type": "runEnd",
+      "id": "A",
+      "at": 200
+     }
+    ],
+    "expect": {
+     "unread": {},
+     "activeAt": {
+      "A": 200
+     },
+     "running": [],
+     "section": {
+      "rows": [
+       {
+        "id": "A",
+        "rowId": "unread:A",
+        "source": "none",
+        "read": true
+       }
+      ],
+      "hiddenCount": 0,
+      "totalUnread": 0,
+      "readCount": 1,
+      "collapsed": false
+     }
+    }
+   },
+   {
+    "id": "L4",
+    "name": "unread, then read: stays as a read row, timed from the read",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "B",
+      "updatedAt": 20
+     },
+     {
+      "id": "C",
+      "updatedAt": 30,
+      "folderId": "F1"
+     },
+     {
+      "id": "P",
+      "updatedAt": 40,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "events": [
+     {
+      "type": "unread",
+      "id": "A",
+      "at": 100
+     },
+     {
+      "type": "read",
+      "id": "A",
+      "at": 200
+     }
+    ],
+    "expect": {
+     "unread": {},
+     "activeAt": {
+      "A": 200
+     },
+     "running": [],
+     "section": {
+      "rows": [
+       {
+        "id": "A",
+        "rowId": "unread:A",
+        "source": "none",
+        "read": true
+       }
+      ],
+      "hiddenCount": 0,
+      "totalUnread": 0,
+      "readCount": 1,
+      "collapsed": false
+     }
+    }
+   },
+   {
+    "id": "L5",
+    "name": "the expiry timer just before the hour keeps it",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "B",
+      "updatedAt": 20
+     },
+     {
+      "id": "C",
+      "updatedAt": 30,
+      "folderId": "F1"
+     },
+     {
+      "id": "P",
+      "updatedAt": 40,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "events": [
+     {
+      "type": "unread",
+      "id": "A",
+      "at": 100
+     },
+     {
+      "type": "read",
+      "id": "A",
+      "at": 200
+     },
+     {
+      "type": "expire",
+      "at": 3799.9,
+      "retention": 3600.0
+     }
+    ],
+    "expect": {
+     "unread": {},
+     "activeAt": {
+      "A": 200
+     },
+     "running": [],
+     "section": {
+      "rows": [
+       {
+        "id": "A",
+        "rowId": "unread:A",
+        "source": "none",
+        "read": true
+       }
+      ],
+      "hiddenCount": 0,
+      "totalUnread": 0,
+      "readCount": 1,
+      "collapsed": false
+     }
+    }
+   },
+   {
+    "id": "L6",
+    "name": "exactly one hour after the last activity it leaves",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "B",
+      "updatedAt": 20
+     },
+     {
+      "id": "C",
+      "updatedAt": 30,
+      "folderId": "F1"
+     },
+     {
+      "id": "P",
+      "updatedAt": 40,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "events": [
+     {
+      "type": "unread",
+      "id": "A",
+      "at": 100
+     },
+     {
+      "type": "read",
+      "id": "A",
+      "at": 200
+     },
+     {
+      "type": "expire",
+      "at": 3800.0,
+      "retention": 3600.0
+     }
+    ],
+    "expect": {
+     "unread": {},
+     "activeAt": {},
+     "running": [],
+     "section": null
+    }
+   },
+   {
+    "id": "L7",
+    "name": "an unread chat never expires, however old",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "B",
+      "updatedAt": 20
+     },
+     {
+      "id": "C",
+      "updatedAt": 30,
+      "folderId": "F1"
+     },
+     {
+      "id": "P",
+      "updatedAt": 40,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "events": [
+     {
+      "type": "unread",
+      "id": "A",
+      "at": 100
+     },
+     {
+      "type": "expire",
+      "at": 36100.0,
+      "retention": 3600.0
+     },
+     {
+      "type": "foreground",
+      "at": 72100.0,
+      "retention": 3600.0
+     },
+     {
+      "type": "coldStart",
+      "at": 108100.0,
+      "retention": 3600.0
+     }
+    ],
+    "expect": {
+     "unread": {
+      "A": 100
+     },
+     "activeAt": {
+      "A": 100
+     },
+     "running": [],
+     "section": {
+      "rows": [
+       {
+        "id": "A",
+        "rowId": "unread:A",
+        "source": "none"
+       }
+      ],
+      "hiddenCount": 0,
+      "totalUnread": 1,
+      "readCount": 0,
+      "collapsed": false
+     }
+    }
+   },
+   {
+    "id": "L8",
+    "name": "opening a read chat again does not renew it",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "B",
+      "updatedAt": 20
+     },
+     {
+      "id": "C",
+      "updatedAt": 30,
+      "folderId": "F1"
+     },
+     {
+      "id": "P",
+      "updatedAt": 40,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "events": [
+     {
+      "type": "unread",
+      "id": "A",
+      "at": 100
+     },
+     {
+      "type": "read",
+      "id": "A",
+      "at": 200
+     },
+     {
+      "type": "read",
+      "id": "A",
+      "at": 2000
+     },
+     {
+      "type": "foreground",
+      "at": 3800.0,
+      "retention": 3600.0
+     }
+    ],
+    "expect": {
+     "unread": {},
+     "activeAt": {},
+     "running": [],
+     "section": null
+    },
+    "note": "The second read is a no-op (A is not unread); the hour still counts from 200."
+   },
+   {
+    "id": "L9",
+    "name": "new local activity renews the hour",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "B",
+      "updatedAt": 20
+     },
+     {
+      "id": "C",
+      "updatedAt": 30,
+      "folderId": "F1"
+     },
+     {
+      "id": "P",
+      "updatedAt": 40,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "events": [
+     {
+      "type": "unread",
+      "id": "A",
+      "at": 100
+     },
+     {
+      "type": "read",
+      "id": "A",
+      "at": 200
+     },
+     {
+      "type": "active",
+      "id": "A",
+      "at": 2000
+     },
+     {
+      "type": "expire",
+      "at": 3800.0,
+      "retention": 3600.0
+     }
+    ],
+    "expect": {
+     "unread": {},
+     "activeAt": {
+      "A": 2000
+     },
+     "running": [],
+     "section": {
+      "rows": [
+       {
+        "id": "A",
+        "rowId": "unread:A",
+        "source": "none",
+        "read": true
+       }
+      ],
+      "hiddenCount": 0,
+      "totalUnread": 0,
+      "readCount": 1,
+      "collapsed": false
+     }
+    }
+   },
+   {
+    "id": "L10",
+    "name": "...and it leaves an hour after that activity",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "B",
+      "updatedAt": 20
+     },
+     {
+      "id": "C",
+      "updatedAt": 30,
+      "folderId": "F1"
+     },
+     {
+      "id": "P",
+      "updatedAt": 40,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "events": [
+     {
+      "type": "unread",
+      "id": "A",
+      "at": 100
+     },
+     {
+      "type": "read",
+      "id": "A",
+      "at": 200
+     },
+     {
+      "type": "active",
+      "id": "A",
+      "at": 2000
+     },
+     {
+      "type": "expire",
+      "at": 3800.0,
+      "retention": 3600.0
+     },
+     {
+      "type": "expire",
+      "at": 5600.0,
+      "retention": 3600.0
+     }
+    ],
+    "expect": {
+     "unread": {},
+     "activeAt": {},
+     "running": [],
+     "section": null
+    }
+   },
+   {
+    "id": "L11",
+    "name": "a read row starts running again: normal colour, not read",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "B",
+      "updatedAt": 20
+     },
+     {
+      "id": "C",
+      "updatedAt": 30,
+      "folderId": "F1"
+     },
+     {
+      "id": "P",
+      "updatedAt": 40,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "events": [
+     {
+      "type": "unread",
+      "id": "A",
+      "at": 100
+     },
+     {
+      "type": "read",
+      "id": "A",
+      "at": 200
+     },
+     {
+      "type": "runStart",
+      "id": "A",
+      "at": 1000
+     }
+    ],
+    "expect": {
+     "unread": {},
+     "activeAt": {
+      "A": 1000
+     },
+     "running": [
+      "A"
+     ],
+     "section": {
+      "rows": [
+       {
+        "id": "A",
+        "rowId": "unread:A",
+        "source": "none",
+        "running": true
+       }
+      ],
+      "hiddenCount": 0,
+      "totalUnread": 0,
+      "readCount": 1,
+      "collapsed": false
+     }
+    }
+   },
+   {
+    "id": "L12",
+    "name": "a running chat never expires, even past the hour",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "B",
+      "updatedAt": 20
+     },
+     {
+      "id": "C",
+      "updatedAt": 30,
+      "folderId": "F1"
+     },
+     {
+      "id": "P",
+      "updatedAt": 40,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "events": [
+     {
+      "type": "runStart",
+      "id": "A",
+      "at": 100
+     },
+     {
+      "type": "expire",
+      "at": 7300.0,
+      "retention": 3600.0
+     },
+     {
+      "type": "foreground",
+      "at": 10900.0,
+      "retention": 3600.0
+     }
+    ],
+    "expect": {
+     "unread": {},
+     "activeAt": {
+      "A": 100
+     },
+     "running": [
+      "A"
+     ],
+     "section": {
+      "rows": [
+       {
+        "id": "A",
+        "rowId": "unread:A",
+        "source": "none",
+        "running": true
+       }
+      ],
+      "hiddenCount": 0,
+      "totalUnread": 0,
+      "readCount": 1,
+      "collapsed": false
+     }
+    }
+   },
+   {
+    "id": "L13",
+    "name": "a run longer than the hour ends: read row, timed from the end",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "B",
+      "updatedAt": 20
+     },
+     {
+      "id": "C",
+      "updatedAt": 30,
+      "folderId": "F1"
+     },
+     {
+      "id": "P",
+      "updatedAt": 40,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "events": [
+     {
+      "type": "runStart",
+      "id": "A",
+      "at": 100
+     },
+     {
+      "type": "expire",
+      "at": 7300.0,
+      "retention": 3600.0
+     },
+     {
+      "type": "runEnd",
+      "id": "A",
+      "at": 7300.0
+     },
+     {
+      "type": "expire",
+      "at": 10899.0,
+      "retention": 3600.0
+     }
+    ],
+    "expect": {
+     "unread": {},
+     "activeAt": {
+      "A": 7300.0
+     },
+     "running": [],
+     "section": {
+      "rows": [
+       {
+        "id": "A",
+        "rowId": "unread:A",
+        "source": "none",
+        "read": true
+       }
+      ],
+      "hiddenCount": 0,
+      "totalUnread": 0,
+      "readCount": 1,
+      "collapsed": false
+     }
+    }
+   },
+   {
+    "id": "L14",
+    "name": "a sync / import / restore write is not activity: nothing enters",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "B",
+      "updatedAt": 20
+     },
+     {
+      "id": "C",
+      "updatedAt": 30,
+      "folderId": "F1"
+     },
+     {
+      "id": "P",
+      "updatedAt": 40,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "events": [
+     {
+      "type": "remoteUpdate",
+      "id": "A",
+      "at": 100
+     },
+     {
+      "type": "remoteUpdate",
+      "id": "B",
+      "at": 200
+     }
+    ],
+    "expect": {
+     "unread": {},
+     "activeAt": {},
+     "running": [],
+     "section": null
+    }
+   },
+   {
+    "id": "L15",
+    "name": "a sync write does not renew a read row either",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "B",
+      "updatedAt": 20
+     },
+     {
+      "id": "C",
+      "updatedAt": 30,
+      "folderId": "F1"
+     },
+     {
+      "id": "P",
+      "updatedAt": 40,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "events": [
+     {
+      "type": "unread",
+      "id": "A",
+      "at": 100
+     },
+     {
+      "type": "read",
+      "id": "A",
+      "at": 200
+     },
+     {
+      "type": "remoteUpdate",
+      "id": "A",
+      "at": 3000
+     },
+     {
+      "type": "expire",
+      "at": 3800.0,
+      "retention": 3600.0
+     }
+    ],
+    "expect": {
+     "unread": {},
+     "activeAt": {},
+     "running": [],
+     "section": null
+    }
+   },
+   {
+    "id": "L16",
+    "name": "one return to the foreground, two read rows: the old one leaves, the recent one stays",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "B",
+      "updatedAt": 20
+     },
+     {
+      "id": "C",
+      "updatedAt": 30,
+      "folderId": "F1"
+     },
+     {
+      "id": "P",
+      "updatedAt": 40,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "events": [
+     {
+      "type": "unread",
+      "id": "A",
+      "at": 50
+     },
+     {
+      "type": "unread",
+      "id": "B",
+      "at": 60
+     },
+     {
+      "type": "read",
+      "id": "A",
+      "at": 100
+     },
+     {
+      "type": "read",
+      "id": "B",
+      "at": 2000
+     },
+     {
+      "type": "foreground",
+      "at": 3701.0,
+      "retention": 3600.0
+     }
+    ],
+    "expect": {
+     "unread": {},
+     "activeAt": {
+      "B": 2000
+     },
+     "running": [],
+     "section": {
+      "rows": [
+       {
+        "id": "B",
+        "rowId": "unread:B",
+        "source": "none",
+        "read": true
+       }
+      ],
+      "hiddenCount": 0,
+      "totalUnread": 0,
+      "readCount": 1,
+      "collapsed": false
+     }
+    }
+   },
+   {
+    "id": "L17",
+    "name": "cold start: nothing is running any more; inside the hour it stays as a read row",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "B",
+      "updatedAt": 20
+     },
+     {
+      "id": "C",
+      "updatedAt": 30,
+      "folderId": "F1"
+     },
+     {
+      "id": "P",
+      "updatedAt": 40,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "events": [
+     {
+      "type": "runStart",
+      "id": "A",
+      "at": 100
+     },
+     {
+      "type": "coldStart",
+      "at": 1000,
+      "retention": 3600.0
+     }
+    ],
+    "expect": {
+     "unread": {},
+     "activeAt": {
+      "A": 100
+     },
+     "running": [],
+     "section": {
+      "rows": [
+       {
+        "id": "A",
+        "rowId": "unread:A",
+        "source": "none",
+        "read": true
+       }
+      ],
+      "hiddenCount": 0,
+      "totalUnread": 0,
+      "readCount": 1,
+      "collapsed": false
+     }
+    }
+   },
+   {
+    "id": "L18",
+    "name": "cold start past the hour: a chat that was running when the app died leaves",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "B",
+      "updatedAt": 20
+     },
+     {
+      "id": "C",
+      "updatedAt": 30,
+      "folderId": "F1"
+     },
+     {
+      "id": "P",
+      "updatedAt": 40,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "events": [
+     {
+      "type": "runStart",
+      "id": "A",
+      "at": 100
+     },
+     {
+      "type": "coldStart",
+      "at": 7300.0,
+      "retention": 3600.0
+     }
+    ],
+    "expect": {
+     "unread": {},
+     "activeAt": {},
+     "running": [],
+     "section": null
+    }
+   },
+   {
+    "id": "L19",
+    "name": "Mark All as Read: every row stays, read, timed from it",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "B",
+      "updatedAt": 20
+     },
+     {
+      "id": "C",
+      "updatedAt": 30,
+      "folderId": "F1"
+     },
+     {
+      "id": "P",
+      "updatedAt": 40,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "events": [
+     {
+      "type": "unread",
+      "id": "A",
+      "at": 100
+     },
+     {
+      "type": "unread",
+      "id": "B",
+      "at": 200
+     },
+     {
+      "type": "markAllRead",
+      "at": 300
+     }
+    ],
+    "expect": {
+     "unread": {},
+     "activeAt": {
+      "A": 300,
+      "B": 300
+     },
+     "running": [],
+     "section": {
+      "rows": [
+       {
+        "id": "B",
+        "rowId": "unread:B",
+        "source": "none",
+        "read": true
+       },
+       {
+        "id": "A",
+        "rowId": "unread:A",
+        "source": "none",
+        "read": true
+       }
+      ],
+      "hiddenCount": 0,
+      "totalUnread": 0,
+      "readCount": 2,
+      "collapsed": false
+     }
+    },
+    "note": "Same activeAt: updatedAt desc (B 20 > A 10)."
+   },
+   {
+    "id": "L20",
+    "name": "Undo: back to unread with the old unread times; activeAt keeps the Mark All time",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "B",
+      "updatedAt": 20
+     },
+     {
+      "id": "C",
+      "updatedAt": 30,
+      "folderId": "F1"
+     },
+     {
+      "id": "P",
+      "updatedAt": 40,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "events": [
+     {
+      "type": "unread",
+      "id": "A",
+      "at": 100
+     },
+     {
+      "type": "unread",
+      "id": "B",
+      "at": 200
+     },
+     {
+      "type": "markAllRead",
+      "at": 300
+     },
+     {
+      "type": "undo"
+     }
+    ],
+    "expect": {
+     "unread": {
+      "A": 100,
+      "B": 200
+     },
+     "activeAt": {
+      "A": 300,
+      "B": 300
+     },
+     "running": [],
+     "section": {
+      "rows": [
+       {
+        "id": "B",
+        "rowId": "unread:B",
+        "source": "none"
+       },
+       {
+        "id": "A",
+        "rowId": "unread:A",
+        "source": "none"
+       }
+      ],
+      "hiddenCount": 0,
+      "totalUnread": 2,
+      "readCount": 0,
+      "collapsed": false
+     }
+    }
+   },
+   {
+    "id": "L21",
+    "name": "unread again while a read row: unread row, new unreadAt, back on top",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "B",
+      "updatedAt": 20
+     },
+     {
+      "id": "C",
+      "updatedAt": 30,
+      "folderId": "F1"
+     },
+     {
+      "id": "P",
+      "updatedAt": 40,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "events": [
+     {
+      "type": "unread",
+      "id": "B",
+      "at": 150
+     },
+     {
+      "type": "unread",
+      "id": "A",
+      "at": 100
+     },
+     {
+      "type": "read",
+      "id": "A",
+      "at": 200
+     },
+     {
+      "type": "unread",
+      "id": "A",
+      "at": 300
+     }
+    ],
+    "expect": {
+     "unread": {
+      "B": 150,
+      "A": 300
+     },
+     "activeAt": {
+      "B": 150,
+      "A": 300
+     },
+     "running": [],
+     "section": {
+      "rows": [
+       {
+        "id": "A",
+        "rowId": "unread:A",
+        "source": "none"
+       },
+       {
+        "id": "B",
+        "rowId": "unread:B",
+        "source": "none"
+       }
+      ],
+      "hiddenCount": 0,
+      "totalUnread": 2,
+      "readCount": 0,
+      "collapsed": false
+     }
+    }
+   },
+   {
+    "id": "L22",
+    "name": "a new reply to a chat already unread keeps its first unreadAt; activeAt moves",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "B",
+      "updatedAt": 20
+     },
+     {
+      "id": "C",
+      "updatedAt": 30,
+      "folderId": "F1"
+     },
+     {
+      "id": "P",
+      "updatedAt": 40,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "events": [
+     {
+      "type": "unread",
+      "id": "A",
+      "at": 100
+     },
+     {
+      "type": "unread",
+      "id": "B",
+      "at": 200
+     },
+     {
+      "type": "unread",
+      "id": "A",
+      "at": 300
+     }
+    ],
+    "expect": {
+     "unread": {
+      "A": 100,
+      "B": 200
+     },
+     "activeAt": {
+      "A": 300,
+      "B": 200
+     },
+     "running": [],
+     "section": {
+      "rows": [
+       {
+        "id": "B",
+        "rowId": "unread:B",
+        "source": "none"
+       },
+       {
+        "id": "A",
+        "rowId": "unread:A",
+        "source": "none"
+       }
+      ],
+      "hiddenCount": 0,
+      "totalUnread": 2,
+      "readCount": 0,
+      "collapsed": false
+     }
+    }
+   },
+   {
+    "id": "L23",
+    "name": "unread again at 59:59: still there at 60:00, as an unread row",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "B",
+      "updatedAt": 20
+     },
+     {
+      "id": "C",
+      "updatedAt": 30,
+      "folderId": "F1"
+     },
+     {
+      "id": "P",
+      "updatedAt": 40,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "events": [
+     {
+      "type": "unread",
+      "id": "A",
+      "at": 100
+     },
+     {
+      "type": "read",
+      "id": "A",
+      "at": 200
+     },
+     {
+      "type": "unread",
+      "id": "A",
+      "at": 3799.0
+     },
+     {
+      "type": "expire",
+      "at": 3800.0,
+      "retention": 3600.0
+     }
+    ],
+    "expect": {
+     "unread": {
+      "A": 3799.0
+     },
+     "activeAt": {
+      "A": 3799.0
+     },
+     "running": [],
+     "section": {
+      "rows": [
+       {
+        "id": "A",
+        "rowId": "unread:A",
+        "source": "none"
+       }
+      ],
+      "hiddenCount": 0,
+      "totalUnread": 1,
+      "readCount": 0,
+      "collapsed": false
+     }
+    }
+   },
+   {
+    "id": "L24",
+    "name": "a local change alone (rename, edit, sent message) puts a chat in, read",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "B",
+      "updatedAt": 20
+     },
+     {
+      "id": "C",
+      "updatedAt": 30,
+      "folderId": "F1"
+     },
+     {
+      "id": "P",
+      "updatedAt": 40,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "events": [
+     {
+      "type": "active",
+      "id": "B",
+      "at": 100
+     }
+    ],
+    "expect": {
+     "unread": {},
+     "activeAt": {
+      "B": 100
+     },
+     "running": [],
+     "section": {
+      "rows": [
+       {
+        "id": "B",
+        "rowId": "unread:B",
+        "source": "none",
+        "read": true
+       }
+      ],
+      "hiddenCount": 0,
+      "totalUnread": 0,
+      "readCount": 1,
+      "collapsed": false
+     }
+    }
+   },
+   {
+    "id": "L25",
+    "name": "opening a chat that is not unread is not activity",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "B",
+      "updatedAt": 20
+     },
+     {
+      "id": "C",
+      "updatedAt": 30,
+      "folderId": "F1"
+     },
+     {
+      "id": "P",
+      "updatedAt": 40,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "events": [
+     {
+      "type": "read",
+      "id": "A",
+      "at": 100
+     }
+    ],
+    "expect": {
+     "unread": {},
+     "activeAt": {},
+     "running": [],
+     "section": null
+    }
+   },
+   {
+    "id": "L26",
+    "name": "order after a mix: unread first, then by last activity - a running row is not lifted",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "B",
+      "updatedAt": 20
+     },
+     {
+      "id": "C",
+      "updatedAt": 30,
+      "folderId": "F1"
+     },
+     {
+      "id": "P",
+      "updatedAt": 40,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "events": [
+     {
+      "type": "unread",
+      "id": "A",
+      "at": 100
+     },
+     {
+      "type": "read",
+      "id": "A",
+      "at": 200
+     },
+     {
+      "type": "runStart",
+      "id": "B",
+      "at": 300
+     },
+     {
+      "type": "unread",
+      "id": "C",
+      "at": 350
+     },
+     {
+      "type": "read",
+      "id": "C",
+      "at": 400
+     },
+     {
+      "type": "unread",
+      "id": "P",
+      "at": 500
+     }
+    ],
+    "expect": {
+     "unread": {
+      "P": 500
+     },
+     "activeAt": {
+      "A": 200,
+      "B": 300,
+      "C": 400,
+      "P": 500
+     },
+     "running": [
+      "B"
+     ],
+     "section": {
+      "rows": [
+       {
+        "id": "P",
+        "rowId": "unread:P",
+        "source": "pinned"
+       },
+       {
+        "id": "C",
+        "rowId": "unread:C",
+        "source": "folder:F1",
+        "read": true
+       },
+       {
+        "id": "B",
+        "rowId": "unread:B",
+        "source": "none",
+        "running": true
+       },
+       {
+        "id": "A",
+        "rowId": "unread:A",
+        "source": "none",
+        "read": true
+       }
+      ],
+      "hiddenCount": 0,
+      "totalUnread": 1,
+      "readCount": 3,
+      "collapsed": false
+     }
+    },
+    "note": "P unread first; then C (400, read), B (300, running), A (200, read)."
+   },
+   {
+    "id": "L27",
+    "name": "runEnd bumps activity even if the run was never seen starting",
+    "sessions": [
+     {
+      "id": "A",
+      "updatedAt": 10
+     },
+     {
+      "id": "B",
+      "updatedAt": 20
+     },
+     {
+      "id": "C",
+      "updatedAt": 30,
+      "folderId": "F1"
+     },
+     {
+      "id": "P",
+      "updatedAt": 40,
+      "pinned": true
+     }
+    ],
+    "folders": [
+     {
+      "id": "F1",
+      "name": "Work"
+     },
+     {
+      "id": "F2",
+      "name": "A very long group name"
+     }
+    ],
+    "events": [
+     {
+      "type": "runEnd",
+      "id": "A",
+      "at": 500
+     }
+    ],
+    "expect": {
+     "unread": {},
+     "activeAt": {
+      "A": 500
+     },
+     "running": [],
+     "section": {
+      "rows": [
+       {
+        "id": "A",
+        "rowId": "unread:A",
+        "source": "none",
+        "read": true
+       }
+      ],
+      "hiddenCount": 0,
+      "totalUnread": 0,
+      "readCount": 1,
+      "collapsed": false
+     }
+    }
+   }
+  ]
+ }
 }

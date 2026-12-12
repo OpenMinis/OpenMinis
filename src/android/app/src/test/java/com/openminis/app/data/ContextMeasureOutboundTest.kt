@@ -342,7 +342,7 @@ class ContextMeasureOutboundTest {
         // sits in the non-scripted branch of the turn's chunk source.
         assertTrue(loop.contains("val requestContext = RequestContextBuilder.build(requestContextInput()) { outboundHistory ->"))
         val build = vm.substringAfter("    fun build(input: Input, onOutbound").substringBefore("\n    }\n")
-        assertTrue(build.indexOf("onOutbound(outbound)") in 0 until build.indexOf("applyRequestBudget(outbound, input.resolveAttachmentsRoot)"))
+        assertTrue(build.indexOf("onOutbound(outbound)") in 0 until build.indexOf("applyRequestBudget(outbound, input.resolveAttachmentsRoot, input.imageLimits()"))
         assertTrue(loop.contains("dynamicMaxTokens(currentProvider, dispatchInputTokens)"))
         assertTrue(loop.contains("lastContextTokens = measureOutboundContextTokens(),"))
         assertTrue(loop.contains("contextFixedTokens = ContextSizeMeter.estimateFixedTokens("))

@@ -34,6 +34,13 @@ enum class InterruptedTailShape {
      */
     UNANSWERED_USER_TURN,
 
+    /**
+     * [PAR-261101-05] An assistant row with nothing in it: the carrier row an
+     * early error leaves (`persistTurnError`). Resumable, as the user turn
+     * before it would have been with no such row.
+     */
+    EMPTY_ASSISTANT,
+
     /** Not interrupted. */
     NONE,
 }
@@ -54,8 +61,20 @@ object InterruptedTailDetector {
     /** Marker text of the synthetic continue reminder (see `resume()`). */
     const val CONTINUE_REMINDER_MARKER = "The user stopped the previous response"
 
+    /** [PAR-261101-05] A part, reduced to what the rule reads. */
+    sealed interface Part {
+        data class Text(val text: String) : Part
+        object ToolUse : Part
+        object ToolResult : Part
+        object Other : Part
+    }
+
     /**
-     * Classify [lastEntry] — the final entry of `agentHistory`.
+     * [PAR-261101-05] The one rule for the chat's Resume and the session
+     * list's PAUSED badge (iOS InterruptedTail, 2e6947189). The two had
+     * drifted: only the chat knew an unanswered user turn, so a chat offered
+     * Resume with no badge on the list, and the launch reconcile even removed
+     * a PAUSED the chat had set.
      *
      * Callers MUST additionally gate on "nothing is currently streaming"
      * (`!isStreaming && !SessionActivityTracker.isActive(sid)`). This function
@@ -63,37 +82,72 @@ object InterruptedTailDetector {
      * this tail", not "is it safe to offer Resume", and conflating the two is
      * how a still-waiting turn would get a Resume banner.
      */
+    fun shape(isUser: Boolean, parts: List<Part>): InterruptedTailShape {
+        if (isUser) {
+            val first = parts.singleOrNull() as? Part.Text
+            return when {
+                // Order matters: the first two describe a turn that was
+                // mid-flight; the third describes one that never started.
+                parts.isNotEmpty() && parts.all { it is Part.ToolResult } -> InterruptedTailShape.TOOL_RESULT_TAIL
+                first != null && first.text.contains(CONTINUE_REMINDER_MARKER) -> InterruptedTailShape.CONTINUE_REMINDER
+                // An EMPTY user turn is not a recoverable shape: there is
+                // nothing to answer, and re-sending it would post a
+                // content-less message the API rejects.
+                parts.isEmpty() -> InterruptedTailShape.NONE
+                else -> InterruptedTailShape.UNANSWERED_USER_TURN
+            }
+        }
+        if (parts.any { it is Part.ToolUse }) return InterruptedTailShape.ASSISTANT_TOOL_USE
+        val hasContent = parts.any { it !is Part.Text || it.text.isNotBlank() }
+        // A plain assistant reply IS the completed turn.
+        return if (hasContent) InterruptedTailShape.NONE else InterruptedTailShape.EMPTY_ASSISTANT
+    }
+
+    /**
+     * Classify [lastEntry] - the final entry of `agentHistory`. A message that
+     * holds its text in `content` and has no parts counts as one text part.
+     */
     fun classify(lastEntry: LLMMessage?): InterruptedTailShape {
         if (lastEntry == null) return InterruptedTailShape.NONE
-        return when (lastEntry.role) {
-            LLMMessage.Role.USER -> {
-                val parts = lastEntry.contentParts
-                val allToolResults = parts.isNotEmpty() &&
-                    parts.all { it is AgentContentPart.ToolResult }
-                val isContinueReminder = parts.size == 1 &&
-                    (parts.first() as? AgentContentPart.Text)?.text
-                        ?.contains(CONTINUE_REMINDER_MARKER) == true
-                when {
-                    // Order matters: the first two describe a turn that was
-                    // mid-flight; the third describes one that never started.
-                    allToolResults -> InterruptedTailShape.TOOL_RESULT_TAIL
-                    isContinueReminder -> InterruptedTailShape.CONTINUE_REMINDER
-                    // An EMPTY user turn is not a recoverable shape — there is
-                    // nothing to answer, and re-sending it would post a
-                    // content-less message the API rejects.
-                    parts.isEmpty() -> InterruptedTailShape.NONE
-                    else -> InterruptedTailShape.UNANSWERED_USER_TURN
-                }
-            }
-            LLMMessage.Role.ASSISTANT ->
-                if (lastEntry.contentParts.any { it is AgentContentPart.ToolUse }) {
-                    InterruptedTailShape.ASSISTANT_TOOL_USE
-                } else {
-                    // A plain assistant reply IS the completed turn.
-                    InterruptedTailShape.NONE
-                }
-            else -> InterruptedTailShape.NONE
+        val isUser = when (lastEntry.role) {
+            LLMMessage.Role.USER -> true
+            LLMMessage.Role.ASSISTANT -> false
+            else -> return InterruptedTailShape.NONE
         }
+        val parts = lastEntry.contentParts.map {
+            when (it) {
+                is AgentContentPart.Text -> Part.Text(it.text)
+                is AgentContentPart.ToolUse -> Part.ToolUse
+                is AgentContentPart.ToolResult -> Part.ToolResult
+                else -> Part.Other
+            }
+        }.ifEmpty { if (lastEntry.content.isBlank()) emptyList() else listOf(Part.Text(lastEntry.content)) }
+        return shape(isUser, parts)
+    }
+
+    /**
+     * [PAR-261101-05] [classify] over a stored row: `parts_json`, whose part
+     * discriminator is the JSON "type" field ("toolUse" / "toolResult" /
+     * "text", the @SerialName values of ContentPart) with the text in "value".
+     * Unreadable JSON is not interrupted.
+     */
+    fun classifyStored(role: String, partsJson: String): InterruptedTailShape {
+        val isUser = when (role.uppercase()) {
+            "USER" -> true
+            "ASSISTANT" -> false
+            else -> return InterruptedTailShape.NONE
+        }
+        val arr = runCatching { org.json.JSONArray(partsJson) }.getOrNull() ?: return InterruptedTailShape.NONE
+        val parts = (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            when (o.optString("type")) {
+                "text" -> Part.Text(o.optString("value"))
+                "toolUse" -> Part.ToolUse
+                "toolResult" -> Part.ToolResult
+                else -> Part.Other
+            }
+        }
+        return shape(isUser, parts)
     }
 
     /** True when the tail is any recoverable shape. */

@@ -189,7 +189,10 @@ class VoiceAsrRetryTest {
         val enter = src.substringAfter("val performEnterSend: () -> Boolean = handler@{")
             .substringBefore("tryExecuteInputAsSlashCommand")
         assertTrue(enter.contains("deferSendUntilVoiceFinished()"))
-        assertTrue(src.contains("val hasContent = hasText || attachments.isNotEmpty() || voiceOwesText"))
+        // [PAR-261111-04] d174416b0 (PAR-261111-03) moved the rule into
+        // ComposerSendRules; voice still owing text keeps the button a Send.
+        assertTrue(src.contains("val hasContent = ComposerSendRules.hasSendable(inputText, attachments.size, voiceOwesText)"))
+        assertTrue(com.openminis.app.ui.chat.ComposerSendRules.hasSendable("", 0, voiceOwesText = true))
     }
 
     private fun wav(pcmBytes: Int, byteRate: Int): ByteArray {

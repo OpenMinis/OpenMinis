@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="model_picker_recent_section">يېقىندا ئىشلىتىلگەن</string>
+    <string name="model_picker_recent_show_more">يەنە %d نى كۆرسىتىش</string>
+    <string name="model_picker_recent_show_less">ئاز كۆرسىتىش</string>
+</resources>

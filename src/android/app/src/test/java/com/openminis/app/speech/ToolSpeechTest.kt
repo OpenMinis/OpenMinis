@@ -157,4 +157,17 @@ class ToolSpeechTest {
             ToolSpeech.announcement("file_read", """{"path":"/var/dir/"}""", null),
         )
     }
+
+    // [FIX-261104-16] Without a model title the cue follows the UI language;
+    // a model title still decides it (iOS).
+    @Test
+    fun `no title - the UI language picks the phrasing, the arguments fill in`() {
+        assertEquals("正在执行脚本:ls -la", ToolSpeech.announcement("shell_execute", """{"command":"ls -la"}""", null, fallbackChinese = true))
+        assertEquals("正在读取文件:todo.md", ToolSpeech.announcement("file_read", """{"path":"/a/todo.md"}""", null, fallbackChinese = true))
+        assertEquals("正在读取文件:文件", ToolSpeech.announcement("file_read", "{}", null, fallbackChinese = true))
+        assertEquals("Executing script: ls", ToolSpeech.announcement("shell_execute", """{"command":"ls"}""", null, fallbackChinese = false))
+        // A model title wins over the UI language, either way.
+        assertEquals("Executing script: List files", ToolSpeech.announcement("shell_execute", "{}", "List files", fallbackChinese = true))
+        assertEquals("正在执行脚本:列出文件", ToolSpeech.announcement("shell_execute", "{}", "列出文件", fallbackChinese = false))
+    }
 }

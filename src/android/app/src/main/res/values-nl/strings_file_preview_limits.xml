@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="filepreview_truncated_notice">De eerste %1$d kB van %2$s wordt getoond</string>
+</resources>

@@ -10,6 +10,13 @@ import SwiftUI
 ///   by mergeDevice hydrator on inbound SyncDeviceV2 records)
 struct CloudSyncSettingsV2View: View {
     @State private var v2Enabled: Bool = false
+    /// [FIX-261107-24] Observe-only mirror of the v2 flag, so a change made
+    /// elsewhere (`minis-config set sync.enabled`) refreshes the toggle at once
+    /// instead of on the next 5 s tick / page reopen. Never written from here:
+    /// `SyncV2Bootstrap.isEnabled` answers false before the first unlock, and
+    /// writing that back would persist "off" over the user's choice
+    /// (FIX-261019-19).
+    @AppStorage("cloudSync.v2.enabled") private var v2EnabledStored: Bool = false
     @State private var deviceName: String = ""
     @State private var deviceNameDraft: String = ""
     @State private var showDeviceNameEditor: Bool = false
@@ -34,7 +41,7 @@ struct CloudSyncSettingsV2View: View {
                 Toggle(isOn: Binding(
                     get: { v2Enabled },
                     set: { newValue in
-                        if #available(iOS 17.0, *) { SyncV2Bootstrap.setEnabled(newValue) }
+                        if #available(iOS 17.0, *) { SyncV2Bootstrap.applyMasterSwitch(newValue) }
                         v2Enabled = newValue
                     }
                 )) {
@@ -45,7 +52,8 @@ struct CloudSyncSettingsV2View: View {
                         SyncMigrationDetailView()
                     } label: {
                         LabeledContent("Status") {
-                            Text(statusText).foregroundStyle(.secondary)
+                            // [T-i18n-runtime-keys] statusText holds the English key.
+                            Text(AppLocalized(String.LocalizationValue(statusText))).foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -163,6 +171,9 @@ struct CloudSyncSettingsV2View: View {
         // that pattern caused — see refreshIntervalSeconds). SwiftUI cancels this Task
         // on teardown.
         .task { await refreshLoop() }
+        .onChange(of: v2EnabledStored) { _ in
+            if #available(iOS 17.0, *) { v2Enabled = SyncV2Bootstrap.isEnabled }
+        }
         .alert("Device Name", isPresented: $showDeviceNameEditor) {
             TextField("Device name", text: $deviceNameDraft)
             Button("Save") {

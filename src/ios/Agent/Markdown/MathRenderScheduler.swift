@@ -1,4 +1,3 @@
-import UIKit
 
 private let logger = AppLogger(category: "MathRenderSched")
 

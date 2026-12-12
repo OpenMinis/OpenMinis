@@ -15,7 +15,6 @@
 import AVFoundation
 import AVKit
 import Combine
-import GameController
 import PhotosUI
 import QuickLook
 import QuickLook
@@ -137,6 +136,14 @@ struct ChatToolbarKey: Equatable {
     /// Ultrafast submenu is offered for the active model.
     let speedTier: SpeedTier
     let showUltrafast: Bool
+    /// [FIX-261107-16] Bumped each time the terminal's full-screen cover over
+    /// this chat closes. Nothing displays it: it only makes the host's body -
+    /// and so the `.toolbar` registration - run once more after the cover is
+    /// gone. If SwiftUI dropped the page's toolbar registration while the
+    /// cover was up, every later key compared equal, the builder never ran
+    /// again, and the title and the top buttons stayed gone for good (the
+    /// same trap HelperSheet's transcript page documents for its tool sheets).
+    let overlayCloseEpoch: Int
     /// [T-always-on] Without it here the toolbar host never rebuilds and the
     /// menu's checkmark goes stale.
     let keepAwakeEnabled: Bool
@@ -161,11 +168,18 @@ struct ChatToolbarHost<Title: View, Trailing: View>: View, Equatable {
     /// owns the "..." as a real UIBarButtonItem: the SwiftUI trailing item is
     /// then left out entirely, so the bridge has nothing of ours to push.
     var showsTrailing = true
+    /// [FIX-261030-15] iOS 26+: the SwiftUI "..." stays in the toolbar as a
+    /// fallback for when ChatNavMenuBarItemInstaller has not got its bar item
+    /// onto the navigation item. While the installer's item is in place it is
+    /// collapsed - zero size, disabled, hidden from VoiceOver, no glass - so
+    /// only one "..." shows; if the installer fails it is the tappable entry.
+    var trailingCollapsed = false
     @ViewBuilder let title: () -> Title
     @ViewBuilder let trailing: () -> Trailing
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         let eq = lhs.key == rhs.key && lhs.showsTrailing == rhs.showsTrailing
+            && lhs.trailingCollapsed == rhs.trailingCollapsed
         #if DEBUG
         if !eq {
             // Name the exact field that broke equality so a false-negative
@@ -198,6 +212,7 @@ struct ChatToolbarHost<Title: View, Trailing: View>: View, Equatable {
             if lhs.key.showFastModeToggle != rhs.key.showFastModeToggle { diffs.append("showFastModeToggle") }
             if lhs.key.speedTier != rhs.key.speedTier { diffs.append("speedTier") }
             if lhs.key.showUltrafast != rhs.key.showUltrafast { diffs.append("showUltrafast") }
+            if lhs.key.overlayCloseEpoch != rhs.key.overlayCloseEpoch { diffs.append("overlayCloseEpoch") }
             if lhs.key.keepAwakeEnabled != rhs.key.keepAwakeEnabled { diffs.append("keepAwakeEnabled") }
             if lhs.key.screenSaverNowEnabled != rhs.key.screenSaverNowEnabled { diffs.append("screenSaverNowEnabled") }
             NavbarEvalStats.logger.info("[NavbarEval] host == FALSE diffs=[\(diffs.joined(separator: ","))]")
@@ -219,9 +234,40 @@ struct ChatToolbarHost<Title: View, Trailing: View>: View, Equatable {
             .toolbar {
                 ToolbarItem(placement: .principal) { title() }
                 if showsTrailing {
-                    ToolbarItem(placement: .topBarTrailing) { trailing() }
+                    if trailingCollapsed {
+                        ChatCollapsedTrailingItem(content: trailing)
+                    } else {
+                        ToolbarItem(placement: .topBarTrailing) { trailing() }
+                    }
                 }
             }
+    }
+}
+
+/// [FIX-261030-15] The fallback "..." while the bar-item installer's own item
+/// is in place: kept in the toolbar (so taking it out and putting it back does
+/// not depend on the installer), but zero size, disabled, hidden from
+/// VoiceOver, and on iOS 26 without the glass capsule that would otherwise
+/// draw an empty slot.
+struct ChatCollapsedTrailingItem<Content: View>: ToolbarContent {
+    let content: () -> Content
+
+    var body: some ToolbarContent {
+        if #available(iOS 26.0, *) {
+            ToolbarItem(placement: .topBarTrailing) { collapsed }
+                .sharedBackgroundVisibility(.hidden)
+        } else {
+            ToolbarItem(placement: .topBarTrailing) { collapsed }
+        }
+    }
+
+    private var collapsed: some View {
+        content()
+            .frame(width: 0, height: 0)
+            .opacity(0)
+            .disabled(true)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 }
 
@@ -638,19 +684,26 @@ struct ChatTrailingMenuButton: UIViewRepresentable {
         #endif
     }
 
-    fileprivate static func buildMenu(key: Key, coordinator: Coordinator) -> UIMenu {
+    /// `omitBarItems`: [UI-261025-01] Search in Chat and Share Chat are bar
+    /// items of their own (the vertical bar, see ChatNavMenuBarItemInstaller),
+    /// so the menu leaves them out - if the bar has no room for them the
+    /// system's own overflow lists them, not this menu a second time.
+    fileprivate static func buildMenu(key: Key, coordinator: Coordinator, omitBarItems: Bool = false) -> UIMenu {
         var groups: [UIMenuElement] = []
 
-        groups.append(UIMenu(options: .displayInline, children: [
+        var firstGroup: [UIMenuElement] = [
             UIAction(title: AppLocalized("New Chat"),
                      image: UIImage(systemName: "square.and.pencil")) { _ in coordinator.parent.onNewChat() },
-            UIAction(title: AppLocalized("Share Chat…"),
-                     image: UIImage(systemName: "square.and.arrow.up"),
-                     attributes: key.messagesEmpty ? [.disabled] : []) { _ in coordinator.parent.onShare() },
-            UIAction(title: AppLocalized("Search in Chat"),
-                     image: UIImage(systemName: "magnifyingglass"),
-                     attributes: key.messagesEmpty ? [.disabled] : []) { _ in coordinator.parent.onSearchInChat() },
-        ]))
+        ]
+        if !omitBarItems {
+            firstGroup.append(UIAction(title: AppLocalized("Share Chat…"),
+                                       image: UIImage(systemName: "square.and.arrow.up"),
+                                       attributes: key.messagesEmpty ? [.disabled] : []) { _ in coordinator.parent.onShare() })
+            firstGroup.append(UIAction(title: AppLocalized("Search in Chat"),
+                                       image: UIImage(systemName: "magnifyingglass"),
+                                       attributes: key.messagesEmpty ? [.disabled] : []) { _ in coordinator.parent.onSearchInChat() })
+        }
+        groups.append(UIMenu(options: .displayInline, children: firstGroup))
 
         // [T-chat-menu-compact-entry] Compact sits ABOVE Clear Chat in its own
         // group with the destructive clear; the iCloud actions moved to a
@@ -811,8 +864,103 @@ struct ChatTrailingMenuButton: UIViewRepresentable {
 /// the ToolbarItem-hosted ChatTrailingMenuButton.
 enum ChatNavMenuBarItem {
     static let logger = AppLogger(category: "NavMenu")
+    ///
+    /// [T-ios-crash-navmenu-installer-uaf] iOS 26 and later only. The bar item
+    /// exists for iOS 27's iPhone Duo side column; on iOS 16-18 the installer
+    /// sits in AIChatView's body, where its teardown hit the iOS 16/17
+    /// stale-copy use-after-free (1.16(4), iOS 16.2). Older systems keep the
+    /// ToolbarItem-hosted button they shipped with before d3b711f21.
     static var isEnabled: Bool {
-        UserDefaults.standard.object(forKey: "chat.navMenu.barItem") as? Bool ?? true
+        guard #available(iOS 26, *) else { return false }
+        return UserDefaults.standard.object(forKey: "chat.navMenu.barItem") as? Bool ?? true
+    }
+}
+
+/// [FIX-261102-07] Writing a navigation item's bar items notifies observers
+/// before the write returns, and the installer observes those properties to
+/// repair SwiftUI's own writes at once. So a write is what the check after it
+/// has to end: on iPhone Duo (iOS 27.2) the bar read back something other than
+/// it was given, each write fired the next, and the main thread ran out of
+/// stack (EXC_BAD_ACCESS, "excessive recursion"). This keeps the repair
+/// synchronous for SwiftUI's writes, ignores the installer's own, and gives up
+/// on a bar that keeps refusing, because a write per run loop turn would spin.
+/// A write that sticks clears the count however often SwiftUI wipes the items.
+struct NavMenuInstallGate {
+    enum Outcome { case settled, recheck, paused }
+
+    static let maxUnconvergedWrites = 5
+    static let pause: TimeInterval = 5
+
+    private(set) var isWriting = false
+    private var unconverged = 0
+    private var pausedUntil: Date?
+
+    /// False while a write is in progress or the gate is paused. After a pause
+    /// one write is allowed; if that fails too the pause starts over.
+    mutating func beginWrite(now: Date) -> Bool {
+        guard !isWriting else { return false }
+        if let pausedUntil {
+            guard now >= pausedUntil else { return false }
+            self.pausedUntil = nil
+            unconverged = Self.maxUnconvergedWrites - 1
+        }
+        isWriting = true
+        return true
+    }
+
+    mutating func endWrite(converged: Bool, now: Date) -> Outcome {
+        isWriting = false
+        guard !converged else {
+            settled()
+            return .settled
+        }
+        unconverged += 1
+        guard unconverged >= Self.maxUnconvergedWrites else { return .recheck }
+        pausedUntil = now.addingTimeInterval(Self.pause)
+        return .paused
+    }
+
+    /// The items are in place.
+    mutating func settled() {
+        unconverged = 0
+        pausedUntil = nil
+    }
+
+    /// What the items should be has changed: the host, or the vertical bar.
+    mutating func reset() {
+        settled()
+    }
+}
+
+/// [FIX-261106-03] The bar items a ChatNavMenuBarItemInstaller puts on a
+/// navigation item - of any chat page, so one installer can tell another's
+/// "..." from an item SwiftUI or the system put there.
+final class ChatNavMenuOwnedItem: UIBarButtonItem {}
+
+/// [FIX-261106-03] Which chat page's installer a navigation item belongs to.
+///
+/// A chat replaced by another under the same navigation item (a deep link or a
+/// share opening a chat from another app) has two pages alive for a while,
+/// both installing their "..." on that one item. Each kept the other's "..."
+/// as an item it did not own, so the bar showed two of them in one capsule,
+/// and the old page, once its own item was gone for `fallbackGrace`, switched
+/// on its SwiftUI fallback - pushing its whole toolbar, its title included,
+/// onto the bar of the page that replaced it, which left the bar with no title.
+/// The page that attached last owns the item; the others leave it alone.
+enum ChatNavMenuOwnership {
+    private static var key: UInt8 = 0
+
+    private final class Box {
+        weak var owner: AnyObject?
+        init(_ owner: AnyObject?) { self.owner = owner }
+    }
+
+    static func owner(of navItem: UINavigationItem) -> AnyObject? {
+        (objc_getAssociatedObject(navItem, &key) as? Box)?.owner
+    }
+
+    static func setOwner(_ owner: AnyObject?, of navItem: UINavigationItem) {
+        objc_setAssociatedObject(navItem, &key, Box(owner), .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     }
 }
 
@@ -836,6 +984,10 @@ enum ChatNavMenuBarItem {
 /// drop as `[NavMenu] reinstall`.
 struct ChatNavMenuBarItemInstaller: UIViewRepresentable {
     let menu: ChatTrailingMenuButton
+    /// [FIX-261030-15] Called with true when the item has not been on the
+    /// navigation item for a while (the page then shows its SwiftUI fallback
+    /// "..."), false once it is.
+    var onFallbackNeeded: (Bool) -> Void = { _ in }
 
     final class AnchorView: UIView {
         var onWindowChange: ((AnchorView) -> Void)?
@@ -848,20 +1000,112 @@ struct ChatNavMenuBarItemInstaller: UIViewRepresentable {
     final class Coordinator {
         let inner: ChatTrailingMenuButton.Coordinator
         let item: UIBarButtonItem
+        /// [UI-261025-01] Search in Chat and Share Chat as bar items of their
+        /// own, shown only while the system uses its vertical bar (see
+        /// `usesVerticalBar`).
+        let searchItem: UIBarButtonItem
+        let shareItem: UIBarButtonItem
         weak var navItem: UINavigationItem?
-        var observation: NSKeyValueObservation?
+        var observations: [NSKeyValueObservation] = []
         var reinstalls = 0
+        /// [FIX-261102-07] Keeps a write from re-entering itself and stops
+        /// rewriting a bar that does not keep what it was given.
+        var installGate = NavMenuInstallGate()
+        /// [FIX-261030-15] The anchor view, for retries and the per-update
+        /// host check; attach retries made since the last success.
+        weak var anchor: AnchorView?
+        var attachRetries = 0
+        var retryPending = false
+        /// Logged once per failure run: after the backoff, every SwiftUI update
+        /// still tries again through verifyHost, quietly.
+        var gaveUpLogged = false
+        /// [FIX-261030-15] Whether the page currently shows its SwiftUI
+        /// fallback "...", and whether a check for it is scheduled.
+        var fallbackShown = false
+        var fallbackCheckPending = false
+        /// [FIX-261106-03] The page is gone: a fallback check still pending
+        /// must not switch the fallback on.
+        var dismantled = false
+        var onFallbackNeeded: (Bool) -> Void = { _ in }
+        /// Backoff for an attach that found no host controller yet.
+        static let retryDelays: [TimeInterval] = [0.05, 0.15, 0.4, 1.0, 2.5]
+        /// How long the item may be missing before the fallback shows.
+        static let fallbackGrace: TimeInterval = 1.0
+        /// [UI-261025-01] Whether the system puts this page's bars in its
+        /// vertical bar - iPhone Duo's outer screen, its inner screen in
+        /// landscape (`UITraitCollection.verticalBarEdge` is leading or
+        /// trailing). There the bar is a tall column with room to spare
+        /// between Back and "...", so Search in Chat and Share Chat come out of
+        /// the menu as their own buttons. Everywhere else - a horizontal bar,
+        /// any other iPhone, iOS before 27.1 - the bar stays exactly as it was:
+        /// "..." alone, both actions inside it.
+        var usesVerticalBar = false
 
         init(menu: ChatTrailingMenuButton) {
             inner = ChatTrailingMenuButton.Coordinator(parent: menu)
             let cfg = UIImage.SymbolConfiguration(pointSize: 14, weight: .medium)
-            item = UIBarButtonItem(image: UIImage(systemName: "ellipsis", withConfiguration: cfg), menu: nil)
+            item = ChatNavMenuOwnedItem(image: UIImage(systemName: "ellipsis", withConfiguration: cfg), menu: nil)
             // Same colour as ChatTrailingMenuButton. A bar item otherwise takes
             // the app tint; iOS 26's glass hides that, iOS 16-18 would show it.
             item.tintColor = UIColor(ChatColors.primaryText)
             item.accessibilityLabel = AppLocalized("More options")
+            // [UI-261024-01] A title as well as the symbol, for when the bar
+            // lists it by name (the system overflow on a narrow bar, e.g.
+            // iPhone Duo's outer screen with the toolbar in its side strip);
+            // and the page's main menu stays in the bar before anything else.
+            item.title = AppLocalized("More options")
+            if #available(iOS 27.0, *) { item.visibilityPriority = .high }
             item.menu = ChatTrailingMenuButton.buildMenu(key: menu.key, coordinator: inner)
             inner.lastKey = menu.key
+
+            // [UI-261025-01] Title + symbol each (the vertical bar shows the
+            // symbol; VoiceOver and the system overflow use the title). The
+            // actions read `inner.parent`, which every SwiftUI pass refreshes,
+            // so they always see the page's current closures.
+            searchItem = ChatNavMenuOwnedItem(
+                title: AppLocalized("Search in Chat"),
+                image: UIImage(systemName: "magnifyingglass", withConfiguration: cfg),
+                primaryAction: UIAction { [inner] _ in inner.parent.onSearchInChat() })
+            shareItem = ChatNavMenuOwnedItem(
+                title: AppLocalized("Share Chat…"),
+                image: UIImage(systemName: "square.and.arrow.up", withConfiguration: cfg),
+                primaryAction: UIAction { [inner] _ in inner.parent.onShare() })
+            for extra in [searchItem, shareItem] {
+                extra.tintColor = UIColor(ChatColors.primaryText)
+                extra.accessibilityLabel = extra.title
+                extra.isEnabled = !menu.key.messagesEmpty
+            }
+            // When the column runs out of room, Share goes to the system
+            // overflow first, then Search; "..." stays in the bar above both.
+            if #available(iOS 27.0, *) {
+                searchItem.visibilityPriority = .high
+                shareItem.visibilityPriority = .standard
+                item.visibilityPriority = UIBarButtonItemVisibilityPriority(higherThan: .high)
+            }
+        }
+
+        /// [UI-261025-01] The items this installer owns, outermost first: on a
+        /// horizontal bar `rightBarButtonItems[0]` is the trailing-most, and in
+        /// the vertical bar the trailing items run top to bottom after Back -
+        /// so the column reads Back, Search in Chat, Share Chat, "...".
+        var ownedItems: [UIBarButtonItem] {
+            usesVerticalBar ? [item, shareItem, searchItem] : [item]
+        }
+
+        /// Reads the vertical-bar trait from `view` and, when it changed,
+        /// rebuilds the menu (with or without the two actions) and the bar.
+        func refreshVerticalBar(from view: UIView) {
+            var vertical = false
+            if #available(iOS 27.1, *) {
+                vertical = view.traitCollection.verticalBarEdge != .unspecified
+            }
+            guard vertical != usesVerticalBar else { return }
+            usesVerticalBar = vertical
+            installGate.reset()
+            item.menu = ChatTrailingMenuButton.buildMenu(
+                key: inner.parent.key, coordinator: inner, omitBarItems: vertical)
+            ChatNavMenuBarItem.logger.info("[NavMenu] vertical bar=\(vertical): search/share \(vertical ? "in the bar" : "in the menu")")
+            ensureInstalled(reason: "verticalBar")
         }
 
         /// The controller whose navigationItem the bar shows for this page:
@@ -881,54 +1125,207 @@ struct ChatNavMenuBarItemInstaller: UIViewRepresentable {
         }
 
         func attach(from view: AnchorView) {
+            anchor = view
+            // [FIX-261030-15] Leaving the window is not leaving the page: a
+            // push on top, a sheet, a split-view column change or a size-class
+            // change take the anchor out and bring it back. Removing the item
+            // here dropped the "..." until something re-attached it, and when
+            // the anchor came back under the same controller nothing did. The
+            // item stays on its navigation item and is reused; the page going
+            // away for good still detaches (dismantleUIView).
             guard view.window != nil else {
-                detach(reason: "left window")
+                ChatNavMenuBarItem.logger.info("[NavMenu] left window, keeping the item (host=\(navItem != nil))")
                 return
             }
             guard let vc = Self.hostController(of: view) else {
-                ChatNavMenuBarItem.logger.info("[NavMenu] no host controller yet")
+                scheduleAttachRetry(reason: "no host controller yet")
                 return
             }
+            attachRetries = 0
+            gaveUpLogged = false
             let target = vc.navigationItem
             if navItem !== target {
                 detach(reason: "host changed")
                 navItem = target
-                // Fires for SwiftUI's own setRightBarButtonItems: calls too.
-                observation = target.observe(\.rightBarButtonItems, options: [.new]) { [weak self] _, _ in
-                    DispatchQueue.main.async { self?.ensureInstalled(reason: "kvo") }
-                }
+                // SwiftUI's toolbar bridge replaces the bar's items through
+                // trailingItemGroups, on any toolbar pass; rightBarButtonItems
+                // hears nothing of that. [FIX-261102-01] Put back inside that
+                // same call, before the bar can lay out: waiting for the
+                // check after the update left a frame or two without the
+                // items, and in iPhone Duo's vertical bar the top group
+                // blinked and the title re-centred all through a streaming
+                // reply. Installing fires these again; ensureInstalled ignores
+                // its own write. [FIX-261102-07] The in-place check alone did
+                // not end it: when the bar read back differently, each write
+                // re-entered here until the stack ran out.
+                let install: () -> Void = { [weak self] in self?.ensureInstalled(reason: "kvo") }
+                observations = [
+                    target.observe(\.rightBarButtonItems, options: [.new]) { _, _ in install() },
+                    target.observe(\.trailingItemGroups, options: [.new]) { _, _ in install() },
+                ]
                 ChatNavMenuBarItem.logger.info("[NavMenu] attach host=\(type(of: vc))")
             }
+            // [FIX-261106-03] The page now in the window owns this bar.
+            if let previous = ChatNavMenuOwnership.owner(of: target), previous !== self {
+                ChatNavMenuBarItem.logger.info("[NavMenu] took the bar over from another chat page")
+            }
+            ChatNavMenuOwnership.setOwner(self, of: target)
+            refreshVerticalBar(from: view)
             ensureInstalled(reason: "attach")
         }
 
+        /// [FIX-261030-15] Re-runs attach with backoff when it could not find
+        /// the host controller (the page not yet in a navigation controller),
+        /// instead of waiting for a window change that may never come.
+        func scheduleAttachRetry(reason: String) {
+            updateFallback()
+            guard !retryPending else { return }
+            guard attachRetries < Self.retryDelays.count else {
+                if !gaveUpLogged {
+                    gaveUpLogged = true
+                    ChatNavMenuBarItem.logger.info("[NavMenu] attach gave up after \(attachRetries) retries (\(reason)); fallback menu stays, updates keep checking")
+                }
+                return
+            }
+            let delay = Self.retryDelays[attachRetries]
+            attachRetries += 1
+            retryPending = true
+            ChatNavMenuBarItem.logger.info("[NavMenu] attach retry \(attachRetries)/\(Self.retryDelays.count) in \(delay)s: \(reason)")
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self else { return }
+                self.retryPending = false
+                if let anchor = self.anchor { self.attach(from: anchor) }
+            }
+        }
+
+        /// [FIX-261030-15] The host check of every SwiftUI update: the
+        /// navigation item the bar shows for this page must be the one the
+        /// item is on. A different (or no) host means attach again.
+        func verifyHost() {
+            guard let anchor, anchor.window != nil else { return }
+            let current = Self.hostController(of: anchor)?.navigationItem
+            guard current !== navItem else { return }
+            ChatNavMenuBarItem.logger.info("[NavMenu] host check on update: \(navItem == nil ? "no host" : "host changed"), re-attaching")
+            attach(from: anchor)
+        }
+
+        /// [FIX-261030-15] Tells the page to show (or collapse) its SwiftUI
+        /// fallback "...": shown only after the item has been missing for
+        /// `fallbackGrace`, so opening a page does not flash two of them.
+        func updateFallback() {
+            let installed = navItem?.rightBarButtonItems?.contains(where: { $0 === item }) ?? false
+            // [FIX-261106-03] A page whose bar another page took over has no
+            // "..." of its own to stand in for: its fallback stays off.
+            if installed || ownedByAnother || dismantled {
+                guard fallbackShown else { return }
+                fallbackShown = false
+                ChatNavMenuBarItem.logger.info("[NavMenu] fallback off (item installed)")
+                let report = onFallbackNeeded
+                DispatchQueue.main.async { report(false) }
+                return
+            }
+            guard !fallbackShown, !fallbackCheckPending else { return }
+            fallbackCheckPending = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.fallbackGrace) { [weak self] in
+                guard let self else { return }
+                self.fallbackCheckPending = false
+                let stillMissing = !(self.navItem?.rightBarButtonItems?.contains(where: { $0 === self.item }) ?? false)
+                guard stillMissing, !self.fallbackShown, !self.dismantled, !self.ownedByAnother else { return }
+                self.fallbackShown = true
+                ChatNavMenuBarItem.logger.info("[NavMenu] fallback on: item not on the navigation item for \(Self.fallbackGrace)s (host=\(self.navItem != nil))")
+                self.onFallbackNeeded(true)
+            }
+        }
+
         func ensureInstalled(reason: String) {
-            guard let navItem else { return }
+            // [FIX-261102-07] The notification of this installer's own write.
+            guard !installGate.isWriting else { return }
+            guard let navItem else {
+                // [FIX-261030-15] Used to return silently: with no host the
+                // item simply never came back. Re-attach instead.
+                if anchor?.window != nil { scheduleAttachRetry(reason: "ensureInstalled(\(reason)) without a host") }
+                return
+            }
+            defer { updateFallback() }
+            // [FIX-261106-03] Another chat page owns this bar: no writing, or
+            // the two pages rewrite it in turn and both "..." stay.
+            if ownedByAnother { return }
+            if isInPlace(navItem) {
+                installGate.settled()
+                return
+            }
+            guard installGate.beginWrite(now: Date()) else { return }
+            let owned = ownedItems
+            // [FIX-261106-03] Another page's "..." is dropped, not kept.
+            let others = (navItem.rightBarButtonItems ?? []).filter { !($0 is ChatNavMenuOwnedItem) }
+            navItem.rightBarButtonItems = owned + others
+            if reason != "attach" && reason != "verticalBar" { reinstalls += 1 }
+            ChatNavMenuBarItem.logger.info("[NavMenu] reinstall reason=\(reason) owned=\(owned.count) others=\(others.count) total=\(reinstalls)")
+            let outcome = installGate.endWrite(converged: isInPlace(navItem), now: Date())
+            guard outcome != .settled else { return }
+            let readBack = navItem.rightBarButtonItems ?? []
+            let ownedAt = readBack.indices.filter { isOwned(readBack[$0]) }
+            if outcome == .paused {
+                ChatNavMenuBarItem.logger.warning("[NavMenu] bar does not keep the items after \(NavMenuInstallGate.maxUnconvergedWrites) writes, paused \(NavMenuInstallGate.pause)s (count=\(readBack.count) ownedAt=\(ownedAt))")
+                return
+            }
+            ChatNavMenuBarItem.logger.info("[NavMenu] readback differs (count=\(readBack.count) ownedAt=\(ownedAt)), rechecking")
+            DispatchQueue.main.async { [weak self] in self?.ensureInstalled(reason: "recheck") }
+        }
+
+        /// In place, in order, and nothing of ours left over.
+        private func isInPlace(_ navItem: UINavigationItem) -> Bool {
             let items = navItem.rightBarButtonItems ?? []
-            if items.contains(where: { $0 === item }) { return }
-            navItem.rightBarButtonItems = [item] + items
-            if reason != "attach" { reinstalls += 1 }
-            ChatNavMenuBarItem.logger.info("[NavMenu] reinstall reason=\(reason) others=\(items.count) total=\(reinstalls)")
+            let owned = ownedItems
+            return items.count >= owned.count && zip(items, owned).allSatisfy { $0 === $1 }
+                && !items.dropFirst(owned.count).contains { $0 is ChatNavMenuOwnedItem }
+        }
+
+        /// [FIX-261106-03] The bar this page is on belongs to a page that
+        /// attached later and is still alive.
+        var ownedByAnother: Bool {
+            guard let navItem, let owner = ChatNavMenuOwnership.owner(of: navItem) else { return false }
+            return owner !== self
+        }
+
+        private func isOwned(_ candidate: UIBarButtonItem) -> Bool {
+            candidate === item || candidate === searchItem || candidate === shareItem
         }
 
         func detach(reason: String) {
-            observation = nil
+            observations = []
+            installGate.reset()
             guard let navItem else { return }
-            if let items = navItem.rightBarButtonItems, items.contains(where: { $0 === item }) {
-                navItem.rightBarButtonItems = items.filter { $0 !== item }
+            if ChatNavMenuOwnership.owner(of: navItem) === self {
+                ChatNavMenuOwnership.setOwner(nil, of: navItem)
+            }
+            if let items = navItem.rightBarButtonItems, items.contains(where: { isOwned($0) }) {
+                navItem.rightBarButtonItems = items.filter { !isOwned($0) }
             }
             self.navItem = nil
             ChatNavMenuBarItem.logger.info("[NavMenu] detach reason=\(reason)")
         }
     }
 
-    func makeCoordinator() -> Coordinator { Coordinator(menu: menu) }
+    func makeCoordinator() -> Coordinator {
+        let c = Coordinator(menu: menu)
+        c.onFallbackNeeded = onFallbackNeeded
+        return c
+    }
 
     func makeUIView(context: Context) -> AnchorView {
         let view = AnchorView(frame: .zero)
         view.isUserInteractionEnabled = false
         let coordinator = context.coordinator
         view.onWindowChange = { [weak coordinator] anchor in coordinator?.attach(from: anchor) }
+        // [UI-261025-01] Folding / unfolding iPhone Duo, rotating: the
+        // vertical bar comes and goes, and with it Search / Share as buttons.
+        if #available(iOS 27.1, *) {
+            view.registerForTraitChanges(UITraitCollection.systemTraitsAffectingVerticalBarEdge) {
+                [weak coordinator] (anchor: AnchorView, _: UITraitCollection) in
+                coordinator?.refreshVerticalBar(from: anchor)
+            }
+        }
         return view
     }
 
@@ -942,14 +1339,26 @@ struct ChatNavMenuBarItemInstaller: UIViewRepresentable {
         coordinator.inner.parent = menu
         if coordinator.inner.lastKey != menu.key {
             coordinator.inner.lastKey = menu.key
-            coordinator.item.menu = ChatTrailingMenuButton.buildMenu(key: menu.key, coordinator: coordinator.inner)
+            coordinator.item.menu = ChatTrailingMenuButton.buildMenu(
+                key: menu.key, coordinator: coordinator.inner, omitBarItems: coordinator.usesVerticalBar)
+            // [UI-261025-01] Disabled with nothing to search or share, as the
+            // menu's entries are.
+            coordinator.searchItem.isEnabled = !menu.key.messagesEmpty
+            coordinator.shareItem.isEnabled = !menu.key.messagesEmpty
             ChatNavMenuBarItem.logger.info("[NavMenu] menu rebuilt (displayed state changed)")
         }
+        coordinator.onFallbackNeeded = onFallbackNeeded
         // The toolbar bridge pushes during this same update; check once it has.
-        DispatchQueue.main.async { [weak coordinator] in coordinator?.ensureInstalled(reason: "update") }
+        // [FIX-261030-15] The host check first: attach only compared hosts
+        // when the window changed.
+        DispatchQueue.main.async { [weak coordinator] in
+            coordinator?.verifyHost()
+            coordinator?.ensureInstalled(reason: "update")
+        }
     }
 
     static func dismantleUIView(_ view: AnchorView, coordinator: Coordinator) {
+        coordinator.dismantled = true
         coordinator.detach(reason: "dismantle")
     }
 }

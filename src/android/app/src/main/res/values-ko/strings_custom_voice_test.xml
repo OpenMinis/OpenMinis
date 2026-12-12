@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [PAR-261112-02] Add Custom Voice: Test Voice (iOS d330dba8e). -->
+<resources>
+    <string name="custom_voice_test">음성 테스트</string>
+    <string name="custom_voice_test_footer">이 음성으로 짧은 샘플을 읽습니다. 테스트에 실패해도 음성은 저장됩니다.</string>
+</resources>

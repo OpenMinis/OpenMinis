@@ -69,6 +69,11 @@ internal fun ToolGroupRow(item: FlatChatItem.AssistantToolGroup, onToggle: () ->
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
+                // [PAR-261101-22] Like a tool capsule (iOS c2680407e, 1ce26541b):
+                // a folded run ending the list tucks beside a trailing
+                // thumbnail, and stops short of it.
+                .toolCapsuleCap()
+                .previewTuckTail()
                 .height(28.dp)
                 // [ISS-017] Expand/collapse row: no ripple (expandToggleClickable).
                 .expandToggleClickable(onClick = onToggle)

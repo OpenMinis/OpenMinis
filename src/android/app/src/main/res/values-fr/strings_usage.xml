@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="usage_range_today">Aujourd’hui</string>
+    <string name="usage_range_7d">7 jours</string>
+    <string name="usage_range_30d">30 jours</string>
+    <string name="usage_range_all">Tout</string>
+    <string name="usage_range_caption_fmt">%1$s · heure locale</string>
+    <string name="usage_total_tokens">Total des jetons (cache inclus)</string>
+    <string name="usage_non_cached_fmt">Hors lectures du cache %1$s</string>
+    <string name="usage_daily_avg_fmt">Moyenne par jour %1$s</string>
+    <string name="usage_active_days_fmt">Actif %1$d/%2$d jours</string>
+    <string name="usage_seg_input">Entrée</string>
+    <string name="usage_seg_cache_write">Écriture du cache</string>
+    <string name="usage_seg_cache_read">Lecture du cache</string>
+    <string name="usage_seg_output">Sortie</string>
+    <string name="usage_cache_hit">Taux de succès du cache</string>
+    <string name="usage_cache_basis_fmt">Sur la base de %1$s de l’entrée</string>
+    <string name="usage_trend">Tendance</string>
+    <string name="usage_trend_peak_fmt">Pic %1$s</string>
+    <string name="usage_today_short">Aujourd’hui</string>
+    <string name="usage_a11y_chart_fmt">Graphique d’utilisation. Total %1$s jetons, maximum %2$s le %3$s</string>
+    <string name="usage_dim_provider">Fournisseurs</string>
+    <string name="usage_dim_model">Modèles</string>
+    <string name="usage_merge_models">Fusionner les modèles identiques</string>
+    <plurals name="usage_n_models">
+        <item quantity="one">%1$d modèle</item>
+        <item quantity="other">%1$d modèles</item>
+    </plurals>
+    <plurals name="usage_n_providers">
+        <item quantity="one">%1$d fournisseur</item>
+        <item quantity="other">%1$d fournisseurs</item>
+    </plurals>
+    <string name="usage_other_fmt">Autres (%1$d)</string>
+    <string name="usage_removed_instances">Instances supprimées</string>
+    <string name="usage_instance_unknown">Instance non enregistrée</string>
+    <string name="usage_unknown_provider">Inconnu</string>
+    <string name="usage_unknown_model">Modèle inconnu</string>
+    <string name="usage_raw_ids_fmt">ID bruts : %1$s</string>
+    <string name="usage_detail_fresh_input">Entrée neuve</string>
+    <string name="usage_empty_all">Aucune donnée d’utilisation pour l’instant. L’utilisation des jetons apparaît ici après vos discussions.</string>
+    <string name="usage_empty_range">Aucune utilisation sur cette période</string>
+    <string name="usage_show_all">Afficher toute la période</string>
+    <string name="usage_error">Impossible de lire l’utilisation</string>
+    <string name="usage_retry">Réessayer</string>
+    <string name="usage_note_retained">Basé sur les discussions que vous avez encore ; les discussions supprimées ne sont pas comptées.</string>
+    <string name="usage_note_background">Exclut les appels en arrière-plan comme la génération de titres et le compactage du contexte.</string>
+    <string name="usage_counting_header">Comptage</string>
+    <string name="usage_counting_footer">L’utilisation est calculée à partir de vos discussions à chaque ouverture de cette page. Ces choix ne changent que ce qui est compté sur cet appareil ; aucune discussion ni aucun chiffre n’est supprimé.</string>
+    <string name="usage_new_period">Démarrer une nouvelle période</string>
+    <string name="usage_new_period_hint">Compter à partir de maintenant, p. ex. au début d’un cycle de facturation.</string>
+    <string name="usage_counting_since_fmt">Comptage depuis %1$s. Appuyez pour repartir de maintenant.</string>
+    <string name="usage_count_all_again">Recompter toute l’utilisation</string>
+    <string name="usage_hide_removed">Masquer les fournisseurs supprimés</string>
+    <string name="usage_hide_removed_hint">Exclut l’utilisation des fournisseurs que vous avez supprimés dans Réglages → Fournisseurs.</string>
+    <string name="usage_new_period_confirm_title">Démarrer une nouvelle période ?</string>
+    <string name="usage_new_period_confirm_body">L’utilisation antérieure à maintenant ne sera plus comptée sur cette page. Rien n’est supprimé : « Recompter toute l’utilisation » la rétablit.</string>
+    <string name="usage_new_period_confirm">Démarrer</string>
+</resources>

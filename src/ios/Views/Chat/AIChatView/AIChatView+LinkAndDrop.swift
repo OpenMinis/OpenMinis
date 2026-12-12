@@ -14,7 +14,6 @@
 import AVFoundation
 import AVKit
 import Combine
-import GameController
 import PhotosUI
 import QuickLook
 import QuickLook
@@ -143,7 +142,7 @@ extension AIChatView {
                   let data = try? Data(contentsOf: fileURL) else { return nil }
             img = downsampleImageData(data, maxPixelSize: 2048)
         } else {
-            guard let (data, _) = try? await URLSession.shared.data(from: url) else { return nil }
+            guard let (data, _) = try? await NetworkSessionFactory.plain().data(from: url) else { return nil }
             img = downsampleImageData(data, maxPixelSize: 2048)
         }
         if let img { NativeMediaImageCache.shared.set(img, for: cacheKey) }
@@ -178,7 +177,9 @@ extension AIChatView {
         // rootfs, …) reach Settings instead of falling through to the
         // file-resource resolver below — which would treat e.g. `logs`
         // as a missing chat file and surface the "file not found" alert.
-        if url.host == "settings" {
+        // [T-deeplink-quick-action] minis://action/<name> likewise: it is a
+        // command, not a file, and would otherwise hit "file not found".
+        if url.host == "settings" || url.host == "action" {
             DeepLinkRouter.handle(url: url, shareCoordinator: shareCoordinator)
             return .handled
         }
@@ -208,7 +209,7 @@ extension AIChatView {
                 } else if minisHTMLExtensions.contains(ext) {
                     previewHTMLFile = fileURL
                 } else if minisDocumentExtensions.contains(ext) {
-                    previewDocumentFile = fileURL
+                    presentDocumentPreview(fileURL)
                 } else {
                     // No known extension: usually a folder (the agent wrote
                     // minis://workspace/dir), otherwise an unknown file type.
@@ -223,6 +224,22 @@ extension AIChatView {
             missingMinisFileName = name.isEmpty ? url.absoluteString : name
         }
         return .handled
+    }
+
+    /// [T-ios-ql-save-to-files-assert] QuickLook previews a private copy, so
+    /// its "Save to Files" never meets a file that vanished while the preview
+    /// was open. The copy is made off the main thread (see QuickLookSnapshot).
+    private func presentDocumentPreview(_ fileURL: URL) {
+        Task { @MainActor in
+            let safe = await Task.detached(priority: .userInitiated) { QuickLookSnapshot.prepare(fileURL) }.value
+            if let safe {
+                // [FEAT-261108-03 G12] QuickLook with a Floating Window button
+                // (the `.quickLookPreview` modifier cannot take one).
+                FloatingQuickLookController.present(safe)
+            } else {
+                missingMinisFileName = fileURL.lastPathComponent
+            }
+        }
     }
 
     /// [T-minis-folder-link] Open a folder link in the in-app file browser,
@@ -253,15 +270,9 @@ extension AIChatView {
             minisLogger.info("[Drop] provider[\(index)] types=\(types) suggestedName=\(provider.suggestedName ?? "nil")")
 
             // Determine if this provider represents a file (vs. inline text).
-            let hasFileType = types.contains { id in
-                guard let ut = UTType(id) else { return false }
-                return ut.conforms(to: .fileURL) || ut.conforms(to: .image)
-                    || ut.conforms(to: .movie) || ut.conforms(to: .pdf)
-                    || (ut.conforms(to: .data) && !ut.conforms(to: .plainText))
-            }
-            let hasFileName = provider.suggestedName.map {
-                !($0 as NSString).pathExtension.isEmpty
-            } ?? false
+            // [FEAT-261030-04] Shared with the sidebar folder cards' drop target.
+            let hasFileType = DroppedFileClassifier.hasFileType(types)
+            let hasFileName = DroppedFileClassifier.hasFileName(provider.suggestedName)
 
             minisLogger.info("[Drop] provider[\(index)] hasFileType=\(hasFileType) hasFileName=\(hasFileName)")
 

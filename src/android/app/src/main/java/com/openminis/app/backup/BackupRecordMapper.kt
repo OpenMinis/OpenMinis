@@ -7,6 +7,7 @@ import com.openminis.app.data.db.MessageEntity
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
@@ -33,6 +34,18 @@ internal object BackupRecordMapper {
      */
     fun incomingWins(existingUpdatedAt: Long?, incomingUpdatedAt: Long): Boolean =
         existingUpdatedAt == null || incomingUpdatedAt > existingUpdatedAt
+
+    /**
+     * [FIX-261105-08] Whether a restored message replaces the local row with
+     * the same id. The package carries no message `updatedAt`, so the record's
+     * time is its `createdAt` (iOS `BackupImporter+Categories.swift` and
+     * Windows `chats.rs` do the same). [localStamp] is the local row's
+     * `updated_at`, or its `created_at` when that is null; null means no local
+     * row. Equal times keep the local row, which also makes a second restore
+     * of the same package a no-op.
+     */
+    fun messageIncomingWins(localStamp: Long?, incoming: MessageEntity): Boolean =
+        localStamp == null || (incoming.updatedAt ?: incoming.createdAt) > localStamp
 
     // -- Sessions -------------------------------------------------------------
 
@@ -73,9 +86,67 @@ internal object BackupRecordMapper {
                 folderId = s.str("folderId"),
                 parentSessionId = s.str("parentSessionId"),
                 parentToolUseId = s.str("parentToolUseId"),
+                // [FEAT-261104-02] How the chat got into its group. A record
+                // from a build without the field says nothing about it, so
+                // keep what this device recorded for the same filing rather
+                // than erase it (the schema rules); absent and unknown read as
+                // manual.
+                folderSource = s.str("folderSource")
+                    ?: existing?.folderSource?.takeIf { existing.folderId != null && existing.folderId == s.str("folderId") },
+                // [FIX-261105-10] COALESCE(incoming, local): a package from a
+                // build without lineage must not erase this device's.
+                lineage = lineageText(s) ?: existing?.lineage,
+                // [FEAT-261113-06] Who chose the icon. A package from a build
+                // without the field keeps this device's record for the same
+                // icon (the schema rules); no icon has no source.
+                categorySource = com.openminis.app.data.CategorySource.afterRestore(
+                    incomingCategory = s.str("category"),
+                    incomingSource = s.str("categorySource"),
+                    existingCategory = existing?.category,
+                    existingSource = existing?.categorySource,
+                ),
             ),
             isNew = existing == null,
         )
+    }
+
+    /**
+     * [FIX-261105-10] The session record's `lineage` object as JSON text, or
+     * null when absent or not an object (keep_both.md §3: a reader that
+     * cannot parse it drops it). Unknown keys are kept.
+     */
+    fun lineageText(session: JsonObject): String? = (session["lineage"] as? JsonObject)?.toString()
+
+    /** [FIX-261105-10] The lineage a keep_both copy records (keep_both.md §3). */
+    fun keepBothLineage(sourceSessionId: String): String = kotlinx.serialization.json.buildJsonObject {
+        put("kind", kotlinx.serialization.json.JsonPrimitive("keep_both"))
+        put("sourceSessionId", kotlinx.serialization.json.JsonPrimitive(sourceSessionId))
+    }.toString()
+
+    /**
+     * [FIX-261105-10] keep_both.md §2.3: every `relativePath` in [partsJson]
+     * (a mediaRef's, a tool result's, its snapshot's) that starts with
+     * "<from>/" now starts with "<to>/". Other paths, including Android's
+     * dated `yyyy/MM/dd/<sid>/` media layout, stay. Text that does not parse
+     * is returned unchanged.
+     */
+    fun rebaseMediaPaths(partsJson: String, from: String, to: String): String {
+        val root = runCatching { BackupFormat.json.parseToJsonElement(partsJson) }.getOrNull() ?: return partsJson
+        val prefix = "$from/"
+        var changed = false
+        fun walk(e: JsonElement): JsonElement = when (e) {
+            is JsonObject -> JsonObject(e.mapValues { (k, v) ->
+                val path = (v as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString }?.content
+                if (k == "relativePath" && path != null && path.startsWith(prefix)) {
+                    changed = true
+                    kotlinx.serialization.json.JsonPrimitive(to + "/" + path.removePrefix(prefix))
+                } else walk(v)
+            })
+            is kotlinx.serialization.json.JsonArray -> kotlinx.serialization.json.JsonArray(e.map(::walk))
+            else -> e
+        }
+        val out = walk(root)
+        return if (changed) out.toString() else partsJson
     }
 
     // -- Folders --------------------------------------------------------------
@@ -103,6 +174,9 @@ internal object BackupRecordMapper {
                 description = f.str("description") ?: f.str("desc"),
                 createdAt = f.millis("createdAt") ?: incomingUpdated,
                 updatedAt = incomingUpdated,
+                // [FEAT-261104-02] Absent (an older build, or iOS before the
+                // field) reads as off, which is what that build did.
+                autoAssign = f.bool("autoAssign"),
             ),
             isNew = existing == null,
         )
@@ -114,7 +188,9 @@ internal object BackupRecordMapper {
     fun message(m: JsonObject): MessageEntity? {
         val id = m.str("id") ?: return null
         val sessionId = m.str("sessionId") ?: return null
-        val createdAt = m.millis("createdAt") ?: 0
+        // [FIX-261105-09] createdAtMs keeps the sub-second time createdAt
+        // drops; absent in packages written before it existed.
+        val createdAt = m.long("createdAtMs") ?: m.millis("createdAt") ?: 0
         return MessageEntity(
             id = id,
             sessionId = sessionId,
@@ -138,6 +214,8 @@ internal object BackupRecordMapper {
             modelDisplayName = m.str("modelDisplayName"),
             providerType = m.str("providerType"),
             providerInstanceId = m.str("providerInstanceId"),
+            // [FIX-261029-09] Absent in older packages: no time was sent.
+            sentTime = m.str("sentTime"),
         )
     }
 
@@ -190,6 +268,9 @@ internal object BackupRecordMapper {
 
     fun JsonObject.int(key: String): Int? =
         this[key]?.runCatching { jsonPrimitive.content.toInt() }?.getOrNull()
+
+    fun JsonObject.long(key: String): Long? =
+        this[key]?.runCatching { jsonPrimitive.content.toLong() }?.getOrNull()
 
     fun JsonObject.bool(key: String): Boolean? =
         this[key]?.runCatching { jsonPrimitive.content.toBooleanStrict() }?.getOrNull()

@@ -184,8 +184,8 @@ if let r = sidebarCall {
 }
 
 // Instrumentation must not have disturbed the fixes this family already has.
-check("c86add406's section keying is intact",
-      src.contains("ForEach(Array(groups.enumerated()), id: \\.element.id)"))
+check("c86add406's section keying is intact (group id on iOS 17+, position on iOS 16 - FIX-261023-02)",
+      src.contains("ForEach(SidebarSectionSlot.slots(groups)) { slot in"))
 check("the dedup guard is still present (now belt-and-braces)",
       src.contains("dedupedPreservingOrder"))
 

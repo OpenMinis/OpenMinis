@@ -1,6 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- [T-in-chat-search] Translations from the iOS catalog. -->
 <resources>
+    <string name="chat_search_in_chat">Поиск в чате</string>
+    <string name="chat_search_placeholder">Поиск в этом чате</string>
+    <string name="chat_search_wrapped_first">Возврат к первому результату</string>
+    <string name="chat_search_wrapped_last">Возврат к последнему результату</string>
+    <string name="chat_search_previous">Предыдущий результат</string>
+    <string name="chat_search_next">Следующий результат</string>
+    <string name="chat_search_result_of">Результат %1$d из %2$d</string>
     <string name="chat_search_no_results">Нет результатов</string>
     <string name="chat_search_clear">Очистить</string>
     <string name="chat_search_done">Готово</string>

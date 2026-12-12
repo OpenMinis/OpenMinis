@@ -26,13 +26,16 @@ final class MathAttachment: NSTextAttachment {
     let theme: SelectableMarkdownTheme
     private(set) var renderedImage: UIImage?
     private(set) var renderedSize: CGSize = .zero
-    /// [issue #117-4] Baseline offset from the rendered image's bottom edge,
-    /// straight out of SwiftMath's typesetter. 0 = unknown (Unicode fallback),
-    /// in which case `attachmentBounds` falls back to an approximation.
+    /// [issue #117-4] Baseline offset from the rendered image's bottom edge.
     private(set) var renderedBaselineFromBottom: CGFloat = 0
+    /// What `renderedImage` came from.
+    private var renderedResult: SwiftMathRenderResult?
     private var didAttemptRender = false
-    private var isKaTeXPending = false
-    /// Both SwiftMath and KaTeX failed — show raw LaTeX fallback.
+    /// [FIX-261101-05] The KaTeX bitmap is on screen. It has no source the
+    /// fitting path can re-lay out, so fitting scales it.
+    private var isKaTeXResult = false
+    private var didRequestKaTeX = false
+    /// Nothing could draw it — show raw LaTeX fallback.
     private(set) var renderFailed = false
     var onLoad: (() -> Void)?
 
@@ -81,24 +84,22 @@ final class MathAttachment: NSTextAttachment {
         // 123ms wall, avg 0.62ms — and that work was ALREADY being done
         // moments after the measure; this moves it before the measure and the
         // cache makes every later parse of the same formula free. KaTeX
-        // (WebView, truly async) stays on the scheduler path: if sync render
-        // fails we fall through to the placeholder exactly as before.
+        // (WebView, truly async) is only taken from its cache here; on a miss
+        // the text version answers and KaTeX replaces it once it is ready.
         // Main-thread only — MTMathUILabel is UIKit.
-        if renderedImage == nil, !renderFailed, !isKaTeXPending,
+        if renderedImage == nil, !renderFailed,
            !didAttemptSyncRender {
             if Thread.isMainThread {
                 didAttemptSyncRender = true
-                // Mirror performRender's chain exactly. This MUST include
-                // renderFallback: SwiftMath cannot render CJK, so render()
-                // returns nil for precisely the formulas this bug ships with
-                // (`N_{A流}`, `公司整体股权市值 = …`) — instrumented on device:
-                // every CJK formula logged "sync render FAILED" while ASCII
-                // (`P_A`, `R`) rendered, which is why the placeholder height
-                // still won the first measure. renderFallback is equally
-                // synchronous and NSCache-backed ("F:" key).
-                let result = SwiftMathRenderer.render(latex: latex, displayMode: isBlock, fontSize: theme.baseFontSize)
-                    ?? SwiftMathRenderer.renderFallback(latex: latex, displayMode: isBlock, fontSize: theme.baseFontSize)
-                if let result {
+                // Shared with performRender. It MUST include renderFallback:
+                // SwiftMath cannot render CJK, so render() returns nil for
+                // precisely the formulas this bug ships with (`N_{A流}`,
+                // `公司整体股权市值 = …`) — instrumented on device: every CJK
+                // formula logged "sync render FAILED" while ASCII (`P_A`, `R`)
+                // rendered, which is why the placeholder height still won the
+                // first measure. renderFallback is equally synchronous and
+                // NSCache-backed ("F:" key).
+                if let result = renderChain() {
                     applyResult(result)
                     // Scheduler no longer needs to touch this attachment.
                     didAttemptRender = true
@@ -156,21 +157,7 @@ final class MathAttachment: NSTextAttachment {
                 // leaving a 0–4pt residual that varied with the formula
                 // (≈+2.4pt for bare lowercase, ≈+4pt with descenders, ≈0 with
                 // superscripts).
-                // >0 rather than >=0: an exactly-zero descent is also how
-                // "unknown" is spelled (the Unicode fallback), and a formula
-                // whose real descent rounds to 0 is indistinguishable from the
-                // baseline sitting at the image bottom — which is what the
-                // y=0 branch below produces anyway for that case.
-                if renderedBaselineFromBottom > 0 {
-                    return CGRect(x: 0, y: -renderedBaselineFromBottom, width: imgW, height: imgH)
-                }
-                // Unknown baseline (Unicode fallback bitmap — drawn by UIKit,
-                // not SwiftMath). Approximate: that path draws a single text
-                // line with 1pt top padding, so its baseline sits one descender
-                // plus that padding up from the bottom.
-                let fallbackFont = UIFont.systemFont(ofSize: theme.baseFontSize)
-                let approxBaseline = min(abs(fallbackFont.descender) + 1, imgH)
-                return CGRect(x: 0, y: -approxBaseline, width: imgW, height: imgH)
+                return CGRect(x: 0, y: -renderedBaselineFromBottom, width: imgW, height: imgH)
             }
         }
         if renderFailed {
@@ -211,9 +198,9 @@ final class MathAttachment: NSTextAttachment {
     func beginRenderingIfNeeded() {
         MathAttachment.beginCount &+= 1
         if MathAttachment.beginCount <= 3 || MathAttachment.beginCount % 50 == 0 {
-            AppLogger(category: "MathSched").info("[MathSched] beginRenderingIfNeeded #\(MathAttachment.beginCount) rendered=\(renderedImage != nil) attempted=\(didAttemptRender) katex=\(isKaTeXPending) isBlock=\(isBlock) latex=\(latex.prefix(30))")
+            AppLogger(category: "MathSched").info("[MathSched] beginRenderingIfNeeded #\(MathAttachment.beginCount) rendered=\(renderedImage != nil) attempted=\(didAttemptRender) katex=\(didRequestKaTeX) isBlock=\(isBlock) latex=\(latex.prefix(30))")
         }
-        guard renderedImage == nil, !didAttemptRender, !isKaTeXPending else { return }
+        guard renderedImage == nil, !didAttemptRender else { return }
         didAttemptRender = true
         MathRenderScheduler.shared.enqueue(self)
     }
@@ -226,14 +213,48 @@ final class MathAttachment: NSTextAttachment {
     /// Synchronous render body. Called by `MathRenderScheduler` on the main
     /// thread from inside a yielding batch loop — do not call directly.
     func performRender() {
-        if let result = SwiftMathRenderer.render(latex: latex, displayMode: isBlock, fontSize: theme.baseFontSize) {
+        if let result = renderChain() {
             applyResult(result)
-        } else if let fallback = SwiftMathRenderer.renderFallback(latex: latex, displayMode: isBlock, fontSize: theme.baseFontSize) {
-            applyResult(fallback)
         } else {
             renderFailed = true
         }
         onLoad?()
+    }
+
+    /// [FIX-261101-05] Everything that can answer now, best first. Main thread.
+    /// SwiftMath is one engine for formulas it can draw, and declining one never
+    /// costs the formula its layout: KaTeX draws those, from its cache, or
+    /// shortly after this returns with the text version.
+    private func renderChain() -> SwiftMathRenderResult? {
+        let size = theme.baseFontSize
+        if let result = SwiftMathRenderer.render(latex: latex, displayMode: isBlock, fontSize: size) {
+            isKaTeXResult = false
+            return result
+        }
+        if let result = KaTeXRenderer.shared.cached(latex: latex, displayMode: isBlock, fontSize: size) {
+            isKaTeXResult = true
+            return result
+        }
+        requestKaTeX()
+        isKaTeXResult = false
+        return SwiftMathRenderer.renderFallback(latex: latex, displayMode: isBlock, fontSize: size)
+    }
+
+    private func requestKaTeX() {
+        guard !didRequestKaTeX else { return }
+        didRequestKaTeX = true
+        let style = SwiftMathRenderer.interfaceStyle
+        KaTeXRenderer.shared.request(latex: latex, displayMode: isBlock, fontSize: theme.baseFontSize) { [weak self] result in
+            // Answered in a style the app has since left: the flip already
+            // cleared this attachment, and its next render asks again.
+            guard let self, let result, style == SwiftMathRenderer.interfaceStyle else { return }
+            self.isKaTeXResult = true
+            self.applyResult(result)
+            // The overlay view holds the text version, and the text view treats
+            // this like any async media load: it re-measures and repositions.
+            self.needsViewRebuild = true
+            self.onLoad?()
+        }
     }
 
     /// [T-math-overflow-wrap] The re-laid-out formula for the current line
@@ -264,8 +285,14 @@ final class MathAttachment: NSTextAttachment {
             return nil
         }
         if let f = fitted, abs(f.width - width) < 0.5 { return f.result }
-        guard let r = SwiftMathRenderer.renderFitting(latex: latex, displayMode: isBlock,
-                                                      fontSize: theme.baseFontSize, maxWidth: width) else { return nil }
+        let fit: SwiftMathRenderResult?
+        if isKaTeXResult, let renderedResult {
+            fit = SwiftMathRenderer.scaled(renderedResult, toWidth: floor(width))
+        } else {
+            fit = SwiftMathRenderer.renderFitting(latex: latex, displayMode: isBlock,
+                                                  fontSize: theme.baseFontSize, maxWidth: width)
+        }
+        guard let r = fit else { return nil }
         if Thread.isMainThread {
             fitted = (width, r)
             needsViewRebuild = true
@@ -276,6 +303,7 @@ final class MathAttachment: NSTextAttachment {
 
     private func applyResult(_ result: SwiftMathRenderResult) {
         fitted = nil
+        renderedResult = result
         renderedImage = result.image
         renderedSize = result.size
         renderedBaselineFromBottom = result.baselineFromBottom
@@ -307,11 +335,14 @@ final class MathAttachment: NSTextAttachment {
     func invalidateRenderForInterfaceStyleChange() {
         guard renderedImage != nil else { return }
         renderedImage = nil
+        renderedResult = nil
         renderedSize = .zero
         renderedBaselineFromBottom = 0
         fitted = nil
+        isKaTeXResult = false
         didAttemptRender = false
         didAttemptSyncRender = false
+        didRequestKaTeX = false
         if inlineDrawable { self.image = nil }
         needsViewRebuild = true
     }
@@ -332,7 +363,7 @@ final class MathAttachment: NSTextAttachment {
 
     func makeView(width: CGFloat) -> UIView {
         // Attempt render if not yet done (e.g. attachment reappeared after recycle)
-        if renderedImage == nil && !didAttemptRender && !isKaTeXPending {
+        if renderedImage == nil && !didAttemptRender {
             beginRenderingIfNeeded()
         }
 
@@ -355,7 +386,7 @@ final class MathAttachment: NSTextAttachment {
                 return imgView
             }
         }
-        // Placeholder while KaTeX renders, or final fallback: raw LaTeX
+        // Final fallback: raw LaTeX
         let label = UILabel()
         label.text = latex
         label.font = .monospacedSystemFont(ofSize: theme.baseFontSize * 0.85, weight: .regular)

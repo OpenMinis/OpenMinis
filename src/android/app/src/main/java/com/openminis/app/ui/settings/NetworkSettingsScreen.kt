@@ -72,6 +72,7 @@ import com.openminis.app.network.TailscaleStatus
 import com.openminis.app.network.WebViewNetworkProxy
 import com.openminis.app.ui.components.DialogTextField
 import com.openminis.app.ui.components.MinisTextButton
+import com.openminis.app.ui.components.SecretKeyboardOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -111,6 +112,7 @@ fun NetworkSettingsScreen(
     var editingProxy by remember { mutableStateOf<ProxyServer?>(null) }
     var showAuthKey by remember { mutableStateOf(false) }
     var showHostname by remember { mutableStateOf(false) }
+    var showControlServer by remember { mutableStateOf(false) }
     var showExitNode by remember { mutableStateOf(false) }
     var showDevices by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
@@ -261,6 +263,14 @@ fun NetworkSettingsScreen(
                         onClick = { showAuthKey = true },
                     )
                 }
+                // [FEAT-261108-01] Optional self-hosted coordination server
+                // (Headscale). Empty = Tailscale's own, as before.
+                SettingsValueRow(
+                    title = stringResource(R.string.network_control_server),
+                    value = com.openminis.app.network.TailscaleControlServer.displayHost(settings.controlURL)
+                        ?: stringResource(R.string.network_control_server_default),
+                    onClick = { showControlServer = true },
+                )
                 SettingsValueRow(
                     title = stringResource(R.string.network_device_name),
                     value = settings.hostname.ifEmpty { stringResource(R.string.network_device_name_automatic) },
@@ -472,7 +482,9 @@ fun NetworkSettingsScreen(
         )
     }
 
-    if (showAuthKey) AuthKeyDialog(onDismiss = { showAuthKey = false })
+    if (showAuthKey) AuthKeyDialog(customServer = settings.controlURL.isNotEmpty(), onDismiss = { showAuthKey = false })
+
+    if (showControlServer) ControlServerDialog(current = settings.controlURL, onDismiss = { showControlServer = false })
 
     if (showHostname) {
         var draft by remember { mutableStateOf(settings.hostname) }
@@ -970,17 +982,102 @@ private fun ProxyEditorDialog(proxy: ProxyServer, isNew: Boolean, onDismiss: () 
     )
 }
 
+/**
+ * [FEAT-261108-01] OpenMinis/OpenMinis#508: the Tailscale coordination
+ * server. Empty = Tailscale's own. A real change signs out and deletes this
+ * device's Tailscale identity, so Save asks first; an unchanged value just
+ * closes.
+ */
 @Composable
-private fun AuthKeyDialog(onDismiss: () -> Unit) {
+private fun ControlServerDialog(current: String, onDismiss: () -> Unit) {
+    var draft by remember { mutableStateOf(current) }
+    var problem by remember { mutableStateOf<com.openminis.app.network.TailscaleControlServer.Problem?>(null) }
+    var pending by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.network_control_server)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                DialogTextField(
+                    value = draft,
+                    onValueChange = { draft = it; problem = null },
+                    placeholder = "https://headscale.example.com",
+                    isError = problem != null,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
+                )
+                problem?.let {
+                    Text(controlServerProblemText(it), style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error)
+                }
+                Text(stringResource(R.string.network_control_server_footer), style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (current.isNotEmpty()) {
+                    MinisTextButton(onClick = { draft = ""; problem = null }) {
+                        Text(stringResource(R.string.network_control_server_use_tailscale))
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            MinisTextButton(onClick = {
+                when (val r = com.openminis.app.network.TailscaleControlServer.normalize(draft)) {
+                    is com.openminis.app.network.TailscaleControlServer.Result.Refused -> problem = r.problem
+                    is com.openminis.app.network.TailscaleControlServer.Result.Ok ->
+                        if (r.value == current) onDismiss() else pending = r.value
+                }
+            }) { Text(stringResource(R.string.network_save)) }
+        },
+        dismissButton = {
+            MinisTextButton(onClick = onDismiss) { Text(stringResource(R.string.network_cancel)) }
+        },
+    )
+    pending?.let { value ->
+        AlertDialog(
+            onDismissRequest = { pending = null },
+            title = { Text(stringResource(R.string.network_control_server_switch_title)) },
+            text = { Text(stringResource(R.string.network_control_server_switch_message)) },
+            confirmButton = {
+                MinisTextButton(onClick = {
+                    pending = null
+                    try {
+                        NetworkHub.setControlServer(value)
+                        onDismiss()
+                    } catch (e: NetworkHub.ControlServerException) {
+                        problem = e.problem
+                    }
+                }) {
+                    Text(stringResource(R.string.network_control_server_switch), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                MinisTextButton(onClick = { pending = null }) { Text(stringResource(R.string.network_cancel)) }
+            },
+        )
+    }
+}
+
+@Composable
+private fun controlServerProblemText(p: com.openminis.app.network.TailscaleControlServer.Problem): String = stringResource(
+    when (p) {
+        com.openminis.app.network.TailscaleControlServer.Problem.INVALID -> R.string.network_control_server_invalid
+        com.openminis.app.network.TailscaleControlServer.Problem.NOT_HTTPS -> R.string.network_control_server_not_https
+        com.openminis.app.network.TailscaleControlServer.Problem.EXTRA_PARTS -> R.string.network_control_server_extra_parts
+    },
+)
+
+@Composable
+private fun AuthKeyDialog(customServer: Boolean, onDismiss: () -> Unit) {
     var key by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.network_auth_key)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                DialogTextField(value = key, onValueChange = { key = it }, placeholder = "tskey-auth-…",
+                DialogTextField(value = key, onValueChange = { key = it }, placeholder = if (customServer) "" else "tskey-auth-…",
+                    keyboardOptions = SecretKeyboardOptions,
                     visualTransformation = PasswordVisualTransformation())
-                Text(stringResource(R.string.network_auth_key_footer), style = MaterialTheme.typography.bodySmall,
+                // [FEAT-261108-01] A self-hosted server makes its own pre-auth keys.
+                Text(stringResource(if (customServer) R.string.network_auth_key_footer_custom else R.string.network_auth_key_footer), style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         },

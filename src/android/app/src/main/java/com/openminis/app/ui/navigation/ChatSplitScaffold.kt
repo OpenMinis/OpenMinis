@@ -30,6 +30,11 @@ import androidx.compose.material3.adaptive.layout.ListDetailPaneScaffoldRole
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.material3.VerticalDivider
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.unit.Dp
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
@@ -42,6 +47,7 @@ import androidx.compose.material3.adaptive.navigation.NavigableListDetailPaneSca
 import androidx.compose.material3.adaptive.navigation.rememberListDetailPaneScaffoldNavigator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -176,7 +182,7 @@ private const val KEY_LIST_COLLAPSED = "tablet_list_pane_collapsed"
  */
 @OptIn(ExperimentalMaterial3AdaptiveApi::class)
 @Composable
-private fun shouldUseTwoPane(): Boolean {
+internal fun shouldUseTwoPane(): Boolean {
     val windowSizeClass = currentWindowAdaptiveInfo().windowSizeClass
     // Breakpoint predicates rather than the WindowWidthSizeClass/
     // WindowHeightSizeClass enums: those are deprecated ("will not be developed
@@ -271,6 +277,13 @@ private fun chatPaneScaffoldDirective(twoPane: Boolean, listPaneWidth: Dp): Pane
 @Composable
 fun ChatSplitScaffold(
     initialSessionId: String?,
+    /** [PAR-261101-13] Reported by the list, which owns the load state. */
+    detailPlaceholderKind: SplitDetailPlaceholderKind,
+    /**
+     * [FIX-261127-03] The list's rows as drawn, in sidebar order, or null until
+     * the list has reported. Where the detail lands when its chat is deleted.
+     */
+    visibleSessions: List<DeleteLanding.Row>? = null,
     listPane: @Composable (
         selectedSessionId: String?,
         /**
@@ -343,6 +356,14 @@ fun ChatSplitScaffold(
     // See the long note at its former position further down for why the
     // selection is hoisted here at all.
     var selectedSessionId by rememberSaveable { mutableStateOf(initialSessionId) }
+    // [FIX-261030-51] This CHAT entry is gone (popped, or covered by another
+    // screen): it no longer says what it shows. Outside the key() below, so a
+    // navigator rebuilt on a size-class change does not clear it.
+    if (initialSessionId != null) {
+        DisposableEffect(initialSessionId) {
+            onDispose { com.openminis.app.service.ChatPresence.clear(initialSessionId) }
+        }
+    }
 
     // [T-android-tablet-sidebar-collapse] Whether the list pane is hidden.
     //
@@ -437,10 +458,34 @@ fun ChatSplitScaffold(
             },
         )
         val scope = rememberCoroutineScope()
+        // [FIX-261104-22] The chat a phone tap is composing off screen before
+        // its slide starts (ChatOpenHold); the detail pane shows it meanwhile.
+        var preparingSessionId by remember { mutableStateOf<String?>(null) }
+        var openJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
         val currentSessionId = navigator.currentDestination
             ?.takeIf { it.pane == ListDetailPaneScaffoldRole.Detail }
             ?.contentKey
+
+        // [FIX-261030-51] Report what this `chat/{id}` entry shows, so presence
+        // follows the pane: Back to the list ends it, another chat opened in
+        // the pane takes it over. See ChatPresence.
+        // [PAR-261101-17] A tap on a banner or notification while a chat is open
+        // lands here as a new id on the same `chat` route: singleTop keeps this
+        // composable, and the pane only ever read the id it was first given,
+        // so the app stayed on the chat it was showing.
+        val openedSessionId = remember { arrayOf(initialSessionId) }
+        LaunchedEffect(initialSessionId) {
+            if (initialSessionId == null || initialSessionId == openedSessionId[0]) return@LaunchedEffect
+            openedSessionId[0] = initialSessionId
+            selectedSessionId = initialSessionId
+            navigator.navigateTo(ListDetailPaneScaffoldRole.Detail, initialSessionId)
+        }
+        if (initialSessionId != null) {
+            LaunchedEffect(initialSessionId, currentSessionId) {
+                com.openminis.app.service.ChatPresence.report(initialSessionId, currentSessionId)
+            }
+        }
 
         // [T-android-new-chat-shortcut] Open a fresh draft in the detail pane.
         // Hoisted out of the detailPane call below so the keyboard shortcut and
@@ -452,6 +497,63 @@ fun ChatSplitScaffold(
             selectedSessionId = draft
             scope.launch {
                 navigator.navigateTo(ListDetailPaneScaffoldRole.Detail, draft)
+            }
+        }
+
+        // [FIX-261127-03] The chat the detail column shows was deleted (the
+        // row menu, a multi-select or folder delete, Settings > Storage, the
+        // debug RPC - every path runs SessionDeleter, which publishes the ids).
+        // Nothing watched this before, so the pane kept the dead id and showed
+        // an empty chat page. Land per the Launch Session setting
+        // (DeleteLanding). Never touches the list's folders: a candidate is
+        // picked only from rows already on screen.
+        //
+        // State-keyed, not an event: a delete made while a pushed screen
+        // covered this pair is still seen when it comes back, and a resize
+        // into two panes that re-seeds a dead id is caught too. One pane is
+        // left alone - the list is what is on screen there.
+        val deletedSessionIds by com.openminis.app.data.session.SessionDeletionEvents.deleted.collectAsState()
+        val latestVisibleSessions by androidx.compose.runtime.rememberUpdatedState(visibleSessions)
+        LaunchedEffect(deletedSessionIds, currentSessionId, twoPane) {
+            if (!twoPane) return@LaunchedEffect
+            val shown = currentSessionId
+                ?.let { com.openminis.app.ui.chat.ChatViewModelStore.resolvePersistedId(it) }
+                ?: return@LaunchedEffect
+            if (shown !in deletedSessionIds) return@LaunchedEffect
+            val mode = com.openminis.app.ui.settings.getAppearancePrefs(context)
+                .getInt(com.openminis.app.ui.settings.KEY_LAUNCH_SESSION, DeleteLanding.MODE_AUTO)
+            if (mode != DeleteLanding.MODE_HOME && mode != DeleteLanding.MODE_NEW_CHAT &&
+                latestVisibleSessions == null
+            ) {
+                // Coming back to a pair rebuilt from scratch: give the list a
+                // moment to report its rows before choosing among them.
+                kotlinx.coroutines.withTimeoutOrNull(1_500) {
+                    androidx.compose.runtime.snapshotFlow { latestVisibleSessions }.first { it != null }
+                }
+            }
+            val landing = DeleteLanding.decide(
+                twoPane = true,
+                shownId = shown,
+                deletedIds = deletedSessionIds,
+                launchMode = mode,
+                visible = latestVisibleSessions.orEmpty(),
+                nowMs = System.currentTimeMillis(),
+            )
+            com.openminis.app.logging.AppLogger.info(
+                "ChatSplitScaffold",
+                "[DeleteLanding] shown=${shown.take(8)} deleted mode=$mode -> $landing",
+            )
+            when (landing) {
+                DeleteLanding.Landing.Stay -> Unit
+                DeleteLanding.Landing.Home -> {
+                    selectedSessionId = null
+                    navigator.navigateTo(ListDetailPaneScaffoldRole.List)
+                }
+                DeleteLanding.Landing.NewChat -> openNewDraft()
+                is DeleteLanding.Landing.Open -> {
+                    selectedSessionId = landing.sessionId
+                    navigator.navigateTo(ListDetailPaneScaffoldRole.Detail, landing.sessionId)
+                }
             }
         }
 
@@ -579,8 +681,21 @@ fun ChatSplitScaffold(
                     ) currentSessionId else null,
                 ) { sessionId ->
                     selectedSessionId = sessionId
-                    scope.launch {
-                        navigator.navigateTo(ListDetailPaneScaffoldRole.Detail, sessionId)
+                    openJob?.cancel()
+                    openJob = scope.launch {
+                        // [FIX-261104-22] Two panes have no slide to hold.
+                        if (!twoPane) {
+                            preparingSessionId = sessionId
+                            ChatOpenHold.prepare(navigator, directive.maxHorizontalPartitions, sessionId) { timeoutMs ->
+                                com.openminis.app.ui.chat.ChatViewModelStore.existing(sessionId)
+                                    ?.awaitSessionLoaded(timeoutMs)
+                            }
+                        }
+                        try {
+                            navigator.navigateTo(ListDetailPaneScaffoldRole.Detail, sessionId)
+                        } finally {
+                            if (preparingSessionId == sessionId) preparingSessionId = null
+                        }
                     }
                 }
             }
@@ -596,6 +711,7 @@ fun ChatSplitScaffold(
                 val sessionId = navigator.currentDestination
                     ?.takeIf { it.pane == ListDetailPaneScaffoldRole.Detail }
                     ?.contentKey
+                    ?: preparingSessionId
                 Row(Modifier.fillMaxSize()) {
                     // [T-android-tablet-sidebar-collapse] No seam to draw when
                     // the list is collapsed — the chat then owns the full width
@@ -626,7 +742,23 @@ fun ChatSplitScaffold(
                     // and it has no text input. Tapping the composer focuses
                     // it as before; ChatScreen still focuses it on its own
                     // for a new chat and when a hardware keyboard is attached.
-                    Box(Modifier.weight(1f).focusable()) {
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .focusable()
+                            .then(
+                                if (twoPane && listCollapsed) {
+                                    val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current ==
+                                        androidx.compose.ui.unit.LayoutDirection.Rtl
+                                    Modifier.revealListOnDrag(rtl) {
+                                        listCollapsed = false
+                                        uiPrefs.edit().putBoolean(KEY_LIST_COLLAPSED, false).apply()
+                                    }
+                                } else {
+                                    Modifier
+                                },
+                            ),
+                    ) {
                 if (sessionId == null) {
                     // [T-android-tablet-sidebar-collapse] The placeholder gets
                     // the toggle too. It has no app bar of its own, so without
@@ -634,6 +766,13 @@ fun ChatSplitScaffold(
                     // open — including after closing one with the list already
                     // collapsed, leaving a screen with no way to reach anything.
                     NoConversationSelected(
+                        // A collapsed list may never report in, and a spinner
+                        // with no list behind it would never end.
+                        kind = if (listCollapsed && detailPlaceholderKind == SplitDetailPlaceholderKind.Loading) {
+                            SplitDetailPlaceholderKind.NotSelected
+                        } else {
+                            detailPlaceholderKind
+                        },
                         onToggleSidebar = if (twoPane) {
                             {
                                 listCollapsed = !listCollapsed
@@ -755,6 +894,7 @@ fun ChatSplitScaffold(
  */
 @Composable
 private fun NoConversationSelected(
+    kind: SplitDetailPlaceholderKind,
     /** [T-android-tablet-sidebar-collapse] Show/hide the list; null in single-pane. */
     onToggleSidebar: (() -> Unit)? = null,
     sidebarCollapsed: Boolean = false,
@@ -860,15 +1000,112 @@ private fun NoConversationSelected(
                 style = MaterialTheme.typography.titleLarge,
                 textAlign = TextAlign.Center,
             )
-            Text(
-                text = stringResource(R.string.split_no_conversation_subtitle),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(top = 8.dp),
-            )
+            androidx.compose.animation.Crossfade(targetState = kind, label = "detail-placeholder") { current ->
+                when (current) {
+                    SplitDetailPlaceholderKind.Loading -> DelayedLoading()
+                    SplitDetailPlaceholderKind.NothingToSelect -> PlaceholderSubtitle(R.string.split_no_conversations_subtitle)
+                    SplitDetailPlaceholderKind.NotSelected -> PlaceholderSubtitle(R.string.split_no_conversation_subtitle)
+                }
+            }
         }
         }
+    }
+}
+
+/**
+ * [PAR-261101-18] A sideways drag on the chat shows a hidden list column (iOS
+ * 38c5bf0e4, 44bf618ab). It runs after the content: a code block or table that
+ * scrolls sideways, a text selection or a slider consumes the drag and this
+ * bows out, so none of them is taken over. Nothing is consumed before it
+ * fires, and it does not follow the finger: the list animates in on release of
+ * the threshold, like the sidebar button.
+ */
+internal object ListRevealDrag {
+    val DISTANCE = 40.dp
+    /** Per second. */
+    val FLICK = 400.dp
+    /** tan(30 degrees): steeper than this is a scroll, not a reveal. */
+    private const val MAX_SLOPE = 0.577f
+
+    fun isOffAxis(dx: Float, dy: Float): Boolean = kotlin.math.abs(dy) > kotlin.math.abs(dx) * MAX_SLOPE
+
+    /** [dx] and [velocityX] are positive towards the list's side. */
+    fun reveals(dx: Float, dy: Float, distancePx: Float): Boolean = dx >= distancePx && !isOffAxis(dx, dy)
+
+    fun flicks(dx: Float, dy: Float, velocityX: Float, flickPx: Float): Boolean =
+        dx > 0f && velocityX >= flickPx && !isOffAxis(dx, dy)
+}
+
+private fun Modifier.revealListOnDrag(rtl: Boolean, onReveal: () -> Unit): Modifier = pointerInput(rtl) {
+    val distancePx = ListRevealDrag.DISTANCE.toPx()
+    val flickPx = ListRevealDrag.FLICK.toPx()
+    val slop = viewConfiguration.touchSlop
+    val sign = if (rtl) -1f else 1f
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        val tracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
+        tracker.addPosition(down.uptimeMillis, down.position)
+        var dx = 0f
+        var dy = 0f
+        while (true) {
+            val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+            if (change.isConsumed) break
+            dx += change.positionChange().x * sign
+            dy += change.positionChange().y
+            tracker.addPosition(change.uptimeMillis, change.position)
+            if (kotlin.math.abs(dx) + kotlin.math.abs(dy) > slop && ListRevealDrag.isOffAxis(dx, dy)) break
+            if (ListRevealDrag.reveals(dx, dy, distancePx)) {
+                change.consume()
+                onReveal()
+                break
+            }
+            if (!change.pressed) {
+                if (ListRevealDrag.flicks(dx, dy, tracker.calculateVelocity().x * sign, flickPx)) onReveal()
+                break
+            }
+        }
+    }
+}
+
+/**
+ * [PAR-261101-13] What the empty detail column says. Most of the time it is
+ * empty only because the list is still loading, and "select a conversation"
+ * reads as if something had gone missing.
+ */
+enum class SplitDetailPlaceholderKind { Loading, NothingToSelect, NotSelected }
+
+internal fun splitDetailPlaceholderKind(loaded: Boolean, hasConversations: Boolean): SplitDetailPlaceholderKind =
+    when {
+        !loaded -> SplitDetailPlaceholderKind.Loading
+        !hasConversations -> SplitDetailPlaceholderKind.NothingToSelect
+        else -> SplitDetailPlaceholderKind.NotSelected
+    }
+
+@Composable
+private fun PlaceholderSubtitle(@androidx.annotation.StringRes text: Int) {
+    Text(
+        text = stringResource(text),
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.padding(top = 8.dp),
+    )
+}
+
+/** Shows after 250 ms, so a fast load does not blink a spinner in and out. */
+@Composable
+private fun DelayedLoading() {
+    var visible by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(250)
+        visible = true
+    }
+    Column(
+        modifier = Modifier.padding(top = 8.dp).alpha(if (visible) 1f else 0f),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        androidx.compose.material3.CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+        PlaceholderSubtitle(R.string.split_loading_conversations)
     }
 }
 
@@ -909,104 +1146,131 @@ fun ChatSplitScaffoldRoute(
     skillRepository: com.openminis.app.data.repository.SkillRepository?,
     mcpRepository: com.openminis.app.data.repository.MCPRepository?,
 ) {
-    ChatSplitScaffold(
-        initialSessionId = initialSessionId,
-        onOpenSharedDraft = { draft ->
-            navController.navigate(Routes.chat(draft)) {
-                popUpTo(Routes.SESSION_LIST) { inclusive = false }
-            }
-        },
-        listPane = { selectedSessionId, draftPlaceholderId, onSessionSelected ->
-            com.openminis.app.ui.sessions.SessionListScreen(
-                chatRepository = chatRepository,
-                providerRepository = providerRepository,
-                // Selecting a session drives the PANE navigator, not the
-                // NavHost: in two-pane mode a push would replace the whole
-                // screen instead of swapping the detail column. In single-pane
-                // the pane navigator performs the equivalent push itself, so
-                // phone behaviour is unchanged.
-                onSessionClick = onSessionSelected,
-                onNewChat = onSessionSelected,
-                onSettingsClick = { navController.safeNavigate(Routes.SETTINGS) },
-                onAddProviderClick = { navController.safeNavigate(Routes.ADD_PROVIDER) },
-                onSelectModelsClick = { navController.safeNavigate(Routes.ONBOARDING_MODELS) },
-                onRestoreBackupClick = {
-                    navController.currentBackStackEntry?.savedStateHandle?.set(Routes.BACKUP_INITIAL_TAB_KEY, 1)
-                    navController.safeNavigate(Routes.BACKUP)
-                },
-                onTerminalClick = { navController.safeNavigate(Routes.terminal()) },
-                onRootfsClick = { navController.safeNavigate(Routes.ROOTFS_MANAGEMENT) },
-                onScheduledTasksClick = { navController.safeNavigate(Routes.SCHEDULED_TASKS) },
-                onNetworkPageClick = { route -> navController.safeNavigate(route) },
-                selectedSessionId = selectedSessionId,
-                // [T-android-draft-placeholder-row] Synthetic "New Chat" row,
-                // never persisted — see the listPane param docs.
-                draftPlaceholderId = draftPlaceholderId,
-            )
-        },
-        detailPane = { sessionId, onBackInPane, onNewChatInPane, onMoveToInPane,
-            onToggleSidebar, sidebarCollapsed ->
-            com.openminis.app.ui.chat.ChatScreen(
-                // The pane navigator's contentKey IS the session id, so a
-                // draft ("__new__…") flows through unchanged and ChatScreen's
-                // existing draft handling applies untouched.
-                sessionId = sessionId,
-                chatRepository = chatRepository,
-                providerRepository = providerRepository,
-                memoryRepository = memoryRepository,
-                skillRepository = skillRepository,
-                mcpRepository = mcpRepository,
-                // Back inside the pair is the pane navigator's job (it knows
-                // whether that means "hide the detail" or "pop to the list").
-                onBack = onBackInPane,
-                // [T-android-tablet-split] Suppress the detail pane's back
-                // arrow while the list is beside it. shouldUseTwoPane() is the
-                // same window-size predicate the scaffold itself uses, so the
-                // two cannot disagree.
-                isTwoPane = shouldUseTwoPane(),
-                // [T-android-tablet-sidebar-collapse] Reuses the slot the back
-                // arrow vacates in two-pane, which is where the user already
-                // looks for "get me back to the list".
-                onToggleSidebar = onToggleSidebar,
-                sidebarCollapsed = sidebarCollapsed,
-                // Draft handling: the pane navigator gets a fresh `__new__…`
-                // key, so the list keeps its scroll position and simply stops
-                // highlighting a row (no persisted id matches a draft) — the
-                // two-pane equivalent of the old popUpTo(SESSION_LIST) push.
-                onNewChat = onNewChatInPane,
-                // Everything below leaves the list/detail pair entirely and so
-                // stays on the OUTER NavHost as a full-screen push.
-                onOpenTerminal = {
-                    navController.safeNavigate(Routes.terminal(sessionId = sessionId))
-                },
-                onOpenTerminalWithCommand = { command ->
-                    navController.safeNavigate(
-                        Routes.terminal(initCommand = command, sessionId = sessionId),
-                    )
-                },
-                // [T-agent-transcript-page] Full-screen push on the OUTER host,
-                // like the terminal — it must not swap the detail pane.
-                onOpenAgentTranscript = { childId ->
-                    navController.safeNavigate(Routes.agentTranscript(childId))
-                },
-                // Move-to targets another chat, which is still inside the
-                // list/detail pair — so it swaps the detail pane rather than
-                // pushing. (The old popUpTo(SESSION_LIST) existed to avoid
-                // stacking chats on the back stack; the pane navigator has no
-                // such stack to pollute.) The target may be a `__new__…` draft
-                // from the Move-to sheet's New Chat row, which works here for
-                // the same reason onNewChat does.
-                onMoveToSession = { targetId -> onMoveToInPane(targetId) },
-                onBrowseChatFiles = { navController.safeNavigate(Routes.chatFiles(sessionId)) },
-                onBrowseChatFolder = { path -> navController.safeNavigate(Routes.chatFiles(sessionId, path)) },
-                onPreviewAttachment = { item ->
-                    FilePreviewHolder.currentItem = item
-                    FilePreviewHolder.currentSessionId = sessionId
-                    navController.safeNavigate(Routes.FILE_PREVIEW)
-                },
-                onModelGroupsClick = { navController.safeNavigate(Routes.MODEL_GROUPS) },
-                onEditProviderClick = { id -> navController.safeNavigate(Routes.providerDetail(id)) },
-            )
-        },
-    )
+    var detailPlaceholderKind by androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf(SplitDetailPlaceholderKind.Loading)
+    }
+    // [FIX-261127-03] Reported by the list; null until it first draws.
+    var visibleSessions by androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf<List<DeleteLanding.Row>?>(null)
+    }
+    // [UI-261102-02] Chats and the home list; pushed screens keep the plain menu.
+    com.openminis.app.ui.components.GlassMenuScope {
+        ChatSplitScaffold(
+            initialSessionId = initialSessionId,
+            detailPlaceholderKind = detailPlaceholderKind,
+            visibleSessions = visibleSessions,
+            onOpenSharedDraft = { draft ->
+                navController.navigate(Routes.chat(draft)) {
+                    popUpTo(Routes.SESSION_LIST) { inclusive = false }
+                }
+            },
+            listPane = { selectedSessionId, draftPlaceholderId, onSessionSelected ->
+                com.openminis.app.ui.sessions.SessionListScreen(
+                    chatRepository = chatRepository,
+                    providerRepository = providerRepository,
+                    // Selecting a session drives the PANE navigator, not the
+                    // NavHost: in two-pane mode a push would replace the whole
+                    // screen instead of swapping the detail column. In single-pane
+                    // the pane navigator performs the equivalent push itself, so
+                    // phone behaviour is unchanged.
+                    onSessionClick = onSessionSelected,
+                    onNewChat = onSessionSelected,
+                    onSettingsClick = { navController.safeNavigate(Routes.SETTINGS) },
+                    onAddProviderClick = { navController.safeNavigate(Routes.ADD_PROVIDER) },
+                    onSelectModelsClick = { navController.safeNavigate(Routes.ONBOARDING_MODELS) },
+                    onRestoreBackupClick = {
+                        navController.currentBackStackEntry?.savedStateHandle?.set(Routes.BACKUP_INITIAL_TAB_KEY, 1)
+                        navController.safeNavigate(Routes.BACKUP)
+                    },
+                    onTerminalClick = { navController.safeNavigate(Routes.terminal()) },
+                    onRootfsClick = { navController.safeNavigate(Routes.ROOTFS_MANAGEMENT) },
+                    onScheduledTasksClick = { navController.safeNavigate(Routes.SCHEDULED_TASKS) },
+                    // [FEAT-261126-02] Long-press > Schedule > <mode>: a new task for that chat.
+                    onScheduleSession = { sessionId, kind ->
+                        navController.safeNavigate(Routes.scheduledTaskNew(kind, sessionId))
+                    },
+                    onNetworkPageClick = { route -> navController.safeNavigate(route) },
+                    selectedSessionId = selectedSessionId,
+                    onDetailPlaceholderKind = { detailPlaceholderKind = it },
+                    onVisibleSessions = { visibleSessions = it },
+                    // [T-android-draft-placeholder-row] Synthetic "New Chat" row,
+                    // never persisted — see the listPane param docs.
+                    draftPlaceholderId = draftPlaceholderId,
+                )
+            },
+            detailPane = { sessionId, onBackInPane, onNewChatInPane, onMoveToInPane,
+                onToggleSidebar, sidebarCollapsed ->
+                com.openminis.app.ui.chat.ChatScreen(
+                    // The pane navigator's contentKey IS the session id, so a
+                    // draft ("__new__…") flows through unchanged and ChatScreen's
+                    // existing draft handling applies untouched.
+                    sessionId = sessionId,
+                    chatRepository = chatRepository,
+                    providerRepository = providerRepository,
+                    memoryRepository = memoryRepository,
+                    skillRepository = skillRepository,
+                    mcpRepository = mcpRepository,
+                    // Back inside the pair is the pane navigator's job (it knows
+                    // whether that means "hide the detail" or "pop to the list").
+                    onBack = onBackInPane,
+                    // [T-android-tablet-split] Suppress the detail pane's back
+                    // arrow while the list is beside it. shouldUseTwoPane() is the
+                    // same window-size predicate the scaffold itself uses, so the
+                    // two cannot disagree.
+                    isTwoPane = shouldUseTwoPane(),
+                    // [T-android-tablet-sidebar-collapse] Reuses the slot the back
+                    // arrow vacates in two-pane, which is where the user already
+                    // looks for "get me back to the list".
+                    onToggleSidebar = onToggleSidebar,
+                    sidebarCollapsed = sidebarCollapsed,
+                    // Draft handling: the pane navigator gets a fresh `__new__…`
+                    // key, so the list keeps its scroll position and simply stops
+                    // highlighting a row (no persisted id matches a draft) — the
+                    // two-pane equivalent of the old popUpTo(SESSION_LIST) push.
+                    onNewChat = onNewChatInPane,
+                    // Everything below leaves the list/detail pair entirely and so
+                    // stays on the OUTER NavHost as a full-screen push.
+                    // [FIX-261116-B-Android] The pane's key stays `__new__...` for
+                    // the life of the screen, also after the first send gave
+                    // the chat its real id (see the highlight note above).
+                    // Passing that key on opened the terminal and the Files
+                    // page on the DRAFT's empty folder while the agent wrote
+                    // into the real chat's: "the AI made a file but I cannot
+                    // see it". Resolved at the tap, when the alias exists.
+                    onOpenTerminal = {
+                        navController.safeNavigate(Routes.terminal(sessionId = com.openminis.app.ui.chat.ChatViewModelStore.resolvePersistedId(sessionId)))
+                    },
+                    onOpenTerminalWithCommand = { command ->
+                        navController.safeNavigate(
+                            Routes.terminal(initCommand = command, sessionId = com.openminis.app.ui.chat.ChatViewModelStore.resolvePersistedId(sessionId)),
+                        )
+                    },
+                    // [T-agent-transcript-page] Full-screen push on the OUTER host,
+                    // like the terminal — it must not swap the detail pane.
+                    onOpenAgentTranscript = { childId ->
+                        navController.safeNavigate(Routes.agentTranscript(childId))
+                    },
+                    // Move-to targets another chat, which is still inside the
+                    // list/detail pair — so it swaps the detail pane rather than
+                    // pushing. (The old popUpTo(SESSION_LIST) existed to avoid
+                    // stacking chats on the back stack; the pane navigator has no
+                    // such stack to pollute.) The target may be a `__new__…` draft
+                    // from the Move-to sheet's New Chat row, which works here for
+                    // the same reason onNewChat does.
+                    onMoveToSession = { targetId -> onMoveToInPane(targetId) },
+                    onBrowseChatFiles = { navController.safeNavigate(Routes.chatFiles(com.openminis.app.ui.chat.ChatViewModelStore.resolvePersistedId(sessionId))) },
+                    onBrowseChatFolder = { path -> navController.safeNavigate(Routes.chatFiles(com.openminis.app.ui.chat.ChatViewModelStore.resolvePersistedId(sessionId), path)) },
+                    onPreviewAttachment = { item ->
+                        FilePreviewHolder.currentItem = item
+                        // [FIX-261116-B-Android] The real chat (see onOpenTerminal).
+                        FilePreviewHolder.currentSessionId =
+                            com.openminis.app.ui.chat.ChatViewModelStore.resolvePersistedId(sessionId)
+                        navController.safeNavigate(Routes.FILE_PREVIEW)
+                    },
+                    onModelGroupsClick = { navController.safeNavigate(Routes.MODEL_GROUPS) },
+                    onEditProviderClick = { id -> navController.safeNavigate(Routes.providerDetail(id)) },
+                )
+            },
+        )
+    }
 }

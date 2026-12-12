@@ -11,6 +11,8 @@
 
 import SwiftUI
 
+private let folderDropLogger = AppLogger(category: "FolderDrop")
+
 extension ContentView {
     // MARK: - Selectable Row
 
@@ -37,7 +39,13 @@ extension ContentView {
 
     @ViewBuilder
     func sectionHeader(index: Int, group: SidebarGroup) -> some View {
-        if isSelecting {
+        // [FEAT-261024-04] The Unread section (slot 0) has no header of its
+        // own - its header is a row - and no rows in select mode. Index 0 is
+        // always that section now, so the first ordinary section (index 1)
+        // shows its label like the rest.
+        if group.isUnreadSection {
+            EmptyView()
+        } else if isSelecting {
             let groupIds = Set(group.ids)
             let allSelected = !groupIds.isEmpty && groupIds.isSubset(of: selectedIds)
             Button {
@@ -81,25 +89,25 @@ extension ContentView {
                     .foregroundStyle(Color(UIColor.secondaryLabel))
             }
             .textCase(nil)
+            // [FIX-261103-07] The whole header row is the drop target (and
+            // its highlight), not just the label's few points of width.
+            .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(dropTargetFolderId == "" ? Color.accentColor.opacity(0.18) : Color.clear)
+                    .fill(dropTargetFolderId == Self.dateHeaderDropKey(group.label) ? Color.accentColor.opacity(0.18) : Color.clear)
             )
             // Dropping on a date-bucket header moves the sessions OUT of any
             // folder — the drag gesture works both directions, otherwise
             // moving out would still require a trip through the menu.
-            .dropDestination(for: String.self) { sessionIds, _ in
-                Task { @MainActor in
-                    await ChatStore.shared.setFolder(nil, forSessions: sessionIds)
-                    refreshSessionList()
-                }
-                return true
-            } isTargeted: { over in
-                if over {
-                    dropTargetFolderId = ""
-                } else if dropTargetFolderId == "" {
-                    dropTargetFolderId = nil
-                }
+            // [FIX-261103-07] A UIKit drop zone inside the header, like the
+            // folder card's: SwiftUI's .dropDestination here never fired.
+            // [FIX-261103-10] Its area (the whole row, plus the router's
+            // tolerance) is decided by FolderDropRouter, highlight included.
+            .background {
+                // Bleeds into the header's own insets: the whole header row
+                // is the target, not just the text line.
+                FolderDropZone(role: .dateHeader(key: Self.dateHeaderDropKey(group.label)))
+                    .padding(FolderDropZone.headerBleed)
             }
         }
     }
@@ -123,15 +131,9 @@ extension ContentView {
             activity[folder.id] = FolderPickerOrder.lastActive(
                 folderUpdatedAt: folder.updatedAt, folderCreatedAt: folder.createdAt,
                 newestMemberUpdatedAt: m.first?.updatedAt)
-            // Top-3 DISTINCT category glyphs by recency — same rule as
-            // groupedSessionIDs, so the picker icon matches the home card.
-            var glyphs: [FolderGlyph] = []
-            var seenCategories = Set<String>()
-            for s in m where seenCategories.insert(s.category ?? "").inserted {
-                let icon = sessionCategoryIcon(for: s.category)
-                glyphs.append(FolderGlyph(systemName: icon.systemName, color: icon.color))
-                if glyphs.count == 3 { break }
-            }
+            // Same rule as groupedSessionIDs, so the picker tile matches the
+            // home card.
+            let glyphs = FolderGlyph.memberTile(m)
             let desc = folder.desc?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             return FolderPickerSheet.FolderItem(
                 folder: folder,
@@ -166,30 +168,46 @@ extension ContentView {
         // alone; the accessibility action keeps the card activatable for
         // AX clients and the debug tap harness.
         HStack(spacing: 8) {
-                FolderComposedIcon(glyphs: group.glyphs)
-                    // Same overlay corners as SessionRow: spinner ring for
-                    // running, bottom-trailing badge for paused, top-trailing
-                    // red dot for unread — the symbols the user already knows
-                    // from session rows, in the positions they know them.
-                    // Collapsed-only: expanded members carry their own
-                    // indicators, and a header copy would leave the user
-                    // guessing which row it refers to.
-                    .overlay {
-                        if group.isCollapsed && group.anyActive {
-                            SpinningRing(color: group.glyphs.first?.color ?? .gray)
-                                .frame(width: 42, height: 42)
-                        }
-                    }
+                // [UI-261023-02] Any member running: an arc runs round the
+                // tile's border. [UI-261023-05] Folded only - an open group
+                // shows its running rows' own spinners - and in the newest
+                // running member's avatar colour. The corners keep
+                // SessionRow's badges: bottom-trailing for paused,
+                // top-trailing red dot for unread - the symbols the user
+                // already knows from session rows, in the positions they know
+                // them. All of these are collapsed-only: expanded members carry
+                // their own indicators, and a header copy would leave the user
+                // guessing which row it refers to.
+                FolderComposedIcon(glyphs: group.glyphs,
+                                   isLoading: group.isCollapsed && group.anyActive,
+                                   loadingTint: group.activeTint)
                     .overlay(alignment: .bottomTrailing) {
-                        if group.isCollapsed && group.anyPaused {
+                        // [PAR-261022-01] Both badges sit on the tile's corner,
+                        // ringed in the card's colour, clear of the member
+                        // cells (inside, they read as a fifth member).
+                        if group.isCollapsed && group.anyAwaitingAnswer {
+                            // [FEAT-261026-20] Same rule as the rows: a
+                            // question waiting for an answer wins over ⏸.
                             ZStack {
-                                Circle().fill(Color(UIColor.systemBackground))
-                                    .frame(width: 16, height: 16)
+                                FolderCardRing()
+                                    .frame(width: 14, height: 14)
+                                Image(systemName: UserAskPendingIndex.glyph)
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 12, height: 12)
+                                    .background(Color.accentColor, in: Circle())
+                            }
+                            .offset(x: 6, y: 6)
+                            .accessibilityLabel(AppLocalized("Waiting for your answer…"))
+                        } else if group.isCollapsed && group.anyPaused {
+                            ZStack {
+                                FolderCardRing()
+                                    .frame(width: 14, height: 14)
                                 Image(systemName: "exclamationmark.circle.fill")
-                                    .font(.system(size: 13))
+                                    .font(.system(size: 12))
                                     .foregroundStyle(.orange)
                             }
-                            .offset(x: 2, y: 2)
+                            .offset(x: 6, y: 6)
                         }
                     }
                     .overlay(alignment: .topTrailing) {
@@ -197,7 +215,11 @@ extension ContentView {
                             Circle()
                                 .fill(Color.red)
                                 .frame(width: 8, height: 8)
-                                .offset(x: -1, y: 1)
+                                .padding(1.5)
+                                .background(FolderCardRing())
+                                // [UI-261023-09] 2pt further left and down
+                                // than PAR-261022-01's corner (4.5, -4.5).
+                                .offset(x: 2.5, y: -2.5)
                         }
                     }
 
@@ -218,7 +240,11 @@ extension ContentView {
                         .font(.system(size: 16, weight: .semibold))
                         .lineLimit(1)
                     Group {
-                        if searchResultsActive {
+                        if searchResultsActive, group.isCollapsed, group.totalCount > 0 {
+                            // [T-search-folder-collapse] Folded for this
+                            // search: say how many matches the fold hides.
+                            Text("\(group.totalCount) matches hidden")
+                        } else if searchResultsActive {
                             // In a result set the members are the matches.
                             Text("\(group.totalCount) matching chats")
                         } else if let title = group.summaryTitle {
@@ -249,14 +275,13 @@ extension ContentView {
                                 .font(.system(size: 10))
                                 .foregroundStyle(Color(UIColor.tertiaryLabel))
                         }
-                        // [T-search-folder-expand] No fold chevron in a result
-                        // set: folders stay open there, so it would do nothing.
-                        if !searchResultsActive {
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(Color(UIColor.tertiaryLabel))
-                                .rotationEffect(.degrees(group.isCollapsed ? -90 : 0))
-                        }
+                        // [T-search-folder-collapse] Result folders fold too
+                        // (for the current search only), so the chevron shows
+                        // in both modes.
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Color(UIColor.tertiaryLabel))
+                            .rotationEffect(.degrees(group.isCollapsed ? -90 : 0))
                     }
                 }
             }
@@ -315,28 +340,29 @@ extension ContentView {
             if let fid = group.folderId {
                 GeometryReader { geo in
                     Color.clear
-                        .onAppear { folderHeaderTopY[fid] = geo.frame(in: .global).minY }
-                        .onChange(of: geo.frame(in: .global).minY) { folderHeaderTopY[fid] = $0 }
+                        .onAppear { noteFolderHeaderTopY(fid, geo.frame(in: .global).minY) }
+                        .onChange(of: geo.frame(in: .global).minY) { noteFolderHeaderTopY(fid, $0) }
                 }
+            }
+        }
+        // [FEAT-261030-04] [FIX-261103-07] Files or sessions dragged onto the
+        // card: a UIKit UIDropInteraction inside the cell (see
+        // FolderDropZone / FolderDropRouter). Row-level SwiftUI .dropDestination is inert
+        // here - SwiftUI lifts row drops to the List's collection view and
+        // never routes them back (#174; b2983d39b's device view tree).
+        // [FIX-261103-10] The zone fills the cell; `inset` takes off the outer
+        // gutters below, so the router measures from the card as drawn.
+        .background {
+            if let fid = group.folderId {
+                FolderDropZone(role: .folder(
+                    id: fid,
+                    inset: UIEdgeInsets(top: 4, left: 6,
+                                        bottom: (group.isCollapsed || group.ids.isEmpty) ? 4 : 0, right: 6)))
             }
         }
         // ScrollViewReader anchor for the mini-bar's "back to header" jump.
         .id("folderHeader-\(group.folderId ?? "")")
         .listRowInsets(EdgeInsets())
-        .dropDestination(for: String.self) { sessionIds, _ in
-            guard let fid = group.folderId else { return false }
-            Task { @MainActor in
-                await ChatStore.shared.setFolder(fid, forSessions: sessionIds)
-                refreshSessionList()
-            }
-            return true
-        } isTargeted: { over in
-            if over {
-                dropTargetFolderId = group.folderId
-            } else if dropTargetFolderId == group.folderId {
-                dropTargetFolderId = nil
-            }
-        }
         .contextMenu {
             if let fid = group.folderId, let folder = folders.first(where: { $0.id == fid }) {
                 Button {
@@ -363,13 +389,16 @@ extension ContentView {
                     renameFolderDesc = folder.desc ?? ""
                     folderToRename = folder
                 } label: {
-                    Label("Rename Group", systemImage: "square.and.pencil")
+                    Label("Edit Group", systemImage: "square.and.pencil")
                 }
                 Button {
                     newChatInFolder(fid)
                 } label: {
                     Label("New Chat in Group", systemImage: "plus.bubble")
                 }
+                // [FIX-261104-32] No auto-grouping switch in this menu: the
+                // group's own switch is in the new-group form and in Edit
+                // Group ([FIX-261108-01]). The bolt on the group card stays.
                 Divider()
                 // Dissolve is deliberately NOT destructive-tinted: it touches
                 // no user data (sessions move back to the main list). Tinting
@@ -410,7 +439,8 @@ extension ContentView {
                 return
             }
             pendingFolderDraft = nil
-            _ = await ChatStore.shared.setFolderIfUnfiled(pending.folderId, forSession: newId)
+            // [FEAT-261104-01] The user chose the group: a manual placement.
+            _ = await ChatStore.shared.setFolderIfUnfiled(pending.folderId, forSession: newId, source: FolderSource.manual)
             refreshSessionList()
         }
     }
@@ -420,11 +450,85 @@ extension ContentView {
     /// pendingFolderDraft); the folder is auto-expanded so the new session
     /// doesn't appear to vanish into a collapsed section.
     private func newChatInFolder(_ folderId: String) {
-        if collapsedFolderIds.contains(folderId) { toggleFolderCollapsed(folderId) }
-        let draftId = Self.makeNewSessionId()
+        newChatInFolder(folderId, draftId: Self.makeNewSessionId())
+    }
+
+    /// The same, for a draft id the caller already chose (the file import
+    /// addresses its buffered share to it before the switch).
+    private func newChatInFolder(_ folderId: String, draftId: String) {
+        // [T-search-folder-collapse] In search results the toggle flips the
+        // search-only set, so only reopen a folder the user folded there.
+        if searchResultsActive {
+            searchCollapsedFolderIds.remove(folderId)
+        } else if collapsedFolderIds.contains(folderId) {
+            toggleFolderCollapsed(folderId)
+        }
         pendingFolderDraft = (draftId: draftId, folderId: folderId)
         // [T-nav-ghost-row-link] From the home list: replace, never append.
         switchToSession(draftId)
+    }
+
+    /// [FEAT-261030-04] Files dropped on a folder card (or given to
+    /// debug.folders.importFiles), already in the shared container: a new
+    /// chat in that folder with the files in its composer. Rides the Share
+    /// Extension's injection chain - a PendingShare of `.attachment` items
+    /// buffered for the new draft (AIChatView+ShareInjection puts them in the
+    /// composer and asks about provider-export JSON) - so nothing is sent
+    /// until the user writes a line and sends. Not the open chat: the folder
+    /// is what the user aimed at, and on the list there is usually none open.
+    func importFilesIntoFolder(_ folderId: String, fileNames: [String]) {
+        guard !fileNames.isEmpty else {
+            folderDropLogger.error("[FolderDrop] nothing imported into folder=\(folderId)")
+            ShareFeedbackToast.show(String(localized: "Couldn't create the file."))
+            return
+        }
+        let draftId = Self.makeNewSessionId()
+        shareCoordinator.storeBuffer(PendingShare(items: fileNames.map { .init(kind: .attachment, value: $0) },
+                                                  timestamp: Date()))
+        // After storeBuffer: setBufferTarget only names an existing buffer.
+        shareCoordinator.setBufferTarget(draftId)
+        newChatInFolder(folderId, draftId: draftId)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        let name = folders.first(where: { $0.id == folderId })?.name ?? ""
+        ShareFeedbackToast.show(String(format: String(localized: "Added to the group “%@”"), name))
+        folderDropLogger.info("[FolderDrop] \(fileNames.count) file(s) into folder=\(folderId) draft=\(draftId)")
+    }
+
+    /// [FIX-261103-10] Hand the drop router what to do with a drop and how to
+    /// light the target. Reads only @State storage, so the closures stay
+    /// current; called when the home list appears.
+    func configureFolderDropRouter() {
+        let router = FolderDropRouter.shared
+        router.onHover = { key in
+            if dropTargetFolderId != key { dropTargetFolderId = key }
+        }
+        router.onSessions = { folderId, ids in moveDroppedSessions(ids, toFolder: folderId) }
+        router.onFiles = { folderId, names in importFilesIntoFolder(folderId, fileNames: names) }
+    }
+
+    /// [FIX-261103-07] `dropTargetFolderId` value while a drag is over the
+    /// date-bucket header `label`; cannot collide with a folder id (UUID).
+    static func dateHeaderDropKey(_ label: String) -> String { "date-header:" + label }
+
+    /// [FIX-261103-07] Session ids dropped on a folder card (`folderId`) or a
+    /// date-bucket header (nil: out of any folder). Keeps only ids of listed
+    /// sessions not already where they are going, so a stray string, a drop
+    /// on the session's own folder or a duplicate does nothing (no write, no
+    /// sync dirty mark, no haptic).
+    func moveDroppedSessions(_ ids: [String], toFolder folderId: String?) {
+        var seen = Set<String>()
+        let moving = ids.filter { id in
+            guard seen.insert(id).inserted,
+                  let session = sessions.first(where: { $0.id == id }) else { return false }
+            return session.folderId != folderId
+        }
+        folderDropLogger.info("[FolderDrop] sessions dropped=\(ids.count) moving=\(moving.count) folder=\(folderId ?? "<none>")")
+        guard !moving.isEmpty else { return }
+        Task { @MainActor in
+            await ChatStore.shared.setFolder(folderId, forSessions: moving)
+            refreshSessionList()
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        }
     }
 
     /// Folder-header menu: delete the folder AND every member session. Reuses

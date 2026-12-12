@@ -28,6 +28,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
+import java.util.UUID
 
 /**
  * Restores a `.minisbak` package on Android (docs/backup-restore-design.md §8),
@@ -44,6 +45,15 @@ import java.util.TimeZone
 class BackupImporter(
     private val context: Context,
     private val db: AppDatabase,
+    /**
+     * [FIX-261116-B-Android] The provider store to restore into. Null (every
+     * caller in the app) = the application's own; a test passes one, because
+     * a test's Application is not MinisApp and the providers category would
+     * otherwise stop at "provider repository unavailable".
+     */
+    private val providerRepository: com.openminis.app.data.repository.ProviderRepository? = null,
+    /** [FIX-261119-A] The skill store to register restored skills in. Null = the application's own, as above. */
+    private val skillRepository: com.openminis.app.data.repository.SkillRepository? = null,
 ) {
 
     data class Options(
@@ -57,7 +67,34 @@ class BackupImporter(
         val skipIntegrityCheck: Boolean = false,
         /** Required when the package declares `encryption`; ignored otherwise. */
         val passphrase: String? = null,
+        /**
+         * [FIX-261105-10] Mode per chat in the package, by session id
+         * (src/shared/backup-restore/keep_both.md §1). A chat not listed is
+         * merged, as before.
+         */
+        val perItem: Map<String, ItemMode> = emptyMap(),
+        /**
+         * [FIX-261105-11] Credentials whose existing value the package's
+         * replaces, as `env:<NAME>` (keep_both.md §5). Empty = never replace
+         * an existing value, as before.
+         */
+        val overwrite: Set<String> = emptySet(),
     )
+
+    /** [FIX-261105-10] keep_both.md §1. `replace` is reserved for P0. */
+    enum class ItemMode(val wire: String) {
+        MERGE("merge"),
+        KEEP_BOTH("keep_both"),
+        SKIP("skip");
+
+        companion object {
+            /** Tolerant: an unknown or missing value reads as [MERGE]. */
+            fun fromWire(value: String?): ItemMode = entries.firstOrNull { it.wire == value } ?: MERGE
+        }
+    }
+
+    /** [FIX-261105-10] A chat restored as a copy: package id [id], new id [newId]. */
+    data class KeptBoth(val id: String, val newId: String)
 
     data class CategoryReport(
         val category: String,
@@ -71,6 +108,8 @@ class BackupImporter(
         var notDownloadedInPackage: Int = 0,
         var missingBlobs: Int = 0,
         var rejectedPaths: Int = 0,
+        /** [PAR-261101-06] Entries this device could not write. */
+        var writeFailures: Int = 0,
         /**
          * Providers only: credentials actually WRITTEN to this device, and
          * credentials that were in the package but KEPT because a value already
@@ -93,6 +132,14 @@ class BackupImporter(
          * [Report.warnings]), e.g. why a file did not decode.
          */
         val warnings: MutableList<String> = mutableListOf(),
+        /** [FIX-261105-10] Chats restored as a copy beside the local one (keep_both). */
+        val keptBoth: MutableList<KeptBoth> = mutableListOf(),
+        /**
+         * [FIX-261116-B-Android] The items worth naming in the restore record
+         * ([RestoreHistory]): SOUL.md and each sub agent, with what happened
+         * to it and why.
+         */
+        val items: MutableList<RestoreHistory.Item> = mutableListOf(),
     )
 
     /**
@@ -122,6 +169,8 @@ class BackupImporter(
         var integrityChecked: Int = 0,
         var integrityFailed: List<String> = emptyList(),
         var wasEncrypted: Boolean = false,
+        /** [PAR-261101-06] Lines of the package's file index that could not be used. */
+        var indexLinesRejected: Int = 0,
         val warnings: MutableList<String> = mutableListOf(),
         var durationMillis: Long = 0,
     ) {
@@ -166,6 +215,8 @@ class BackupImporter(
             createdAt = manifest.createdAt.takeIf { it.isNotEmpty() },
             sourcePlatform = manifest.app.platform,
         )
+        // What the caller asked for, once known (see the restore record below).
+        var wantedKeys: List<String>? = null
 
         // Downgrade guard before anything else: a manifest with its
         // `encryption` block stripped would otherwise make every category read
@@ -209,9 +260,12 @@ class BackupImporter(
                 root
             }
 
-            val fileIndex = readFileIndex(work)
+            val decodedIndex = readFileIndex(work)
+            val fileIndex = decodedIndex.entries
+            report.indexLinesRejected = decodedIndex.rejected.size
             val wanted = options.categories
                 ?: manifest.categories.keys.mapNotNull(BackupCategory::fromKey).toSet()
+            wantedKeys = wanted.map { it.key }
 
             // Order matters: chats writes sessions before the messages that
             // reference them.
@@ -238,13 +292,13 @@ class BackupImporter(
                 }
                 val categoryReport = try {
                     when (category) {
-                        BackupCategory.CHATS -> importChats(work, fileIndex, report0)
+                        BackupCategory.CHATS -> importChats(work, fileIndex, options.perItem, report0)
                         BackupCategory.SHARED_FILES -> importSharedFiles(work, fileIndex)
                         BackupCategory.SKILLS -> importSkills(work, fileIndex)
                         BackupCategory.MEMORY -> importMemory(work)
                         BackupCategory.MCP_SERVERS -> importMcpServers(work)
                         BackupCategory.PROVIDERS -> importProviders(work)
-                        BackupCategory.ENVIRONMENT_VARIABLES -> importEnvironmentVariables(work)
+                        BackupCategory.ENVIRONMENT_VARIABLES -> importEnvironmentVariables(work, options.overwrite)
                         else -> null
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {
@@ -301,10 +355,32 @@ class BackupImporter(
                     "updated=${report.totalUpdated} skipped=${report.totalSkipped} " +
                     "in ${report.durationMillis}ms"
             )
+            writeRestoreRecord(report, manifest.categories.keys, wantedKeys, error = null)
             return report
+        } catch (e: Exception) {
+            // [FIX-261116-B-Android] A run that stopped half way leaves its
+            // record too: what was restored before the error, and the error.
+            report.durationMillis = System.currentTimeMillis() - started
+            val why = if (e is kotlinx.coroutines.CancellationException) "stopped" else (e.message ?: e.toString())
+            writeRestoreRecord(report, manifest.categories.keys, wantedKeys, error = why)
+            throw e
         } finally {
             keys?.destroy()
         }
+    }
+
+    /** [FIX-261116-B-Android] The run's entry in [RestoreHistory], and its lines in the log. */
+    private fun writeRestoreRecord(
+        report: Report,
+        packageCategories: Collection<String>,
+        selected: Collection<String>?,
+        error: String?,
+    ) {
+        val record = RestoreHistory.recordOf(
+            report, packageCategories, selected ?: packageCategories, System.currentTimeMillis(), error,
+        )
+        RestoreHistory.lines(record).forEach { AppLogger.info(TAG, it) }
+        RestoreHistory.append(context, record)
     }
 
     // MARK: - Chats
@@ -312,6 +388,7 @@ class BackupImporter(
     private suspend fun importChats(
         root: File,
         fileIndex: List<BackupFileIndexEntry>,
+        perItem: Map<String, ItemMode> = emptyMap(),
         // Called as messages land. Chats is the only category long enough for
         // the count to matter — the rest finish before a number could be read.
         onCount: ((Int) -> Unit)? = null,
@@ -353,6 +430,14 @@ class BackupImporter(
         // cannot answer "is every session in the package present in the DB?" —
         // which is exactly the question a message-loss investigation asks.
         var sessionsSeen = 0
+        // [FIX-261105-10] keep_both.md §1-2. Chats the caller asked to skip,
+        // and package id -> new id for chats restored as a copy. A copy's rows
+        // are written after the sessions loop, so a parent kept both later in
+        // the file still remaps its children.
+        val skippedItems = mutableSetOf<String>()
+        val keepBothIds = mutableMapOf<String, String>()
+        val keepBothPending = mutableListOf<kotlinx.serialization.json.JsonObject>()
+        val keepBothMessageIds = mutableMapOf<String, String>()
         // [T-android-restore-perf] ONE transaction for the whole loop.
         //
         // Without it every insert is its own implicit transaction, so SQLite
@@ -394,12 +479,33 @@ class BackupImporter(
                 report.unreadable += 1
                 return@readJsonl
             }
+            // [FIX-261105-10] Per-chat mode. keep_both only differs from merge
+            // when the chat is already here; otherwise it is a plain insert.
+            when (perItem[id] ?: ItemMode.MERGE) {
+                ItemMode.SKIP -> {
+                    skippedItems.add(id)
+                    report.skipped += 1
+                    return@readJsonl
+                }
+                ItemMode.KEEP_BOTH -> if (dao.getSession(id) != null) {
+                    keepBothIds[id] = UUID.randomUUID().toString()
+                    keepBothPending.add(envelope)
+                    return@readJsonl
+                }
+                ItemMode.MERGE -> Unit
+            }
             // Merge (§8.2): newer updatedAt wins, so an older backup never
             // silently overwrites work the user did after it was taken. A
             // locally-newer session is still a valid parent for its messages.
             val restored = when (val d = BackupRecordMapper.session(envelope, dao.getSession(id))) {
                 is BackupRecordMapper.Decoded.Apply -> {
-                    dao.insertSession(d.entity)
+                    // [FIX-261105-12] An existing row is UPDATEd, never REPLACEd:
+                    // REPLACE deletes the row first, and messages and
+                    // compact_markers are ON DELETE CASCADE, so a newer package
+                    // session wiped every message and marker only this device
+                    // had (INV-261105-03 N1). d.entity already holds
+                    // COALESCE(incoming, local) for the fields that need it.
+                    if (d.isNew) dao.insertSession(d.entity) else dao.updateSessionRow(d.entity)
                     if (d.isNew) report.imported += 1 else report.updated += 1
                     if (d.isNew) newlyInsertedSessionIds.add(id)
                     restoredSessionIds.add(id)
@@ -440,6 +546,28 @@ class BackupImporter(
             }
         }
 
+        // [FIX-261105-10] The copies (keep_both.md §2): the package's row under
+        // a new id, the localized "(from backup)" suffix, and the lineage.
+        for (envelope in keepBothPending) {
+            val source = envelope.unwrapNested("session").str("id") ?: continue
+            val newId = keepBothIds.getValue(source)
+            val decoded = BackupRecordMapper.session(envelope, null)
+                as? BackupRecordMapper.Decoded.Apply<ChatSessionEntity> ?: continue
+            val row = decoded.entity
+            dao.insertSession(
+                row.copy(
+                    id = newId,
+                    title = keepBothTitle(row.title),
+                    parentSessionId = row.parentSessionId?.let { keepBothIds[it] ?: it },
+                    lineage = BackupRecordMapper.keepBothLineage(source),
+                ),
+            )
+            report.imported += 1
+            report.keptBoth.add(KeptBoth(source, newId))
+            newlyInsertedSessionIds.add(newId)
+            restoredSessionIds.add(newId)
+        }
+
         AppLogger.info(
             TAG,
             "[Restore] chats: sessions.jsonl held $sessionsSeen record(s); " +
@@ -463,6 +591,14 @@ class BackupImporter(
         // from a few genuinely dangling rows.
         var orphanedMessages = 0
         val orphanSessionIds = mutableSetOf<String>()
+        // [FIX-261105-08] Local message times, one session at a time: the
+        // package lists a session's messages together, so this is one query
+        // per session. newSessions is a set copy for the per-message lookup.
+        val newSessions = newlyInsertedSessionIds.toHashSet()
+        var stampsSessionId: String? = null
+        var stamps: Map<String, Long> = emptyMap()
+        var messagesWritten = 0
+        var messagesKept = 0
         // [T-android-restore-perf] One transaction for all messages — the
         // hottest loop in the importer (202,705 records on the measured
         // package). See the sessions loop above for the measurement.
@@ -504,6 +640,29 @@ class BackupImporter(
                 return@readJsonl
             }
             val sessionId = message.sessionId
+            // [FIX-261105-10] A skipped chat is left alone; a kept-both chat's
+            // messages go to its copy under new ids, media paths rebased.
+            if (sessionId in skippedItems) {
+                report.skipped += 1
+                return@readJsonl
+            }
+            keepBothIds[sessionId]?.let { newSid ->
+                val newMessageId = UUID.randomUUID().toString()
+                keepBothMessageIds[message.id] = newMessageId
+                dao.insertMessage(
+                    message.copy(
+                        id = newMessageId,
+                        sessionId = newSid,
+                        partsJson = BackupRecordMapper.rebaseMediaPaths(message.partsJson, sessionId, newSid),
+                        // Marked copied, as Duplicate does, so the Usage page
+                        // does not count the same tokens twice.
+                        tokenUsage = com.openminis.app.usage.StoredUsageJson.markCopied(message.tokenUsage),
+                    ),
+                )
+                report.imported += 1
+                messagesWritten += 1
+                return@readJsonl
+            }
             // A message whose session was skipped as locally-newer still
             // belongs to a session that exists; one whose session is absent
             // entirely would violate the foreign key.
@@ -526,10 +685,30 @@ class BackupImporter(
                 report.skipped += 1
                 return@readJsonl
             }
+            // [FIX-261105-08] insertMessage is REPLACE: unchecked, an older
+            // package put its copy over a row the user changed after the backup
+            // (a rerun's trimmed parts, a later stream). Keep the newer row, as
+            // iOS restoreMessage and Windows chats.rs do. A session this run
+            // inserted has no local rows, so it skips the lookup.
+            if (sessionId != stampsSessionId) {
+                stampsSessionId = sessionId
+                stamps = if (sessionId in newSessions) emptyMap()
+                else dao.messageStamps(sessionId).associate { it.id to it.stamp }
+            }
+            val local = stamps[message.id]
+            if (!BackupRecordMapper.messageIncomingWins(local, message)) {
+                messagesKept += 1
+                report.skipped += 1
+                return@readJsonl
+            }
             dao.insertMessage(message)
-            report.imported += 1
+            if (local == null) report.imported += 1 else report.updated += 1
+            messagesWritten += 1
         }
         }
+        // The manifest declares this category in messages; a message kept
+        // because the device's copy is as new is accounted for, not missing.
+        report.declaredAccounted = messagesWritten + messagesKept
 
         if (orphanedMessages > 0) {
             AppLogger.warning(
@@ -547,6 +726,33 @@ class BackupImporter(
             val c = rec.obj ?: return@readJsonl
             val marker = BackupRecordMapper.compactMarker(c) ?: return@readJsonl
             val sessionId = marker.sessionId
+            if (sessionId in skippedItems) {
+                report.skipped += 1
+                return@readJsonl
+            }
+            // [FIX-261105-10] A kept-both chat's marker: new id, its message
+            // ids mapped onto the copy; one that does not resolve is dropped,
+            // as Duplicate does.
+            keepBothIds[sessionId]?.let { newSid ->
+                val ids = listOf(marker.firstKeptMessageId, marker.lastCompactedMessageId, marker.boundaryMessageId)
+                if (ids.any { it != null && it !in keepBothMessageIds }) {
+                    report.skipped += 1
+                    return@readJsonl
+                }
+                runCatching {
+                    dao.insertCompactMarker(
+                        marker.copy(
+                            id = UUID.randomUUID().toString(),
+                            sessionId = newSid,
+                            firstKeptMessageId = marker.firstKeptMessageId?.let(keepBothMessageIds::getValue),
+                            lastCompactedMessageId = marker.lastCompactedMessageId?.let(keepBothMessageIds::getValue),
+                            boundaryMessageId = marker.boundaryMessageId?.let(keepBothMessageIds::getValue),
+                        ),
+                    )
+                    report.imported += 1
+                }.onFailure { report.skipped += 1 }
+                return@readJsonl
+            }
             // [T-android-restore-perf] Same set lookup as the messages loop.
             if (sessionId !in restoredSessionIds) {
                 report.skipped += 1
@@ -618,7 +824,10 @@ class BackupImporter(
             // "chats/<sid>/<rest…>"
             val parts = path.split('/')
             if (parts.size < 3 || parts[0] != "chats") null
-            else File(sessionsRoot, parts.drop(1).joinToString("/"))
+            // [FIX-261105-10] Skipped chats keep their files; a kept-both
+            // chat's tree lands under the copy, the local one untouched.
+            else if (parts[1] in skippedItems) null
+            else File(sessionsRoot, (listOf(keepBothIds[parts[1]] ?: parts[1]) + parts.drop(2)).joinToString("/"))
         }
         applyFileResult(report, files)
 
@@ -635,6 +844,18 @@ class BackupImporter(
             AppLogger.warning(TAG, "[Restore] WAL checkpoint failed: ${it.message}")
         }
         return report
+    }
+
+    /** [FIX-261105-10] keep_both.md §2: title + localized "(from backup)". */
+    private fun keepBothTitle(title: String?): String {
+        // A title string must never fail a restore: English if the resource
+        // cannot be read (as in unit tests without app resources).
+        val base = title?.takeIf { it.isNotBlank() }
+            ?: runCatching { context.getString(com.openminis.app.R.string.chat_title_pill_session_default) }
+                .getOrDefault("Untitled")
+        val suffix = runCatching { context.getString(com.openminis.app.R.string.restore_keep_both_title_suffix) }
+            .getOrDefault("(from backup)")
+        return keepBothTitle(base, suffix)
     }
 
     // MARK: - Shared files / Skills / Memory / MCP
@@ -658,6 +879,23 @@ class BackupImporter(
     }
 
     private fun importSkills(root: File, fileIndex: List<BackupFileIndexEntry>): CategoryReport {
+        val repository = skillRepository
+            ?: (context.applicationContext as? com.openminis.app.MinisApp)?.skillRepository
+        // [FIX-261119-A] From the first file to the registration: see
+        // SkillRepository.restoreInProgress.
+        repository?.restoreInProgress = true
+        try {
+            return importSkills(root, fileIndex, repository)
+        } finally {
+            repository?.restoreInProgress = false
+        }
+    }
+
+    private fun importSkills(
+        root: File,
+        fileIndex: List<BackupFileIndexEntry>,
+        repository: com.openminis.app.data.repository.SkillRepository?,
+    ): CategoryReport {
         val report = CategoryReport(BackupCategory.SKILLS.key)
         val dest = File(context.filesDir, "minis-global/skills")
         val files = BackupRestoreFiles.restore(root, fileIndex, BackupCategory.SKILLS, dest) { path ->
@@ -665,20 +903,48 @@ class BackupImporter(
             else File(dest, path.removePrefix("skills/"))
         }
         applyFileResult(report, files)
-        // [T-android-skill-scan-parity] Register the restored skills now, as
-        // iOS does with SkillStore.reload() after its skills category. Until
-        // this change Android relied on the per-send rescan to notice them.
-        runCatching {
-            (context.applicationContext as? com.openminis.app.MinisApp)
-                ?.skillRepository?.requestReload("backup_restore", force = true)
+        // [FIX-261117-05] Register the restored skills now, and count SKILLS.
+        // This used to queue a rescan and return with every counter at zero:
+        // the scan only adds a SKILL.md that has frontmatter, so a package
+        // from an iPhone (which lists skills without one, and names them in
+        // data/skills.jsonl) restored as "done" with most skills missing, and
+        // the log said "declared 65, wrote 0" whether or not anything was lost.
+        val ids = BackupRestoreSkills.packageSkillIds(fileIndex)
+        val recorded = HashMap<String, BackupRestoreSkills.Recorded>()
+        readJsonl(File(root, "data"), "skills") { envelope ->
+            envelope.obj?.let { BackupRestoreSkills.recorded(it) }?.let { (id, record) -> recorded[id] = record }
+        }
+        // [FIX-261119-A] Skills the package lists but holds no SKILL.md for.
+        applyAbsentSkills(report, BackupRestoreSkills.absentSkills(ids, recorded))
+        if (repository == null) {
+            AppLogger.warning(TAG, "[Restore] skills: the skill store is not available; ${ids.size} skill(s) left to the next scan")
+            return report
+        }
+        val registration = try {
+            repository.registerRestoredSkills(ids, recorded)
+        } catch (e: Exception) {
+            AppLogger.error(TAG, "[Restore] skills: registering failed: ${e::class.simpleName}: ${e.message}")
+            repository.requestReload("backup_restore", force = true)
+            report.warnings += "The skills' files were restored, but adding them to the skill list failed: ${e.message}"
+            return report
+        }
+        applySkillRegistration(report, registration, ids.size, recorded)
+        registration.notRegistered.forEach { (id, reason) ->
+            AppLogger.error(TAG, "[Restore] skills: NOT in the skill list: $id ($reason)")
         }
         return report
     }
 
-    private fun importMemory(root: File): CategoryReport {
+    @androidx.annotation.VisibleForTesting
+    internal fun importMemory(root: File): CategoryReport {
         val report = CategoryReport(BackupCategory.MEMORY.key)
         val src = File(root, "data/memory")
-        if (!src.isDirectory) return report
+        if (!src.isDirectory) {
+            // [FIX-261116-B-Android] Said out loud: this is the case where a
+            // new device keeps its default Soul.
+            report.items += RestoreHistory.Item(SOUL_FILE, "absent", "the package has no data/memory folder")
+            return report
+        }
         val dest = File(context.filesDir, "minis-global/memory").apply { mkdirs() }
         val destRoot = dest.canonicalFile
         for (file in src.walkTopDown().filter { it.isFile }) {
@@ -693,10 +959,25 @@ class BackupImporter(
                 report.rejectedPaths += 1
                 continue
             }
+            val existed = out.isFile
             file.copyTo(out, overwrite = true)
             report.filesWritten += 1
             report.bytesWritten += file.length()
+            if (rel in SOUL_FILES) {
+                report.items += RestoreHistory.Item(
+                    rel, "restored",
+                    "${file.length()} bytes" + if (existed) ", replaced the copy on this device" else "",
+                )
+            }
         }
+        if (report.items.none { it.name == SOUL_FILE }) {
+            report.items += RestoreHistory.Item(SOUL_FILE, "absent", "not in the package; the Soul on this device is unchanged")
+        }
+        // [PAR-261112-01] SOUL.md was just rewritten outside SoulStore.save:
+        // re-read the name and icon the chat header draws. They were only
+        // read at launch, so a restore onto a new install kept showing the
+        // default "Minis" until the app was restarted (ref iOS 7ac75e8aa).
+        if (report.filesWritten > 0) com.openminis.app.agent.SoulStore.refreshCache(context)
         return report
     }
 
@@ -706,10 +987,33 @@ class BackupImporter(
         if (!src.isFile) return report
         val dest = File(context.filesDir, "minis-global/mcp-servers/servers.json")
         dest.parentFile?.mkdirs()
-        src.copyTo(dest, overwrite = true)
+        // [FIX-261117-05] Merge by server id and count SERVERS. The package's
+        // file used to be copied over this device's - a server only this
+        // device had was gone - and the category reported "1" for the one
+        // file, which the log then called short of the 6 servers declared.
+        val backup = runCatching { BackupFormat.json.parseToJsonElement(src.readText()).jsonObject }.getOrNull()
+        if (backup == null) {
+            report.unreadable = 1
+            report.warnings += "mcp_servers.json in the backup is not a JSON object; MCP servers were not restored"
+            return report
+        }
+        val local = dest.takeIf { it.isFile }?.let { file ->
+            runCatching { BackupFormat.json.parseToJsonElement(file.readText()).jsonObject }.getOrNull()
+        }
+        val merge = BackupRestoreSkills.mergedMcpServers(local, backup)
+        val text = MCP_JSON.encodeToString(JsonObject.serializer(), merge.merged)
+        val staged = File(dest.parentFile, ".restore-servers.json.tmp")
+        staged.writeText(text)
+        if (!staged.renameTo(dest)) {
+            dest.writeText(text)
+            staged.delete()
+        }
         report.filesWritten = 1
-        report.bytesWritten = src.length()
-        report.imported = 1
+        report.bytesWritten = text.toByteArray().size.toLong()
+        report.imported = merge.added
+        report.updated = merge.updated
+        report.skipped = merge.unchanged
+        report.declaredAccounted = merge.added + merge.updated + merge.unchanged
         return report
     }
 
@@ -734,12 +1038,22 @@ class BackupImporter(
      */
     private suspend fun importProviders(root: File): CategoryReport {
         val report = CategoryReport(BackupCategory.PROVIDERS.key)
-        val repo = app?.providerRepositoryOrNull ?: run {
+        val repo = providerRepository ?: app?.providerRepositoryOrNull ?: run {
             report.failed = "provider repository unavailable"
+            // [FIX-261116-B-Android] Named, so the record says what was lost.
+            report.items += RestoreHistory.Item("sub agents", "failed", "the provider store was not available")
             return report
         }
         val configFile = File(root, "data/provider_config.json")
-        if (!configFile.isFile) return report
+        if (!configFile.isFile) {
+            // [FIX-261116-B-Android] Sub agents do not depend on the provider
+            // file: data/sub_agents.jsonl is read even without it. Returning
+            // here used to drop every sub agent of such a package silently.
+            report.items += RestoreHistory.Item("data/provider_config.json", "absent", "providers and model groups not restored")
+            AppLogger.warning(TAG, "[Restore] providers: data/provider_config.json is not in the package")
+            restoreSubAgents(root, repo, emptyMap(), report)
+            return report
+        }
 
         val parsed = try {
             parseProviderConfigLeniently(configFile.readText())
@@ -750,6 +1064,12 @@ class BackupImporter(
             // reconstructed offline.
             AppLogger.error(TAG, "[Restore] provider_config.json unreadable: ${e::class.simpleName}: ${e.message}")
             report.warnings += providerConfigWarnings(null, e)
+            report.items += RestoreHistory.Item(
+                "data/provider_config.json", "unreadable", "${e::class.simpleName}: ${e.message}",
+            )
+            // [FIX-261116-B-Android] Still the sub agents (see above). Their
+            // model group ids are taken as written: no merge ran to remap them.
+            restoreSubAgents(root, repo, emptyMap(), report)
             return report
         }
         val config = parsed.config
@@ -766,6 +1086,9 @@ class BackupImporter(
             )
         }
 
+        // [FIX-261116-B-Android] The roster before anything is merged, to tell
+        // "restored by the provider file's merge" from "already here".
+        val agentsBefore = repo.config.value.subAgents.associate { it.id to it.updatedAt }
         val merge = repo.mergeBackupProviderConfig(config)
         // [T-backup-restore-semantics / B01] A backup group merged into a local
         // one of the same name keeps the LOCAL id; anything outside the config
@@ -803,19 +1126,7 @@ class BackupImporter(
         // in older packages; that is not an error. An Android package carries
         // them in provider_config.json as well; those merged above, so the
         // same ids come back here as "not newer" and are skipped, not doubled.
-        val agents = readJsonlList(File(root, "data"), BackupSubAgentMapping.FILE_BASE).mapNotNull { env ->
-            env.obj?.let {
-                runCatching {
-                    BackupFormat.json.decodeFromJsonElement(BackupSubAgentRecord.serializer(), it)
-                }.getOrNull()?.let { r -> BackupSubAgentMapping.fromRecord(r) }
-            }
-        }.let { BackupProviderMerge.rewriteSubAgents(it, groupIdRewrites) }
-        if (agents.isNotEmpty()) {
-            val (written, skipped) = repo.restoreBackupSubAgents(agents)
-            report.imported += written
-            report.skipped += skipped
-            AppLogger.info(TAG, "[Restore] sub agents: $written applied, $skipped skipped (local newer, unchanged or same name)")
-        }
+        restoreSubAgents(root, repo, groupIdRewrites, report, agentsBefore)
 
         // Credentials (secrets.json lives at the work root, already decrypted).
         val secrets = readSecrets(root)
@@ -836,6 +1147,14 @@ class BackupImporter(
         // After the credentials: a key the backup wrote over a different one
         // changes its instance as much as a new base URL does.
         merge.merge?.let { m ->
+            // [FIX-261031-08, GH #366] Name the providers that now appear twice.
+            for (pair in BackupProviderMerge.lookAlikes(m)) {
+                report.warnings += context.getString(
+                    com.openminis.app.R.string.restore_provider_look_alike,
+                    pair.backupLabel,
+                    pair.localLabel,
+                )
+            }
             val c = BackupProviderMerge.counts(m, config.instances.map { it.id }, credentialsWritten)
             report.imported += c.imported
             report.updated += c.updated
@@ -849,6 +1168,70 @@ class BackupImporter(
             )
         }
         return report
+    }
+
+    /**
+     * [FIX-261116-B-Android] Sub agents from `data/sub_agents.jsonl`, on their
+     * own: called with or without a readable provider_config.json.
+     *
+     * Nothing is dropped without a trace any more. A line that does not decode
+     * counts as unreadable, with a warning on the report; a record that must
+     * not be restored (the built-in, no name) is named as skipped; and every
+     * agent the merge looked at gets a line in the restore record with what
+     * happened to it.
+     */
+    private fun restoreSubAgents(
+        root: File,
+        repo: com.openminis.app.data.repository.ProviderRepository,
+        groupIdRewrites: Map<String, String>,
+        report: CategoryReport,
+        /**
+         * Id -> updatedAt of the roster before provider_config.json was merged
+         * (null when it was not merged). An Android package carries its agents
+         * in that file as well, so by the time this file is read they are
+         * already in the roster and the merge calls them "kept"; the record
+         * should say they were restored.
+         */
+        agentsBefore: Map<String, Long>? = null,
+    ) {
+        val read = BackupSubAgentMapping.readPackage(readJsonlList(File(root, "data"), BackupSubAgentMapping.FILE_BASE).map { it.obj })
+        if (read.undecodable > 0) {
+            report.unreadable += read.undecodable
+            val line = "${read.undecodable} sub agent record(s) in data/sub_agents.jsonl could not be read and were not restored"
+            report.warnings += line
+            AppLogger.warning(TAG, "[Restore] $line: ${read.undecodableReasons.joinToString("; ")}")
+            report.items += RestoreHistory.Item(
+                "data/sub_agents.jsonl", "unreadable",
+                "${read.undecodable} record(s): ${read.undecodableReasons.take(3).joinToString("; ")}",
+            )
+        }
+        for (name in read.notRestorable) {
+            report.skipped += 1
+            report.items += RestoreHistory.Item("sub agent \"$name\"", "skipped", "the built-in agent or a record without a name")
+        }
+        val agents = BackupProviderMerge.rewriteSubAgents(read.agents, groupIdRewrites)
+        if (agents.isEmpty()) {
+            if (read.undecodable == 0 && read.notRestorable.isEmpty()) {
+                report.items += RestoreHistory.Item("sub agents", "absent", "the package has no custom sub agents (data/sub_agents.jsonl)")
+            }
+            return
+        }
+        val outcomes = mutableListOf<com.openminis.app.data.model.SubAgentRoster.BackupOutcome>()
+        val (written, skipped) = repo.restoreBackupSubAgents(agents, outcomes)
+        report.imported += written
+        report.skipped += skipped
+        for (o in outcomes) {
+            val viaConfig = o.outcome == "kept" && agentsBefore != null
+            val item = when {
+                viaConfig && o.id !in agentsBefore!! ->
+                    RestoreHistory.Item("sub agent \"${o.name}\"", "restored", "from data/provider_config.json")
+                viaConfig && (repo.config.value.subAgents.firstOrNull { it.id == o.id }?.updatedAt ?: 0L) > agentsBefore!!.getValue(o.id) ->
+                    RestoreHistory.Item("sub agent \"${o.name}\"", "updated", "from data/provider_config.json")
+                else -> RestoreHistory.Item("sub agent \"${o.name}\"", o.outcome, o.reason)
+            }
+            report.items += item
+        }
+        AppLogger.info(TAG, "[Restore] sub agents: $written applied, $skipped skipped (local newer, unchanged or same name)")
     }
 
     /** [T-backup-restore-semantics / B01] Rewrite chat bindings to merged-away groups. */
@@ -896,7 +1279,7 @@ class BackupImporter(
      * to be skipped and left every restored key blank. Mirrors the iOS env-var
      * restore, which gates on the value rather than the key.
      */
-    private fun importEnvironmentVariables(root: File): CategoryReport {
+    private fun importEnvironmentVariables(root: File, overwrite: Set<String> = emptySet()): CategoryReport {
         val report = CategoryReport(BackupCategory.ENVIRONMENT_VARIABLES.key)
         val repo = app?.let { if (it.subsystemsReady()) it.envVarRepository else null } ?: run {
             report.failed = "env-var repository unavailable"
@@ -947,12 +1330,17 @@ class BackupImporter(
                 // Key already here. Fill in a missing value; never clobber one
                 // the user already has — a restore must not silently replace a
                 // live credential with an older one from the package.
+                // [FIX-261105-11] ...unless the caller named it in `overwrite`:
+                // then the value (only) is replaced; note and enabled stay.
                 val current = repo.getValue(existing.key)
-                when {
-                    !current.isNullOrEmpty() -> report.skipped += 1
-                    restored.isNullOrEmpty() -> report.skipped += 1
-                    repo.update(existing.id, existing.key, restored, existing.note) -> report.imported += 1
-                    else -> report.skipped += 1
+                when (envAction(current, restored, overwritesEnv(overwrite, existing.key))) {
+                    EnvAction.SKIP -> report.skipped += 1
+                    EnvAction.FILL ->
+                        if (repo.update(existing.id, existing.key, restored!!, existing.note)) report.imported += 1
+                        else report.skipped += 1
+                    EnvAction.OVERWRITE ->
+                        if (repo.update(existing.id, existing.key, restored!!, existing.note)) report.updated += 1
+                        else report.skipped += 1
                 }
                 continue
             }
@@ -991,6 +1379,7 @@ class BackupImporter(
         report.sizeSkippedInPackage += files.sizeSkippedInPackage
         report.notDownloadedInPackage += files.notDownloadedInPackage
         report.rejectedPaths += files.rejectedPaths
+        report.writeFailures += files.writeFailures
     }
 
     // MARK: - Package plumbing
@@ -1022,15 +1411,17 @@ class BackupImporter(
         return work
     }
 
-    private fun readFileIndex(root: File): List<BackupFileIndexEntry> {
+    private fun readFileIndex(root: File): BackupPathRules.DecodedIndex {
         val file = File(root, "files.index.jsonl")
-        if (!file.isFile) return emptyList()
-        return file.readLines().mapNotNull { line ->
-            if (line.isBlank()) null
-            else runCatching {
-                BackupFormat.json.decodeFromString(BackupFileIndexEntry.serializer(), line)
-            }.getOrNull()
+        if (!file.isFile) return BackupPathRules.DecodedIndex(emptyList(), emptyList())
+        val decoded = BackupPathRules.decodeLines(file.readLines().asSequence())
+        for ((line, reason) in decoded.rejected.take(20)) {
+            AppLogger.error(TAG, "[Restore] files.index line $line not used: ${reason.label}")
         }
+        if (decoded.rejected.isNotEmpty()) {
+            AppLogger.error(TAG, "[Restore] files.index: ${decoded.rejected.size} line(s) not used (${BackupPathRules.summary(decoded.rejected)})")
+        }
+        return decoded
     }
 
     /**
@@ -1092,7 +1483,106 @@ class BackupImporter(
     private class Envelope(val obj: JsonObject?)
 
     companion object {
+        private val MCP_JSON = kotlinx.serialization.json.Json { prettyPrint = true }
+
+        /**
+         * [FIX-261117-05] The skills category's counters, in skills: imported =
+         * new in the list, updated = here already and changed by the backup's
+         * record, skipped = here already and left as it was, unreadable =
+         * files written but the skill is not in the list - each of those is
+         * named in a notice and in the restore record.
+         */
+        internal fun applySkillRegistration(
+            report: CategoryReport,
+            registration: com.openminis.app.data.repository.SkillRepository.RestoreRegistration,
+            packageSkills: Int,
+            recorded: Map<String, BackupRestoreSkills.Recorded> = emptyMap(),
+        ) {
+            // [FIX-261119-A2] "updated" is a skill the backup changed here; one
+            // that was here and reads the same afterwards is not.
+            val overwritten = registration.alreadyKnown.filter { it in registration.overwritten }
+            report.imported += registration.added.size
+            report.updated += overwritten.size
+            report.skipped += registration.alreadyKnown.size - overwritten.size
+            report.unreadable += registration.notRegistered.size
+            report.declaredAccounted = registration.added.size + registration.alreadyKnown.size
+            // [FIX-261119-A] One line per skill in the restore record, not only
+            // the ones that failed: which came in new and where each name was
+            // taken from, and which were here already.
+            registration.added.forEach { id ->
+                report.items += RestoreHistory.Item(
+                    id, "restored",
+                    (registration.nameSources[id] ?: com.openminis.app.data.repository.SkillRepository.NameSource.DIRECTORY).label,
+                )
+            }
+            registration.alreadyKnown.forEach { id ->
+                val changed = registration.overwritten[id]
+                report.items += when {
+                    // [FIX-261119-A2] The backup wins a skill it has a record for.
+                    changed != null -> RestoreHistory.Item(id, "updated", "overwritten from backup: ${changed.joinToString(", ")}")
+                    id in recorded -> RestoreHistory.Item(id, "unchanged", "already as the backup records it; its files were rewritten")
+                    else -> RestoreHistory.Item(
+                        id, "kept",
+                        "the backup has no record for it: its name and enabled state were kept, its files were rewritten",
+                    )
+                }
+            }
+            if (registration.notRegistered.isEmpty()) return
+            val names = registration.notRegistered.map { it.first }
+            val shown = names.take(8).joinToString(", ") + if (names.size > 8) " and ${names.size - 8} more" else ""
+            report.warnings += "${names.size} of $packageSkills skill(s) had their files restored but are not in the skill list: $shown"
+            registration.notRegistered.forEach { (id, reason) ->
+                report.items += RestoreHistory.Item(id, "not registered", reason)
+            }
+        }
+
+        /**
+         * [FIX-261119-A] Skills `data/skills.jsonl` lists that the package has
+         * no SKILL.md for (the exporting device had the row and not the file,
+         * or the file was left out). Nothing can be restored for them; they
+         * are named, so a skill missing after the restore is not a mystery.
+         */
+        internal fun applyAbsentSkills(report: CategoryReport, absent: List<Pair<String, String>>) {
+            if (absent.isEmpty()) return
+            val shown = absent.take(8).joinToString(", ") { (id, name) -> if (name.isEmpty() || name == id) id else "$name ($id)" } +
+                if (absent.size > 8) " and ${absent.size - 8} more" else ""
+            report.warnings += "${absent.size} skill(s) are listed in the backup but it holds no SKILL.md for them, so they were not restored: $shown"
+            absent.forEach { (id, _) ->
+                report.items += RestoreHistory.Item(id, "absent", "the backup lists this skill but holds no SKILL.md for it")
+            }
+        }
+
+        /** [FIX-261105-11] What a restore does with an env var that already exists here. */
+        internal enum class EnvAction { SKIP, FILL, OVERWRITE }
+
+        /**
+         * [FIX-261105-11] keep_both.md §5. An empty package value never
+         * writes; an empty local value is filled (the existing repair); a set
+         * one is replaced only when [overwrite] names it and the value differs.
+         */
+        internal fun envAction(current: String?, restored: String?, overwrite: Boolean): EnvAction = when {
+            restored.isNullOrEmpty() -> EnvAction.SKIP
+            current.isNullOrEmpty() -> EnvAction.FILL
+            overwrite && current != restored -> EnvAction.OVERWRITE
+            else -> EnvAction.SKIP
+        }
+
+        /** [FIX-261105-11] Whether `env:<name>` is in [overwrite], names compared case-insensitively. */
+        internal fun overwritesEnv(overwrite: Set<String>, name: String): Boolean =
+            overwrite.any { it.startsWith("env:") && it.removePrefix("env:").equals(name, ignoreCase = true) }
+
+        /**
+         * [FIX-261105-10] "Trip" + " (from backup)"; no space before a
+         * full-width suffix ("Trip（来自备份）").
+         */
+        internal fun keepBothTitle(base: String, suffix: String): String =
+            if (suffix.startsWith("（")) base + suffix else "$base $suffix"
+
         private const val TAG = "Restore"
+
+        /** [FIX-261116-B-Android] The memory files named one by one in the restore record. */
+        private const val SOUL_FILE = "SOUL.md"
+        private val SOUL_FILES = setOf(SOUL_FILE, "SOUL.icon.png", "SOUL.user.icon.png")
 
         /**
          * The SHORT line for a category that accounted for materially less than

@@ -17,6 +17,7 @@ import com.openminis.app.data.repository.ProviderRepository
 import com.openminis.app.logging.AppLogger
 import com.openminis.app.provider.ProviderFactory
 import com.openminis.app.ui.chat.ChatViewModelStore
+import com.openminis.app.ui.chat.FolderOfferFormat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -135,8 +136,32 @@ class SessionListViewModel(
     val isInitialLoadComplete: StateFlow<Boolean> = _isInitialLoadComplete.asStateFlow()
 
     // Search
+    /**
+     * [PAR-261101-13] Whether the keyboard was up when the user left a search
+     * for one of its results; null when not coming back from one. Set on the
+     * way out and consumed once on the way back.
+     */
+    var searchKeyboardOnReturn: Boolean? = null
     val searchQuery = MutableStateFlow("")
     val isSearchActive = MutableStateFlow(false)
+
+    /**
+     * [PAR-261117-01] Quick Filter or Full Text Search, kept across launches.
+     * Changing it with a query in the field searches again (it is one of the
+     * search pipeline's inputs).
+     */
+    val searchMode = MutableStateFlow(
+        SessionSearchMode.fromKey(
+            context.getSharedPreferences("session_list_ui", Context.MODE_PRIVATE)
+                .getString(SessionSearchMode.PREF_KEY, null),
+        ),
+    )
+
+    fun setSearchMode(mode: SessionSearchMode) {
+        searchMode.value = mode
+        context.getSharedPreferences("session_list_ui", Context.MODE_PRIVATE)
+            .edit().putString(SessionSearchMode.PREF_KEY, mode.key).apply()
+    }
     val searchResults = MutableStateFlow<List<ChatSessionEntity>>(emptyList())
 
     /**
@@ -214,6 +239,14 @@ class SessionListViewModel(
      * the "group cards only show up after a moment" symptom iOS hit.
      */
     val folders = MutableStateFlow<List<FolderEntity>>(emptyList())
+
+    /**
+     * [PAR-261028-09] True once [folders] holds the database's groups. Until
+     * then the list counts no groups, and the Unread section's gate (pinned +
+     * groups > 4) must not be read: it would look closed for a moment at every
+     * cold start and drop the read rows kept across the relaunch.
+     */
+    val foldersLoaded = MutableStateFlow(false)
 
     /**
      * [T-android-groups-collapsed-on-launch] The one group that is open, or
@@ -322,6 +355,22 @@ class SessionListViewModel(
     val isSelecting = MutableStateFlow(false)
     val selectedIds = MutableStateFlow<Set<String>>(emptySet())
 
+    /**
+     * [PAR-261117-01] Folders opened in select mode (see [SelectModeFolders]).
+     * Never saved; emptied whenever select mode starts or ends, by whatever
+     * way, through the one collector in init.
+     */
+    val selectExpandedFolderIds = MutableStateFlow<Set<String>>(emptySet())
+
+    fun toggleSelectFolderFold(folderId: String) {
+        selectExpandedFolderIds.update { SelectModeFolders.afterArrowTap(it, folderId) }
+    }
+
+    /** The folder header's circle: its whole membership, shown or folded. */
+    fun toggleSelectFolder(memberIds: Collection<String>) {
+        selectedIds.update { SelectModeFolders.afterCircleTap(it, memberIds) }
+    }
+
     // Session IDs currently regenerating their titles (UI overlay)
     val regeneratingIds = MutableStateFlow<Set<String>>(emptySet())
 
@@ -390,19 +439,27 @@ class SessionListViewModel(
         // [T-android-session-grouping] Started alongside the session collector,
         // not after it — see `folders` for why ordering matters on first paint.
         viewModelScope.launch {
-            chatRepository.observeFolders().collect { folders.value = it }
+            chatRepository.observeFolders().collect {
+                folders.value = it
+                foldersLoaded.value = true
+            }
+        }
+        // [PAR-261117-01] Every visit to select mode starts with all folders folded.
+        viewModelScope.launch {
+            isSelecting.collect { selectExpandedFolderIds.value = emptySet() }
         }
         viewModelScope.launch {
-            combine(searchQuery, isSearchActive) { q, active -> q to active }
+            combine(searchQuery, isSearchActive, searchMode) { q, active, mode -> Triple(q, active, mode) }
                 .distinctUntilChanged()
-                .onEach { (q, active) ->
+                .onEach { (q, active, _) ->
                     // Flip [isSearching] true the moment a meaningful query
                     // arrives, BEFORE debounce. The trailing CircularProgress
                     // shows up immediately when the user types, hiding the
                     // small gap until the debounced search runs.
                     isSearching.value = active && q.isNotBlank()
                 }
-                .debounce(300)
+                // [PAR-261117-01] Quick Filter narrows the list on every keystroke.
+                .debounce { (_, _, mode) -> SessionQuickFilter.debounceMs(mode) }
                 // [T-session-search-latest] A newer query cancels the older one
                 // (Room's suspend raw query passes the cancellation on to
                 // SQLite). With ANY-keyword search a short or common keyword
@@ -410,7 +467,7 @@ class SessionListViewModel(
                 // message, so one query can take seconds; collected one after
                 // another, every intermediate query typed on the way ran to the
                 // end before the one the user meant.
-                .collectLatest { (q, active) ->
+                .collectLatest { (q, active, mode) ->
                     if (active && q.isNotBlank()) {
                         // [T-android-search-visible-only] One query returns each
                         // result with the line that shows why it matched (iOS
@@ -422,22 +479,13 @@ class SessionListViewModel(
                         // viewModelScope, where an uncaught SQLiteException
                         // (e.g. a row past the 2 MB CursorWindow) crashed the
                         // process on every search for that word.
-                        val started = System.nanoTime()
-                        val hits = withContext(Dispatchers.IO) {
-                            try {
-                                chatRepository.searchSessionsWithHits(q)
-                            } catch (e: android.database.sqlite.SQLiteException) {
-                                com.openminis.app.logging.AppLogger.error(
-                                    "SessionList", "[Search] query failed: ${e.javaClass.simpleName}: ${e.message}",
-                                )
-                                emptyList()
-                            }
+                        // [PAR-261117-01] Quick Filter: in memory, from what the
+                        // list holds - nothing is read from the database.
+                        val hits: List<SessionQuickFilter.Hit> = if (mode == SessionSearchMode.QUICK) {
+                            SessionQuickFilter.filter(_allSessions.value, q)
+                        } else {
+                            fullTextHits(q)
                         }
-                        com.openminis.app.logging.AppLogger.info(
-                            "SessionList",
-                            "[Search] terms=${com.openminis.app.data.repository.SessionSearch.searchTerms(q).size} " +
-                                "results=${hits.size} ms=${(System.nanoTime() - started) / 1_000_000}",
-                        )
                         // [T-search-folder-expand] A folder whose name matches brings
                         // all its members along (iOS 6b0ee14c1, any keyword).
                         val folderHits = SearchFolders.matchedFolderIds(folders.value, q)
@@ -458,6 +506,27 @@ class SessionListViewModel(
                     isSearching.value = false
                 }
         }
+    }
+
+    /** The full-text search of [q]: every message, off the main thread; a failing query is an empty result. */
+    private suspend fun fullTextHits(q: String): List<SessionQuickFilter.Hit> {
+        val started = System.nanoTime()
+        val hits = withContext(Dispatchers.IO) {
+            try {
+                chatRepository.searchSessionsWithHits(q)
+            } catch (e: android.database.sqlite.SQLiteException) {
+                com.openminis.app.logging.AppLogger.error(
+                    "SessionList", "[Search] query failed: ${e.javaClass.simpleName}: ${e.message}",
+                )
+                emptyList()
+            }
+        }
+        com.openminis.app.logging.AppLogger.info(
+            "SessionList",
+            "[Search] terms=${com.openminis.app.data.repository.SessionSearch.searchTerms(q).size} " +
+                "results=${hits.size} ms=${(System.nanoTime() - started) / 1_000_000}",
+        )
+        return hits.map { SessionQuickFilter.Hit(it.session, it.snippet) }
     }
 
     fun toggleSelect(id: String) {
@@ -506,7 +575,13 @@ class SessionListViewModel(
             // [T-android-child-session-delete-storage] One funnel: DB rows,
             // files, ViewModel, badges, running helper jobs — for the session
             // AND every hidden child session under it.
-            ids.forEach { SessionDeleter.deleteTree(context, chatRepository, it, "list-multi") }
+            // [FIX-261127-03] Announced once, as one batch.
+            val deleted = ArrayList<String>()
+            try {
+                ids.forEach { deleted += SessionDeleter.deleteTree(context, chatRepository, it, "list-multi", announce = false).deletedIds }
+            } finally {
+                com.openminis.app.data.session.SessionDeletionEvents.markDeleted(deleted)
+            }
         }
         clearSelection()
     }
@@ -655,18 +730,28 @@ class SessionListViewModel(
             throw IllegalStateException("No sub model available")
         }
 
-        // Existing groups + up to 3 member titles each, deduped by name so two
-        // offline-created "Work" folders don't both bid for the merge.
+        // Existing groups, deduped by name so two offline-created "Work"
+        // folders don't both bid for the merge.
+        // [FEAT-261104-02] Same examples as the auto-grouping offer: up to 10
+        // groups (most recently active first), up to 5 recent titles each,
+        // hand-filed before auto-filed, default titles skipped, all within
+        // FolderOfferFormat.AUTO_GROUP_EXAMPLE_CHAR_BUDGET. An empty group
+        // gets its name only.
         val folders = chatRepository.listFolders()
+        val recent = chatRepository.recentSessionTitlesByFolder()
         val seenNames = mutableSetOf<String>()
-        val folderLines = mutableListOf<String>()
-        for (f in folders) {
-            if (!seenNames.add(f.name.lowercase())) continue
-            val memberTitles = chatRepository.sessionIdsInFolder(f.id).take(3)
-                .mapNotNull { chatRepository.getSession(it)?.title }
-            val descPart = f.description?.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""
-            folderLines += "- \"${f.name}\"$descPart: ${memberTitles.joinToString(" / ")}"
-        }
+        val unique = groupPickerOrder(
+            folders,
+            recent.mapValues { it.value.activity },
+        ).filter { seenNames.add(it.name.trim().lowercase()) }
+        val (folderLines, withTitles) = FolderOfferFormat.lines(
+            unique.map { it.id },
+            unique.map { f ->
+                val descPart = f.description?.takeIf { it.isNotBlank() }?.let { " — $it" } ?: ""
+                "- \"${f.name}\"$descPart"
+            },
+            recent,
+        )
 
         // Sorted + capped at 20 for the same reason as the anchor: an unsorted
         // sample would send a different 20 sessions on each run.
@@ -685,7 +770,8 @@ class SessionListViewModel(
         }
 
         val foldersBlock = if (folderLines.isEmpty()) "The user has no folders yet."
-        else "Existing folders with sample member titles:\n${folderLines.joinToString("\n")}"
+        else "Existing folders:\n${folderLines.joinToString("\n")}" +
+            (if (withTitles > 0) "\nThe quoted titles after \"e.g.\" are recent chats already in that folder." else "")
         val prompt = buildString {
             append("The user selected these chat sessions to file into a folder:\n")
             append(sessionLines.joinToString("\n"))
@@ -814,8 +900,14 @@ class SessionListViewModel(
     fun deleteFolderWithSessions(folderId: String) {
         viewModelScope.launch {
             val memberIds = chatRepository.sessionIdsInFolder(folderId)
-            for (id in memberIds) {
-                SessionDeleter.deleteTree(context, chatRepository, id, "folder-delete")
+            // [FIX-261127-03] Announced once, as one batch.
+            val deleted = ArrayList<String>()
+            try {
+                for (id in memberIds) {
+                    deleted += SessionDeleter.deleteTree(context, chatRepository, id, "folder-delete", announce = false).deletedIds
+                }
+            } finally {
+                com.openminis.app.data.session.SessionDeletionEvents.markDeleted(deleted)
             }
             chatRepository.dissolveFolder(folderId)
             // The folder no longer exists: if it was the open one, everything
@@ -832,8 +924,32 @@ class SessionListViewModel(
         viewModelScope.launch { chatRepository.toggleFolderPin(folderId) }
     }
 
+    /**
+     * [FIX-261104-31] Name and description only: the auto-assign switch lives
+     * in the create form alone (user decision), so editing never changes it.
+     */
+    /**
+     * The Edit Group dialog's Save. [FEAT-261108-18] Name and description
+     * only: there is no per-group auto-grouping switch any more, and the
+     * stored `auto_assign` value is left as it is (older builds still read it).
+     */
     fun renameFolder(folderId: String, name: String, description: String?) {
-        viewModelScope.launch { chatRepository.renameFolder(folderId, name, description) }
+        viewModelScope.launch {
+            chatRepository.renameFolder(folderId, name, description)
+        }
+    }
+
+    /**
+     * [FEAT-261104-02] One-tap "Remove" on a chat that auto-grouping filed:
+     * back to ungrouped. Guarded in the statement, so it does nothing once
+     * the user has moved the chat by hand.
+     */
+    fun removeAutoFiled(session: ChatSessionEntity) {
+        val folderId = session.folderId ?: return
+        viewModelScope.launch {
+            val moved = chatRepository.removeAutoFiled(session.id, folderId)
+            AppLogger.info(TAG, "[Group] remove auto-filed ${session.id.take(8)} from ${folderId.take(8)} moved=$moved")
+        }
     }
 
     /**
@@ -882,7 +998,10 @@ class SessionListViewModel(
 
     fun updateTitleAndCategory(id: String, title: String, category: String?) {
         viewModelScope.launch {
-            chatRepository.updateSessionTitleAndCategory(id, title, category)
+            // [FEAT-261113-06] The user's save: a changed icon is their choice.
+            chatRepository.saveSessionTitleAndIcon(id, title, category)
+            // [FEAT-261107-09] A rename is local activity: the chat shows in Recent.
+            com.openminis.app.service.SessionUnreadStore.markActive(id)
         }
     }
 
@@ -900,6 +1019,31 @@ class SessionListViewModel(
             }
         }
     }
+
+    /**
+     * [FEAT-261113-06] "Regenerate Icon": the icon alone, from the stored
+     * conversation. The title stays, and an icon the user picked is kept
+     * without a model call. Shares Regenerate Title's busy state, so the row
+     * shows the same progress and the two cannot run on one chat at once.
+     */
+    fun regenerateIcon(id: String) {
+        if (id in regeneratingIds.value) return
+        viewModelScope.launch(Dispatchers.IO) {
+            withContext(Dispatchers.Main) { regeneratingIds.value = regeneratingIds.value + id }
+            try {
+                val outcome = runCatching { titleRegenerator.reclassifyIcon(id, origin = "manual-icon") }
+                com.openminis.app.logging.AppLogger.info(
+                    "TitleGen",
+                    "regenerateIcon session=${id.take(8)} outcome=${outcome.getOrNull()?.wire ?: "failed: ${outcome.exceptionOrNull()?.message?.take(200)}"}",
+                )
+            } finally {
+                withContext(Dispatchers.Main) { regeneratingIds.value = regeneratingIds.value - id }
+            }
+        }
+    }
+
+    /** [FEAT-261113-06] Icons of the latest sessions, for the edit sheet's "Recent" tier. */
+    suspend fun recentSessionCategories(): List<String?> = chatRepository.recentSessionCategories()
 
     /**
      * [GH#210] Generate a title for [id] purely from what is in the DB. The
@@ -942,11 +1086,16 @@ class SessionListViewModel(
                 // The new row is in the session list from here on.
                 reservedDuplicateTitles.remove(title)
             }
+            // [FIX-261105-13] (INV-261105-03 F3) The copy's own session folder,
+            // and media paths under the source's folder moved to the copy's.
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                com.openminis.app.data.SessionFolderCopy.copy(context.filesDir, id, newSession.id)
+            }
             for (msg in messages) {
                 chatRepository.appendMessage(
                     sessionId = newSession.id,
                     role = msg.role,
-                    partsJson = msg.partsJson,
+                    partsJson = com.openminis.app.backup.BackupRecordMapper.rebaseMediaPaths(msg.partsJson, id, newSession.id),
                     // [T-usage-step1] Marked copied so the Usage page does not count it twice.
                     tokenUsage = com.openminis.app.usage.StoredUsageJson.markCopied(msg.tokenUsage),
                     reasoningContent = msg.reasoningContent,
@@ -964,6 +1113,49 @@ class SessionListViewModel(
             val cfg = android.content.res.Configuration(context.resources.configuration).apply { setLocale(loc) }
             context.createConfigurationContext(cfg).getString(R.string.session_duplicate_suffix)
         }
+
+    /**
+     * [PAR-261101-19] Copies dropped files into the shared directory while the
+     * drop's permission is held, then opens a new chat in [folderId] with them
+     * in its composer. [onCopied] releases that permission. [onResult] gets the
+     * new chat's id, or null when nothing could be read or no model is set up.
+     */
+    fun importDroppedFiles(
+        folderId: String,
+        uris: List<android.net.Uri>,
+        onCopied: () -> Unit,
+        onResult: (String?) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val names = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                uris.mapNotNull(::stageDroppedFile)
+            }
+            onCopied()
+            val sessionId = if (names.isEmpty() || providerRepository.allVisibleEntries().isEmpty()) {
+                null
+            } else {
+                com.openminis.app.ui.chat.ChatViewModelStore.newChatDraftId(folderId = folderId, resume = false)
+            }
+            if (sessionId != null) com.openminis.app.share.ShareCoordinator.bufferForDraft(sessionId, names)
+            com.openminis.app.logging.AppLogger.info(
+                "FolderDrop",
+                "dropped=${uris.size} staged=${names.size} folder=${folderId.take(8)} opened=${sessionId != null}",
+            )
+            onResult(sessionId)
+        }
+    }
+
+    private fun stageDroppedFile(uri: android.net.Uri): String? = runCatching {
+        val shown = com.openminis.app.ui.chat.getFileName(context, uri) ?: "file"
+        val dir = com.openminis.app.share.SharedShareStore.sharedFileDirectory(context)
+        val name = "${java.util.UUID.randomUUID()}_${java.io.File(shown).name}"
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            java.io.File(dir, name).outputStream().use { input.copyTo(it) }
+        } ?: return null
+        name
+    }.onFailure {
+        com.openminis.app.logging.AppLogger.warning("FolderDrop", "stage failed: ${it.javaClass.simpleName}")
+    }.getOrNull()
 
     /**
      * Create a draft session ID for navigation. The actual DB record is created

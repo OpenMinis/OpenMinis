@@ -28,6 +28,9 @@ ungrouped with the default icon.
 | 13 | `update --id $S --icon ""` | 0 | `icon`="", `changed`=["icon"] |
 | 29 | `update --id $S --icon " Code "` | 0 | `icon`="code" (trimmed, case-insensitive) |
 | 27 | `update --id $S --title-auto` (`$S` has one exchange) | 0 | `title` regenerated (not "" and not the previous title); `changed` contains "title". It may also contain "icon", and "group" when `$S` was ungrouped. |
+| 30 | `update --id $S --icon bug`, then `update --id $S --icon-auto` | 0 | `icon_auto`="kept_manual", `icon`="bug", `changed`=[]; no model request is made; `title` as before |
+| 31 | `update --id $S --icon ""`, then `update --id $S --icon-auto` (`$S` has one exchange) | 0 | `icon_auto` is "changed" (`icon` is then one of the 21 keys and `changed`=["icon"]) or "no_answer"; `title` as before |
+| 32 | `update --id $S --icon-auto` again, right after a "changed" | 0 | `icon_auto` is "unchanged" when the model answers the same key; `changed`=[] |
 
 ## Reading back
 
@@ -43,10 +46,12 @@ ungrouped with the default icon.
 
 | # | Command | rc | Expected `error.code` |
 |---|---|---|---|
-| 14 | `update --id $S --icon rocket` | 2 | `invalid_icon`; the message lists the 16 keys |
+| 14 | `update --id $S --icon rocket` | 2 | `invalid_icon`; the message lists the 21 keys |
 | 15 | `update --id $S` | 2 | `invalid_arguments` (no field) |
 | 16 | `update --id $S --title ""` | 2 | `invalid_arguments` |
 | 17 | `update --id $S --title x --title-auto` | 2 | `invalid_arguments` |
+| 33 | `update --id $S --icon bug --icon-auto` | 2 | `invalid_arguments` (`--icon` with `--icon-auto`) |
+| 34 | `update --id $C --icon-auto` | 1 | `not_allowed` |
 | 18 | `update --title x` | 2 | `invalid_arguments` (no `--id`) |
 | 19 | `update --id $S --title` | 2 | `invalid_arguments` (option without a value) |
 | 20 | `update --id $S --title --group GA` | 2 | `invalid_arguments` (an option is not a value) |

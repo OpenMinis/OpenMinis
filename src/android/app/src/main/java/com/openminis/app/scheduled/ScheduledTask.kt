@@ -35,6 +35,46 @@ data class ScheduledRun(
 }
 
 /**
+ * [FEAT-261111-05] The state of a task's most recent fire, for
+ * `minis-scheduled result` (ref OpenMinis/OpenMinis#514). Written when the
+ * fire starts ([startedAt] + [sessionId]) and completed when its turn ends
+ * ([status] "done" | "failed", [finishedAt], [error]). [startedAt] is the
+ * same value as that fire's [ScheduledRun.firedAt] and its envelope's
+ * `fired`. Not the answer text: `result` reads that from the session.
+ */
+data class ScheduledLastRun(
+    val startedAt: Long,
+    val sessionId: String?,
+    val status: String? = null,
+    val finishedAt: Long? = null,
+    val error: String? = null,
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("startedAt", startedAt)
+        if (sessionId != null) put("sessionId", sessionId)
+        if (status != null) put("status", status)
+        if (finishedAt != null) put("finishedAt", finishedAt)
+        if (error != null) put("error", error)
+    }
+
+    companion object {
+        const val DONE = "done"
+        const val FAILED = "failed"
+
+        fun fromJson(o: JSONObject?): ScheduledLastRun? {
+            if (o == null || !o.has("startedAt")) return null
+            return ScheduledLastRun(
+                startedAt = o.optLong("startedAt"),
+                sessionId = if (o.has("sessionId")) o.optString("sessionId", null) else null,
+                status = if (o.has("status")) o.optString("status", null) else null,
+                finishedAt = if (o.has("finishedAt")) o.optLong("finishedAt") else null,
+                error = if (o.has("error")) o.optString("error", null) else null,
+            )
+        }
+    }
+}
+
+/**
  * [T-android-scheduled-tasks-design / T-android-scheduled-tasks-full]
  * User-defined scheduled task that fires an AI action at a configured time.
  * Counterpart to the iOS Shortcuts surface (SendPrompt / FollowUpSession /
@@ -175,6 +215,9 @@ data class ScheduledTask(
     // "Run records" menu opens a screen backed by this. Capped at
     // MAX_RUN_HISTORY by the manager when appending.
     val runHistory: List<ScheduledRun> = emptyList(),
+    // [FEAT-261111-05] The most recent fire's state; null until a fire
+    // starts on a build that records it (older fires: see [runHistory]).
+    val lastRun: ScheduledLastRun? = null,
     // [T-scheduled-task-detail] Total fires ever recorded. [runHistory] is
     // capped at MAX_RUN_HISTORY, so its size stops counting after 50; this
     // does not. null on tasks written before it existed — see [firesSoFar].
@@ -364,6 +407,7 @@ data class ScheduledTask(
             put("runHistory", JSONArray().apply { runHistory.forEach { put(it.toJson()) } })
         }
         if (fireCount != null) put("fireCount", fireCount)
+        if (lastRun != null) put("lastRun", lastRun.toJson())
         if (triggerKind != ScheduledTriggerKind.CALENDAR) put("trigger", triggerKind.name)
         if (delaySec != null) put("delaySec", delaySec)
         if (intervalSec != null) put("intervalSec", intervalSec)
@@ -413,6 +457,7 @@ data class ScheduledTask(
                 }
             } ?: emptyList(),
             fireCount = if (o.has("fireCount")) o.optInt("fireCount") else null,
+            lastRun = ScheduledLastRun.fromJson(o.optJSONObject("lastRun")),
             // An unknown value (written by a newer build) reads as CALENDAR,
             // which at worst fires on the stored time of day rather than never.
             triggerKind = runCatching {

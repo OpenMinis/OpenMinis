@@ -25,6 +25,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.openminis.app.R
+import com.openminis.app.backup.remote.BackupUrlFolderRule
 import com.openminis.app.backup.remote.RcloneBackendCatalog
 import com.openminis.app.backup.remote.RcloneRemoteStore
 import com.openminis.app.ui.components.MinisButton
@@ -126,9 +127,17 @@ internal fun DestinationDetailContent(vm: RcloneDestinationsViewModel, nav: Dest
     var testResult by remember(r) { mutableStateOf<Pair<Boolean, String?>?>(null) }
 
     val backend = RcloneBackendCatalog.backend(r.backend)
+    // [PAR-261112-01] WebDAV keeps its folder in the URL: no folder row (its
+    // browser showed the URL's folder as "/"), and the URL row shows the
+    // whole address, including a folder stored separately by an older build.
+    val folderInUrl = BackupUrlFolderRule.applies(r.backend)
     SettingsSection(
         header = stringResource(R.string.backup_dest_configuration),
-        footer = if (local) null else stringResource(R.string.backup_dest_detail_footer),
+        footer = when {
+            local -> null
+            folderInUrl -> stringResource(R.string.backup_dest_detail_footer_url_folder)
+            else -> stringResource(R.string.backup_dest_detail_footer)
+        },
     ) {
         SettingsValueRow(
             title = stringResource(R.string.backup_dest_type),
@@ -148,6 +157,7 @@ internal fun DestinationDetailContent(vm: RcloneDestinationsViewModel, nav: Dest
                 value = "/${r.path.trimStart('/')}",
             )
         } else {
+            if (!folderInUrl) {
             SettingsRow(
                 title = stringResource(R.string.backup_dest_backup_folder),
                 onClick = if (busy) null else ({ vm.browseExisting(r.name) }),
@@ -166,12 +176,18 @@ internal fun DestinationDetailContent(vm: RcloneDestinationsViewModel, nav: Dest
                     }
                 },
             )
+            }
             // What the user typed when adding it, minus the secret — and minus
             // keys no longer on the backend's form (an old SMB `share`), which
             // would state a setting that no longer has any effect.
             backend?.fields?.filter { !it.isSecret }?.forEach { f ->
                 val v = r.params[f.key]
-                if (!v.isNullOrEmpty()) SettingsValueRow(title = f.label, value = v)
+                if (!v.isNullOrEmpty()) {
+                    SettingsValueRow(
+                        title = f.label,
+                        value = if (folderInUrl && f.key == "url") BackupUrlFolderRule.url(v, r.path) else v,
+                    )
+                }
             }
         }
         if (r.createdAt > 0) {
@@ -345,7 +361,16 @@ private fun ConnectionEditor(
 
     val values = remember(remote.name) {
         mutableStateMapOf<String, String>().apply {
-            backend.fields.filter { !it.isSecret }.forEach { f -> put(f.key, remote.params[f.key].orEmpty()) }
+            backend.fields.filter { !it.isSecret }.forEach { f ->
+                // [PAR-261112-01] WebDAV opens on the full address: the URL
+                // plus any folder an older build stored separately.
+                val shown = if (f.key == "url" && BackupUrlFolderRule.applies(remote.backend)) {
+                    BackupUrlFolderRule.url(remote.params[f.key].orEmpty(), remote.path)
+                } else {
+                    remote.params[f.key].orEmpty()
+                }
+                put(f.key, shown)
+            }
         }
     }
     var secret by remember(remote.name) { mutableStateOf("") }

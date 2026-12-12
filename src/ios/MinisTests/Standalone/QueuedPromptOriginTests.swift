@@ -474,9 +474,9 @@ if [pp, vm, misc, store, models, cv3, persist].contains(where: { $0.isEmpty }) {
     check("gentle = .job origin only",
           pp.contains("let gentle: Bool = { if case .job = origin { return true } else { return false } }()"))
     check("submitProgrammaticPrompt queues with deferUntilIdle: gentle",
-          pp.contains("enqueuePrompt(silent: silent, deferUntilIdle: gentle, overrideText: text)"))
+          pp.contains("enqueuePrompt(silent: silent, deferUntilIdle: gentle, overrideText: text,"))
     check("the idle path sends the text as an argument, not via inputText",
-          pp.contains("send(overrideText: text)")
+          pp.contains("send(overrideText: text, overrideAttachments: readyAttachments)")
               && !pp.split(separator: "\n").contains { $0.trimmingCharacters(in: .whitespaces) == "inputText = text" })
     // [T-scheduled-preempt] The gap rule moved into QueueDeliveryPlanner: a
     // non-deferred prompt still interrupts; a scheduled fire may enter only
@@ -486,7 +486,7 @@ if [pp, vm, misc, store, models, cv3, persist].contains(where: { $0.isEmpty }) {
           && vm.contains("if let gapTake, gapTake.scheduledJobId == nil || stopReason == .toolUse {"))
     check("QueuedPrompt carries deferUntilIdle", models.contains("var deferUntilIdle: Bool = false"))
     check("enqueuePrompt clears the draft only for the composer's own send",
-          misc.contains("let usingComposer = overrideText == nil") && misc.contains("if usingComposer { inputText = \"\" }"))
+          misc.contains("let usingComposer = overrideText == nil") && misc.contains("if usingComposer { inputText = \"\"; attachments = [] }"))
     // [T-bridge-to-reminder]
     check("no assistant bridge row is written any more",
           !vm.contains("AgentMessage(role: .assistant, parts: [.text(bridgeText)])")

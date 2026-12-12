@@ -1,5 +1,4 @@
 import Foundation
-import UIKit
 import Darwin.Mach
 
 private let logger = AppLogger(category: "BrowserResourceMonitor")
@@ -154,14 +153,7 @@ final class BrowserResourceMonitor {
     /// actor; callers are already `@MainActor` and this avoids the hop that
     /// reading `UIApplication.shared.applicationState` would otherwise require.
     func snapshot() -> Snapshot {
-        let state = UIApplication.shared.applicationState
-        let stateName: String
-        switch state {
-        case .active: stateName = "active"
-        case .inactive: stateName = "inactive"
-        case .background: stateName = "background"
-        @unknown default: stateName = "unknown"
-        }
+        let stateName = AppLifecycle.stateName
 
         let thermal: String
         switch ProcessInfo.processInfo.thermalState {
@@ -174,9 +166,9 @@ final class BrowserResourceMonitor {
 
         // UIKit returns a huge sentinel when we're not actually in a background
         // task; reporting "1.79e+308s left" would be noise.
-        let rawRemaining = UIApplication.shared.backgroundTimeRemaining
+        let rawRemaining = AppLifecycle.backgroundTimeRemaining
         let remaining: TimeInterval? =
-            (state == .background && rawRemaining < 24 * 60 * 60) ? rawRemaining : nil
+            (stateName == "background" && rawRemaining < 24 * 60 * 60) ? rawRemaining : nil
 
         return Snapshot(
             appState: stateName,
@@ -365,10 +357,10 @@ final class BrowserResourceMonitor {
     private func observeLifecycle() {
         let center = NotificationCenter.default
         let transitions: [(Notification.Name, String)] = [
-            (UIApplication.didEnterBackgroundNotification, "didEnterBackground"),
-            (UIApplication.willEnterForegroundNotification, "willEnterForeground"),
-            (UIApplication.didBecomeActiveNotification, "didBecomeActive"),
-            (UIApplication.willResignActiveNotification, "willResignActive"),
+            (AppLifecycle.didEnterBackground, "didEnterBackground"),
+            (AppLifecycle.willEnterForeground, "willEnterForeground"),
+            (AppLifecycle.didBecomeActive, "didBecomeActive"),
+            (AppLifecycle.willResignActive, "willResignActive"),
         ]
         for (name, label) in transitions {
             let token = center.addObserver(forName: name, object: nil, queue: .main) { _ in
@@ -380,7 +372,7 @@ final class BrowserResourceMonitor {
         }
 
         memoryWarningObserver = center.addObserver(
-            forName: UIApplication.didReceiveMemoryWarningNotification,
+            forName: AppLifecycle.didReceiveMemoryWarning,
             object: nil,
             queue: .main
         ) { _ in
@@ -444,7 +436,7 @@ final class BrowserResourceMonitor {
     /// Remaining allocation budget before *this* process is jetsammed (MB).
     /// Scoped to us; WebContent has its own independent budget we cannot read.
     private static func appAvailableMemoryMB() -> Int {
-        Int(os_proc_available_memory()) / (1024 * 1024)
+        DeviceInfo.availableMemory / (1024 * 1024)
     }
 
     /// Sum of per-thread CPU for this process (%). 100.0 == one saturated core.

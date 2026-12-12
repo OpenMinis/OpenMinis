@@ -2,6 +2,7 @@ package com.openminis.app.service
 
 import android.app.NotificationManager
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import android.util.Log
 
@@ -110,4 +111,58 @@ object DynamicIslandSupport {
      */
     fun isDynamicIslandActive(context: Context, userEnabled: Boolean): Boolean =
         userEnabled && isDynamicIslandCapable(context)
+
+    /**
+     * [FIX-261031-05, GH #238] Why Live Updates cannot be used, so the
+     * settings screen can say which condition failed instead of one sentence
+     * for both. A vivo OriginOS 6 phone on Android 16 reported "this device
+     * doesn't support it" with no hint that it might be a per-app grant.
+     */
+    enum class Unavailable {
+        /** Below Android 16: the API does not exist; nothing the user can do. */
+        OS_TOO_OLD,
+
+        /**
+         * Android 16+, but the system does not let this app post promoted
+         * notifications: the per-app Live Updates switch is off, or the ROM
+         * (some OEM builds) does not offer the surface to third-party apps.
+         * The platform does not tell the two apart.
+         */
+        NOT_ALLOWED,
+    }
+
+    /** `null` when Live Updates can be used right now. */
+    fun unavailableReason(context: Context): Unavailable? =
+        unavailableReason(Build.VERSION.SDK_INT) { isDynamicIslandCapable(context) }
+
+    /** The decision itself, apart from the platform calls, for tests. */
+    internal fun unavailableReason(sdkInt: Int, capable: () -> Boolean): Unavailable? = when {
+        sdkInt < Build.VERSION_CODES.BAKLAVA -> Unavailable.OS_TOO_OLD
+        capable() -> null
+        else -> Unavailable.NOT_ALLOWED
+    }
+
+    /**
+     * Opens the system page for this app's Live Updates grant
+     * (`Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS`, API 36), or the
+     * app's notification settings when a ROM does not handle that action.
+     * The action is spelled out as a string so the call compiles against the
+     * same SDK either way; it is only reached on API 36+.
+     */
+    fun openPromotionSettings(context: Context) {
+        val promotion = Intent("android.settings.APP_NOTIFICATION_PROMOTION_SETTINGS")
+            .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val notifications = Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+            .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        for (intent in listOf(promotion, notifications)) {
+            try {
+                context.startActivity(intent)
+                return
+            } catch (t: Throwable) {
+                Log.w(TAG, "cannot open ${intent.action}: ${t.message}")
+            }
+        }
+    }
 }

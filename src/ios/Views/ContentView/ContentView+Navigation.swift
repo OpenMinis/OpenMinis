@@ -199,6 +199,7 @@ extension ContentView {
         }
         if isWideLayout {
             openSession(newId)
+            closeListDrawerForNewChat()
         } else {
             commitNavigationPath(NavigationPath([newId]))
             currentStackSessionId = newId
@@ -252,6 +253,7 @@ extension ContentView {
         let newId = Self.makeNewSessionId()
         if isWideLayout {
             openSession(newId)
+            closeListDrawerForNewChat()
         } else {
             commitNavigationPath(NavigationPath([newId]))
             currentStackSessionId = newId
@@ -410,6 +412,9 @@ extension ContentView {
                          file: String = #fileID, line: Int = #line) {
         if isWideLayout {
             openSession(id)
+            // [FIX-261026-09] Every caller with a new-chat id is a new-chat
+            // button; the list drawer closes for it as for a row tap.
+            if Self.isNewSessionId(id) { closeListDrawerForNewChat() }
             return
         }
         searchFocused = false
@@ -423,6 +428,38 @@ extension ContentView {
     }
 
     /// Opens a session in the appropriate layout mode.
+    /// [FIX-261025-15] The window has just become two columns: if no chat is
+    /// selected for the detail column but one is open on the one-column
+    /// stack, select it there.
+    ///
+    /// The two layouts keep their open chat in different places -
+    /// `selectedSessionId` (detail column) and `navigationPath` /
+    /// `currentStackSessionId` (stack) - and `openSession` writes only the
+    /// one `isWideLayout` names at that moment. The launch task restores the
+    /// launch-screen chat (Last chat / New chat / Automatic) through
+    /// `openSession`; when that ran while the window was still one column -
+    /// a launch in the background (the stack push is then deferred until
+    /// the app is active), or a first layout pass before the size class
+    /// settled - the chat went onto the stack, the window then came up in two
+    /// columns, and the detail column showed "No Conversation Selected" with
+    /// the Launch screen set to Last chat. Unfolding iPhone Duo with a chat
+    /// open had the same gap. The stack path itself is left alone.
+    ///
+    /// Only a chat the split view can show: a new-chat draft or a session in
+    /// the list (not a deleted one, not a remote device's - the detail column
+    /// opens local sessions only). Otherwise the detail stays empty.
+    func adoptStackSessionIntoSplit() {
+        guard selectedSessionId == nil, let id = currentStackSessionId else { return }
+        guard Self.isNewSessionId(id) || sessions.contains(where: { $0.id == id }) else {
+            draftLog.info("🔑DRAFT adoptStackSessionIntoSplit skip id=\(id) (not a local session)")
+            return
+        }
+        draftLog.info("🔑DRAFT adoptStackSessionIntoSplit id=\(id)")
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        withTransaction(tx) { openSession(id) }
+    }
+
     func openSession(_ id: String, file: String = #fileID, line: Int = #line) {
         draftLog.info("🔑DRAFT openSession id=\(id) isWide=\(isWideLayout) prevSel=\(selectedSessionId ?? "nil") prevReal=\(newSessionRealId ?? "nil") prevDraft=\(activeDraftId ?? "nil")")
         // Dismiss keyboard when navigating to a session

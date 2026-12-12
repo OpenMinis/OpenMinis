@@ -393,6 +393,64 @@ final class SyncCore {
         }
     }
 
+    /// The outbound batch for `dirty`: each upsert built by its type's
+    /// hydrator, each delete as its id. A registered builder that returns nil
+    /// (the local row is gone, or it is not to be uploaded - a provider kept
+    /// on this device) clears that dirty row; an unregistered type keeps it.
+    /// `sendNow` sends what this returns; the MinisMac local-only self-test
+    /// runs it on its own dirty rows.
+    func assembleOutbound(_ dirty: [ChatStore.DirtyRecord]) async -> SyncOutboundBatch {
+        // Build a PortableRecord for every dirty row whose recordType is
+        // registered. Records the registry doesn't recognize are left in
+        // the dirty table — a future build (with that type registered)
+        // will pick them up.
+        let registry = SyncableTypeRegistry.shared
+        var batchRecords: [PortableRecord] = []
+        var batchDeletes: [SyncRecordID] = []
+
+        for row in dirty {
+            guard let metadata = registry.metadata(for: row.recordType) else {
+                continue
+            }
+            let recordId = SyncRecordID(type: row.recordType, id: row.recordId)
+            if row.operation == "delete" {
+                batchDeletes.append(recordId)
+                _ = metadata
+                if row.recordType == "Message" {
+                    logger.warning("[EditSync] [SyncCore] queued delete tombstone Message id=\(row.recordId.prefix(8)) — will be sent to iCloud")
+                }
+                continue
+            }
+            // Build via the type's owner — SyncCore doesn't know how to
+            // hydrate a SyncedX from local SQLite (that's per-type
+            // ChatStore work). We delegate to a hydrator registered per
+            // recordType (see `SyncCoreHydrators`).
+            if let portable = await SyncCoreHydrators.shared.buildPortable(
+                recordType: row.recordType, id: row.recordId
+            ) {
+                batchRecords.append(portable)
+            }
+            // If buildPortable returned nil there are two distinct cases:
+            //   (a) no builder is registered for this recordType — KEEP
+            //       the dirty row so a future patch with a registered
+            //       builder can pick it up. Clearing it here would lose
+            //       data silently (audit C3).
+            //   (b) builder is registered but returned nil — local row
+            //       is gone, clear the dirty so we don't loop trying to
+            //       rebuild a missing record.
+            else if !SyncCoreHydrators.shared.hasBuilder(recordType: row.recordType) {
+                logger.warning("[SyncSchema] noBuilderForType: \(row.recordType):\(row.recordId.prefix(8)) — keeping dirty for future builder")
+            } else {
+                // [FIX-261107-04] Not always "no local row": a builder also
+                // returns nil for a version it will not upload (oversized file,
+                // local-only provider, empty memory day); each says why itself.
+                logger.info("[SyncCore] dropping stale dirty: \(row.recordType):\(row.recordId.prefix(8)) (builder returned nil: row gone or not uploadable)")
+                await ChatStore.shared.clearDirtyRecord(recordName: "\(row.recordType):\(row.recordId)")
+            }
+        }
+        return SyncOutboundBatch(records: batchRecords, deletes: batchDeletes)
+    }
+
     /// Immediately push everything in the dirty table, fanning out to
     /// every transport. Returns when all transports have completed (or
     /// errored).
@@ -442,51 +500,7 @@ final class SyncCore {
             return
         }
 
-        // Build a PortableRecord for every dirty row whose recordType is
-        // registered. Records the registry doesn't recognize are left in
-        // the dirty table — a future build (with that type registered)
-        // will pick them up.
-        let registry = SyncableTypeRegistry.shared
-        var batchRecords: [PortableRecord] = []
-        var batchDeletes: [SyncRecordID] = []
-
-        for row in dirty {
-            guard let metadata = registry.metadata(for: row.recordType) else {
-                continue
-            }
-            let recordId = SyncRecordID(type: row.recordType, id: row.recordId)
-            if row.operation == "delete" {
-                batchDeletes.append(recordId)
-                _ = metadata
-                if row.recordType == "Message" {
-                    logger.warning("[EditSync] [SyncCore] queued delete tombstone Message id=\(row.recordId.prefix(8)) — will be sent to iCloud")
-                }
-                continue
-            }
-            // Build via the type's owner — SyncCore doesn't know how to
-            // hydrate a SyncedX from local SQLite (that's per-type
-            // ChatStore work). We delegate to a hydrator registered per
-            // recordType (see `SyncCoreHydrators`).
-            if let portable = await SyncCoreHydrators.shared.buildPortable(
-                recordType: row.recordType, id: row.recordId
-            ) {
-                batchRecords.append(portable)
-            }
-            // If buildPortable returned nil there are two distinct cases:
-            //   (a) no builder is registered for this recordType — KEEP
-            //       the dirty row so a future patch with a registered
-            //       builder can pick it up. Clearing it here would lose
-            //       data silently (audit C3).
-            //   (b) builder is registered but returned nil — local row
-            //       is gone, clear the dirty so we don't loop trying to
-            //       rebuild a missing record.
-            else if !SyncCoreHydrators.shared.hasBuilder(recordType: row.recordType) {
-                logger.warning("[SyncSchema] noBuilderForType: \(row.recordType):\(row.recordId.prefix(8)) — keeping dirty for future builder")
-            } else {
-                logger.info("[SyncCore] dropping stale dirty: \(row.recordType):\(row.recordId.prefix(8)) (no local row)")
-                await ChatStore.shared.clearDirtyRecord(recordName: "\(row.recordType):\(row.recordId)")
-            }
-        }
+        let batch = await assembleOutbound(dirty)
 
         // [T-sync-message-resurrection] Remember which operation each
         // record was sent with, so an ack only clears the dirty row if it
@@ -494,7 +508,6 @@ final class SyncCore {
         var sentOps: [String: String] = [:]
         for row in dirty { sentOps["\(row.recordType):\(row.recordId)"] = row.operation }
 
-        let batch = SyncOutboundBatch(records: batchRecords, deletes: batchDeletes)
         guard !batch.records.isEmpty || !batch.deletes.isEmpty else {
             return
         }
@@ -738,7 +751,10 @@ final class SyncCore {
         inboundTail = Task { @MainActor [weak self] in
             // [T-icloud-inbound-serial-apply] Wait for every earlier batch.
             await previous?.value
-            var applied = 0, skipped = 0, blocked = 0, ownEcho = 0
+            var applied = 0, skipped = 0, blocked = 0, ownEcho = 0, unchanged = 0
+            // [T-sync-reload-scope] Which conversations' messages this batch
+            // touched, carried on .cloudSyncDidFetchChanges.
+            var scope = CloudSyncChangeScope()
             // [T-icloud-sync-tier1-parents-first] Apply parents before
             // children. A batch arrives in server order, and a session's
             // MessageV2 records routinely precede its SessionV2 in the same
@@ -809,8 +825,15 @@ final class SyncCore {
                             logger.debug("[SyncSchema] unknownFields (first-seen, further occurrences suppressed): type=\(record.id.type) keys=\(record.unknownFields.keys.sorted())")
                         }
                     }
-                    await SyncCoreHydrators.shared.mergeRemote(record)
+                    // [T-sync-apply-idempotent] A record that changed nothing
+                    // locally is not "applied": it neither counts toward the
+                    // notification nor marks its session as changed.
+                    guard await SyncCoreHydrators.shared.mergeRemote(record) == .applied else {
+                        unchanged += 1
+                        continue
+                    }
                     applied += 1
+                    scope.noteApplied(type: record.id.type, sessionId: CloudSyncChangeScope.sessionId(of: record))
                 }
                 i = end
                 // Yield so the main thread can run UI / scrolling / SwiftUI
@@ -835,8 +858,9 @@ final class SyncCore {
                 }
                 await SyncCoreHydrators.shared.applyRemoteDeletion(deleteId)
                 applied += 1
+                scope.noteDeleted(type: deleteId.type)
             }
-            logger.info("[SyncCore] inbound from \(transport): applied=\(applied) skipped=\(skipped) blocked=\(blocked) ownEcho=\(ownEcho)")
+            logger.info("[SyncCore] inbound from \(transport): applied=\(applied) unchanged=\(unchanged) skipped=\(skipped) blocked=\(blocked) ownEcho=\(ownEcho)")
             // Wake up any AIChatViewModel currently rendering an affected
             // session so it can `reloadMessagesFromDB`. Without this, the
             // SQLite rows landed but the on-screen messages array stays
@@ -850,8 +874,14 @@ final class SyncCore {
             // this notification only fires for genuinely new peer
             // changes — no more reload thrash from our own writes
             // round-tripping through fetchRecentV2.
-            if applied > 0 {
-                NotificationCenter.default.post(name: .cloudSyncDidFetchChanges, object: nil)
+            //
+            // [T-sync-reload-scope] userInfo says which sessions' messages
+            // changed, so a conversation reloads only for its own (see
+            // CloudSyncChangeScope.shouldReload). The session list still
+            // refreshes on every post.
+            if SyncMergeOutcome.shouldNotify(applied: applied) {
+                NotificationCenter.default.post(name: .cloudSyncDidFetchChanges, object: nil,
+                                                userInfo: scope.userInfo)
             }
             // [T-icloud-sync-tier1-cursor-after-apply] Every record above is
             // now written (or deliberately skipped). Tell the transport so it
@@ -1017,3 +1047,56 @@ final class SyncCore {
         logger.info("[SyncCore] file-tracker → markDirty: sessions=\(snapshot.count) files=\(totalFiles) (upsert=\(totalUpsert) delete=\(totalDelete)) sample=\(sampleStr) — these will be pushed in this cycle")
     }
 }
+
+// BEGIN CloudSyncChangeScope
+/// [T-sync-reload-scope] What an inbound batch changed, as far as an open
+/// conversation cares: the sessions whose messages or compact markers were
+/// written. Field logs 2026-10-13: every inbound batch posted
+/// .cloudSyncDidFetchChanges with no detail, so the open conversation
+/// reloaded and decoded all of its messages (2048 rows) for batches that held
+/// only provider model entries or session files - ~10,700 reloads, ~630 CPU s
+/// in a day, every one ending "hashSame=true".
+struct CloudSyncChangeScope {
+    static let messagesChangedKey = "cloudSync.messagesChanged"   // Bool
+    static let sessionIdsKey = "cloudSync.sessionIds"             // [String]
+    /// A message-level change whose session is not known (a delete carries
+    /// only the record id): every conversation must check itself.
+    static let unscopedKey = "cloudSync.unscopedMessageChange"    // Bool
+
+    static let messageTypes: Set<String> = ["MessageV2", "CompactMarkerV2", "Message", "CompactMarker"]
+
+    private(set) var sessionIds: Set<String> = []
+    private(set) var unscoped = false
+
+    static func sessionId(of record: PortableRecord) -> String? {
+        if case .string(let s) = record.fields["sessionId"] ?? .null { return s }
+        return nil
+    }
+
+    mutating func noteApplied(type: String, sessionId: String?) {
+        guard Self.messageTypes.contains(type) else { return }
+        if let sessionId, !sessionId.isEmpty { sessionIds.insert(sessionId) } else { unscoped = true }
+    }
+
+    mutating func noteDeleted(type: String) {
+        if Self.messageTypes.contains(type) { unscoped = true }
+    }
+
+    var userInfo: [String: Any] {
+        [Self.messagesChangedKey: unscoped || !sessionIds.isEmpty,
+         Self.sessionIdsKey: Array(sessionIds),
+         Self.unscopedKey: unscoped]
+    }
+
+    /// Whether the conversation `sessionId` should reload its messages for a
+    /// .cloudSyncDidFetchChanges carrying `userInfo`. A post without this
+    /// userInfo (v1 engine, backup import, debug RPC) reloads, as before.
+    static func shouldReload(sessionId: String, userInfo: [AnyHashable: Any]?) -> Bool {
+        guard let info = userInfo, let changed = info[messagesChangedKey] as? Bool else { return true }
+        guard changed else { return false }
+        if (info[unscopedKey] as? Bool) == true { return true }
+        guard let ids = info[sessionIdsKey] as? [String] else { return true }
+        return ids.contains { $0.caseInsensitiveCompare(sessionId) == .orderedSame }
+    }
+}
+// END CloudSyncChangeScope

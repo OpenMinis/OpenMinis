@@ -64,7 +64,7 @@ class EmptyTurnThisTurnTest {
         assertFalse(noToolExit.contains("val hasVisibleContent"))
         assertTrue(noToolExit.contains("val turnHasText = EmptyTurnRecovery.turnHasText(turnText, allToolBlocks, turnStartBlockIndex)"))
         // [T-user-ask-deferred] A deferred card shown this run counts as this turn's answer.
-        assertTrue(noToolExit.contains("hasText = turnHasText || deferredAskShown,"))
+        assertTrue(noToolExit.contains("hasText = turnHasText || deferredAskShown || silentAfterAnsweredNudge,"))
         assertTrue("a partial reply is one THIS turn wrote",
             noToolExit.contains("if (turnFinishReason == null && turnHasText && !closingRequestDue) {"))
     }

@@ -58,8 +58,11 @@ fun SharedFoldersScreen(
             TopAppBar(
                 title = { Text(stringResource(R.string.shared_folders_title)) },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
+                    // [FEAT-261103-01] Not beside the settings list on a pad.
+                    if (com.openminis.app.ui.navigation.settingsBackShown()) {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
+                        }
                     }
                 },
             )

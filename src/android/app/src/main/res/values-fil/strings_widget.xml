@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-WIDGET-V1-ANDROID] Home-screen widgets. -->
+<resources>
+    <string name="widget_chats_name">Mga Chat</string>
+    <string name="widget_chats_desc">Ang mga kamakailang chat mo, isang tap lang</string>
+    <string name="widget_quick_name">Mga Mabilisang Aksyon</string>
+    <string name="widget_empty">Wala pang chat. I-tap ang + para magsimula.</string>
+    <string name="widget_updated_ago">Na-update %1$s</string>
+    <string name="widget_voice">Boses</string>
+    <string name="widget_camera">Camera</string>
+    <string name="widget_hide_content_title">Itago ang Nilalaman ng Chat sa mga Widget</string>
+    <string name="widget_hide_content_footer">Mga pamagat lang ng chat ang ipinapakita ng mga widget sa home screen, walang preview ng mensahe.</string>
+    <!-- [FEAT-WIDGET-V1.5-ANDROID] Usage & Balance widget. -->
+    <string name="widget_usage_name">Paggamit at Balanse</string>
+    <string name="widget_usage_desc">Paggamit ng token, o ang balanse ng isang provider</string>
+    <string name="widget_usage_all_providers">Lahat ng Provider</string>
+    <string name="widget_usage_no_balance">Wala pang data ng balanse</string>
+    <string name="widget_usage_no_balance_hint">Mga provider lang na na-load na ng Minis ang balanse ang mapipili. Buksan ang isang provider sa Minis para i-load ang balanse nito. Hindi kailanman kumokonekta sa internet ang widget nang mag-isa.</string>
+    <string name="widget_usage_items">Mga Ipapakita</string>
+    <!-- [FEAT-WIDGET-V2-ANDROID] Chats widget: content types and scope. -->
+    <string name="widget_unfinished">Hindi Tapos</string>
+    <string name="widget_all_chats">Lahat ng Chat</string>
+    <string name="widget_unfinished_empty">Walang naghihintay sa iyo</string>
+    <string name="widget_pinned_empty">Walang naka-pin na chat</string>
+    <!-- [FEAT-WIDGET-USAGE-POLISH-ANDROID] After the change figure on the usage widget. -->
+    <string name="widget_usage_vs_previous">kumpara sa nakaraang panahon</string>
+</resources>

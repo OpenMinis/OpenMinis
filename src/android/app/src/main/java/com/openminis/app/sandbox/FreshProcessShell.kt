@@ -87,7 +87,11 @@ internal class FreshProcessShell(
             return@withContext Pair("[Cancelled]", CANCELLED_EXIT)
         }
 
-        val output = StringBuilder()
+        // [FIX-261027-18] Head and tail only, never the whole output: see
+        // HeadTailCapture. Its text is what sanitize's pre-trim kept before.
+        val output = HeadTailCapture()
+        val lines = lineCallback?.let { ShellLineFeeder(callback = it) }
+        val overflowed = java.util.concurrent.atomic.AtomicBoolean(false)
 
         // [T-android-fresh-stderr-drain] Debug builds keep stderr on its own
         // pipe (see spawn); it MUST be read, or a command that writes 64 KB to
@@ -159,9 +163,10 @@ internal class FreshProcessShell(
         val lastReadAt = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis())
         val closedOnStatus = java.util.concurrent.atomic.AtomicBoolean(false)
         val monitor = kotlinx.coroutines.GlobalScope.launch(Dispatchers.IO) {
+            val monitorStartedAt = System.currentTimeMillis()
             while (!statusFile.exists()) {
                 if (readEof.get()) return@launch
-                kotlinx.coroutines.delay(STATUS_POLL_MS)
+                kotlinx.coroutines.delay(statusPollMs(System.currentTimeMillis() - monitorStartedAt))
             }
             val seenAt = System.currentTimeMillis()
             while (!readEof.get()) {
@@ -193,10 +198,20 @@ internal class FreshProcessShell(
                 lastReadAt.set(System.currentTimeMillis())
                 val text = String(buf, 0, n)
                 output.append(text)
-                lineCallback?.let { feedLines(text, it) }
+                lines?.feed(text)
             }
             readEof.set(true)
             resolveExitCode(process, statusFile, closedOnStatus.get())
+        } catch (oom: OutOfMemoryError) {
+            // [FIX-261027-18] Last resort. The capture and the line feeder are
+            // bounded, so this should no longer happen here; if the heap is
+            // exhausted anyway, stop the command and give the model a reason
+            // instead of taking the whole app down with the conversation.
+            overflowed.set(true)
+            readEof.set(true)
+            killCommand(process, readEof)
+            Log.e(TAG, "[$sessionId] out of memory after ${output.length} chars of output; command killed")
+            OUTPUT_OVERFLOW_EXIT
         } catch (e: Exception) {
             // A read that fails because the watchdog, Stop or the completion
             // monitor closed the stream is the expected path, not an error.
@@ -216,7 +231,7 @@ internal class FreshProcessShell(
         val stderrWait = if (closedOnStatus.get()) STDERR_SETTLE_MS else STDERR_DRAIN_WAIT_MS
         if (closedOnStatus.get()) runCatching { process.outputStream.close() }
         stderrDrain?.finish(stderrWait)?.takeIf { it.isNotEmpty() }?.let { err ->
-            if (output.isNotEmpty() && output.last() != '\n') output.append('\n')
+            if (output.isNotEmpty() && output.lastOrNull() != '\n') output.append('\n')
             output.append(err)
         }
 
@@ -225,29 +240,43 @@ internal class FreshProcessShell(
         runCatching { statusFile.delete() }
         runCatching { File(statusFile.path + ".pid").delete() }
 
+        outputChars = output.length
+
+        if (overflowed.get()) {
+            return@withContext Pair(outputOverflowNotice(output.length), OUTPUT_OVERFLOW_EXIT)
+        }
+
+        // The notice goes through the capture so the result is the same
+        // head/tail cut of "<output>\n<notice>" that sanitize used to make.
         if (stopped) {
             // A user-initiated Stop is not a timeout: it must not be reported
             // as 124, which the agent loop treats as "the command exceeded its
             // budget" and may retry.
-            val partial = output.toString()
             val notice = "[Cancelled]"
             return@withContext Pair(
-                if (partial.isBlank()) notice else "$partial\n$notice",
+                if (output.isBlank()) notice else output.append("\n$notice").toString(),
                 CANCELLED_EXIT,
             )
         }
 
         if (timedOut.get()) {
-            val partial = output.toString()
             val notice = "[Command timed out after ${timeout / 1000}s]"
             return@withContext Pair(
-                if (partial.isBlank()) notice else "$partial\n$notice",
+                if (output.isBlank()) notice else output.append("\n$notice").toString(),
                 124,
             )
         }
 
         Pair(output.toString(), exitCode)
     }
+
+    /**
+     * [FIX-261027-18] Characters the last [execute] read, all of them - its
+     * returned text is cut to HeadTailCapture's head and tail.
+     */
+    @Volatile
+    var outputChars: Long = 0L
+        private set
 
     /** Build the argv and environment, mirroring PersistentShell.startProcess. */
     private fun spawn(command: String, envVars: Map<String, String>, statusGuestPath: String): Process {
@@ -295,6 +324,8 @@ internal class FreshProcessShell(
 
         val env = pb.environment()
         env["PROOT_TMP_DIR"] = PRootKernel.getProotTmpDir(context).absolutePath
+        // [FIX-261030-14] proot's seccomp evidence goes to a file, not stderr.
+        ProotSeccompDiag.applyEnv(env, stderrSeparated = SEPARATE_STDERR)
         if (PRootKernel.nativeLibDir.isNotEmpty()) env["LD_LIBRARY_PATH"] = PRootKernel.nativeLibDir
         if (PRootKernel.prootLoaderPath.isNotEmpty()) env["PROOT_LOADER"] = PRootKernel.prootLoaderPath
         if (PRootKernel.prootLoader32Path.isNotEmpty()) env["PROOT_LOADER_32"] = PRootKernel.prootLoader32Path
@@ -312,8 +343,12 @@ internal class FreshProcessShell(
         // than `export` lines written to a shared stdin — one more thing the
         // warm path had to do that this one does not.
         for ((k, v) in envVars) env[k] = v
+        // [DOC-261106-05] After the user's variables: the manual stays read-only.
+        MinisManual.applyReadOnlyEnv(env)
+        // [FEAT-261121-06] Likewise last: the delete guard cannot be switched off from the guest's side.
+        com.openminis.app.fileguard.FileGuardWiring.applyEnv(env)
         if (useNoSeccomp) {
-            env[SeccompFallbackPolicy.NO_SECCOMP_ENV] = SeccompFallbackPolicy.NO_SECCOMP_VALUE
+            SeccompFallbackPolicy.applyNoSeccomp(env)
         }
         // [T-shell-stall-yes-head] SIGPIPE unblocked in the child; see SpawnSignalMask.
         return SpawnSignalMask.start(pb)
@@ -520,19 +555,6 @@ internal class FreshProcessShell(
         return out
     }
 
-    private var lineBuffer = StringBuilder()
-
-    /** Emit whole lines to [callback], holding a partial trailing line. */
-    private fun feedLines(text: String, callback: (String) -> Unit) {
-        lineBuffer.append(text)
-        var idx = lineBuffer.indexOf("\n")
-        while (idx >= 0) {
-            callback(lineBuffer.substring(0, idx))
-            lineBuffer.delete(0, idx + 1)
-            idx = lineBuffer.indexOf("\n")
-        }
-    }
-
     companion object {
         /**
          * [T-android-shell-process-budget] Leads the output when the process
@@ -540,6 +562,19 @@ internal class FreshProcessShell(
          * may queue the command and retry it.
          */
         const val SPAWN_FAILED_PREFIX = "[Failed to start shell:"
+
+        /**
+         * [FIX-261027-18] The reader ran out of memory and stopped the
+         * command. Not a signal death (no seccomp retry), not 124 (no
+         * "exceeded its budget" retry) and not [CANCELLED_EXIT].
+         */
+        const val OUTPUT_OVERFLOW_EXIT = -2
+
+        /** What the model reads when [OUTPUT_OVERFLOW_EXIT] happened. */
+        fun outputOverflowNotice(chars: Long): String =
+            "[Output too large: the app ran out of memory after $chars characters of output and stopped the command. " +
+                "Run it again with less output, e.g. pipe it through head, tail or grep -c, " +
+                "or redirect it to a file and read parts of that file.]"
 
         /**
          * [T-android-parity-fixes] stdin reads /dev/null, so a command that
@@ -586,6 +621,21 @@ internal class FreshProcessShell(
 
         /** How often the completion monitor looks for the status file. */
         const val STATUS_POLL_MS = 25L
+
+        /**
+         * [PERF-261210-03] The same wait, for a command that has been running
+         * for [elapsedMs]: 25 ms for the first two seconds, then 250 ms.
+         * Polling 40 times a second for the whole of a long command cost
+         * about a tenth of a core (Pixel 4a, a 6-minute `sleep`). The monitor
+         * only decides the case where proot outlives the command (a detached
+         * daemon); a normal end is the read reaching EOF, which no poll
+         * delays. So the cost of the slower poll is at most 250 ms on that
+         * one path, for commands that already ran for seconds.
+         */
+        const val STATUS_POLL_FAST_WINDOW_MS = 2_000L
+        const val STATUS_POLL_SLOW_MS = 250L
+        fun statusPollMs(elapsedMs: Long): Long =
+            if (elapsedMs < STATUS_POLL_FAST_WINDOW_MS) STATUS_POLL_MS else STATUS_POLL_SLOW_MS
 
         /**
          * How long the output must have been silent — measured from both the

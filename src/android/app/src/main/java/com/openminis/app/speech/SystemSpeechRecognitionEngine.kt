@@ -317,10 +317,10 @@ class SystemSpeechRecognitionEngine(private val appContext: Context) : SpeechRec
                 }
 
                 override fun onLevel(level: Float) {
-                    // Drive the waveform from the VAD's AGC-boosted tap rather
-                    // than onRmsChanged: it updates ~10x more often and uses
-                    // the same perceptual curve as iOS. Mapped back onto the
-                    // [0,12] scale SpeechRecognitionManager normalises from.
+                    // Drive the waveform from the VAD's tap rather than
+                    // onRmsChanged: it updates ~10x more often. The level is
+                    // the raw mic loudness (WaveformLevel). Mapped back onto
+                    // the [0,12] scale SpeechRecognitionManager normalises from.
                     listener?.onRmsDb(level * 12f)
                 }
 

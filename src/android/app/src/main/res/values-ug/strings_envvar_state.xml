@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ئۇيغۇرچە (ug). Machine translation from the English base, awaiting native-speaker review (FEAT-261111-10, OpenMinis/OpenMinis#479). Keep keys in base order. -->
+<resources>
+    <string name="env_var_status_disabled">چەكلەنگەن</string>
+    <string name="env_var_status_duplicate">تەكرار ئات</string>
+    <string name="env_var_enabled_toggle">قوزغىتىلغان</string>
+    <string name="env_var_enabled_footer">تاقاق بولغاندا، ئۆزگەرگۈچى قىممىتى ۋە ئىزاھاتىنى ساقلايدۇ، ئەمما Shell، تېرمىنال ياكى MCP مۇلازىمېتىرلىرىغا يەتكۈزۈلمەيدۇ.</string>
+    <string name="env_var_disabled_highlight">بۇ ئۆزگەرگۈچى چەكلەنگەن. قايتا ئىشلىتىش ئۈچۈن ئۇنى ئېچىڭ.</string>
+    <string name="env_var_action_disable">چەكلەش</string>
+    <string name="env_var_action_enable">قوزغىتىش</string>
+    <string name="mcp_form_env_disabled_warning">%1$s چەكلەنگەن، بوش قىممەت سۈپىتىدە يەتكۈزۈلىدۇ.</string>
+</resources>

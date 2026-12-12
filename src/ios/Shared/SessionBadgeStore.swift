@@ -13,6 +13,38 @@ import Combine
 /// of from inference.
 private let logger = AppLogger(category: "SessionBadgeStore")
 
+// BEGIN UnreadVisibility
+/// [FIX-261028-10] Which unread marks stand. Unread is for chats the user can
+/// open from the home list and read; a sub agent's own conversation
+/// (sessions.parent_session_id set) is never a row there, so a mark on it
+/// could never be cleared and would hold the app-icon badge forever. The same
+/// goes for a chat that no longer exists. A sub agent finishing makes its
+/// PARENT unread (AIChatViewModel+BackgroundTask), never itself.
+enum UnreadVisibility {
+    enum Kind: Equatable {
+        /// A home-list chat (no parent).
+        case visible
+        /// A sub agent's conversation.
+        case subAgent
+        /// No such session (deleted, or never saved).
+        case missing
+    }
+
+    /// The marks to drop: every sub agent's, and with `dropMissing` every
+    /// mark on a session that does not exist. An id not in `kinds` (not
+    /// looked up) is kept.
+    static func toDrop(_ ids: Set<String>, kinds: [String: Kind], dropMissing: Bool) -> Set<String> {
+        ids.filter {
+            switch kinds[$0] {
+            case .subAgent?: return true
+            case .missing?: return dropMissing
+            default: return false
+            }
+        }
+    }
+}
+// END UnreadVisibility
+
 /// A transient, prioritized status that can be shown as a small corner badge on
 /// a session's list-cell icon. Ordered, head-of-queue wins.
 ///
@@ -40,9 +72,10 @@ enum SessionBadgeState: String, Codable {
     /// completion notification, so this session has an unread new message.
     /// Cleared the moment the user opens the session (loadSession). Rendered as
     /// a small red dot at the icon's TOP-trailing corner — a different corner
-    /// from `.paused` (bottom-trailing), so the two can coexist. Intentionally
-    /// NOT persisted (see `persist()`): it's a transient, lightweight hint that
-    /// is fine to lose on relaunch.
+    /// from `.paused` (bottom-trailing), so the two can coexist.
+    /// [FEAT-261024-04] Persisted since the Unread section: a section that
+    /// empties on every relaunch would lose exactly the chats it is for. Its
+    /// entry stamp is the chat's `unreadAt` (first time it became unread).
     case unread
 }
 
@@ -65,11 +98,93 @@ final class SessionBadgeStore: ObservableObject {
     /// ambient list refresh rather than by a dedicated timer.
     private(set) var badgeTimestamps: [String: [SessionBadgeState: Date]] = [:]
 
+    /// [FEAT-261025-01] sessionId -> when it was read, for chats read while
+    /// unread whose mirror row stays in the Unread section (read style).
+    /// Set when `.unread` is removed, cleared when it comes back (a new
+    /// reply, Mark as Unread, Undo of Mark All as Read). [FIX-261030-18] Gone
+    /// 15 minutes after the read, on time: every change re-arms the one
+    /// expiry timer (`scheduleReadExpiry`) for the earliest read row, and a
+    /// return to the foreground or a cold start sweeps the ones that passed
+    /// while away (`sweepRead`). Running no longer releases them. Saved, so a
+    /// cold start within the retention still shows them.
+    @Published private(set) var readTimestamps: [String: Date] = [:] {
+        didSet { if readTimestamps != oldValue { scheduleReadExpiry() } }
+    }
+
+    /// [FEAT-261025-01] How long a read chat keeps its row. 15 minutes; the
+    /// debug server can shorten it for a run (debug.unread.setRetention), it
+    /// is not saved. [FIX-261030-18] A change re-arms the expiry timer.
+    static var readRetention: TimeInterval = UnreadRetention.defaultSeconds {
+        didSet { SessionBadgeStore.shared.scheduleReadExpiry() }
+    }
+
+    /// [FIX-261030-18] The expiry timer: one work item for the earliest read
+    /// row's `readAt + readRetention`, re-armed on every change. Main actor,
+    /// like every change to the unread and read sets, so it never runs in the
+    /// middle of one: a reply that turns a row unread either lands first
+    /// (the row's read time is gone, nothing to expire) or right after (the
+    /// row had already left at its time, and comes back as an unread row).
+    private var readExpiryWork: DispatchWorkItem?
+    private var readExpiryAt: Date?
+
+    /// [FEAT-261107-09] Recent mode: sessionId -> the chat's last LOCAL
+    /// activity (a reply landing, a read of an unread chat, a run starting or
+    /// ending, a message written here). Not the session's updatedAt: iCloud
+    /// merges, backup restores and the Handoff import move that. Saved on
+    /// this device only, never synced or backed up by the app. A read, idle
+    /// chat leaves the Recent section `recentWindow` after its last activity,
+    /// on the expiry timer or at a return to the foreground / a cold start.
+    @Published private(set) var activeTimestamps: [String: Date] = [:] {
+        didSet { if activeTimestamps != oldValue { scheduleRecentExpiry() } }
+    }
+
+    /// [FEAT-261107-09] Chats whose loop is running now
+    /// (`SessionActivityTracker.activeSessions`). A running chat is in the
+    /// Recent section in the normal colour and never expires. Not saved:
+    /// nothing runs after a relaunch.
+    @Published private(set) var runningIds: Set<String> = [] {
+        didSet { if runningIds != oldValue { scheduleRecentExpiry() } }
+    }
+
+    /// [FEAT-261107-09] How long a read, idle chat stays in the Recent
+    /// section. The debug server can shorten it for a run, it is not saved.
+    static var recentWindow: TimeInterval = RecentRetention.windowSeconds {
+        didSet { SessionBadgeStore.shared.scheduleRecentExpiry() }
+    }
+
+    /// [FEAT-261107-09] Activity is recorded in Recent mode only, so the
+    /// Unread mode behaves exactly as before the switch.
+    static var recordsActivity: Bool { UnreadPartition.mode == .recent }
+
+    private var recentExpiryWork: DispatchWorkItem?
+    private var recentExpiryAt: Date?
+    private var runningSink: AnyCancellable?
+
     private static let storageKey = "sessionBadgeStates.v1"
     private static let timestampsKey = "sessionBadgeTimestamps.v1"
+    private static let readAtKey = "sessionUnreadReadAt.v1"
+    private static let activeAtKey = "sessionRecentActiveAt.v1"
+
+    /// [FIX-261028-10] Sessions found to be a sub agent's (parent set): an
+    /// unread mark on one is refused at once. Learned from the session table
+    /// (`purgeHiddenUnread`), and joined by the sub agents running now.
+    private var knownSubAgentIds: Set<String> = []
 
     private init() {
         restore()
+        // A cold start is a return to the foreground for the read rows.
+        sweepRead(trigger: "coldStart", persistIfChanged: false)
+        sweepRecent(trigger: "coldStart", persistIfChanged: false)
+        // [FEAT-261107-09] Run starts and ends are activity, from the one
+        // place every loop reports to.
+        runningSink = SessionActivityTracker.shared.$activeSessions
+            .removeDuplicates()
+            .sink { [weak self] ids in
+                MainActor.assumeIsolated { self?.runningChanged(ids) }
+            }
+        // [FIX-261028-10] Marks left on sub agents' conversations or on chats
+        // gone since (by earlier builds, or a deletion this store missed).
+        purgeHiddenUnread(trigger: "coldStart")
     }
 
     // MARK: - Query
@@ -116,9 +231,25 @@ final class SessionBadgeStore: ObservableObject {
     /// lookups per member, instead of entering the store once per member.
     /// O(badged sessions) to build — a small set, unrelated to list size.
     var unreadSessionIds: Set<String> {
+        Self.unreadIds(in: badgeStates)
+    }
+
+    /// The unread sessions of a `badgeStates` snapshot - for a publisher's
+    /// value. [FIX-261027-33] The app-icon / Dock badge counts these.
+    nonisolated static func unreadIds(in states: [String: [SessionBadgeState]]) -> Set<String> {
         var out: Set<String> = []
-        for (sid, queue) in badgeStates where queue.contains(.unread) {
+        for (sid, queue) in states where queue.contains(.unread) {
             out.insert(sid)
+        }
+        return out
+    }
+
+    /// [FEAT-261024-04] Unread chats with the time each first became unread.
+    /// A queue entry with no stamp (none is written that way) sorts last.
+    var unreadTimestamps: [String: Date] {
+        var out: [String: Date] = [:]
+        for (sid, queue) in badgeStates where queue.contains(.unread) {
+            out[sid] = badgeTimestamps[sid]?[.unread] ?? .distantPast
         }
         return out
     }
@@ -188,11 +319,27 @@ final class SessionBadgeStore: ObservableObject {
         restamp: Bool = true,
         source: StampSource = .push
     ) {
+        // [FIX-261028-10] Every unread mark comes through here (a finished
+        // turn, Mark as Unread, Undo, the debug server). A sub agent's
+        // conversation is never one; one not known yet is looked up below.
+        if state == .unread, isKnownSubAgent(sessionId) {
+            logger.info("[Unread] refused sid=\(sessionId.prefix(8)) source=\(source.rawValue): sub agent session")
+            return
+        }
         var queue = badgeStates[sessionId] ?? []
+        // [FEAT-261024-04] Another turn finishing in a chat that is already
+        // unread keeps its first unread time, so the Unread section does not
+        // reshuffle while background work keeps completing.
+        let restamp = state == .unread ? (restamp && !queue.contains(.unread)) : restamp
         // Drop any existing copy so the state isn't duplicated, then prepend.
         queue.removeAll { $0 == state }
         queue.insert(state, at: 0)
         badgeStates[sessionId] = queue
+        // [FEAT-261025-01] Unread again: a kept read row is an unread row
+        // again (it goes back up with its new unreadAt).
+        if state == .unread { readTimestamps.removeValue(forKey: sessionId) }
+        // [FEAT-261107-09] A reply landing (or Mark as Unread) is activity.
+        if state == .unread { noteActivity(sessionId, source: "unread", persistNow: false) }
         let previous = badgeTimestamps[sessionId]?[state]
         let wrote = restamp || previous == nil
         if wrote {
@@ -214,6 +361,89 @@ final class SessionBadgeStore: ObservableObject {
                 "source=\(source.rawValue) restamp=false kept=\(Self.stampDesc(previous)) " +
                 "age=\(Self.ageDesc(previous))")
         }
+        persist()
+        // [FIX-261028-10] Not a known sub agent yet: check the session table.
+        // A missing row is left alone here (it may still be being written).
+        if state == .unread { purgeHiddenUnread(trigger: "write", ids: [sessionId], dropMissing: false) }
+    }
+
+    // MARK: - Hidden sessions (FIX-261028-10)
+
+    /// A sub agent's conversation, as far as is known without a lookup.
+    func isKnownSubAgent(_ sessionId: String) -> Bool {
+        knownSubAgentIds.contains(sessionId)
+            || SessionActivityTracker.shared.subAgentSessions.contains(sessionId)
+    }
+
+    /// Remember these as sub agents' conversations and drop their marks.
+    func noteSubAgentSessions(_ ids: Set<String>) {
+        let new = ids.subtracting(knownSubAgentIds)
+        guard !new.isEmpty else { return }
+        knownSubAgentIds.formUnion(new)
+        dropHidden(new, missing: [], trigger: "noted")
+    }
+
+    /// Looks the marked sessions up (all unread and kept read ones, or just
+    /// `ids`) and drops the marks of sub agents' conversations and, with
+    /// `dropMissing`, of sessions that no longer exist. At a cold start, at a
+    /// return to the foreground, and after every new unread mark.
+    @discardableResult
+    func purgeHiddenUnread(trigger: String, ids: Set<String>? = nil, dropMissing: Bool = true) -> Task<Set<String>, Never> {
+        let candidates = ids ?? unreadSessionIds.union(readTimestamps.keys).union(activeTimestamps.keys)
+        return Task { @MainActor in
+            guard !candidates.isEmpty else { return [] }
+            var kinds: [String: UnreadVisibility.Kind] = [:]
+            for sid in candidates {
+                if let s = await ChatStore.shared.getSession(sid) {
+                    kinds[sid] = s.isChild ? .subAgent : .visible
+                } else {
+                    kinds[sid] = .missing
+                }
+            }
+            // A row not found only counts as gone when the table answers at
+            // all: before the first unlock (protected data) or with the
+            // database not open, every lookup misses, and that must not wipe
+            // every unread mark.
+            var dropMissing = dropMissing
+            if dropMissing, kinds.values.contains(.missing),
+               await ChatStore.shared.listSessions(limit: 1).isEmpty {
+                logger.info("[Unread] purge trigger=\(trigger): session table empty or unreadable, missing marks kept")
+                dropMissing = false
+            }
+            let drop = UnreadVisibility.toDrop(candidates, kinds: kinds, dropMissing: dropMissing)
+            let subAgents = Set(kinds.filter { $0.value == .subAgent }.keys)
+            knownSubAgentIds.formUnion(subAgents)
+            dropHidden(drop.intersection(subAgents), missing: drop.subtracting(subAgents), trigger: trigger)
+            return drop
+        }
+    }
+
+    /// Drop the unread mark and the kept read row (not the read stamp
+    /// `remove(.unread)` would write) of sub agents' conversations; a missing
+    /// session loses its whole queue, like a deleted one.
+    private func dropHidden(_ subAgents: Set<String>, missing: Set<String>, trigger: String) {
+        var dropped: [String] = []
+        for sid in subAgents where badgeStates[sid]?.contains(.unread) == true || readTimestamps[sid] != nil
+            || activeTimestamps[sid] != nil {
+            var queue = badgeStates[sid] ?? []
+            queue.removeAll { $0 == .unread }
+            if queue.isEmpty { badgeStates.removeValue(forKey: sid) } else { badgeStates[sid] = queue }
+            badgeTimestamps[sid]?.removeValue(forKey: .unread)
+            if badgeTimestamps[sid]?.isEmpty == true { badgeTimestamps.removeValue(forKey: sid) }
+            activeTimestamps.removeValue(forKey: sid)
+            readTimestamps.removeValue(forKey: sid)
+            dropped.append(sid)
+        }
+        for sid in missing where badgeStates[sid] != nil || readTimestamps[sid] != nil || activeTimestamps[sid] != nil {
+            badgeStates.removeValue(forKey: sid)
+            badgeTimestamps.removeValue(forKey: sid)
+            readTimestamps.removeValue(forKey: sid)
+            activeTimestamps.removeValue(forKey: sid)
+            dropped.append(sid)
+        }
+        guard !dropped.isEmpty else { return }
+        logger.info("[Unread] purge trigger=\(trigger) subAgent=\(subAgents.count) missing=\(missing.count) " +
+                    "dropped=[\(dropped.map { $0.prefix(8) }.joined(separator: ","))]")
         persist()
     }
 
@@ -259,9 +489,21 @@ final class SessionBadgeStore: ObservableObject {
         }
         let dropped = badgeTimestamps[sessionId]?[state]
         badgeTimestamps[sessionId]?.removeValue(forKey: state)
+        // [FEAT-261025-01] Read now: the mirror row stays, in the read style,
+        // until a return to the foreground finds this older than the
+        // retention. Only an unread chat gets here (the guard above), so
+        // opening a kept chat again does not extend its stay.
+        if state == .unread { readTimestamps[sessionId] = Date() }
+        // [FEAT-261107-09] Reading an unread chat is activity; the guard
+        // above makes reading it again a no-op, so that never renews.
+        if state == .unread { noteActivity(sessionId, source: "read", persistNow: false) }
         if badgeTimestamps[sessionId]?.isEmpty == true {
             badgeTimestamps.removeValue(forKey: sessionId)
         }
+        // [FEAT-261024-04] Every way of reading a chat ends here (opening it
+        // from either of its rows, a pushed chat appearing, loadSession, Mark
+        // as Read). [FEAT-261024-06] Both its rows read this one state, so
+        // both dots go at once; [FEAT-261025-01] its mirror row stays, read.
         // [T-ios-badge-diag] Dropping the stamp is what lets a later re-add mint
         // a brand-new one — the recurrence mechanism behind the original bug.
         // Logged so a remove→re-add churn loop is visible as a pattern rather
@@ -413,9 +655,198 @@ final class SessionBadgeStore: ObservableObject {
 
     /// Remove a session's entire queue (e.g. when the session is deleted).
     func clearAll(for sessionId: String) {
-        guard badgeStates[sessionId] != nil else { return }
+        readTimestamps.removeValue(forKey: sessionId)
+        activeTimestamps.removeValue(forKey: sessionId)
+        guard badgeStates[sessionId] != nil else { persist(); return }
         badgeStates.removeValue(forKey: sessionId)
         badgeTimestamps.removeValue(forKey: sessionId)
+        persist()
+    }
+
+    // MARK: - Unread section (FEAT-261024-04)
+
+    /// Mark as Read from a row's menu: the same path as opening the chat.
+    func markRead(_ sessionId: String) {
+        remove(.unread, for: sessionId)
+    }
+
+    /// Mark as Unread from a row's menu: unread from now, so it goes to the
+    /// top of the section.
+    func markUnread(_ sessionId: String) {
+        guard !hasUnread(for: sessionId) else { return }
+        pushFront(.unread, for: sessionId)
+    }
+
+    /// Mark All as Read. Returns what they were, for Undo.
+    @discardableResult
+    func markAllRead() -> [String: Date] {
+        let snapshot = unreadTimestamps
+        for sid in snapshot.keys { remove(.unread, for: sid) }
+        logger.info("[Unread] mark-all-read count=\(snapshot.count)")
+        return snapshot
+    }
+
+    /// [FEAT-261025-01] A return to the foreground (background -> active) or
+    /// a cold start: read rows whose 15 minutes passed while away leave at
+    /// once. [FIX-261030-18] In the foreground the expiry timer does the same
+    /// on time (`expireRead`); an unread chat is never swept.
+    func sweepRead(trigger: String, now: Date = Date(), persistIfChanged: Bool = true) {
+        guard !readTimestamps.isEmpty else { return }
+        let kept = UnreadRetention.sweep(readAt: readTimestamps.mapValues(\.timeIntervalSince1970),
+                                         unread: unreadSessionIds,
+                                         now: now.timeIntervalSince1970, retention: Self.readRetention)
+        let gone = readTimestamps.count - kept.count
+        logger.info("[Unread] sweep-read trigger=\(trigger) kept=\(kept.count) gone=\(gone) " +
+                    "retention=\(Int(Self.readRetention))s")
+        guard gone > 0 else { return }
+        readTimestamps = readTimestamps.filter { kept[$0.key] != nil }
+        if persistIfChanged { persist() }
+    }
+
+    /// [FIX-261030-18] Arms the expiry timer for the earliest read row that
+    /// is not unread again (`UnreadRetention.nextExpiry`), or cancels it when
+    /// there is none. Re-arming for the same moment keeps the armed one.
+    func scheduleReadExpiry() {
+        let next = UnreadRetention.nextExpiry(readAt: readTimestamps.mapValues(\.timeIntervalSince1970),
+                                              unread: unreadSessionIds, retention: Self.readRetention)
+            .map { Date(timeIntervalSince1970: $0) }
+        guard next != readExpiryAt || readExpiryWork == nil || next == nil else { return }
+        readExpiryWork?.cancel()
+        readExpiryWork = nil
+        readExpiryAt = next
+        guard let next else { return }
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated { self?.expireRead(trigger: "timer") }
+        }
+        readExpiryWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0, next.timeIntervalSinceNow), execute: work)
+        logger.info("[Unread] read-expiry armed in \(Int(max(0, next.timeIntervalSinceNow)))s rows=\(readTimestamps.count)")
+    }
+
+    /// [FIX-261030-18] The expiry timer fired: read rows whose time is up
+    /// leave, judged against the unread set as it is NOW - a chat that turned
+    /// unread meanwhile has no read time any more and stays, as an unread
+    /// row. Then the timer is re-armed for the next one.
+    func expireRead(trigger: String, now: Date = Date()) {
+        readExpiryWork = nil
+        readExpiryAt = nil
+        let gone = UnreadRetention.expired(readAt: readTimestamps.mapValues(\.timeIntervalSince1970),
+                                           unread: unreadSessionIds,
+                                           now: now.timeIntervalSince1970, retention: Self.readRetention)
+        guard !gone.isEmpty else {
+            scheduleReadExpiry()
+            return
+        }
+        readTimestamps = readTimestamps.filter { !gone.contains($0.key) }
+        logger.info("[Unread] read-expired trigger=\(trigger) ids=[\(gone.map { $0.prefix(8) }.joined(separator: ","))] kept=\(readTimestamps.count)")
+        persist()
+    }
+
+    /// [FEAT-261028-02] Read rows dropped at once (the section turned off
+    /// for too few pinned chats and groups above the date buckets). Their own
+    /// rows stay. [FIX-261030-18] Running no longer releases them.
+    func releaseRead(_ ids: Set<String>, reason: String) {
+        let hit = ids.filter { readTimestamps[$0] != nil }
+        guard !hit.isEmpty else { return }
+        for sid in hit { readTimestamps.removeValue(forKey: sid) }
+        logger.info("[Unread] release-read reason=\(reason) ids=[\(hit.map { $0.prefix(8) }.joined(separator: ","))]")
+        persist()
+    }
+
+    /// Undo of Mark All as Read: back to unread with the times they had, for
+    /// the chats that still exist, are not unread again already and are not
+    /// on screen (`excluding`: opened since, or being looked at).
+    func restoreUnread(_ snapshot: [String: Date], excluding: Set<String>,
+                       exists: (String) -> Bool) {
+        var restored = 0
+        for (sid, at) in snapshot where !hasUnread(for: sid) && !excluding.contains(sid) && exists(sid) {
+            // [FEAT-261107-09] Undo is not activity: the time Mark All as
+            // Read wrote stays (shared spec, recent lifecycle L20).
+            let keptActive = activeTimestamps[sid]
+            pushFront(.unread, for: sid)
+            badgeTimestamps[sid, default: [:]][.unread] = at
+            activeTimestamps[sid] = keptActive
+            restored += 1
+        }
+        if restored > 0 { persist() }
+        logger.info("[Unread] undo mark-all-read restored=\(restored) of \(snapshot.count)")
+    }
+
+    // MARK: - Recent section (FEAT-261107-09)
+
+    /// A local change of the chat: activity for the Recent section (shared
+    /// spec v2 events unread / read / active / runStart / runEnd). Never
+    /// called for sync merges, imports or restores. A message written during
+    /// a run is skipped: the run's end stamps the chat once.
+    func noteActivity(_ sessionId: String, source: String, at now: Date = Date(), persistNow: Bool = true) {
+        guard Self.recordsActivity, !sessionId.isEmpty, !isKnownSubAgent(sessionId) else { return }
+        if source == "message", runningIds.contains(sessionId) { return }
+        if let old = activeTimestamps[sessionId], old >= now { return }
+        activeTimestamps[sessionId] = now
+        logger.info("[Recent] activity sid=\(sessionId.prefix(8)) source=\(source)")
+        if persistNow { persist() }
+    }
+
+    /// The tracker's running set changed: chats that started or stopped are
+    /// activity.
+    private func runningChanged(_ ids: Set<String>) {
+        guard ids != runningIds else { return }
+        let started = ids.subtracting(runningIds)
+        let ended = runningIds.subtracting(ids)
+        runningIds = ids
+        guard Self.recordsActivity, !started.isEmpty || !ended.isEmpty else { return }
+        for sid in started { noteActivity(sid, source: "runStart", persistNow: false) }
+        for sid in ended { noteActivity(sid, source: "runEnd", persistNow: false) }
+        persist()
+    }
+
+    /// A return to the foreground or a cold start: members whose hour passed
+    /// while away leave at once (never an unread or running chat).
+    func sweepRecent(trigger: String, now: Date = Date(), persistIfChanged: Bool = true) {
+        guard !activeTimestamps.isEmpty else { return }
+        let kept = RecentRetention.sweep(activeAt: activeTimestamps.mapValues(\.timeIntervalSince1970),
+                                         unread: unreadSessionIds, running: runningIds,
+                                         now: now.timeIntervalSince1970, retention: Self.recentWindow)
+        let gone = activeTimestamps.count - kept.count
+        logger.info("[Recent] sweep trigger=\(trigger) kept=\(kept.count) gone=\(gone) window=\(Int(Self.recentWindow))s")
+        guard gone > 0 else { return }
+        activeTimestamps = activeTimestamps.filter { kept[$0.key] != nil }
+        if persistIfChanged { persist() }
+    }
+
+    /// Arms the expiry timer for the earliest member that is neither unread
+    /// nor running, or cancels it. Re-arming for the same moment keeps it.
+    func scheduleRecentExpiry() {
+        let next = RecentRetention.nextExpiry(activeAt: activeTimestamps.mapValues(\.timeIntervalSince1970),
+                                              unread: unreadSessionIds, running: runningIds,
+                                              retention: Self.recentWindow)
+            .map { Date(timeIntervalSince1970: $0) }
+        guard next != recentExpiryAt || recentExpiryWork == nil || next == nil else { return }
+        recentExpiryWork?.cancel()
+        recentExpiryWork = nil
+        recentExpiryAt = next
+        guard let next else { return }
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated { self?.expireRecent(trigger: "timer") }
+        }
+        recentExpiryWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0, next.timeIntervalSinceNow), execute: work)
+    }
+
+    /// The expiry timer fired: members whose hour is up leave, judged
+    /// against the unread and running sets as they are now.
+    func expireRecent(trigger: String, now: Date = Date()) {
+        recentExpiryWork = nil
+        recentExpiryAt = nil
+        let gone = RecentRetention.expired(activeAt: activeTimestamps.mapValues(\.timeIntervalSince1970),
+                                           unread: unreadSessionIds, running: runningIds,
+                                           now: now.timeIntervalSince1970, retention: Self.recentWindow)
+        guard !gone.isEmpty else {
+            scheduleRecentExpiry()
+            return
+        }
+        activeTimestamps = activeTimestamps.filter { !gone.contains($0.key) }
+        logger.info("[Recent] expired trigger=\(trigger) ids=[\(gone.map { $0.prefix(8) }.joined(separator: ","))] kept=\(activeTimestamps.count)")
         persist()
     }
 
@@ -425,21 +856,20 @@ final class SessionBadgeStore: ObservableObject {
         // Encode [String: [String]] (rawValues) so a future enum-case addition
         // can't fail to decode the whole store — unknown cases are skipped on
         // restore instead.
-        // [T-ios-session-unread-badge] `.unread` is a transient hint that must
-        // not survive relaunch (a completed-in-background task the user hasn't
-        // read yet should not re-flag a red dot forever). Strip it before
-        // encoding; queues that held only `.unread` drop out entirely.
+        // [FEAT-261024-04] `.unread` is saved too (it used to be stripped so
+        // it would not survive relaunch). A build from before still decodes
+        // it: the case existed there, it was only never written.
         let raw = badgeStates
-            .mapValues { $0.filter { $0 != .unread }.map(\.rawValue) }
+            .mapValues { $0.map(\.rawValue) }
             .filter { !$0.value.isEmpty }
         if let data = try? JSONEncoder().encode(raw) {
             UserDefaults.standard.set(data, forKey: Self.storageKey)
         }
-        // Entry stamps ride a parallel key with the same strip-unread rule.
+        // Entry stamps ride a parallel key.
         let rawTs = badgeTimestamps
             .mapValues { perState -> [String: Double] in
                 var out: [String: Double] = [:]
-                for (state, date) in perState where state != .unread {
+                for (state, date) in perState {
                     out[state.rawValue] = date.timeIntervalSince1970
                 }
                 return out
@@ -448,9 +878,23 @@ final class SessionBadgeStore: ObservableObject {
         if let data = try? JSONEncoder().encode(rawTs) {
             UserDefaults.standard.set(data, forKey: Self.timestampsKey)
         }
+        if let data = try? JSONEncoder().encode(readTimestamps.mapValues(\.timeIntervalSince1970)) {
+            UserDefaults.standard.set(data, forKey: Self.readAtKey)
+        }
+        if let data = try? JSONEncoder().encode(activeTimestamps.mapValues(\.timeIntervalSince1970)) {
+            UserDefaults.standard.set(data, forKey: Self.activeAtKey)
+        }
     }
 
     private func restore() {
+        if let data = UserDefaults.standard.data(forKey: Self.readAtKey),
+           let raw = try? JSONDecoder().decode([String: Double].self, from: data) {
+            readTimestamps = raw.mapValues { Date(timeIntervalSince1970: $0) }
+        }
+        if let data = UserDefaults.standard.data(forKey: Self.activeAtKey),
+           let raw = try? JSONDecoder().decode([String: Double].self, from: data) {
+            activeTimestamps = raw.mapValues { Date(timeIntervalSince1970: $0) }
+        }
         guard let data = UserDefaults.standard.data(forKey: Self.storageKey),
               let raw = try? JSONDecoder().decode([String: [String]].self, from: data)
         else { return }
@@ -474,4 +918,39 @@ final class SessionBadgeStore: ObservableObject {
             badgeTimestamps = ts
         }
     }
+}
+
+/// [FEAT-261026-20] Sessions with a user_ask card still waiting for an answer:
+/// pending and not past its deadline. Drawn on the row's corner and on a
+/// folded group's header with the card's own glyph.
+///
+/// Not a `SessionBadgeState`: the badge queue is persisted, pushed by events,
+/// cleared when the chat is opened and filtered to the last 24 h for groups,
+/// while this lasts exactly as long as the card does (opening the chat does
+/// not answer it; a card with no timeout may wait for days). It is derived
+/// live from `UserAskCenter.asks`, whose every resolution (answered, timed
+/// out by its 1 s tick, dismissed, superseded by a new message) publishes.
+/// The set is published only when it changes, so the many `asks` writes of a
+/// card being answered (each keystroke restarts its countdown) do not
+/// re-evaluate every row.
+@MainActor
+final class UserAskPendingIndex: ObservableObject {
+    static let shared = UserAskPendingIndex()
+
+    @Published private(set) var sessionIds: Set<String> = []
+    private var subscription: AnyCancellable?
+
+    private init() {
+        subscription = UserAskCenter.shared.$asks.sink { [weak self] asks in
+            let now = Date()
+            let ids = Set(asks.values.lazy
+                .filter { $0.state == .pending && !$0.isExpired(at: now) }
+                .map(\.sessionId))
+            guard let self, ids != self.sessionIds else { return }
+            self.sessionIds = ids
+        }
+    }
+
+    /// The card's glyph (UserAskCardView header), shared by row and group.
+    static let glyph = "questionmark.bubble.fill"
 }

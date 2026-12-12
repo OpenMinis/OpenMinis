@@ -71,6 +71,7 @@ class ProvidersCollection(
             customUserAgent(forId),
             apiKeyField(forId),
             networkRoute(forId),
+            refreshModels(forId),
         ) + listOfNotNull(context?.let { responseIdleTimeout(forId, it) }) + listOf(
             // OAuth token stays fully hidden — the flow is browser-driven
             // and can't be expressed as a single value.
@@ -469,6 +470,58 @@ class ProvidersCollection(
                 com.openminis.app.config.fields.NetworkConfigRoute.validate(
                     it, allowFollow = true, com.openminis.app.network.NetworkHub.settings.value.proxies,
                 )
+            },
+        )
+
+    /**
+     * [FEAT-261125-39] An action, not a setting: `set … true` runs the
+     * provider page's "Refresh model list" - the same call, with the same
+     * forced refresh - and answers with what happened (ProviderModelRefresh).
+     * Confirmed and audited like a write; never revertable. `get` is null:
+     * the app keeps no record of the last refresh.
+     */
+    private fun refreshModels(id: String): ConfigField =
+        com.openminis.app.config.ActionField(
+            path = "providers.$id.refreshModels",
+            displayName = "Refresh model list",
+            description = "Action, not a stored setting: `set providers.<id>.refreshModels true` fetches this provider's " +
+                "current model list (the same as Settings → the provider → Refresh model list), waits for it and " +
+                "answers in applied[].result: ok, source (vendor / built-in / models.dev / kept), total, added, " +
+                "removed, listIncomplete, and warning for a disabled provider. When the provider's own list could not be used (no API key, no list to " +
+                "ask, the request failed) the call answers ok:false with error and reason - nothing is reported as a " +
+                "success. Not revertable. `get` returns null (the last refresh is not recorded).",
+            valueSchema = ConfigSchema.Bool,
+            risk = ConfigRisk.NORMAL,
+            readable = ConfigReadable(
+                ConfigValueFormatter.Sentence { _, _ ->
+                    listOf(
+                        ReadableLine(
+                            "Refresh the model list of provider “%@”",
+                            listOf(ReadableArg.Text(ConfigRefResolver.names.instanceLabel(id) ?: id)),
+                        ),
+                    )
+                },
+            ),
+            reader = { ConfigValue.Null },
+            validator = { v ->
+                if (repo.instance(id) == null) throw ConfigError.UnknownPath("providers.$id")
+                if ((v as? ConfigValue.Bool)?.value != true) {
+                    throw ConfigError.InvalidValue("refreshModels is an action: set it to true to refresh the model list.")
+                }
+            },
+            action = {
+                com.openminis.app.logging.AppLogger.info(
+                    "ProvidersCollection", "${ProviderModelRefresh.CALLER} start id=${id.take(8)}",
+                )
+                val result = ProviderModelRefresh.run(repo.instance(id), secret = repo.loadApiKey(id)) { inst ->
+                    // forceRefresh: as the page's Refresh tap.
+                    repo.refreshModels(inst, forceRefresh = true)
+                }
+                com.openminis.app.logging.AppLogger.info(
+                    "ProvidersCollection",
+                    "${ProviderModelRefresh.CALLER} end id=${id.take(8)} ok=${result.ok} error=${result.error} ${result.data}",
+                )
+                result
             },
         )
 

@@ -113,4 +113,16 @@
     <string name="network_badge_unavailable">Unavailable</string>
     <string name="network_badge_awaiting_approval">Awaiting Approval</string>
     <string name="network_badge_available">Available</string>
+    <!-- [FEAT-261108-01] Tailscale control server (Headscale), GH#508 -->
+    <string name="network_control_server">Control Server</string>
+    <string name="network_control_server_default">Tailscale (Default)</string>
+    <string name="network_control_server_footer">Leave empty to use Tailscale\'s own server. Enter the https address of a self-hosted control server, such as Headscale, to join its tailnet. Log in afterwards with the browser or a pre-auth key from that server.</string>
+    <string name="network_control_server_use_tailscale">Use Tailscale\'s Server</string>
+    <string name="network_control_server_switch_title">Switch the control server?</string>
+    <string name="network_control_server_switch_message">This device signs out and its Tailscale identity is deleted. It then joins the new server\'s tailnet as a new machine after you log in again.</string>
+    <string name="network_control_server_switch">Sign Out and Switch</string>
+    <string name="network_control_server_invalid">Not a valid address. Example: https://headscale.example.com</string>
+    <string name="network_control_server_not_https">The control server must use https://</string>
+    <string name="network_control_server_extra_parts">The address must not contain a user name, password, query or fragment.</string>
+    <string name="network_auth_key_footer_custom">Create a pre-auth key on your control server (Headscale: headscale preauthkeys create). It is used once to add this device and is not stored.</string>
 </resources>

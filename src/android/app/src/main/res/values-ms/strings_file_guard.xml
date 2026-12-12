@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261121-06] Delete confirmation for protected folders: the dialog,
+     its notification, and the switches in Settings. -->
+<resources>
+    <string name="file_guard_title_delete">Minis ingin memadam fail</string>
+    <string name="file_guard_title_replace">Minis ingin menggantikan fail</string>
+    <string name="file_guard_row_folder">Folder</string>
+    <string name="file_guard_row_files">Fail</string>
+    <string name="file_guard_row_asked_by">Diminta oleh</string>
+    <string name="file_guard_asker_terminal">Terminal</string>
+    <string name="file_guard_asker_untitled_chat">Sembang tanpa tajuk</string>
+    <string name="file_guard_more_waiting">dan %1$d lagi menunggu</string>
+    <string name="file_guard_consequence_delete">Jika anda membenarkan, fail akan dipadam secara kekal dan tidak boleh dipulihkan. Arahan menunggu sehingga anda menjawab.</string>
+    <string name="file_guard_consequence_replace">Jika anda membenarkan, fail sedia ada akan digantikan dan kandungan semasanya tidak boleh dipulihkan. Arahan menunggu sehingga anda menjawab.</string>
+    <string name="file_guard_other_requests">%1$d lagi permintaan menunggu</string>
+    <string name="file_guard_allow_once">Benarkan Sekali</string>
+    <string name="file_guard_allow_session">Benarkan Folder Ini untuk Sembang Ini</string>
+    <string name="file_guard_allow_terminal">Benarkan untuk Folder Ini Sehingga Dimulakan Semula</string>
+    <string name="file_guard_deny">Jangan Benarkan</string>
+    <string name="file_guard_stop_command">Hentikan Arahan Ini</string>
+    <string name="file_guard_notif_channel">Permintaan pemadaman fail</string>
+    <string name="file_guard_notif_title">Minis menunggu jawapan anda</string>
+    <string name="file_guard_notif_body_delete">Satu arahan ingin memadam fail dalam %1$s. Buka Minis untuk membenarkan atau menolak.</string>
+    <string name="file_guard_notif_body_replace">Satu arahan ingin menggantikan fail dalam %1$s. Buka Minis untuk membenarkan atau menolak.</string>
+    <string name="file_guard_settings_header">Perlindungan Pemadaman</string>
+    <string name="file_guard_settings_footer">Minis bertanya sebelum arahan shell pembantu memadam atau menggantikan fail dalam folder ini. Tidak dilindungi: fail yang ditulis ganti di tempat, alat penulisan fail pembantu, dan fail yang anda padam sendiri dalam apl. Folder luaran mempunyai suis tersendiri pada halaman setiap folder.</string>
+    <string name="file_guard_settings_shared">Folder Dikongsi</string>
+    <string name="file_guard_settings_memory">Memori</string>
+    <string name="file_guard_settings_skills">Kemahiran</string>
+    <string name="file_guard_settings_mcp_servers">Pelayan MCP</string>
+    <string name="file_guard_settings_workspace">Ruang Kerja Sembang</string>
+    <string name="file_guard_settings_workspace_desc">Dimatikan secara lalai: arahan mencipta dan memadam banyak fail di sana.</string>
+    <string name="file_guard_mount_confirm">Tanya Sebelum Memadam</string>
+    <string name="file_guard_mount_confirm_desc">Tanya sebelum arahan shell pembantu memadam atau menggantikan fail dalam folder ini.</string>
+</resources>

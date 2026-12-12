@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-WIDGET-V1-ANDROID] Home-screen widgets. -->
+<resources>
+    <string name="widget_chats_name">المحادثات</string>
+    <string name="widget_chats_desc">محادثاتك الأخيرة بنقرة واحدة</string>
+    <string name="widget_quick_name">إجراءات سريعة</string>
+    <string name="widget_empty">لا توجد محادثات بعد. انقر على + للبدء.</string>
+    <string name="widget_updated_ago">تم التحديث %1$s</string>
+    <string name="widget_voice">صوت</string>
+    <string name="widget_camera">كاميرا</string>
+    <string name="widget_hide_content_title">إخفاء محتوى المحادثات في الأدوات</string>
+    <string name="widget_hide_content_footer">تعرض أدوات الشاشة الرئيسية عناوين المحادثات فقط، دون معاينة الرسائل.</string>
+    <!-- [FEAT-WIDGET-V1.5-ANDROID] Usage & Balance widget. -->
+    <string name="widget_usage_name">الاستخدام والرصيد</string>
+    <string name="widget_usage_desc">استخدام الرموز أو رصيد أحد المزوّدين</string>
+    <string name="widget_usage_all_providers">كل المزوّدين</string>
+    <string name="widget_usage_no_balance">لا توجد بيانات رصيد بعد</string>
+    <string name="widget_usage_no_balance_hint">يمكن اختيار المزوّدين الذين حمّل Minis رصيدهم مسبقًا فقط. افتح مزوّدًا في Minis لتحميل رصيده. الأداة لا تتصل بالإنترنت من تلقاء نفسها أبدًا.</string>
+    <string name="widget_usage_items">العناصر المعروضة</string>
+    <!-- [FEAT-WIDGET-V2-ANDROID] Chats widget: content types and scope. -->
+    <string name="widget_unfinished">غير مكتملة</string>
+    <string name="widget_all_chats">كل المحادثات</string>
+    <string name="widget_unfinished_empty">لا شيء بانتظارك</string>
+    <string name="widget_pinned_empty">لا توجد محادثات مثبّتة</string>
+    <!-- [FEAT-WIDGET-USAGE-POLISH-ANDROID] After the change figure on the usage widget. -->
+    <string name="widget_usage_vs_previous">مقارنة بالفترة السابقة</string>
+</resources>

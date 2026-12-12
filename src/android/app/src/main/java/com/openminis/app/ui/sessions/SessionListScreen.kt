@@ -1,5 +1,17 @@
 package com.openminis.app.ui.sessions
 
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import kotlinx.coroutines.withTimeoutOrNull
+import androidx.compose.material.icons.outlined.FilterList
+import androidx.compose.material.icons.automirrored.outlined.ManageSearch
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.runtime.produceState
+import com.openminis.app.data.SessionCategoryCatalog
 import android.content.Context
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -9,10 +21,13 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.draganddrop.dragAndDropTarget
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -20,8 +35,10 @@ import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -44,6 +61,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -63,6 +81,8 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.QuestionMark
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
@@ -85,7 +105,13 @@ import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Favorite
 import androidx.compose.material.icons.outlined.Forum
+import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.BugReport
+import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material.icons.outlined.Hub
+import androidx.compose.material.icons.outlined.Smartphone
+import androidx.compose.material.icons.outlined.Verified
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.MoreHoriz
@@ -98,7 +124,6 @@ import android.content.Intent
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.AlertDialog
@@ -128,14 +153,25 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.ui.draganddrop.toAndroidDragEvent
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.runtime.State
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.material.icons.outlined.MarkChatRead
+import androidx.compose.material.icons.outlined.MarkChatUnread
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Path
@@ -162,6 +198,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
@@ -180,12 +217,25 @@ import androidx.compose.ui.unit.sp
 import com.openminis.app.R
 import com.openminis.app.data.db.ChatSessionEntity
 import com.openminis.app.data.db.FolderEntity
+import com.openminis.app.ui.chat.CHAT_BAR_HAIRLINE_STRENGTH
+import com.openminis.app.ui.chat.ChatBackdrop
+import com.openminis.app.ui.chat.ChatTopBarScrim
+import com.openminis.app.ui.chat.chatTopBarContentBehind
+import com.openminis.app.ui.chat.GLASS_STRONG_TINT_ALPHA
+import com.openminis.app.ui.chat.GLASS_OUTLINED_BUTTON
+import com.openminis.app.ui.chat.GLASS_OUTLINED_TINTED_BUTTON
+import com.openminis.app.ui.chat.chatBackdropSource
+import com.openminis.app.ui.chat.extendBeyondParent
+import com.openminis.app.ui.chat.chatGlass
+import com.openminis.app.ui.chat.rememberChatBackdrop
 import com.openminis.app.ui.theme.ChatColors
 import com.openminis.app.ui.theme.minisFabColor
 import com.openminis.app.data.repository.ChatRepository
 import com.openminis.app.data.repository.ProviderRepository
 import kotlin.math.roundToInt
+import com.openminis.app.data.repository.SessionSearch
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.util.Calendar
@@ -195,13 +245,17 @@ import com.openminis.app.ui.components.MinisTextButton
 import com.openminis.app.ui.components.rememberDecorativeTick
 import com.openminis.app.ui.components.decorativePhase
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.composed
+import androidx.compose.ui.draw.drawBehind
+import com.openminis.app.ui.components.MenuSymbols
+import com.openminis.app.ui.components.MenuItemIcon
 
 // FAB color — use shared theme values
 
-private data class CategoryStyle(val icon: ImageVector, val color: Color)
+internal data class CategoryStyle(val icon: ImageVector, val color: Color)
 
-// 16 categories matching iOS (ContentView.swift:1897-1916)
-private fun categoryStyle(category: String?): CategoryStyle {
+// The categories of iOS sessionCategoryIcon (SessionRow.swift)
+internal fun categoryStyle(category: String?): CategoryStyle {
     return when (category?.lowercase()) {
         "code"         -> CategoryStyle(Icons.Outlined.Code, Color(0xFFF09A37))
         "writing"      -> CategoryStyle(Icons.Outlined.Description, Color(0xFF3478F6))
@@ -219,6 +273,13 @@ private fun categoryStyle(category: String?): CategoryStyle {
         "productivity" -> CategoryStyle(Icons.Outlined.CalendarMonth, Color(0xFFFFCC00))
         "support"      -> CategoryStyle(Icons.Outlined.Settings, Color(0xFF8B6914))
         "other"        -> CategoryStyle(Icons.Outlined.GridView, Color(0xFF8E8E93))
+        // [FEAT-261113-06] As iOS sessionCategoryIcon: colours away from the
+        // ones already used twice (orange, blue, pink) and from each other.
+        "bug"          -> CategoryStyle(Icons.Outlined.BugReport, Color(0xFFFF3B30))
+        "review"       -> CategoryStyle(Icons.Outlined.Verified, Color(0xFF34C759))
+        "devops"       -> CategoryStyle(Icons.Outlined.Dns, Color(0xFF30B0C7))
+        "device"       -> CategoryStyle(Icons.Outlined.Smartphone, Color(0xFF00BCD4))
+        "agent"        -> CategoryStyle(Icons.Outlined.Hub, Color(0xFF5856D6))
         else           -> CategoryStyle(Icons.Outlined.Forum, Color(0xFF8E8E93))
     }
 }
@@ -293,6 +354,8 @@ data class FolderGroupBlock(
     val latestUpdatedAt: Long,
     /** Newest member's title — iOS folderSectionHeader's "N chats · title" summary line. */
     val summaryTitle: String? = null,
+    /** [PAR-261117-01] Every member, shown or not: what the header's circle selects in select mode. */
+    val memberIds: List<String> = emptyList(),
     /**
      * [T-android-group-pause-badge-restamp] Any member carrying a FRESH corner
      * badge (entered within the last 24h). Rendered on the card icon ONLY while
@@ -316,6 +379,15 @@ data class FolderGroupBlock(
      * that ends on its own, so it can never go stale.
      */
     val anyActive: Boolean = false,
+    /**
+     * [FIX-261124-08] Any member only waiting for its own scheduled task
+     * (SessionActivityTracker.awaitingScheduleSessions). Drives the still
+     * clock badge on the group tile, ONLY while the group is collapsed - open,
+     * the member rows show their own clocks - like [anyPaused]. Shown beside
+     * the [anyActive] comet (both can be true); the answer-card and paused
+     * badges win the corner.
+     */
+    val anyAwaitingSchedule: Boolean = false,
     /**
      * [T-folder-pages] Members of an open folder not in [ids] because they
      * are past the pages shown; drives the "Show N more (M left)" row. Display
@@ -347,6 +419,14 @@ data class FolderGroupBlock(
      * `SidebarGroup.anyUnread`.
      */
     val anyUnread: Boolean = false,
+    /**
+     * [PAR-261028-04] Any member has a user_ask card waiting for an answer
+     * (UserAskCenter.awaitingSessionIds). Drawn at the paused badge's corner
+     * while the group is collapsed, winning over it; no 24h window - an open
+     * card with no timeout still counts. Mirrors iOS
+     * `SidebarGroup.anyAwaitingAnswer`.
+     */
+    val anyAwaitingAnswer: Boolean = false,
 )
 
 /** [PAR-261022-02] One cell of a group tile: a member's icon. */
@@ -429,6 +509,10 @@ internal fun partitionByFolder(
     activeSessionIds: Set<String> = emptySet(),
     /** [UI-261023-07] Ids with an unread reply — see [FolderGroupBlock.anyUnread]. */
     unreadIds: Set<String> = emptySet(),
+    /** [PAR-261028-04] Ids waiting for a user_ask answer — see [FolderGroupBlock.anyAwaitingAnswer]. */
+    awaitingIds: Set<String> = emptySet(),
+    /** [FIX-261124-08] Ids only waiting for their scheduled task — see [FolderGroupBlock.anyAwaitingSchedule]. */
+    awaitingScheduleIds: Set<String> = emptySet(),
     /** Injected so the empty-group recency rule is testable without a clock. */
     nowMs: Long = System.currentTimeMillis(),
     /**
@@ -458,6 +542,11 @@ internal fun partitionByFolder(
     searchFolderPages: Map<String, Int> = emptyMap(),
     /** [T-search-folder-collapse] Result folders the user folded for this search (unsaved). */
     searchCollapsedFolderIds: Set<String> = emptySet(),
+    /**
+     * [PAR-261117-01] Non-null in select mode outside a result set: the
+     * folders opened there. The saved open folder is not read.
+     */
+    selectExpandedFolderIds: Set<String>? = null,
 ): Pair<List<FolderGroupBlock>, List<ChatSessionEntity>> {
     if (folders.isEmpty()) return emptyList<FolderGroupBlock>() to sessions
 
@@ -499,7 +588,11 @@ internal fun partitionByFolder(
         val m = members[fid].orEmpty()
         // [T-search-folder-collapse] In a result set a folder is open unless the
         // user folded it for this search; the saved open folder is not read.
-        val collapsed = if (searchResultsActive) fid in searchCollapsedFolderIds else fid != openId
+        val collapsed = when {
+            searchResultsActive -> fid in searchCollapsedFolderIds
+            selectExpandedFolderIds != null -> SelectModeFolders.collapsed(fid, selectExpandedFolderIds)
+            else -> fid != openId
+        }
         // Pinned members first, stable partition — the pin is a display
         // affordance inside the group, not a reason to leave it.
         val displayOrdered = m.filter { it.pinnedAt != null } + m.filter { it.pinnedAt == null }
@@ -516,6 +609,7 @@ internal fun partitionByFolder(
             folder = folder,
             ids = if (collapsed) emptyList() else displayOrdered.take(shown).map { it.id },
             totalCount = m.size,
+            memberIds = displayOrdered.map { it.id },
             isCollapsed = collapsed,
             hiddenCount = hidden,
             pagesShown = pages,
@@ -527,6 +621,8 @@ internal fun partitionByFolder(
             anyPaused = freshBadgedIds.isNotEmpty() && m.any { it.id in freshBadgedIds },
             anyActive = activeSessionIds.isNotEmpty() && m.any { it.id in activeSessionIds },
             anyUnread = unreadIds.isNotEmpty() && m.any { it.id in unreadIds },
+            anyAwaitingAnswer = awaitingIds.isNotEmpty() && m.any { it.id in awaitingIds },
+            anyAwaitingSchedule = awaitingScheduleIds.isNotEmpty() && m.any { it.id in awaitingScheduleIds },
             tileMembers = m.asSequence()
                 .filter { !it.isChild }
                 .sortedByDescending { it.updatedAt }
@@ -591,7 +687,7 @@ private fun relativeDate(context: Context, timestamp: Long): String {
     return "$month/$day"
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun SessionListScreen(
     chatRepository: ChatRepository,
@@ -606,6 +702,11 @@ fun SessionListScreen(
     onRootfsClick: () -> Unit = {},
     // [T-android-scheduled-tasks-design] Entry to the scheduled-tasks list.
     onScheduledTasksClick: () -> Unit = {},
+    /**
+     * [FEAT-261126-02] Long-press > Schedule > <mode>: open the new-task editor
+     * for that chat in that mode. Null hides the Schedule submenu.
+     */
+    onScheduleSession: ((sessionId: String, kind: com.openminis.app.ui.scheduled.ScheduledTargetKind) -> Unit)? = null,
     /** [FEAT-261021-07] A network pill under the title: opens that Settings > Network page (a route). */
     onNetworkPageClick: (String) -> Unit = {},
     /**
@@ -624,6 +725,14 @@ fun SessionListScreen(
      * list has no selection until the draft is saved).
      */
     selectedSessionId: String? = null,
+    /** [PAR-261101-13] What the empty detail column should say. */
+    onDetailPlaceholderKind: (com.openminis.app.ui.navigation.SplitDetailPlaceholderKind) -> Unit = {},
+    /**
+     * [FIX-261127-03] The session rows as drawn, in sidebar order (Pinned as
+     * drawn, open folders' shown rows, date groups). The two-pane scaffold
+     * picks from it where to land when the shown chat is deleted.
+     */
+    onVisibleSessions: (List<com.openminis.app.ui.navigation.DeleteLanding.Row>) -> Unit = {},
     /**
      * [T-android-draft-placeholder-row] Id of an unsaved draft the detail pane
      * is showing. Renders a synthetic "New Chat / No messages yet" row at the
@@ -730,7 +839,21 @@ fun SessionListScreen(
     // when the interruption is actually resolved (Resume tapped / new message
     // sent / loop completed), and the ChatViewModel re-asserts it on load if the
     // session is still interrupted. Clearing here just caused a flicker.
+    val imeVisible = WindowInsets.isImeVisible
+    val dropContext = LocalContext.current
     val onSessionClickGuarded: (String) -> Unit = { id ->
+        // [PAR-261101-13] Taken here, before the push hides the keyboard: back
+        // from a result raises it again only if it was up when the user left.
+        viewModel.searchKeyboardOnReturn =
+            if (viewModel.isSearchActive.value) imeVisible else null
+        // [FEAT-261112-04] A result that quotes a message opens the chat on
+        // that message; a title-only result and every open outside a search
+        // leave no request, so the chat opens where it always did.
+        if (viewModel.isSearchActive.value && viewModel.searchSnippets.value[id] != null) {
+            com.openminis.app.ui.chat.search.ChatSearchJumpRequests.request(id, SessionSearch.searchTerms(viewModel.searchQuery.value))
+        } else {
+            com.openminis.app.ui.chat.search.ChatSearchJumpRequests.clear()
+        }
         exitSearchIfQueryBlank()
         onSessionClick(id)
     }
@@ -759,6 +882,13 @@ fun SessionListScreen(
     // leftovers go through date bucketing. Assembly order below is
     // Pinned → group block → date buckets, matching iOS.
     val folders by viewModel.folders.collectAsState()
+    // A filtered search can show nothing, which says nothing about the history.
+    val hasConversations = isSearchActive || persistedSessions.isNotEmpty() || folders.isNotEmpty()
+    LaunchedEffect(isInitialLoadComplete, hasConversations) {
+        onDetailPlaceholderKind(
+            com.openminis.app.ui.navigation.splitDetailPlaceholderKind(isInitialLoadComplete, hasConversations),
+        )
+    }
     // [T-android-groups-collapsed-on-launch] In memory only: null (all
     // collapsed) on every cold start.
     val expandedFolderId by viewModel.expandedFolderId.collectAsState()
@@ -806,23 +936,34 @@ fun SessionListScreen(
     // continued.
     // [T-scheduled-active-session-android] Both halves (and a chat waiting on
     // its own scheduled task) now come from the tracker's one "processing" set.
-    val activeSessionIds by SessionActivityTracker.processingSessions.collectAsState()
+    // [FIX-261124-06] Folder and group rings spin for work only; a chat only
+    // waiting for its scheduled task does not make its folder spin.
+    val activeSessionIds by SessionActivityTracker.spinningSessions.collectAsState()
     // [UI-261023-07] Chats with an unread reply, for the group tile's dot.
     val unreadIds by com.openminis.app.service.SessionUnreadStore.ids.collectAsState()
+    // [PAR-261028-04] Chats with a user_ask card waiting, for the group tile.
+    val awaitingIds by com.openminis.app.agent.userask.UserAskCenter.awaitingSessionIds.collectAsState()
+    // [FIX-261124-08] Chats only waiting for their scheduled task, for the
+    // collapsed group tile's clock badge.
+    val awaitingScheduleIds by SessionActivityTracker.awaitingScheduleSessions.collectAsState()
     // [T-folder-pages] Pages per open folder. The folder block is not built in
     // search, so a search neither reads nor resets these: leaving search shows
     // the list where it was.
     val folderPages by viewModel.folderPages.collectAsState()
+    // [PAR-261117-01] The folders opened in select mode; a fold of its own.
+    val selectExpandedFolderIds by viewModel.selectExpandedFolderIds.collectAsState()
     val revealIds = remember(selectedSessionId) { setOfNotNull(selectedSessionId) }
     val folderPartition = remember(
         sessions, folders, expandedFolderId, showFolderBlock, freshBadgedIds, activeSessionIds, unreadIds,
-        folderPages, isSelecting, revealIds, searchResultsActive, searchMatchedFolderIds, searchFolderPages,
-        searchCollapsedFolderIds,
+        awaitingIds, awaitingScheduleIds, folderPages, isSelecting, revealIds, searchResultsActive, searchMatchedFolderIds, searchFolderPages,
+        searchCollapsedFolderIds, selectExpandedFolderIds,
     ) {
         if (showFolderBlock) {
             partitionByFolder(
                 sessions, folders, expandedFolderId, freshBadgedIds, activeSessionIds,
                 unreadIds = unreadIds,
+                awaitingIds = awaitingIds,
+                awaitingScheduleIds = awaitingScheduleIds,
                 folderPages = folderPages,
                 showAllMembers = isSelecting,
                 revealIds = revealIds,
@@ -830,6 +971,9 @@ fun SessionListScreen(
                 searchMatchedFolderIds = if (searchResultsActive) searchMatchedFolderIds else emptySet(),
                 searchFolderPages = if (searchResultsActive) searchFolderPages else emptyMap(),
                 searchCollapsedFolderIds = if (searchResultsActive) searchCollapsedFolderIds else emptySet(),
+                selectExpandedFolderIds = selectExpandedFolderIds.takeIf {
+                    SelectModeFolders.applies(isSelecting, searchResultsActive)
+                },
             )
         } else emptyList<FolderGroupBlock>() to sessions
     }
@@ -853,12 +997,189 @@ fun SessionListScreen(
     // effect and the mini-bar can reconstruct each folder header's flat item
     // index. MUST stay in lockstep with the item builder below — same data,
     // same order, one item per header/row.
+    // [PAR-261028-08] The Unread section at the top (iOS FEAT-261024-04 /
+    // FEAT-261024-06 / FEAT-261025-01): mirror rows of unread chats - each
+    // keeps its own row in place - then the read ones kept, dimmed. Off while
+    // searching or selecting (one selectable row per chat).
     val pinnedFirst = groupedSessions.firstOrNull()?.first == DatePeriod.PINNED
-    val leadingDateGroups = if (pinnedFirst) groupedSessions.take(1) else emptyList()
+    // [FEAT-261115-17] The Pinned group as drawn: its header alone while the
+    // section is folded (PinnedSectionFold; never in search or selection).
+    val leadingDateGroups = if (pinnedFirst) {
+        PinnedSectionFold.drawn(groupedSessions.take(1), listMode = !isSearchActive && !isSelecting)
+    } else emptyList()
     val trailingDateGroups = if (pinnedFirst) groupedSessions.drop(1) else groupedSessions
-    val folderHeaderIndices = remember(leadingDateGroups, folderBlocks) {
+    // [FIX-261127-03] Same data and order as the item builder below.
+    val visibleLandingRows = remember(leadingDateGroups, folderBlocks, trailingDateGroups, sessions) {
+        fun row(s: ChatSessionEntity) = com.openminis.app.ui.navigation.DeleteLanding.Row(s.id, s.updatedAt)
+        val byId = sessions.associateBy { it.id }
+        com.openminis.app.ui.navigation.DeleteLanding.visibleOrder(
+            pinned = leadingDateGroups.flatMap { it.second }.map(::row),
+            folders = folderBlocks.map { b -> b.isCollapsed to b.ids.mapNotNull { byId[it] }.map(::row) },
+            dated = trailingDateGroups.flatMap { it.second }.map(::row),
+        )
+    }
+    LaunchedEffect(visibleLandingRows) { onVisibleSessions(visibleLandingRows) }
+
+    val unreadSnapshot by com.openminis.app.service.SessionUnreadStore.state.collectAsState()
+    val unreadEnabled by rememberAppearancePref { it.getBoolean(com.openminis.app.ui.settings.KEY_UNREAD_SECTION_ENABLED, true) }
+    val unreadMaxVisible by rememberAppearancePref {
+        it.getInt(com.openminis.app.ui.settings.KEY_UNREAD_SECTION_MAX_VISIBLE, com.openminis.app.ui.settings.UNREAD_SECTION_DEFAULT_SIZE)
+    }
+    val unreadCollapsed by rememberAppearancePref { it.getBoolean(com.openminis.app.ui.settings.KEY_UNREAD_SECTION_COLLAPSED, false) }
+    var unreadShowAll by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    // [PAR-261028-09] Pinned rows + groups as drawn (a pinned group member is
+    // inside its group): the section shows only above ACTIVATION_THRESHOLD.
+    // Counted from the data, not from what is drawn: folding Pinned must not
+    // take the section away.
+    val unreadAnchorCount = (if (pinnedFirst) groupedSessions.first().second.size else 0) + folderBlocks.size
+    val unreadListMode = !isSearchActive && !isSelecting
+    val unreadFoldersLoaded by viewModel.foldersLoaded.collectAsState()
+    // Report the gate only from the list as loaded: before the first rows and
+    // groups arrive it reads as closed and would drop the kept read rows.
+    if (unreadListMode && isInitialLoadComplete && unreadFoldersLoaded) {
+        val retaining = unreadEnabled && UnreadPartition.isActive(unreadAnchorCount)
+        LaunchedEffect(retaining) { com.openminis.app.service.SessionUnreadStore.setRetainingReadRows(retaining) }
+    }
+    // [FIX-261125-RECENTORDER] The chat open beside the list keeps its place
+    // in Recent until it is left (RecentHold). `selectedSessionId` is set by
+    // the scaffold only while both panes show, so a phone never holds. The
+    // hold is captured from the snapshot behind the section ON SCREEN
+    // (unreadShownSnap, updated whenever a batch is applied below), so the
+    // markRead that opening the chat fires cannot leak into it.
+    val unreadShownSnap = remember { arrayOf(unreadSnapshot) }
+    val recentSessionIds = remember(sessions) { sessions.mapTo(HashSet()) { it.id } }
+    val recentHoldId = RecentHold.holdableId(selectedSessionId, recentSessionIds)
+    // Mark All as Read / Undo / the row menu's mark on the open chat take the
+    // hold again from the store as it now is (RecentHold.requestRecapture).
+    val recentRecapture by RecentHold.recaptures.collectAsState()
+    val recentHoldState = remember { arrayOf(RecentHold.State(seenSeq = RecentHold.recaptures.value.seq)) }
+    val recentHold = RecentHold.step(
+        recentHoldState[0], recentHoldId, recentRecapture, unreadShownSnap[0],
+        com.openminis.app.service.SessionUnreadStore.state.value,
+    ).also { recentHoldState[0] = it }.frozen
+    val unreadEffective = RecentHold.overlay(unreadSnapshot, recentHold)
+    // [FEAT-261127-RECENT12H] Which Recent rows show depends on the clock too
+    // (the last hour is never capped): recompute when the earliest row leaves
+    // that hour. The 12-hour exit comes from the store's own expiry timer.
+    var recentClockTick by remember { mutableIntStateOf(0) }
+    if (HomeSection.RECENT) {
+        val nextBoundaryMs = remember(unreadEffective, recentClockTick) {
+            UnreadPartition.nextHourBoundary(
+                (unreadEffective.unread.values + unreadEffective.activeAt.values).map { it / 1000.0 },
+                System.currentTimeMillis() / 1000.0,
+            )?.let { (it * 1000).toLong() }
+        }
+        LaunchedEffect(nextBoundaryMs) {
+            val at = nextBoundaryMs ?: return@LaunchedEffect
+            kotlinx.coroutines.delay((at - System.currentTimeMillis()).coerceAtLeast(0L) + 50L)
+            recentClockTick++
+        }
+    }
+    val unreadTarget = remember(
+        sessions, folders, unreadEffective, unreadEnabled, unreadMaxVisible, unreadCollapsed, unreadShowAll,
+        unreadListMode, unreadAnchorCount, recentClockTick,
+    ) {
+        val snap = unreadEffective
+        val members = sessions.asSequence()
+            .filter {
+                it.id in snap.unread || it.id in snap.readAt ||
+                    (HomeSection.RECENT && (it.id in snap.activeAt || it.id in snap.running))
+            }
+            .map { UnreadPartition.Session(it.id, it.updatedAt.toDouble(), it.pinnedAt != null, it.folderId, it.isChild) }
+            .toList()
+        val sectionFolders = folders.map { UnreadPartition.Folder(it.id, it.name) }
+        // [FEAT-261107-09] TEMPORARILY the Recent section (HomeSection.RECENT).
+        if (HomeSection.RECENT) UnreadPartition.partitionRecent(
+            sessions = members,
+            folders = sectionFolders,
+            // Seconds, like the windows and `now` below (the order is the same).
+            unread = snap.unread.mapValues { it.value / 1000.0 },
+            activeAt = snap.activeAt.mapValues { it.value / 1000.0 },
+            running = snap.running,
+            searchActive = !unreadListMode,
+            enabled = unreadEnabled,
+            maxVisible = unreadMaxVisible,
+            collapsed = unreadCollapsed,
+            showAll = unreadShowAll,
+            anchorCount = unreadAnchorCount,
+            // [FEAT-261127-RECENT12H] The Android rule (12 hours, at most
+            // RECENT_CAP rows, the last hour uncapped) in place of maxVisible.
+            // A chat waiting for its scheduled task and the chat held open
+            // beside the list (RecentHold) never age out here.
+            now = System.currentTimeMillis() / 1000.0,
+            keep = snap.scheduledWaiting + listOfNotNull(recentHold?.id),
+        ).section
+        else UnreadPartition.partition(
+            sessions = members,
+            folders = sectionFolders,
+            unread = snap.unread.mapValues { it.value.toDouble() },
+            readAt = snap.readAt.mapValues { it.value.toDouble() },
+            searchActive = !unreadListMode,
+            enabled = unreadEnabled,
+            maxVisible = unreadMaxVisible,
+            collapsed = unreadCollapsed,
+            showAll = unreadShowAll,
+            anchorCount = unreadAnchorCount,
+        ).section
+    }
+    // [PAR-261028-09] What the list shows lags the target by one coalesced
+    // batch (UnreadBatch): a burst of replies lands as one animated change,
+    // and never under a moving finger. Search / select / the switch apply at
+    // once, as does anything while the app is not in front (no one watches).
+    val listState = rememberLazyListState()
+    val unreadLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    var unreadSection by remember { mutableStateOf(unreadTarget) }
+    var unreadPlan by remember { mutableStateOf(UnreadBatch.Plan(emptySet(), false)) }
+    var unreadBatchId by remember { mutableIntStateOf(0) }
+    val unreadPendingSince = remember { longArrayOf(0L) }
+    // The settings the last batch was built with: a change to the first two
+    // swaps the section without motion, to the last two (the user's own fold
+    // / Show N More tap) animates at once, without the coalescing wait.
+    val unreadAppliedKey = remember { arrayOf<Any?>(unreadListMode, unreadEnabled, unreadCollapsed, unreadShowAll) }
+    LaunchedEffect(unreadTarget) {
+        // [FIX-261125-RECENTORDER] The snapshot this target was built from.
+        val targetSnap = unreadEffective
+        if (unreadTarget == unreadSection) {
+            unreadShownSnap[0] = targetSnap
+            unreadPendingSince[0] = 0L
+            return@LaunchedEffect
+        }
+        val immediate = unreadAppliedKey[0] != unreadListMode || unreadAppliedKey[1] != unreadEnabled ||
+            !unreadLifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+        val userTap = unreadAppliedKey[2] != unreadCollapsed || unreadAppliedKey[3] != unreadShowAll
+        if (!immediate && !userTap) {
+            val now = android.os.SystemClock.uptimeMillis()
+            if (unreadPendingSince[0] == 0L) unreadPendingSince[0] = now
+            kotlinx.coroutines.delay(UnreadBatch.waitMs(unreadPendingSince[0], now))
+            kotlinx.coroutines.withTimeoutOrNull(UnreadBatch.SCROLL_DEFER_MAX_MS) {
+                androidx.compose.runtime.snapshotFlow { listState.isScrollInProgress }.first { !it }
+            }
+        }
+        unreadPlan = if (immediate) UnreadBatch.Plan(emptySet(), true)
+            else UnreadBatch.plan(unreadSection, unreadTarget, com.openminis.app.ui.chat.animationsDisabled(context))
+        // A list resting at the top stays at the top when the section
+        // appears: LazyColumn anchors on the first visible key (the Pinned
+        // header), which would leave the new items above the viewport.
+        val atTop = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+        val appearing = unreadSection == null && unreadTarget != null
+        unreadBatchId++
+        unreadSection = unreadTarget
+        unreadShownSnap[0] = targetSnap
+        if (atTop && appearing) listState.requestScrollToItem(0)
+        unreadAppliedKey[0] = unreadListMode
+        unreadAppliedKey[1] = unreadEnabled
+        unreadAppliedKey[2] = unreadCollapsed
+        unreadAppliedKey[3] = unreadShowAll
+        unreadPendingSince[0] = 0L
+    }
+    // Header + rows + "Show N More": the items the section puts above the rest.
+    val unreadItemCount = unreadSection?.let { 1 + it.rows.size + (if (it.hiddenCount > 0) 1 else 0) } ?: 0
+    val snackbarHostState = remember { androidx.compose.material3.SnackbarHostState() }
+
+    val folderHeaderIndices = remember(leadingDateGroups, folderBlocks, unreadItemCount) {
         buildMap {
-            var idx = 0
+            // [PAR-261028-08] The Unread section's items come first.
+            var idx = unreadItemCount
             leadingDateGroups.forEach { (_, rows) -> idx += 1 + rows.size }
             if (folderBlocks.isNotEmpty()) {
                 idx += 1 // the "分组" section header item
@@ -884,7 +1205,7 @@ fun SessionListScreen(
     // the new session that appeared while we were in the chat. Here we just
     // collect the one-shot event and scroll, skipping it during search (which
     // reorders the list) and selection mode (so it can't fight #765 multi-select).
-    val listState = rememberLazyListState()
+    // (listState is declared above, with the Unread section's batching.)
     LaunchedEffect(Unit) {
         viewModel.newTopSessionEvent.collect {
             if (!viewModel.isSearchActive.value && !viewModel.isSelecting.value) {
@@ -915,7 +1236,8 @@ fun SessionListScreen(
         // off-screen by a sub-pixel rounding difference.
         val slack = with(densityForAnchor) { 8.dp.toPx() }.toInt()
         val offscreen = item == null ||
-            item.offset < layout.viewportStartOffset - slack ||
+            // 0, not viewportStartOffset: that one is behind the top bar.
+            item.offset < -slack ||
             item.offset + item.size > layout.viewportEndOffset + slack
         if (offscreen) {
             folderHeaderIndices[fid]?.let { listState.animateScrollToItem(it) }
@@ -932,7 +1254,8 @@ fun SessionListScreen(
     val miniBarBlock by remember(folderBlocks, folderHeaderIndices, isSelecting) {
         derivedStateOf {
             if (isSelecting) return@derivedStateOf null
-            val infos = listState.layoutInfo.visibleItemsInfo
+            // [UI-261101-12] A row wholly behind the top bar is scrolled off.
+            val infos = listState.layoutInfo.visibleItemsInfo.filter { it.offset + it.size > 0 }
             val first = infos.firstOrNull()?.index ?: return@derivedStateOf null
             // [T-search-folder-minibar] The block the reader is INSIDE: its
             // header is above the viewport and its last row (or its "Show N
@@ -1040,7 +1363,7 @@ fun SessionListScreen(
                         com.openminis.app.ui.components.BadgedIconButton(
                             onClick = onScheduledTasksClick,
                             badge = scheduledBadgeCount?.let { n ->
-                                { Badge { Text("$n") } }
+                                { com.openminis.app.ui.components.CountBadge(n) }
                             },
                         ) {
                             Icon(
@@ -1066,7 +1389,7 @@ fun SessionListScreen(
                                             viewModel.isSelecting.value = true
                                         },
                                         leadingIcon = {
-                                            Icon(Icons.Outlined.ChecklistRtl, contentDescription = null)
+                                            MenuItemIcon(MenuSymbols.ChecklistRtl)
                                         },
                                     )
                                     MinisMenuDivider()
@@ -1078,7 +1401,7 @@ fun SessionListScreen(
                                         onTerminalClick()
                                     },
                                     leadingIcon = {
-                                        Icon(Icons.Outlined.Terminal, contentDescription = null)
+                                        MenuItemIcon(MenuSymbols.Terminal)
                                     },
                                 )
                                 DropdownMenuItem(
@@ -1088,7 +1411,7 @@ fun SessionListScreen(
                                         onRootfsClick()
                                     },
                                     leadingIcon = {
-                                        Icon(Icons.Outlined.Settings, contentDescription = null)
+                                        MenuItemIcon(MenuSymbols.Settings)
                                     },
                                 )
                                 MinisMenuDivider()
@@ -1100,7 +1423,7 @@ fun SessionListScreen(
                                         showBrowserSheet = true
                                     },
                                     leadingIcon = {
-                                        Icon(Icons.Outlined.Language, contentDescription = null)
+                                        MenuItemIcon(MenuSymbols.Language)
                                     },
                                 )
                                 DropdownMenuItem(
@@ -1110,16 +1433,23 @@ fun SessionListScreen(
                                         showBrowserSettings = true
                                     },
                                     leadingIcon = {
-                                        Icon(Icons.Outlined.Settings, contentDescription = null)
+                                        MenuItemIcon(MenuSymbols.Settings)
                                     },
                                 )
                             }
                         }
                     }
                 },
+                // [UI-261101-12] ChatTopBarScrim, under the bar, is its surface.
+                colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(
+                    containerColor = Color.Transparent,
+                    scrolledContainerColor = Color.Transparent,
+                ),
             )
         },
         // No default FAB — we draw dual FABs manually at bottom
+        // [PAR-261028-08] Mark All as Read's Undo.
+        snackbarHost = { androidx.compose.material3.SnackbarHost(snackbarHostState) },
     ) { padding ->
         Box(
             modifier = Modifier
@@ -1132,6 +1462,7 @@ fun SessionListScreen(
             // onboarding flashes on top of existing user history. Mirrors
             // iOS `didInitialLoad` on ContentView. The transition is usually
             // sub-200ms, so no spinner.
+            val listBackdrop = rememberChatBackdrop()
             if (isInitialLoadComplete) Column(modifier = Modifier.fillMaxSize()) {
                 // [T-search-folder-expand] A folder whose name matched is a result
                 // even with no member: the list shows it rather than "no results".
@@ -1179,9 +1510,18 @@ fun SessionListScreen(
                         // [T-android-newchat-list-autoscroll] Hoisted state so
                         // the new-session autoscroll effect above can drive it.
                         state = listState,
-                        modifier = Modifier.fillMaxSize(),
+                        // [UI-261101-12] Runs behind the top bar, as the chat's list does.
+                        // [UI-261111-01] And behind the navigation bar, where
+                        // HomeBottomGlass dissolves it instead of a hard cut.
+                        modifier = Modifier
+                            .extendBehindBars(padding.calculateTopPadding(), padding.calculateBottomPadding())
+                            .chatBackdropSource(listBackdrop)
+                            .fillMaxSize(),
                         // Leave space for bottom FAB row
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 96.dp),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                            top = padding.calculateTopPadding(),
+                            bottom = homeListBottomPadding(96.dp, padding.calculateBottomPadding()),
+                        ),
                     ) {
                         // T25: search-active path used to flatten the list and skip
                         // section headers entirely. Now reuses the same grouped
@@ -1272,13 +1612,16 @@ fun SessionListScreen(
                                     onExportRequest = { s, fmt ->
                                         exportSession(context, s, chatRepository, scope, fmt)
                                     },
+                                    onScheduleRequest = onScheduleSession,
                                     onRegenerateTitle = { viewModel.regenerateTitle(it) },
+                                    onRegenerateIcon = { viewModel.regenerateIcon(it) },
                                     onDuplicate = { viewModel.duplicateSession(it) },
                                     onDeleteRequest = { id ->
                                         deleteTargetId = id
                                         showDeleteDialog = true
                                     },
                                     onMoveToGroup = { viewModel.requestGroupPicker(it) },
+                                    onRemoveAutoFiled = { viewModel.removeAutoFiled(it) },
                                     isFiled = session.folderId != null &&
                                         session.folderId in existingFolderIds,
                                     isRegenerating = session.id in regeneratingIds,
@@ -1310,9 +1653,119 @@ fun SessionListScreen(
                             }
                         }
 
+                        // [PAR-261028-08] The Unread section: header, mirror
+                        // rows (keyed "unread:<id>", so a chat's own row keeps
+                        // its key), and "Show N More". Keep unreadItemCount
+                        // in step with these items.
+                        // [PAR-261028-09] Motion per batch (UnreadBatch): a
+                        // cross-fade batch has no slides, a normal one moves
+                        // rows with a spring and plays each arrival once.
+                        unreadSection?.let { section ->
+                            val plan = unreadPlan
+                            val unreadPlacement: androidx.compose.animation.core.FiniteAnimationSpec<androidx.compose.ui.unit.IntOffset>? =
+                                if (plan.crossfade) null else androidx.compose.animation.core.spring(
+                                    dampingRatio = 0.85f,
+                                    stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
+                                    visibilityThreshold = androidx.compose.ui.unit.IntOffset(1, 1),
+                                )
+                            val unreadFade = if (plan.crossfade) 150 else 200
+                            item(key = "unread_header") {
+                                Box(Modifier.animateItem(fadeInSpec = tween(unreadFade), fadeOutSpec = tween(unreadFade), placementSpec = unreadPlacement)) {
+                                    UnreadSectionHeader(
+                                        unreadCount = section.totalUnread,
+                                        collapsed = section.collapsed,
+                                        onToggle = {
+                                            com.openminis.app.ui.settings.getAppearancePrefs(context).edit()
+                                                .putBoolean(com.openminis.app.ui.settings.KEY_UNREAD_SECTION_COLLAPSED, !section.collapsed)
+                                                .apply()
+                                        },
+                                        onMarkAllRead = {
+                                            val cleared = com.openminis.app.service.SessionUnreadStore.markAllRead()
+                                            // [FIX-261125-RECENTORDER] Even when the store cleared
+                                            // nothing (the held open chat was the only one still
+                                            // counted), the open chat's row and the count follow.
+                                            RecentHold.requestRecapture(null)
+                                            if (cleared.isNotEmpty()) scope.launch {
+                                                snackbarHostState.currentSnackbarData?.dismiss()
+                                                val result = kotlinx.coroutines.withTimeoutOrNull(5_000) {
+                                                    snackbarHostState.showSnackbar(
+                                                        message = context.resources.getQuantityString(R.plurals.unread_marked_all, cleared.size, cleared.size),
+                                                        actionLabel = context.getString(R.string.unread_undo),
+                                                        duration = androidx.compose.material3.SnackbarDuration.Indefinite,
+                                                    )
+                                                }
+                                                if (result == androidx.compose.material3.SnackbarResult.ActionPerformed) {
+                                                    com.openminis.app.service.SessionUnreadStore.restoreUnread(cleared)
+                                                    RecentHold.requestRecapture(null)
+                                                }
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                            val byId = sessions.associateBy { it.id }
+                            items(section.rows, key = { it.rowId }) { row ->
+                                val session = byId[row.id] ?: return@items
+                                val arrival = row.id in plan.arrivals
+                                Box(
+                                    Modifier
+                                        .animateItem(
+                                            fadeInSpec = tween(unreadFade),
+                                            fadeOutSpec = tween(unreadFade),
+                                            placementSpec = unreadPlacement,
+                                        )
+                                        .unreadArrival(arrival, unreadBatchId),
+                                ) {
+                                    SessionItemContent(
+                                        session = session,
+                                        isSelecting = false,
+                                        selectedIds = selectedIds,
+                                        onSessionClick = onSessionClickGuarded,
+                                        onToggleSelect = { viewModel.toggleSelect(it) },
+                                        onEnterSelect = { viewModel.enterSelection(it) },
+                                        onPinToggle = { viewModel.togglePin(it) },
+                                        onEditRequest = { editSession = it },
+                                        onExportRequest = { s, fmt ->
+                                            exportSession(context, s, chatRepository, scope, fmt)
+                                        },
+                                        onScheduleRequest = onScheduleSession,
+                                        onRegenerateTitle = { viewModel.regenerateTitle(it) },
+                                        onRegenerateIcon = { viewModel.regenerateIcon(it) },
+                                        onDuplicate = { viewModel.duplicateSession(it) },
+                                        onDeleteRequest = { id ->
+                                            deleteTargetId = id
+                                            showDeleteDialog = true
+                                        },
+                                        onMoveToGroup = { viewModel.requestGroupPicker(it) },
+                                        onRemoveAutoFiled = { viewModel.removeAutoFiled(it) },
+                                        isFiled = session.folderId != null && session.folderId in existingFolderIds,
+                                        isRegenerating = session.id in regeneratingIds,
+                                        rowBackground = if (session.id == selectedSessionId) {
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                        } else null,
+                                        mirrorSource = row.source,
+                                        mirrorRead = row.isRead,
+                                        unreadDotEntrance = if (arrival) unreadBatchId else null,
+                                    )
+                                }
+                            }
+                            if (section.hiddenCount > 0) {
+                                item(key = "unread_more") {
+                                    Box(Modifier.animateItem(fadeInSpec = tween(unreadFade), fadeOutSpec = tween(unreadFade), placementSpec = unreadPlacement)) {
+                                        UnreadShowMoreRow(hidden = section.hiddenCount, onClick = { unreadShowAll = true })
+                                    }
+                                }
+                            }
+                        }
+
                         leadingDateGroups.forEach { (period, periodSessions) ->
                             item(key = "header_${period.name}") {
-                                SectionHeader(title = stringResource(R.string.sessionlist_section_pinned))
+                                // [FEAT-261115-17] Folds like Recent, outside search and selection.
+                                SectionHeader(
+                                    title = stringResource(R.string.sessionlist_section_pinned),
+                                    collapsed = if (isSearchActive || isSelecting) null else PinnedSectionFold.collapsed,
+                                    onToggle = { PinnedSectionFold.toggle() },
+                                )
                             }
                             renderSessionRows(periodSessions)
                         }
@@ -1327,6 +1780,13 @@ fun SessionListScreen(
                                     FolderCard(
                                         block = block,
                                         searchQuery = if (searchResultsActive) searchQuery else null,
+                                        // [PAR-261117-01] Select mode: the card selects the
+                                        // whole folder and its arrow alone folds it.
+                                        selectCount = if (SelectModeFolders.applies(isSelecting, searchResultsActive)) {
+                                            SelectModeFolders.selectedCount(block.memberIds, selectedIds) to block.memberIds.size
+                                        } else null,
+                                        onSelectToggle = { viewModel.toggleSelectFolder(block.memberIds) },
+                                        onSelectFoldToggle = { viewModel.toggleSelectFolderFold(block.folder.id) },
                                         onToggle = {
                                             // [T-search-folder-collapse] In a result set the tap
                                             // folds this folder for this search only: the saved
@@ -1347,6 +1807,31 @@ fun SessionListScreen(
                                         onTogglePin = { viewModel.toggleFolderPin(block.folder.id) },
                                         onRename = { folderToRename = block.folder },
                                         onDissolve = { folderToDissolve = block.folder },
+                                        onFilesDropped = { event ->
+                                            val clip = event.clipData
+                                            val uris = (0 until (clip?.itemCount ?: 0)).mapNotNull { clip?.getItemAt(it)?.uri }
+                                            // Dragged text has no file to bring.
+                                            if (uris.isEmpty()) return@FolderCard false
+                                            val activity = generateSequence(dropContext) { (it as? android.content.ContextWrapper)?.baseContext }
+                                                .filterIsInstance<android.app.Activity>().firstOrNull()
+                                            val permissions = activity?.requestDragAndDropPermissions(event)
+                                            viewModel.importDroppedFiles(
+                                                folderId = block.folder.id,
+                                                uris = uris,
+                                                onCopied = { permissions?.release() },
+                                            ) { sessionId ->
+                                                if (sessionId == null) {
+                                                    android.widget.Toast.makeText(
+                                                        dropContext,
+                                                        R.string.folder_drop_failed,
+                                                        android.widget.Toast.LENGTH_SHORT,
+                                                    ).show()
+                                                } else {
+                                                    onNewChatGuarded(sessionId)
+                                                }
+                                            }
+                                            true
+                                        },
                                         onNewChatInGroup = {
                                             // iOS newChatInFolder: auto-expand
                                             // first so the new session doesn't
@@ -1412,6 +1897,18 @@ fun SessionListScreen(
                     }
                 }
             }
+            // After the list, before what floats over it, so it never dims those.
+            HomeBottomGlass(
+                padding.calculateBottomPadding(),
+                MaterialTheme.colorScheme.background,
+                listBackdrop,
+            )
+            ChatTopBarScrim(
+                padding.calculateTopPadding(),
+                MaterialTheme.colorScheme.background,
+                ChatColors.separator.copy(alpha = ChatColors.separator.alpha * CHAT_BAR_HAIRLINE_STRENGTH),
+                listBackdrop,
+            ) { chatTopBarContentBehind(listState.layoutInfo.totalItemsCount, listState.canScrollBackward) }
 
             // [T-android-folder-minibar] Floating quick-nav capsule (iOS
             // folderMiniBar): appears when the expanded group's header scrolls
@@ -1549,10 +2046,14 @@ fun SessionListScreen(
                 // set is empty, so the user can edit / clear the query without
                 // having to rediscover the search FAB after a 0-hit query.
                 DualFabRow(
+                    backdrop = listBackdrop,
                     isDark = isDark,
                     isSearchActive = isSearchActive,
                     searchQuery = searchQuery,
                     isSearching = isSearching,
+                    takeSearchKeyboardOnReturn = {
+                        viewModel.searchKeyboardOnReturn.also { viewModel.searchKeyboardOnReturn = null }
+                    },
                     hasSessions = sessions.isNotEmpty() || isSearchActive,
                     onNewChat = {
                         scope.launch {
@@ -1574,6 +2075,13 @@ fun SessionListScreen(
                         } else {
                             viewModel.isSearchActive.value = true
                         }
+                    },
+                    // [PAR-261117-01] A long press on the search button picks
+                    // the mode and opens the search that way.
+                    searchMode = viewModel.searchMode.collectAsState().value,
+                    onSearchModePicked = { mode ->
+                        viewModel.setSearchMode(mode)
+                        viewModel.isSearchActive.value = true
                     },
                     onSearchQueryChange = { viewModel.searchQuery.value = it },
                     onSearchDismiss = {
@@ -1684,6 +2192,8 @@ fun SessionListScreen(
         // wipe a description the user never touched.
         var name by remember(folder.id) { mutableStateOf(folder.name) }
         var desc by remember(folder.id) { mutableStateOf(folder.description.orEmpty()) }
+        // [FEAT-261108-18] No per-group auto-grouping switch here any more:
+        // only the global one exists (the group picker's first row, Settings).
         // A plain AlertDialog rather than MinisAlertDialog: this one needs two
         // text fields, and MinisAlertDialog is a title/text/buttons component.
         // Widening it for a single caller would push layout complexity into
@@ -1775,6 +2285,7 @@ fun SessionListScreen(
             liveSession = liveSession,
             isRegenerating = session.id in regeneratingIds,
             onRegenerate = { viewModel.regenerateTitle(session.id) },
+            loadRecentCategories = { viewModel.recentSessionCategories() },
             onDismiss = { editSession = null },
             onSave = { title, category ->
                 viewModel.updateTitleAndCategory(session.id, title, category)
@@ -1811,6 +2322,8 @@ private fun DualFabRow(
     isSearchActive: Boolean,
     searchQuery: String,
     isSearching: Boolean,
+    /** Non-null once, on the way back from a search result. */
+    takeSearchKeyboardOnReturn: () -> Boolean?,
     hasSessions: Boolean,
     onNewChat: () -> Unit,
     onNewChatWithGroup: (String) -> Unit,
@@ -1819,6 +2332,10 @@ private fun DualFabRow(
     onSearchQueryChange: (String) -> Unit,
     onSearchDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    backdrop: ChatBackdrop? = null,
+    /** [PAR-261117-01] The mode in use (the field's placeholder) and a pick from the long-press menu. */
+    searchMode: SessionSearchMode = SessionSearchMode.FULL_TEXT,
+    onSearchModePicked: (SessionSearchMode) -> Unit = {},
 ) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("ui_prefs", Context.MODE_PRIVATE) }
@@ -1833,7 +2350,8 @@ private fun DualFabRow(
     val searchFocusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
     LaunchedEffect(isSearchActive) {
-        if (isSearchActive) {
+        val keyboardOnReturn = takeSearchKeyboardOnReturn()
+        if (isSearchActive && keyboardOnReturn != false) {
             // AnimatedVisibility runs a 200ms enter animation; the TextField
             // isn't attached to the composition tree until the first frame of
             // that animation lands. Yield once so requestFocus() targets a
@@ -1856,6 +2374,7 @@ private fun DualFabRow(
     val topGroups = remember(modelGroups) { modelGroups.take(10) }
 
     val chatFab: @Composable () -> Unit = {
+        val newChatLabel = stringResource(R.string.new_chat)
         Box(
             modifier = Modifier
                 .offset { IntOffset(chatDragX.roundToInt(), 0) }
@@ -1873,19 +2392,29 @@ private fun DualFabRow(
                     )
                 },
         ) {
-            FloatingActionButton(
-                onClick = onNewChat,
-                shape = CircleShape,
-                containerColor = minisFabColor(),
+            // [PAR-261104-02] A plain Box, not a FloatingActionButton. The FAB's
+            // own Surface is a clickable INSIDE this modifier chain, so it took
+            // every press first: a long press ended as its onClick (a new chat)
+            // and the combinedClickable below never saw it, leaving the group
+            // menu unreachable since the glass FAB (UI-261101-11). One
+            // clickable now owns both the tap and the long press, as iOS's
+            // Menu(primaryAction:) does.
+            Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .size(56.dp)
-                    // [T-newchat-fab-shadow] The shadow goes FIRST, outside the clip
-                    // below: a shadow drawn after `.clip(CircleShape)` (and the FAB's
-                    // own elevation shadow, drawn inside the Surface) falls outside
-                    // the circle and was clipped away, so this button had no shadow
-                    // while the search FAB beside it did. Same shadow and elevation
-                    // as the search FAB so the pair looks alike, swapped or not.
-                    .shadow(6.dp, CircleShape, ambientColor = Color.Black.copy(alpha = 0.15f))
+                    // [UI-261101-11] Tinted glass, as iOS's new-chat button. It
+                    // goes FIRST, outside the clip below, or the clip cuts the
+                    // outer half of its rim. No shadow: the rim lifts it.
+                    .chatGlass(
+                        backdrop,
+                        CircleShape,
+                        // [UI-261119-01] With the light theme's hairline.
+                        GLASS_OUTLINED_TINTED_BUTTON,
+                        floor = MaterialTheme.colorScheme.background,
+                        tintColor = minisFabColor(),
+                        tintAlpha = GLASS_STRONG_TINT_ALPHA,
+                    )
                     // [T-android-fab-square-ripple] Clip BEFORE combinedClickable.
                     // FloatingActionButton's own `shape = CircleShape` only bounds
                     // the ripple it draws internally; this extra clickable layer
@@ -1896,23 +2425,34 @@ private fun DualFabRow(
                     // circular voice button in ChatComposerWidgets.
                     .clip(CircleShape)
                     .combinedClickable(
+                        role = Role.Button,
+                        onClickLabel = newChatLabel,
                         onClick = onNewChat,
-                        onLongClick = {
-                            if (topGroups.isNotEmpty()) showGroupMenu = true
+                        onLongClick = if (topGroups.isNotEmpty()) {
+                            { showGroupMenu = true }
+                        } else {
+                            null
                         },
                     ),
-                elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp),
             ) {
-                Icon(Icons.Outlined.Forum, contentDescription = "New Chat", tint = Color.White, modifier = Modifier.size(24.dp))
+                Icon(Icons.Outlined.Forum, contentDescription = newChatLabel, tint = Color.White, modifier = Modifier.size(24.dp))
             }
-            DropdownMenu(
+            com.openminis.app.ui.components.GlassOrMaterialMenu(
                 expanded = showGroupMenu,
                 onDismissRequest = { showGroupMenu = false },
             ) {
+                // iOS: Section("New Chat with Group") over the same rows.
+                Text(
+                    stringResource(R.string.sessionlist_new_chat_with_group),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                )
                 topGroups.forEach { group ->
                     DropdownMenuItem(
                         text = { Text(group.name) },
-                        leadingIcon = { Icon(Icons.Outlined.Forum, contentDescription = null) },
+                        // iOS square.stack.3d.up: the model-group glyph.
+                        leadingIcon = { MenuItemIcon(Icons.Outlined.Layers) },
                         onClick = {
                             showGroupMenu = false
                             onNewChatWithGroup(group.id)
@@ -1930,15 +2470,34 @@ private fun DualFabRow(
                 enter = fadeIn(tween(200)) + scaleIn(tween(200), initialScale = 0.85f),
                 exit = fadeOut(tween(150)) + scaleOut(tween(150), targetScale = 0.85f),
             ) {
+                // [PAR-261117-01] Long press: the two search modes. The button
+                // itself still takes the tap, so the release that ends a long
+                // press must not also open the search.
+                var searchMenuShown by remember { mutableStateOf(false) }
+                val searchLongPressed = remember { booleanArrayOf(false) }
+                val searchHaptics = LocalHapticFeedback.current
+                SessionSearchModeMenu(
+                    expanded = searchMenuShown,
+                    // The flag is cleared here too: when the menu's window takes
+                    // the release, the button never sees the click that clears it.
+                    onDismiss = { searchMenuShown = false; searchLongPressed[0] = false },
+                    onPick = { searchMenuShown = false; searchLongPressed[0] = false; onSearchModePicked(it) },
+                )
                 FloatingActionButton(
-                    onClick = onSearchToggle,
+                    onClick = { if (searchLongPressed[0]) searchLongPressed[0] = false else onSearchToggle() },
                     shape = CircleShape,
                     // iOS: UIColor.secondarySystemBackground = #F2F2F7 (light) / #1C1C1E (dark).
                     // ChatColors.secondaryBg already matches these values across themes.
-                    containerColor = ChatColors.secondaryBg,
+                    // [UI-261101-11] Now the glass's fill only where glass is unavailable.
+                    containerColor = Color.Transparent,
                     modifier = Modifier
                         .size(56.dp)
                         .offset { IntOffset(searchDragX.roundToInt(), 0) }
+                        .onLongPressAlongside {
+                            searchLongPressed[0] = true
+                            searchHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            searchMenuShown = true
+                        }
                         .pointerInput(Unit) {
                             detectHorizontalDragGestures(
                                 onDragEnd = {
@@ -1952,8 +2511,15 @@ private fun DualFabRow(
                                 onHorizontalDrag = { _, dragAmount -> searchDragX += dragAmount },
                             )
                         }
-                        .shadow(6.dp, CircleShape, ambientColor = Color.Black.copy(alpha = 0.15f)),
-                    elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp),
+                        .chatGlass(
+                            backdrop,
+                            CircleShape,
+                            // [UI-261119-01] With the light theme's hairline.
+                            GLASS_OUTLINED_BUTTON,
+                            floor = MaterialTheme.colorScheme.background,
+                            tintColor = ChatColors.secondaryBg,
+                        ),
+                    elevation = FloatingActionButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp),
                 ) {
                     Icon(Icons.Outlined.Search, contentDescription = stringResource(R.string.sessionlist_search_action), tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(24.dp))
                 }
@@ -1985,9 +2551,18 @@ private fun DualFabRow(
                 value = searchQuery,
                 onValueChange = onSearchQueryChange,
                 singleLine = true,
-                placeholder = { Text(stringResource(R.string.search_chats_placeholder)) },
+                placeholder = {
+                    Text(
+                        stringResource(
+                            if (searchMode == SessionSearchMode.QUICK) R.string.search_quick_filter_placeholder
+                            else R.string.search_chats_placeholder,
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
                 leadingIcon = {
-                    Icon(Icons.Outlined.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                    MenuItemIcon(MenuSymbols.Search)
                 },
                 trailingIcon = {
                     // T46: while debounce is in flight, swap the close icon
@@ -2086,7 +2661,7 @@ private fun SelectionToolbar(
                     Text(stringResource(R.string.sessionlist_export), fontSize = 11.sp)
                 }
             }
-            DropdownMenu(expanded = showExportMenu, onDismissRequest = { showExportMenu = false }) {
+            com.openminis.app.ui.components.GlassOrMaterialMenu(expanded = showExportMenu, onDismissRequest = { showExportMenu = false }) {
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.sessionlist_export_json)) },
                     onClick = {
@@ -2146,17 +2721,20 @@ private fun SelectionToolbar(
 // ─── Section Header (matching iOS .subheadline.weight(.semibold)) ───────────
 
 @Composable
-private fun SectionHeader(title: String) {
+private fun SectionHeader(
+    title: String,
+    /**
+     * [FEAT-261115-17] Non-null makes the header a fold toggle with the Recent
+     * section's chevron (UnreadSectionHeader): the Pinned section passes its
+     * state, every other header passes nothing and is drawn as before.
+     */
+    collapsed: Boolean? = null,
+    onToggle: () -> Unit = {},
+) {
     // T172: title may now be a localized string, so compare against the
     // localized "Pinned" rather than the hardcoded enum label.
     val isPinned = title == stringResource(R.string.sessionlist_section_pinned)
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp)
-            .padding(top = 4.dp),
-    ) {
+    val label: @Composable () -> Unit = {
         if (isPinned) {
             Icon(
                 imageVector = Icons.Default.PushPin,
@@ -2174,6 +2752,45 @@ private fun SectionHeader(title: String) {
             fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+    }
+    if (collapsed == null) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .padding(top = 4.dp),
+        ) { label() }
+        return
+    }
+    // Same metrics as the plain header (16 dp start, 4 + 8 dp above, 8 dp
+    // below), with the tap area and chevron of the Recent header.
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 8.dp, top = 4.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(onClick = onToggle)
+                .padding(vertical = 8.dp)
+                .semantics(mergeDescendants = true) { heading() },
+        ) {
+            label()
+            Spacer(modifier = Modifier.width(6.dp))
+            Icon(
+                Icons.Filled.KeyboardArrowDown,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.outline,
+                modifier = Modifier
+                    .size(16.dp)
+                    .rotate(if (collapsed) -90f else 0f),
+            )
+        }
     }
 }
 
@@ -2194,11 +2811,17 @@ private fun SessionItemContent(
     onPinToggle: (String) -> Unit,
     onEditRequest: (ChatSessionEntity) -> Unit,
     onExportRequest: (ChatSessionEntity, String) -> Unit,
+    /** [FEAT-261126-02] Schedule submenu pick; null hides the submenu. */
+    onScheduleRequest: ((String, com.openminis.app.ui.scheduled.ScheduledTargetKind) -> Unit)? = null,
     onRegenerateTitle: (String) -> Unit,
+    /** [FEAT-261113-06] Re-classify the icon alone; the title stays. */
+    onRegenerateIcon: (String) -> Unit = {},
     onDuplicate: (String) -> Unit,
     onDeleteRequest: (String) -> Unit,
     /** [T-android-session-grouping] Opens the group picker for this session. */
     onMoveToGroup: (String) -> Unit,
+    /** [FEAT-261104-02] Takes an auto-filed chat out of its group. */
+    onRemoveAutoFiled: ((ChatSessionEntity) -> Unit)? = null,
     /**
      * [T-android-session-grouping] True only when this session belongs to a group
      * that ACTUALLY EXISTS locally — not merely `folderId != null`.
@@ -2224,6 +2847,12 @@ private fun SessionItemContent(
      * also carries the two-pane selection tint — see SessionRow.
      */
     isFolderMember: Boolean = false,
+    /** [PAR-261028-08] Set on an Unread-section mirror row: where the chat lives (its label). */
+    mirrorSource: UnreadPartition.Source? = null,
+    /** [PAR-261028-08] A mirror row kept after its chat was read: drawn dimmed. */
+    mirrorRead: Boolean = false,
+    /** [PAR-261028-09] Non-null on a mirror row that just became unread: the batch id its dot pops in for. */
+    unreadDotEntrance: Int? = null,
 ) {
     if (isSelecting) {
         val isSelected = session.id in selectedIds
@@ -2236,13 +2865,8 @@ private fun SessionItemContent(
             rowBackground = rowBackground,
             isFolderMember = isFolderMember,
             leadingIcon = {
-                Icon(
-                    imageVector = if (isSelected) Icons.Filled.CheckCircle else Icons.Outlined.Circle,
-                    contentDescription = null,
-                    tint = if (isSelected) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(24.dp),
-                )
+                MenuItemIcon(icon = if (isSelected) MenuSymbols.CheckCircle else MenuSymbols.Circle, tint = if (isSelected) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant)
             },
         )
     } else {
@@ -2272,6 +2896,9 @@ private fun SessionItemContent(
                 searchSnippet = searchSnippet,
                 rowBackground = rowBackground,
                 isFolderMember = isFolderMember,
+                mirrorSource = mirrorSource,
+                mirrorRead = mirrorRead,
+                unreadDotEntrance = unreadDotEntrance,
                 onLongClick = { offsetPx ->
                     pressOffset = with(density) {
                         DpOffset(offsetPx.x.toDp(), offsetPx.y.toDp())
@@ -2316,6 +2943,21 @@ private fun SessionItemContent(
                     onDismissRequest = { showContextMenu = false },
                     alignEnd = menuAlignEnd,
                 ) {
+                // [PAR-261028-08] Mark as Read / Mark as Unread (iOS row menu).
+                val isUnread = session.id in com.openminis.app.service.SessionUnreadStore.ids.collectAsState().value
+                DropdownMenuItem(
+                    text = { Text(stringResource(if (isUnread) R.string.unread_mark_read else R.string.unread_mark_unread)) },
+                    onClick = {
+                        showContextMenu = false
+                        if (isUnread) com.openminis.app.service.SessionUnreadStore.markRead(session.id)
+                        else com.openminis.app.service.SessionUnreadStore.markUnread(session.id)
+                        // [FIX-261125-RECENTORDER] On the open chat: its Recent row follows.
+                        RecentHold.requestRecapture(session.id)
+                    },
+                    leadingIcon = {
+                        MenuItemIcon(if (isUnread) MenuSymbols.MarkChatRead else MenuSymbols.MarkChatUnread)
+                    },
+                )
                 // Pin / Unpin
                 DropdownMenuItem(
                     text = { Text(stringResource(if (isPinned) R.string.sessionlist_unpin else R.string.sessionlist_pin)) },
@@ -2324,10 +2966,7 @@ private fun SessionItemContent(
                         onPinToggle(session.id)
                     },
                     leadingIcon = {
-                        Icon(
-                            if (isPinned) Icons.Default.Close else Icons.Default.PushPin,
-                            contentDescription = null,
-                        )
+                        MenuItemIcon(if (isPinned) MenuSymbols.Close else MenuSymbols.PushPin)
                     },
                 )
                 // Export submenu (JSON / Plain Text)
@@ -2341,7 +2980,7 @@ private fun SessionItemContent(
                     },
                     onClick = { showExportSub = !showExportSub },
                     leadingIcon = {
-                        Icon(Icons.Default.Share, contentDescription = null)
+                        MenuItemIcon(MenuSymbols.Share)
                     },
                 )
                 if (showExportSub) {
@@ -2360,6 +2999,35 @@ private fun SessionItemContent(
                         },
                     )
                 }
+                // [FEAT-261126-02] Schedule submenu: a new scheduled task for
+                // this chat, opened in the picked mode. Not offered on an agent
+                // child chat - the task editor's chat picker hides those too.
+                if (onScheduleRequest != null && !session.isChild) {
+                    var showScheduleSub by remember { mutableStateOf(false) }
+                    DropdownMenuItem(
+                        text = {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text(stringResource(R.string.sessionlist_schedule))
+                                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, modifier = Modifier.size(16.dp))
+                            }
+                        },
+                        onClick = { showScheduleSub = !showScheduleSub },
+                        leadingIcon = {
+                            MenuItemIcon(Icons.Outlined.Schedule)
+                        },
+                    )
+                    if (showScheduleSub) {
+                        com.openminis.app.ui.scheduled.ScheduledTaskPrefill.menuItems.forEach { (kind, labelRes) ->
+                            DropdownMenuItem(
+                                text = { Text(stringResource(labelRes), modifier = Modifier.padding(start = 24.dp)) },
+                                onClick = {
+                                    showContextMenu = false
+                                    onScheduleRequest(session.id, kind)
+                                },
+                            )
+                        }
+                    }
+                }
                 // Edit Title & Category
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.sessionlist_edit_title_category)) },
@@ -2368,7 +3036,7 @@ private fun SessionItemContent(
                         onEditRequest(session)
                     },
                     leadingIcon = {
-                        Icon(Icons.Default.Edit, contentDescription = null)
+                        MenuItemIcon(MenuSymbols.Edit)
                     },
                 )
                 // Regenerate Title
@@ -2379,7 +3047,19 @@ private fun SessionItemContent(
                         onRegenerateTitle(session.id)
                     },
                     leadingIcon = {
-                        Icon(Icons.Default.Refresh, contentDescription = null)
+                        MenuItemIcon(MenuSymbols.Refresh)
+                    },
+                )
+                // [FEAT-261113-06] Regenerate Icon: the icon alone, from the
+                // conversation. An icon the user picked is kept.
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.sessionlist_regenerate_icon)) },
+                    onClick = {
+                        showContextMenu = false
+                        onRegenerateIcon(session.id)
+                    },
+                    leadingIcon = {
+                        MenuItemIcon(Icons.Outlined.AutoAwesome)
                     },
                 )
                 // Duplicate
@@ -2390,7 +3070,7 @@ private fun SessionItemContent(
                         onDuplicate(session.id)
                     },
                     leadingIcon = {
-                        Icon(Icons.Default.ContentCopy, contentDescription = null)
+                        MenuItemIcon(MenuSymbols.ContentCopy)
                     },
                 )
                 // Move to / Change Group
@@ -2416,13 +3096,31 @@ private fun SessionItemContent(
                         onMoveToGroup(session.id)
                     },
                     leadingIcon = {
-                        Icon(
-                            if (isFiled) Icons.Default.DriveFileMove
-                            else Icons.Default.Folder,
-                            contentDescription = null,
-                        )
+                        MenuItemIcon(if (isFiled) MenuSymbols.DriveFileMove
+                            else MenuSymbols.Folder)
                     },
                 )
+                // [FEAT-261104-02] Auto-grouping filed this chat: say so, and
+                // take it back out in one tap.
+                if (isFiled && session.isAutoFiled && onRemoveAutoFiled != null) {
+                    DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text(stringResource(R.string.session_auto_filed_remove))
+                                Text(
+                                    stringResource(R.string.session_auto_filed),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        },
+                        onClick = {
+                            showContextMenu = false
+                            onRemoveAutoFiled(session)
+                        },
+                        leadingIcon = { MenuItemIcon(MenuSymbols.FolderOff) },
+                    )
+                }
                 // Select
                 // [T-android-sessionlist-longpress-select] Must ENTER
                 // selection mode, not just toggle the hidden set —
@@ -2435,7 +3133,7 @@ private fun SessionItemContent(
                         onEnterSelect(session.id)
                     },
                     leadingIcon = {
-                        Icon(Icons.Outlined.ChecklistRtl, contentDescription = null)
+                        MenuItemIcon(MenuSymbols.ChecklistRtl)
                     },
                 )
                 MinisMenuDivider()
@@ -2447,11 +3145,7 @@ private fun SessionItemContent(
                         onDeleteRequest(session.id)
                     },
                     leadingIcon = {
-                        Icon(
-                            Icons.Default.Delete,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error,
-                        )
+                        MenuItemIcon(MenuSymbols.Delete, tint = MaterialTheme.colorScheme.error)
                     },
                 )
                 }
@@ -2725,14 +3419,38 @@ internal fun memberTileCells(n: Int): List<MemberTileCell> {
 /**
  * [PAR-261022-02] How far a row's avatar stays from its fill's left, top and
  * bottom edges (and the time from its right), and the group tile from its
- * card's inner edges: one gap all round, as on Windows (UI-261022-04). 12dp
- * keeps Android's 68dp row (44dp avatar) and, with [LIST_GUTTER], the 16dp
- * content keyline.
+ * card's inner edges. [UI-261101-16] 10dp with the 6dp [LIST_GUTTER], as on iOS:
+ * the card sits further in, and the two still add up to the 16dp content keyline.
  */
-private val AVATAR_INSET = 12.dp
+internal val AVATAR_INSET_DP = 10.dp
+private val AVATAR_INSET = AVATAR_INSET_DP
+
+/** [UI-261101-16] A row's top and bottom, apart from [AVATAR_INSET]: keeps its 68dp (44dp avatar). */
+internal val ROW_VERTICAL_INSET_DP = 12.dp
+private val ROW_VERTICAL_INSET = ROW_VERTICAL_INSET_DP
 
 /** [PAR-261022-02] The space between the screen edge and a row's fill or a group card. */
-private val LIST_GUTTER = 4.dp
+private val LIST_GUTTER = 6.dp
+
+/**
+ * [UI-261103-02] A loose row's fill, apart from [ROW_VERTICAL_INSET], is held
+ * this far off the row's top and bottom, and its inside is [AVATAR_INSET] on
+ * every side. The fill used to run the row's full 68dp: in the sidebar the
+ * selected row's tint and the hovered neighbour's touched, and the fill was
+ * taller inside (12dp) than wide (10dp). The row stays 68dp; folder members
+ * keep their square bands, which are one card.
+ */
+internal val LOOSE_ROW_FILL_GAP = 2.dp
+internal val LOOSE_ROW_FILL_INSET = AVATAR_INSET_DP
+
+/**
+ * [UI-261103-02] A row's title and last message, sized to their text. Left to
+ * the theme's 24sp they stacked to 49dp, above the 44dp avatar: rows came out
+ * 73dp instead of 68dp, with the space above and below the avatar larger than
+ * beside it.
+ */
+internal val ROW_TITLE_LINE_HEIGHT = 20.sp
+internal val ROW_SUBTITLE_LINE_HEIGHT = 18.sp
 
 @Composable
 private fun FolderCard(
@@ -2743,6 +3461,15 @@ private fun FolderCard(
      * chats".
      */
     searchQuery: String? = null,
+    /**
+     * [PAR-261117-01] Selected and total members while [SelectModeFolders]
+     * is in force, else null. Then a tap on the card selects the whole
+     * folder ([onSelectToggle]), the arrow is a button of its own
+     * ([onSelectFoldToggle]) and there is no long-press menu.
+     */
+    selectCount: Pair<Int, Int>? = null,
+    onSelectToggle: () -> Unit = {},
+    onSelectFoldToggle: () -> Unit = {},
     onToggle: () -> Unit,
     onTogglePin: () -> Unit,
     onRename: () -> Unit,
@@ -2751,8 +3478,21 @@ private fun FolderCard(
     onNewChatInGroup: () -> Unit,
     /** iOS "Delete Group & N Sessions": destructive, folder + all members. */
     onDeleteWithSessions: () -> Unit,
+    /** [PAR-261101-19] Files dropped on the card. */
+    onFilesDropped: (android.view.DragEvent) -> Boolean = { false },
 ) {
     var menuOpen by remember { mutableStateOf(false) }
+    var dropHover by remember { mutableStateOf(false) }
+    val currentFilesDropped by androidx.compose.runtime.rememberUpdatedState(onFilesDropped)
+    val dropTarget = remember {
+        object : androidx.compose.ui.draganddrop.DragAndDropTarget {
+            override fun onEntered(event: androidx.compose.ui.draganddrop.DragAndDropEvent) { dropHover = true }
+            override fun onExited(event: androidx.compose.ui.draganddrop.DragAndDropEvent) { dropHover = false }
+            override fun onEnded(event: androidx.compose.ui.draganddrop.DragAndDropEvent) { dropHover = false }
+            override fun onDrop(event: androidx.compose.ui.draganddrop.DragAndDropEvent): Boolean =
+                currentFilesDropped(event.toAndroidDragEvent())
+        }
+    }
     // [T-android-menu-press-side] Anchor the long-press menu at the FINGER,
     // not the card. combinedClickable gave no press coordinates, so the menu
     // anchored to the whole card Box and always opened at the card's LEFT
@@ -2766,6 +3506,7 @@ private fun FolderCard(
     val expandLabel = stringResource(
         if (block.isCollapsed) R.string.group_expand else R.string.group_collapse,
     )
+    val selectCountSpoken = selectCount?.let { stringResource(R.string.group_select_count_spoken, it.first, it.second) }.orEmpty()
     // Expanded-with-members: the card is the container's TOP segment and
     // welds onto the first member row (no bottom gap). Collapsed or empty:
     // a lone floating card. Mirrors iOS FolderCardBackground.
@@ -2780,6 +3521,10 @@ private fun FolderCard(
         relativeDate(ctx, block.latestUpdatedAt)
     }
     val headerHaptics = androidx.compose.ui.platform.LocalHapticFeedback.current
+    // The gesture block below is keyed on Unit: it reads the latest of these.
+    val selecting by androidx.compose.runtime.rememberUpdatedState(selectCount != null)
+    val currentSelectToggle by androidx.compose.runtime.rememberUpdatedState(onSelectToggle)
+    val currentToggle by androidx.compose.runtime.rememberUpdatedState(onToggle)
     Box(
         modifier = Modifier
             // The outer inset floats the rounded card inside the list width
@@ -2792,9 +3537,10 @@ private fun FolderCard(
             )
             .folderSurface(
                 segment = if (isExpandedWithRows) FolderSegment.TOP else FolderSegment.LONE,
-                fill = folderFillColor(),
+                fill = if (dropHover) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else folderFillColor(),
                 edge = folderEdgeColor(),
-            ),
+            )
+            .dragAndDropTarget(shouldStartDragAndDrop = { true }, target = dropTarget),
     ) {
         Row(
             modifier = Modifier
@@ -2827,8 +3573,9 @@ private fun FolderCard(
                                 else PressInteraction.Cancel(press),
                             )
                         },
-                        onTap = { onToggle() },
+                        onTap = { if (selecting) currentSelectToggle() else currentToggle() },
                         onLongPress = { offset ->
+                            if (selecting) return@detectTapGestures
                             // detectTapGestures gives no haptic of its own —
                             // see the SessionRow note; fired by hand so the
                             // group header matches every other long-press menu.
@@ -2843,12 +3590,19 @@ private fun FolderCard(
                         },
                     )
                 }
-                .semantics(mergeDescendants = true) {
-                    onClick(label = expandLabel) { onToggle(); true }
+                .semantics(mergeDescendants = selectCount == null) {
+                    if (selectCount == null) {
+                        onClick(label = expandLabel) { onToggle(); true }
+                    } else {
+                        stateDescription = selectCountSpoken
+                        onClick { onSelectToggle(); true }
+                    }
                 }
                 // [PAR-261022-02] The tile is as far from the card's inner
                 // left, top and bottom edges as a row's avatar from its fill's.
-                .padding(AVATAR_INSET),
+                // [UI-261101-15] 10dp top and bottom, iOS's: a 64dp card, measured
+                // at 74dp with the inherited line heights below.
+                .padding(horizontal = AVATAR_INSET, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // [T-android-group-pause-badge-restamp] Collapsed-only paused
@@ -2859,6 +3613,18 @@ private fun FolderCard(
             // copy would leave the user guessing which row it refers to.
             // `anyPaused` already carries the 24h freshness filter; rows are
             // deliberately unfiltered.
+            if (selectCount != null) {
+                // [PAR-261117-01] The circle, where a member row has its own:
+                // ticked when every member is selected.
+                val ticked = selectCount.second > 0 && selectCount.first == selectCount.second
+                // At the box's start, which puts it on the member rows' circles.
+                Box(modifier = Modifier.size(44.dp), contentAlignment = Alignment.CenterStart) {
+                    MenuItemIcon(
+                        icon = if (ticked) MenuSymbols.CheckCircle else MenuSymbols.Circle,
+                        tint = if (ticked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else
             Box(modifier = Modifier.size(44.dp)) {
                 // [UI-261023-03] A closed group with a working member: a comet
                 // runs round the tile's edge, in the newest working member's
@@ -2878,13 +3644,29 @@ private fun FolderCard(
                         ringColor = folderFillColor(),
                     )
                 }
-                if (block.isCollapsed && block.anyPaused) {
+                // [PAR-261028-04] Waiting for an answer wins over paused:
+                // answering is what resumes the run.
+                if (block.isCollapsed && block.anyAwaitingAnswer) {
+                    AwaitingAnswerBadge(
+                        modifier = Modifier.align(Alignment.BottomEnd),
+                        ringColor = folderFillColor(),
+                    )
+                } else if (block.isCollapsed && block.anyPaused) {
                     SessionBadgeOverlay(
                         state = com.openminis.app.service.SessionBadgeStore
                             .SessionBadgeState.PAUSED,
                         modifier = Modifier.align(Alignment.BottomEnd),
                         // Ringed in the card's fill: the tile under it is busy
                         // with member cells.
+                        ringColor = folderFillColor(),
+                    )
+                } else if (block.isCollapsed && block.anyAwaitingSchedule) {
+                    // [FIX-261124-08] A closed group with a member only waiting
+                    // for its scheduled task: the rows' still clock, lowest in
+                    // the corner. Shown together with the comet above when
+                    // another member is working.
+                    ScheduledWaitingBadge(
+                        modifier = Modifier.align(Alignment.BottomEnd),
                         ringColor = folderFillColor(),
                     )
                 }
@@ -2902,21 +3684,29 @@ private fun FolderCard(
                 verticalArrangement = Arrangement.spacedBy(1.dp),
             ) {
                 // User data — rendered verbatim, never a string lookup.
+                Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     // [T-search-folder-expand] A folder-name hit is highlighted like a title hit.
                     if (searchQuery != null) highlightedAnnotatedString(block.folder.name, searchQuery)
                     else androidx.compose.ui.text.AnnotatedString(block.folder.name),
                     fontSize = 16.sp,
+                    // [UI-261101-15] The inherited 24sp on both lines stood the
+                    // text taller than the tile, so it, not the tile, set the height.
+                    lineHeight = 20.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
+                }
                 Text(
                     // totalCount, not ids.size — a collapsed group renders no
                     // rows but must still report its real membership. iOS
                     // summary line: "N chats · <newest member title>".
                     when {
+                        // [PAR-261117-01] Select mode: selected / total, folded or open.
+                        selectCount != null -> "${selectCount.first}/${selectCount.second}"
                         // [T-search-folder-collapse] Folded for this search: how many
                         // matches the fold hides (the count line, as on iOS).
                         searchQuery != null && block.isCollapsed && block.totalCount > 0 ->
@@ -2932,6 +3722,7 @@ private fun FolderCard(
                         else -> stringResource(R.string.group_empty)
                     },
                     fontSize = 14.sp,
+                    lineHeight = 18.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -2942,9 +3733,14 @@ private fun FolderCard(
                 horizontalAlignment = Alignment.End,
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(
+                // [PAR-261117-01] No date in select mode: with the 40dp arrow
+                // button under it the card would stand taller than its tile.
+                if (selectCount == null) Text(
                     dateText,
                     fontSize = 13.sp,
+                    // [UI-261101-15] This column set the card's height too: 24sp
+                    // inherited + 6dp + the 18dp chevron is 48dp, over the 44dp tile.
+                    lineHeight = 16.sp,
                     color = MaterialTheme.colorScheme.outline,
                 )
                 Row(
@@ -2959,6 +3755,24 @@ private fun FolderCard(
                             modifier = Modifier.size(12.dp),
                         )
                     }
+                    if (selectCount != null) {
+                        // [PAR-261117-01] A button of its own: it only opens or
+                        // closes the folder. 40dp to touch, the 18dp arrow inside.
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .clickable(onClickLabel = expandLabel, role = Role.Button, onClick = onSelectFoldToggle),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.Default.KeyboardArrowDown,
+                                contentDescription = expandLabel,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(22.dp).rotate(chevronRotation),
+                            )
+                        }
+                    } else
                     Icon(
                         Icons.Default.KeyboardArrowDown,
                         contentDescription = null,
@@ -2989,13 +3803,7 @@ private fun FolderCard(
                 // 24dp) had three different visual weights and optical sizes
                 // in a four-item menu.
                 val menuIcon: @Composable (androidx.compose.ui.graphics.vector.ImageVector) -> Unit =
-                    { image ->
-                        Icon(
-                            image,
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
+                    { image -> MenuItemIcon(image) }
                 DropdownMenuItem(
                     text = {
                         Text(
@@ -3006,19 +3814,19 @@ private fun FolderCard(
                         )
                     },
                     onClick = { menuOpen = false; onTogglePin() },
-                    leadingIcon = { menuIcon(Icons.Outlined.PushPin) },
+                    leadingIcon = { menuIcon(MenuSymbols.PushPin) },
                 )
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.group_rename)) },
                     onClick = { menuOpen = false; onRename() },
-                    leadingIcon = { menuIcon(Icons.Outlined.Edit) },
+                    leadingIcon = { menuIcon(MenuSymbols.Edit) },
                 )
                 // iOS folder menu parity: "New Chat in Group" (plus.bubble)
                 // sits between Rename and the divider.
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.group_new_chat_in)) },
                     onClick = { menuOpen = false; onNewChatInGroup() },
-                    leadingIcon = { menuIcon(Icons.Outlined.AddComment) },
+                    leadingIcon = { menuIcon(MenuSymbols.AddComment) },
                 )
                 MinisMenuDivider()
                 // Dissolve is deliberately NOT destructive-tinted (iOS note):
@@ -3028,7 +3836,7 @@ private fun FolderCard(
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.group_dissolve)) },
                     onClick = { menuOpen = false; onDissolve() },
-                    leadingIcon = { menuIcon(Icons.Outlined.FolderOff) },
+                    leadingIcon = { menuIcon(MenuSymbols.FolderOff) },
                 )
                 MinisMenuDivider()
                 // The one destructive item, last, with the count in the title
@@ -3045,12 +3853,7 @@ private fun FolderCard(
                     },
                     onClick = { menuOpen = false; onDeleteWithSessions() },
                     leadingIcon = {
-                        Icon(
-                            Icons.Outlined.Delete,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(20.dp),
-                        )
+                        MenuItemIcon(MenuSymbols.Delete, tint = MaterialTheme.colorScheme.error)
                     },
                 )
             }
@@ -3078,6 +3881,10 @@ private fun SessionRow(
      * once the two-pane list started tinting the selected row.
      */
     isFolderMember: Boolean = false,
+    /** [PAR-261028-08] See SessionItemContent. */
+    mirrorSource: UnreadPartition.Source? = null,
+    mirrorRead: Boolean = false,
+    unreadDotEntrance: Int? = null,
 ) {
     val style = remember(session.category) { categoryStyle(session.category) }
     val ctx = androidx.compose.ui.platform.LocalContext.current
@@ -3120,10 +3927,12 @@ private fun SessionRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            // [PAR-261028-08] A read mirror row at 0.8, as on iOS.
+            .alpha(if (mirrorRead) 0.8f else 1f)
             .then(
                 if (!inFolder) {
                     Modifier
-                        .padding(horizontal = LIST_GUTTER)
+                        .padding(horizontal = LIST_GUTTER, vertical = LOOSE_ROW_FILL_GAP)
                         .clip(RoundedCornerShape(16.dp))
                 } else {
                     Modifier
@@ -3177,12 +3986,11 @@ private fun SessionRow(
                     }
                 }
             )
-            // [PAR-261022-02] AVATAR_INSET on every side, in both branches:
-            // the avatar is as far from its fill's left as from its top and
-            // bottom (the 44dp avatar keeps the row at 68dp), and LIST_GUTTER
-            // (loose rows) or the wrapper's gutter (folder members) + 12 puts
-            // every avatar - the group tile's too - on one 16dp column.
-            .padding(AVATAR_INSET),
+            // [PAR-261022-02] In both branches LIST_GUTTER (loose rows) or the
+            // wrapper's gutter (folder members) + AVATAR_INSET puts every avatar
+            // - the group tile's too - on one 16dp column. The 44dp avatar and
+            // ROW_VERTICAL_INSET keep the row at 68dp.
+            .padding(horizontal = AVATAR_INSET, vertical = if (inFolder) ROW_VERTICAL_INSET else LOOSE_ROW_FILL_INSET),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -3193,10 +4001,16 @@ private fun SessionRow(
         // Category icon in colored circle (18% opacity matching iOS)
         // [T-android-sidebar-subagent-running] See the folder aggregate above:
         // running sub agents count as this session working.
-        // [T-scheduled-active-session-android] The tracker's one "processing"
-        // set: streaming, sub agents, or its own scheduled task still due.
-        val processingSessions by SessionActivityTracker.processingSessions.collectAsState()
-        val isActive = session.id in processingSessions
+        // [FIX-261124-06] Spins only while it works: streaming, sub agents, or
+        // a scheduled fire being run for it. A chat waiting for its own
+        // scheduled task shows the still clock badge (Windows sidebar, commit
+        // 00664843a). [FIX-261125-04] The two are independent: working while a
+        // task is still planned spins AND keeps the clock (iOS cb12eb381); the
+        // badge's surface ring covers the comet under the corner.
+        val spinningSessions by SessionActivityTracker.spinningSessions.collectAsState()
+        val isActive = session.id in spinningSessions
+        val awaitingScheduleSessions by SessionActivityTracker.awaitingScheduleSessions.collectAsState()
+        val isAwaitingSchedule = session.id in awaitingScheduleSessions
         // [T-android-session-paused-badge] Head of this session's badge queue
         // — null for the common case. Renders as an overlay in the icon's
         // bottom-right corner, mirroring where iOS's iCloud badge sits so
@@ -3204,6 +4018,7 @@ private fun SessionRow(
         val badgeMap by com.openminis.app.service.SessionBadgeStore.byId.collectAsState()
         val badgeHead = badgeMap[session.id]?.firstOrNull()
         val unreadIds by com.openminis.app.service.SessionUnreadStore.ids.collectAsState()
+        val awaitingIds by com.openminis.app.agent.userask.UserAskCenter.awaitingSessionIds.collectAsState()
         Box(
             modifier = Modifier.size(44.dp),
         ) {
@@ -3236,16 +4051,38 @@ private fun SessionRow(
                     )
                 }
             }
-            if (badgeHead != null) {
+            // [PAR-261028-04] A card waiting for an answer wins over the
+            // paused badge, and shows while the run is active too (the loop
+            // is waiting on the card).
+            if (session.id in awaitingIds) {
+                AwaitingAnswerBadge(modifier = Modifier.align(Alignment.BottomEnd))
+            } else if (badgeHead != null) {
                 SessionBadgeOverlay(
                     state = badgeHead,
                     modifier = Modifier.align(Alignment.BottomEnd),
                 )
+            } else if (isAwaitingSchedule) {
+                // [FIX-261124-06] Lowest priority in the corner: the answer
+                // card and the paused badge win, as on Windows.
+                ScheduledWaitingBadge(modifier = Modifier.align(Alignment.BottomEnd))
             }
             // [UI-261023-07] Unread reply: iOS SessionRow's top-trailing dot,
             // apart from the bottom corner badge so both can show.
             if (session.id in unreadIds) {
-                UnreadDot(modifier = Modifier.align(Alignment.TopEnd).offset(x = (-1).dp, y = 1.dp))
+                // [PAR-261028-09] A row arriving in the Unread section pops its dot in.
+                val dotScale = remember(unreadDotEntrance) {
+                    androidx.compose.animation.core.Animatable(if (unreadDotEntrance != null) 0f else 1f)
+                }
+                LaunchedEffect(unreadDotEntrance) {
+                    if (unreadDotEntrance != null) {
+                        kotlinx.coroutines.delay(120)
+                        dotScale.animateTo(1f, androidx.compose.animation.core.spring(dampingRatio = 0.5f, stiffness = 500f))
+                    }
+                }
+                UnreadDot(
+                    modifier = Modifier.align(Alignment.TopEnd).offset(x = (-1).dp, y = 1.dp)
+                        .graphicsLayer { scaleX = dotScale.value; scaleY = dotScale.value },
+                )
             }
         }
 
@@ -3259,6 +4096,7 @@ private fun SessionRow(
                 Text(
                     text = highlightedAnnotatedString(titleText, searchQuery),
                     fontSize = 16.sp,
+                    lineHeight = ROW_TITLE_LINE_HEIGHT,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
@@ -3268,8 +4106,11 @@ private fun SessionRow(
                 Text(
                     text = titleText,
                     fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    lineHeight = ROW_TITLE_LINE_HEIGHT,
+                    // [PAR-261028-08] A read mirror row is dimmed: secondary
+                    // colour, regular weight (the chat's own row never is).
+                    fontWeight = if (mirrorRead) FontWeight.Normal else FontWeight.SemiBold,
+                    color = if (mirrorRead) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -3281,27 +4122,58 @@ private fun SessionRow(
                 Text(
                     text = highlightedAnnotatedString(searchSnippet, searchQuery),
                     fontSize = 14.sp,
+                    lineHeight = ROW_SUBTITLE_LINE_HEIGHT,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             } else {
-                Text(
-                    text = session.lastMessage ?: "No messages yet",
-                    fontSize = 14.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                val message: @Composable () -> Unit = {
+                    Text(
+                        // [FIX-261112-01] An attachment-only message reads "Photo", not "[Image]".
+                        text = session.lastMessage?.let { sessionPreviewText(it) } ?: "No messages yet",
+                        fontSize = 14.sp,
+                        lineHeight = ROW_SUBTITLE_LINE_HEIGHT,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                // [PAR-261028-08] A mirror row's group / Pinned tag goes before
+                // the last message (iOS FIX-261026-10), the two splitting the
+                // line evenly; the title keeps the first line to itself.
+                if (mirrorSource != null && mirrorSource != UnreadPartition.Source.None) {
+                    EvenSplitRow(spacing = 6.dp, minWidths = listOf(56.dp, 42.dp)) {
+                        UnreadSourceTag(mirrorSource)
+                        message()
+                    }
+                } else {
+                    message()
+                }
             }
         }
 
-        // Relative timestamp
-        Text(
-            text = timeText,
-            fontSize = 13.sp,
-            color = MaterialTheme.colorScheme.outline,
-        )
+        // [FEAT-261104-02] A light hint on a chat auto-grouping filed here;
+        // the row's menu has the one-tap "Remove from Group".
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (isFolderMember && session.isAutoFiled) {
+                Icon(
+                    Icons.Outlined.Bolt,
+                    contentDescription = stringResource(R.string.session_auto_filed),
+                    tint = MaterialTheme.colorScheme.outline,
+                    modifier = Modifier.padding(end = 2.dp).size(13.dp),
+                )
+            }
+            // [FEAT-261111-08] An agent floated something in this chat while it
+            // was not on screen: it waits there.
+            com.openminis.app.ui.floating.FloatingPendingBadge(session.id)
+            // Relative timestamp
+            Text(
+                text = timeText,
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.outline,
+            )
+        }
     }
 }
 
@@ -3439,8 +4311,13 @@ private fun SpinningRing(
     // is itself the layer boundary), and the arc is recorded once — only the
     // layer's rotationZ changes per tick. Colour hoisted so the draw
     // allocates nothing.
-    val tick = rememberDecorativeTick()
     val arcColor = remember(color) { color.copy(alpha = 0.8f) }
+    // [PERF-261108-01] RenderThread variant under test (debug.anim).
+    if (com.openminis.app.ui.components.DecorativeAnimMode.mode == com.openminis.app.ui.components.DecorativeAnimMode.Mode.RENDER_THREAD) {
+        com.openminis.app.ui.components.RenderThreadArc(color = arcColor, strokeWidth = 1.5.dp, sweepFraction = 0.3f, modifier = modifier)
+        return
+    }
+    val tick = rememberDecorativeTick()
     Canvas(
         modifier = modifier.graphicsLayer {
             rotationZ = decorativePhase(tick.value, 1000) * 360f
@@ -3461,6 +4338,37 @@ private fun SpinningRing(
  * [UI-261023-07] The unread dot: iOS's 8pt system red, optionally lifted off
  * a busy tile by a 1.5dp ring in [ringColor] (the group card's fill).
  */
+/**
+ * [PAR-261028-09] A mirror row that just became unread (iOS arrival
+ * highlight): it slides in from the leading edge, then its fill flashes once
+ * (600 ms). Keyed by [batchId] so it plays once per batch, not on every
+ * recomposition or when scrolled back into view.
+ */
+private fun Modifier.unreadArrival(arrival: Boolean, batchId: Int): Modifier = composed {
+    if (!arrival) return@composed this
+    val density = LocalDensity.current
+    val slide = remember(batchId) { androidx.compose.animation.core.Animatable(1f) }
+    val flash = remember(batchId) { androidx.compose.animation.core.Animatable(0f) }
+    LaunchedEffect(batchId) {
+        slide.animateTo(0f, androidx.compose.animation.core.spring(dampingRatio = 0.85f, stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow))
+        flash.animateTo(1f, tween(200))
+        flash.animateTo(0f, tween(400))
+    }
+    val tint = MaterialTheme.colorScheme.primary
+    this
+        .graphicsLayer { translationX = -with(density) { 32.dp.toPx() } * slide.value }
+        .drawBehind {
+            if (flash.value > 0f) {
+                drawRoundRect(
+                    color = tint.copy(alpha = 0.14f * flash.value),
+                    topLeft = androidx.compose.ui.geometry.Offset(LIST_GUTTER.toPx(), 0f),
+                    size = androidx.compose.ui.geometry.Size(size.width - 2 * LIST_GUTTER.toPx(), size.height),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(16.dp.toPx()),
+                )
+            }
+        }
+}
+
 @Composable
 private fun UnreadDot(modifier: Modifier = Modifier, ringColor: Color? = null) {
     val red = if (ChatColors.isDark) Color(0xFFFF453A) else Color(0xFFFF3B30)
@@ -3482,6 +4390,277 @@ private fun UnreadDot(modifier: Modifier = Modifier, ringColor: Color? = null) {
  * badge sits *on* the icon edge instead of flush with the row padding
  * (matches the visual weight of iOS's badge offset).
  */
+/** [PAR-261028-08] A live read of one Appearance preference: follows writes from Settings or the list itself. */
+@Composable
+private fun <T> rememberAppearancePref(read: (android.content.SharedPreferences) -> T): State<T> {
+    val context = LocalContext.current
+    val prefs = remember(context) { com.openminis.app.ui.settings.getAppearancePrefs(context) }
+    val state = remember(prefs) { mutableStateOf(read(prefs)) }
+    DisposableEffect(prefs) {
+        // Held strongly by this effect: SharedPreferences keeps listeners weakly.
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { p, _ -> state.value = read(p) }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        state.value = read(prefs)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    return state
+}
+
+/**
+ * [PAR-261028-08] The Unread section's header row: "Unread", a red count, the
+ * fold chevron (the whole left part toggles it), and Mark All as Read while
+ * anything is unread. Port of iOS UnreadSectionHeaderRow.
+ */
+@Composable
+private fun UnreadSectionHeader(
+    unreadCount: Int,
+    collapsed: Boolean,
+    onToggle: () -> Unit,
+    onMarkAllRead: () -> Unit,
+) {
+    val title = stringResource(if (HomeSection.RECENT) R.string.recent_section_title else R.string.unread_section_title)
+    val countLabel = pluralStringResource(R.plurals.unread_section_count, unreadCount, unreadCount)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 8.dp, top = 4.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(onClick = onToggle)
+                .padding(vertical = 8.dp)
+                .semantics(mergeDescendants = true) {
+                    heading()
+                    contentDescription = "$title, $countLabel"
+                },
+        ) {
+            // [UI-261116-01] "Recent" carries a clock-with-arrow in front, the
+            // way "Pinned" carries its pin: same size, colour and 4 dp gap.
+            // Decorative - the row's description already says "Recent".
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (HomeSection.RECENT) {
+                    Icon(
+                        imageVector = Icons.Default.History,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                }
+                Text(
+                    text = title,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (unreadCount > 0) {
+                com.openminis.app.ui.components.CountBadge(
+                    unreadCount,
+                    containerColor = Color(0xFFFF3B30),
+                    contentColor = Color.White,
+                )
+            }
+            Icon(
+                Icons.Filled.KeyboardArrowDown,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.outline,
+                modifier = Modifier
+                    .size(16.dp)
+                    .rotate(if (collapsed) -90f else 0f),
+            )
+        }
+        if (unreadCount > 0) {
+            MinisTextButton(onClick = onMarkAllRead) {
+                Text(stringResource(R.string.unread_section_mark_all), fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            }
+        }
+    }
+}
+
+/** [PAR-261028-08] "Show N More" below the section's rows (every hidden row is unread). */
+@Composable
+private fun UnreadShowMoreRow(hidden: Int, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .padding(horizontal = LIST_GUTTER)
+            .clip(RoundedCornerShape(16.dp))
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = AVATAR_INSET, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(
+            Icons.Filled.KeyboardArrowDown,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(18.dp),
+        )
+        Text(
+            pluralStringResource(R.plurals.unread_section_show_more, hidden, hidden),
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.primary,
+        )
+    }
+}
+
+/**
+ * [PAR-261028-08] Where the chat behind a mirror row lives: its group (name
+ * cut at 12 characters, user data shown as typed) or Pinned.
+ */
+@Composable
+private fun UnreadSourceTag(source: UnreadPartition.Source) {
+    val (icon, text) = when (source) {
+        UnreadPartition.Source.None -> return
+        UnreadPartition.Source.Pinned -> Icons.Default.PushPin to stringResource(R.string.sessionlist_section_pinned)
+        is UnreadPartition.Source.InFolder ->
+            Icons.Outlined.Folder to (if (source.name.length > 12) source.name.take(12) + "…" else source.name)
+    }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        modifier = Modifier
+            // [UI-261101-13] iOS tertiarySystemFill's grey. Stronger than its 12%
+            // in light, where this page is already grey and 12% barely shows; the
+            // theme's surfaceContainerHighest was nearly the page colour.
+            .background(
+                Color(if (ChatColors.isDark) 0x3D767680 else 0x2E767680),
+                RoundedCornerShape(50),
+            )
+            .padding(horizontal = 5.dp, vertical = 2.dp),
+    ) {
+        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(10.dp))
+        Text(
+            text = text,
+            fontSize = 11.sp,
+            // [UI-261101-13] The inherited 24sp line height made the tag 25dp tall.
+            lineHeight = 13.sp,
+            style = TextStyle(platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false)),
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/**
+ * [PAR-261028-08] Children side by side sharing a line (iOS TitleTagLayout):
+ * each keeps its natural width while all fit; otherwise the width is split
+ * evenly, narrowest first, so a short tag stays whole beside a long message,
+ * and none gets less than its minimum (or its natural width, if smaller).
+ */
+@Composable
+private fun EvenSplitRow(spacing: Dp, minWidths: List<Dp>, content: @Composable () -> Unit) {
+    val density = LocalDensity.current
+    androidx.compose.ui.layout.Layout(content = content) { measurables, constraints ->
+        val gap = with(density) { spacing.roundToPx() }
+        val ideals = measurables.map { it.maxIntrinsicWidth(constraints.maxHeight) }
+        val floors = ideals.mapIndexed { i, w -> minOf(w, with(density) { (minWidths.getOrNull(i) ?: 0.dp).roundToPx() }) }
+        val room = (constraints.maxWidth - gap * (measurables.size - 1)).coerceAtLeast(0)
+        val widths = EvenSplit.widths(ideals, floors, room)
+        val placeables = measurables.mapIndexed { i, m -> m.measure(constraints.copy(minWidth = 0, maxWidth = widths[i])) }
+        val height = placeables.maxOfOrNull { it.height } ?: 0
+        val width = (placeables.sumOf { it.width } + gap * (placeables.size - 1)).coerceAtMost(constraints.maxWidth)
+        layout(width, height) {
+            var x = 0
+            for (p in placeables) {
+                p.placeRelative(x, (height - p.height) / 2)
+                x += p.width + gap
+            }
+        }
+    }
+}
+
+/** [PAR-261028-08] The arithmetic behind [EvenSplitRow], kept pure for tests. */
+internal object EvenSplit {
+    fun widths(ideals: List<Int>, floors: List<Int>, room: Int): List<Int> {
+        if (ideals.sum() <= room) return ideals
+        val floorSum = floors.sum()
+        // Too narrow even for the minimums: shrink them in proportion.
+        if (floorSum >= room) return floors.map { if (floorSum > 0) room * it / floorSum else 0 }
+        val widths = ideals.toMutableList()
+        var left = room
+        ideals.indices.sortedBy { ideals[it] }.forEachIndexed { n, i ->
+            widths[i] = minOf(ideals[i], left / (ideals.size - n))
+            left -= widths[i]
+        }
+        val deficit = widths.indices.sumOf { maxOf(0, floors[it] - widths[it]) }
+        if (deficit == 0) return widths
+        val spare = widths.indices.sumOf { maxOf(0, widths[it] - floors[it]) }
+        return widths.indices.map { i ->
+            if (widths[i] <= floors[i]) floors[i]
+            else {
+                val above = widths[i] - floors[i]
+                floors[i] + maxOf(0, above - (if (spare > 0) deficit * above / spare else 0))
+            }
+        }
+    }
+}
+
+@Composable
+private fun AwaitingAnswerBadge(
+    modifier: Modifier = Modifier,
+    ringColor: Color = MaterialTheme.colorScheme.surface,
+) {
+    // [PAR-261028-04] The user_ask card header's glyph, in the paused badge's
+    // size and corner, on the accent colour (iOS questionmark.bubble.fill).
+    val label = stringResource(R.string.user_ask_waiting)
+    Box(
+        modifier = modifier
+            .offset(x = 2.dp, y = 2.dp)
+            .size(14.dp)
+            .background(color = MaterialTheme.colorScheme.primary, shape = CircleShape)
+            .border(width = 1.5.dp, color = ringColor, shape = CircleShape)
+            .semantics { contentDescription = label },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = Icons.Filled.QuestionMark,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onPrimary,
+            modifier = Modifier.size(9.dp),
+        )
+    }
+}
+
+/**
+ * [FIX-261124-06] The chat's own scheduled task is waiting for its next fire:
+ * Windows' still orange clock (sidebar ROW_BADGE, commit 00664843a), in the
+ * shape and corner of [AwaitingAnswerBadge]. No animation.
+ */
+@Composable
+private fun ScheduledWaitingBadge(
+    modifier: Modifier = Modifier,
+    ringColor: Color = MaterialTheme.colorScheme.surface,
+) {
+    val label = stringResource(R.string.notif_scheduled_waiting)
+    val orange = if (ChatColors.isDark) Color(0xFFFF9F0A) else Color(0xFFFF9500)
+    Box(
+        modifier = modifier
+            .offset(x = 2.dp, y = 2.dp)
+            .size(14.dp)
+            .background(color = orange, shape = CircleShape)
+            .border(width = 1.5.dp, color = ringColor, shape = CircleShape)
+            .semantics { contentDescription = label },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = Icons.Filled.Schedule,
+            contentDescription = null,
+            tint = Color.White,
+            modifier = Modifier.size(9.dp),
+        )
+    }
+}
+
 @Composable
 private fun SessionBadgeOverlay(
     state: com.openminis.app.service.SessionBadgeStore.SessionBadgeState,
@@ -3538,110 +4717,119 @@ private fun OnboardingLanding(
     onStartConversation: () -> Unit,
     onRestoreBackup: () -> Unit = {},
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            // Bottom padding ≈ top-bar height so the content visually centers
-            // relative to the whole screen, not just the Scaffold inner area.
-            .padding(horizontal = 32.dp)
-            .padding(bottom = 64.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Icon(
-            imageVector = Icons.Default.AutoAwesome,
-            contentDescription = null,
-            modifier = Modifier.size(56.dp),
-            tint = MaterialTheme.colorScheme.primary,
-        )
-        Spacer(Modifier.height(16.dp))
-
-        Text(
-            text = stringResource(R.string.sessionlist_welcome_title),
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.Bold,
-        )
-        Spacer(Modifier.height(8.dp))
-        Text(
-            text = stringResource(R.string.sessionlist_welcome_subtitle),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-        )
-
-        Spacer(Modifier.height(32.dp))
-
+    // [UI-261031-01, GH #509] Centered when it fits, scrollable when it does
+    // not: a short pane (unfolded landscape sidebar) or a large system font
+    // used to squeeze the third card out of view with no way to reach it.
+    // heightIn(min = pane height) keeps the centering of the old fillMaxSize.
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val paneHeight = maxHeight
         Column(
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .heightIn(min = paneHeight)
+                // Bottom padding ≈ top-bar height so the content visually centers
+                // relative to the whole screen, not just the Scaffold inner area.
+                .padding(horizontal = 32.dp)
+                .padding(bottom = 64.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
         ) {
-            SetupStepCard(
-                number = 1,
-                title = stringResource(R.string.sessionlist_welcome_step1_title),
-                subtitle = if (hasProviders) {
-                    stringResource(R.string.sessionlist_welcome_step_done)
-                } else {
-                    stringResource(R.string.sessionlist_welcome_step1_subtitle)
-                },
-                isDone = hasProviders,
-                isLocked = false,
-                onClick = { if (!hasProviders) onAddProvider() },
+            Icon(
+                imageVector = Icons.Default.AutoAwesome,
+                contentDescription = null,
+                modifier = Modifier.size(56.dp),
+                tint = MaterialTheme.colorScheme.primary,
+            )
+            Spacer(Modifier.height(16.dp))
+
+            Text(
+                text = stringResource(R.string.sessionlist_welcome_title),
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = stringResource(R.string.sessionlist_welcome_subtitle),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
             )
 
-            SetupStepCard(
-                number = 2,
-                title = stringResource(R.string.sessionlist_welcome_step2_title),
-                subtitle = when {
-                    hasGroups -> stringResource(R.string.sessionlist_welcome_step_done)
-                    hasProviders -> stringResource(R.string.sessionlist_welcome_step2_subtitle)
-                    else -> stringResource(R.string.sessionlist_welcome_step2_locked)
-                },
-                isDone = hasGroups,
-                isLocked = !hasProviders,
-                onClick = { if (hasProviders && !hasGroups) onSelectModels() },
-            )
+            Spacer(Modifier.height(32.dp))
 
-            SetupStepCard(
-                number = 3,
-                title = stringResource(R.string.sessionlist_welcome_step3_title),
-                subtitle = if (hasGroups) {
-                    stringResource(R.string.sessionlist_welcome_step3_subtitle)
-                } else {
-                    stringResource(R.string.sessionlist_welcome_step3_locked)
-                },
-                isDone = false,
-                isLocked = !hasGroups,
-                onClick = { if (hasGroups) onStartConversation() },
-            )
-        }
-
-        // [T-onboarding-restore-link] A side route for someone moving from
-        // another device (iOS parity: ContentView.emptyState). A footnote link,
-        // not a fourth card, so it does not compete with the three steps.
-        // Shown only until models are selected — after that this landing also
-        // greets returning users with no chats, whose path is Settings →
-        // Backup & Restore. Restore merges, so it is safe after step 1 too.
-        if (!hasGroups) {
-            Spacer(Modifier.height(12.dp))
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(onClick = onRestoreBackup)
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                Icon(
-                    imageVector = Icons.Default.History,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                SetupStepCard(
+                    number = 1,
+                    title = stringResource(R.string.sessionlist_welcome_step1_title),
+                    subtitle = if (hasProviders) {
+                        stringResource(R.string.sessionlist_welcome_step_done)
+                    } else {
+                        stringResource(R.string.sessionlist_welcome_step1_subtitle)
+                    },
+                    isDone = hasProviders,
+                    isLocked = false,
+                    onClick = { if (!hasProviders) onAddProvider() },
                 )
-                Text(
-                    text = stringResource(R.string.sessionlist_welcome_restore_backup),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+
+                SetupStepCard(
+                    number = 2,
+                    title = stringResource(R.string.sessionlist_welcome_step2_title),
+                    subtitle = when {
+                        hasGroups -> stringResource(R.string.sessionlist_welcome_step_done)
+                        hasProviders -> stringResource(R.string.sessionlist_welcome_step2_subtitle)
+                        else -> stringResource(R.string.sessionlist_welcome_step2_locked)
+                    },
+                    isDone = hasGroups,
+                    isLocked = !hasProviders,
+                    onClick = { if (hasProviders && !hasGroups) onSelectModels() },
                 )
+
+                SetupStepCard(
+                    number = 3,
+                    title = stringResource(R.string.sessionlist_welcome_step3_title),
+                    subtitle = if (hasGroups) {
+                        stringResource(R.string.sessionlist_welcome_step3_subtitle)
+                    } else {
+                        stringResource(R.string.sessionlist_welcome_step3_locked)
+                    },
+                    isDone = false,
+                    isLocked = !hasGroups,
+                    onClick = { if (hasGroups) onStartConversation() },
+                )
+            }
+
+            // [T-onboarding-restore-link] A side route for someone moving from
+            // another device (iOS parity: ContentView.emptyState). A footnote link,
+            // not a fourth card, so it does not compete with the three steps.
+            // Shown only until models are selected — after that this landing also
+            // greets returning users with no chats, whose path is Settings →
+            // Backup & Restore. Restore merges, so it is safe after step 1 too.
+            if (!hasGroups) {
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onRestoreBackup)
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.History,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = stringResource(R.string.sessionlist_welcome_restore_backup),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
     }
@@ -3697,7 +4885,10 @@ private fun SetupStepCard(
         }
 
         Column(
-            modifier = Modifier.weight(1f).height(56.dp),
+            // [UI-261031-01, GH #509] A minimum, not a fixed height: at a
+            // large system font the title + subtitle are taller than 56dp
+            // and a fixed height clipped the subtitle.
+            modifier = Modifier.weight(1f).heightIn(min = 56.dp),
             verticalArrangement = Arrangement.Center,
         ) {
             Text(
@@ -3726,12 +4917,59 @@ private fun SetupStepCard(
 
 // ─── Edit Title & Category Sheet (matching iOS SessionEditSheet) ──────────
 
-private val allCategories = listOf(
-    "Code", "Writing", "Research", "Analysis",
-    "Creative", "Chat", "Math", "Translation",
-    "Health", "Finance", "Travel", "Education",
-    "Design", "Productivity", "Support", "Other",
-)
+// [FEAT-261113-06] The tiles are SessionCategoryCatalog.entries (the iOS
+// catalog): one list behind this sheet, the title prompt and the CLI.
+
+/** [FEAT-261113-06] "Recent" / "All Icons" over a tier of the icon grid. */
+@Composable
+private fun CategoryTierHeader(text: String) {
+    Text(
+        text,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(top = 2.dp),
+    )
+}
+
+/** One icon tile. Tapping the selected one goes back to the default icon. */
+@Composable
+private fun CategoryTile(
+    entry: SessionCategoryCatalog.Entry,
+    selectedCategory: String?,
+    onSelect: (String?) -> Unit,
+) {
+    val isSelected = selectedCategory?.equals(entry.key, ignoreCase = true) == true
+    val style = categoryStyle(entry.key)
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(
+                if (isSelected) style.color.copy(alpha = 0.2f)
+                else MaterialTheme.colorScheme.surfaceContainerHigh
+            )
+            .clickable { onSelect(if (isSelected) null else entry.key) }
+            .padding(vertical = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(
+                imageVector = style.icon,
+                contentDescription = null,
+                tint = style.color,
+                modifier = Modifier.size(20.dp),
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                entry.label,
+                fontSize = 11.sp,
+                color = if (isSelected) style.color
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+            )
+        }
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -3748,7 +4986,15 @@ internal fun SessionEditSheet(
     liveSession: ChatSessionEntity = session,
     isRegenerating: Boolean = false,
     onRegenerate: () -> Unit = {},
+    // [FEAT-261113-06] Icons of the latest sessions (newest first), for the
+    // "Recent" tier. Read once when the sheet opens.
+    loadRecentCategories: suspend () -> List<String?> = { emptyList() },
 ) {
+    val recentKeys by produceState(initialValue = emptyList<String>()) {
+        value = runCatching { SessionCategoryCatalog.recentKeys(loadRecentCategories()) }
+            .onFailure { com.openminis.app.logging.AppLogger.warning("SessionEdit", "recent icons unavailable: ${it.javaClass.simpleName}: ${it.message?.take(200)}") }
+            .getOrDefault(emptyList())
+    }
     var title by remember { mutableStateOf(session.title ?: "") }
     var selectedCategory by remember { mutableStateOf(session.category) }
 
@@ -3809,46 +5055,35 @@ internal fun SessionEditSheet(
                 modifier = Modifier.padding(bottom = 8.dp),
             )
 
-            // Category grid (4 columns, matching iOS LazyVGrid)
+            // Category grid (4 columns, matching iOS LazyVGrid).
+            // [FEAT-261113-06] With more than 20 icons the grid has two
+            // tiers, as on iOS: the ones this list used lately, then all.
+            val twoTiers = SessionCategoryCatalog.usesRecentTier && recentKeys.isNotEmpty()
+            val recentEntries = remember(recentKeys) {
+                recentKeys.mapNotNull { key -> SessionCategoryCatalog.entries.firstOrNull { it.key == key } }
+            }
+            // No item keys on purpose: the recent icons arrive a moment after
+            // the sheet opens, and a keyed grid keeps its place on the first
+            // tile, which leaves the rows added above it out of sight.
             LazyVerticalGrid(
                 columns = GridCells.Fixed(4),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.height(240.dp),
+                modifier = Modifier.height(if (twoTiers) 300.dp else 240.dp),
             ) {
-                items(allCategories) { cat ->
-                    val isSelected = selectedCategory?.equals(cat, ignoreCase = true) == true
-                    val style = categoryStyle(cat.lowercase())
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(
-                                if (isSelected) style.color.copy(alpha = 0.2f)
-                                else MaterialTheme.colorScheme.surfaceContainerHigh
-                            )
-                            .clickable {
-                                selectedCategory = if (isSelected) null else cat.lowercase()
-                            }
-                            .padding(vertical = 10.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(
-                                imageVector = style.icon,
-                                contentDescription = null,
-                                tint = style.color,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                cat,
-                                fontSize = 11.sp,
-                                color = if (isSelected) style.color
-                                else MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                            )
-                        }
+                if (twoTiers) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        CategoryTierHeader(stringResource(R.string.sessionedit_icons_recent))
                     }
+                    items(recentEntries) { entry ->
+                        CategoryTile(entry, selectedCategory) { selectedCategory = it }
+                    }
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        CategoryTierHeader(stringResource(R.string.sessionedit_icons_all))
+                    }
+                }
+                items(SessionCategoryCatalog.entries) { entry ->
+                    CategoryTile(entry, selectedCategory) { selectedCategory = it }
                 }
             }
 
@@ -4017,3 +5252,83 @@ private fun exportSession(
     }
 }
 
+/**
+ * [FIX-261112-01] The last-message line of a session row: the stored
+ * attachment tokens ("[Image]", "[File] a.pdf", ...) in the UI language.
+ */
+@Composable
+internal fun sessionPreviewText(raw: String): String {
+    if (!raw.startsWith("[")) return raw
+    val fileNamed = stringResource(R.string.session_preview_file_named, "\u0000")
+    val shown = com.openminis.app.data.repository.MediaPreviewLabel.Shown(
+        photo = stringResource(R.string.session_preview_photo),
+        video = stringResource(R.string.session_preview_video),
+        audio = stringResource(R.string.session_preview_audio),
+        file = stringResource(R.string.session_preview_file),
+        fileNamed = { name -> fileNamed.replace("\u0000", name) },
+    )
+    return com.openminis.app.data.repository.MediaPreviewLabel.display(raw, shown)
+}
+
+/**
+ * [PAR-261117-01] A long press seen beside a child that takes the tap itself
+ * (the search button). detectTapGestures cannot be used: it waits for a down
+ * nobody consumed, and the button consumes it. The pointer has to stay down,
+ * and within the touch slop, for the long-press time.
+ */
+private fun Modifier.onLongPressAlongside(onLongPress: () -> Unit): Modifier = pointerInput(Unit) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        val slop = viewConfiguration.touchSlop
+        val held = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+            while (true) {
+                val event = awaitPointerEvent()
+                val change = event.changes.firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull false
+                if (!change.pressed || (change.position - down.position).getDistance() > slop) return@withTimeoutOrNull false
+            }
+            @Suppress("UNREACHABLE_CODE")
+            true
+        }
+        if (held == null) onLongPress()
+    }
+}
+
+/** [PAR-261117-01] The search button's long-press menu: each item opens the search in its mode. */
+@Composable
+private fun SessionSearchModeMenu(
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    onPick: (SessionSearchMode) -> Unit,
+) {
+    // MinisMenu, as every menu on the main path (MinisGlassMenuTest).
+    MinisMenu(expanded = expanded, onDismissRequest = onDismiss) {
+        DropdownMenuItem(
+            leadingIcon = { Icon(Icons.Outlined.FilterList, contentDescription = null) },
+            text = {
+                Column {
+                    Text(stringResource(R.string.search_mode_quick))
+                    Text(
+                        stringResource(R.string.search_mode_quick_detail),
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            onClick = { onPick(SessionSearchMode.QUICK) },
+        )
+        DropdownMenuItem(
+            leadingIcon = { Icon(Icons.AutoMirrored.Outlined.ManageSearch, contentDescription = null) },
+            text = {
+                Column {
+                    Text(stringResource(R.string.search_mode_full))
+                    Text(
+                        stringResource(R.string.search_mode_full_detail),
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            onClick = { onPick(SessionSearchMode.FULL_TEXT) },
+        )
+    }
+}

@@ -13,9 +13,15 @@ enum SharedContainerStore {
 
     /// Directory in the shared container for transferring attachment files.
     static var sharedFileDirectory: URL? {
+        // Also compiled by the iOS Share Extension, which has no AppDirectories.
+        #if os(macOS)
+        AppDirectories.appGroupContainer(appGroupID)?
+            .appendingPathComponent("ShareExtension", isDirectory: true)
+        #else
         FileManager.default
             .containerURL(forSecurityApplicationGroupIdentifier: appGroupID)?
             .appendingPathComponent("ShareExtension", isDirectory: true)
+        #endif
     }
 
     // MARK: - Write (called by Share Extension)

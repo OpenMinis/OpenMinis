@@ -34,8 +34,12 @@ object ModelsDevApi {
         "Antigravity" to emptyList(), // Custom proxy, no public models.dev entry
     )
 
-    private var cachedRegistry: Map<String, ProviderEntry>? = null
-    private var cacheTimestamp: Long = 0L
+    // [FIX-261127-01] @Volatile so currentEffortDeclaration can read the
+    // registry in hand WITHOUT taking the object lock: loadRegistry holds that
+    // lock across a multi-MB disk or asset parse, and ModelEntry.model (which
+    // asks currentEffortDeclaration) is read on the main thread.
+    @Volatile private var cachedRegistry: Map<String, ProviderEntry>? = null
+    @Volatile private var cacheTimestamp: Long = 0L
 
     /**
      * [FIX-261025-18] When the registry in hand was last fetched from
@@ -136,8 +140,8 @@ object ModelsDevApi {
         val registry = loadRegistry() ?: return model
         // [T-android-modelsdev-suffix-alias] Mapped keys, then a cross-provider
         // scan, then the same two again for shortened alias prefixes.
-        val devModel = resolveDevEntry(registry, model.provider, model.id) ?: return model
-        return applyDevData(model, devModel)
+        val (devModel, authoritative) = resolveDevMatch(registry, model.provider, model.id) ?: return model
+        return applyDevData(model, devModel, authoritative)
     }
 
     fun enrichModels(models: List<LLMModel>): List<LLMModel> {
@@ -148,10 +152,107 @@ object ModelsDevApi {
             // appears under 19) and a custom relay's provider name matches none
             // of them, so the scan is what third-party gateways actually hit.
             // resolveDevEntry keeps that behaviour and adds the alias walk.
-            resolveDevEntry(registry, model.provider, model.id)
-                ?.let { applyDevData(model, it) } ?: model
+            resolveDevMatch(registry, model.provider, model.id)
+                ?.let { (devModel, authoritative) -> applyDevData(model, devModel, authoritative) } ?: model
         }
     }
+
+    // MARK: - Public: current effort declaration (OpenMinis#604)
+
+    /**
+     * [FIX-261127-01] What the catalog declares TODAY about a model's effort
+     * tiers. Mirrors iOS `ModelsDevAPI.EffortDeclaration`.
+     *
+     * @property values the declared `reasoning_effort` tiers; null = no effort entry.
+     * @property declaresNoTiers the catalog affirmatively lists no effort tiers
+     *   (see [LLMModel.declaresNoEffortTiers]).
+     * @property authoritative the match came from the model's own provider
+     *   (stage 1 of [resolveDevMatch]).
+     */
+    data class EffortDeclaration(
+        val values: List<String>?,
+        val declaresNoTiers: Boolean,
+        val authoritative: Boolean,
+    )
+
+    /**
+     * [FIX-261127-01] Port of iOS 0c0ef1798 (FIX-261122-04, OpenMinis#604).
+     * The effort tiers the CURRENT in-memory registry declares for [model],
+     * resolved exactly as a model-list refresh would ([resolveDevMatch]), or
+     * null when the catalog has nothing to say or is not loaded yet.
+     *
+     * Why this exists: a stored entry keeps the tiers models.dev declared on
+     * the day its provider's list was last fetched, and nothing refreshes them
+     * afterwards. DeepSeek's catalog entries used to declare ["high","max"]
+     * and now declare ["low","high","max"]; an entry added under the old
+     * declaration kept offering only High (and Max) until the user happened
+     * to refresh the model list. ModelEntry.model overlays this, so the
+     * picker and the request clamp follow the catalog the app already holds
+     * without rewriting (and so re-syncing) every stored entry.
+     *
+     * Never loads the registry: a first read and parse of the multi-MB catalog
+     * must not happen on the main thread, where ModelEntry.model is read.
+     * Before the registry is in memory this returns null and callers keep the
+     * stored tiers. It does not take the object lock either (loadRegistry
+     * holds it during that parse).
+     *
+     * Memoized per (provider, id), misses included, since ModelEntry.model is
+     * read on hot paths. The memo is dropped whenever the registry object or
+     * its timestamp changes, which covers every writer of [cachedRegistry]
+     * (disk load, bundled load, network refresh, [setRegistryForTest]).
+     */
+    fun currentEffortDeclaration(model: LLMModel): EffortDeclaration? {
+        val registry = cachedRegistry ?: return null
+        val stamp = cacheTimestamp
+        val key = "${model.provider}|${model.id}"
+        synchronized(effortMemoLock) {
+            if (effortMemoRegistry !== registry || effortMemoBuiltFrom != stamp) {
+                effortMemo.clear()
+                effortMemoRegistry = registry
+                effortMemoBuiltFrom = stamp
+            }
+            if (effortMemo.containsKey(key)) return effortMemo[key]
+        }
+
+        val result = resolveDevMatch(registry, model.provider, model.id)?.let { (dev, authoritative) ->
+            val values = dev.reasoningEffortValues
+            val noTiers = dev.declaresNoEffortTiers
+            if (values != null || noTiers) EffortDeclaration(values, noTiers, authoritative) else null
+        }
+        synchronized(effortMemoLock) {
+            // Only store against the snapshot it was resolved from; a registry
+            // swapped in meanwhile already cleared the memo for its own entries.
+            if (effortMemoRegistry === registry && effortMemoBuiltFrom == stamp) effortMemo[key] = result
+        }
+        return result
+    }
+
+    /**
+     * [FIX-261127-01] currentEffortDeclaration results, valid for the registry
+     * object [effortMemoRegistry] stamped [effortMemoBuiltFrom]. A stored null
+     * means "looked up, the catalog says nothing", so a miss is not resolved
+     * again.
+     */
+    private val effortMemoLock = Any()
+    private val effortMemo = HashMap<String, EffortDeclaration?>()
+    private var effortMemoRegistry: Map<String, ProviderEntry>? = null
+    private var effortMemoBuiltFrom: Long = -1L
+
+    /**
+     * Unit tests only: put [registry] (or nothing) in memory as if it had been
+     * loaded at [timestamp], without touching disk, assets or the network.
+     */
+    @androidx.annotation.VisibleForTesting
+    internal fun setRegistryForTest(registry: Map<String, ProviderEntry>?, timestamp: Long = System.currentTimeMillis()) {
+        synchronized(this) {
+            cachedRegistry = registry
+            cacheTimestamp = timestamp
+        }
+    }
+
+    /** Unit tests only: whether a registry is in memory (proves nothing was loaded). */
+    @androidx.annotation.VisibleForTesting
+    internal fun isRegistryInMemoryForTest(): Boolean = cachedRegistry != null
 
     // MARK: - Alias matching
 
@@ -217,13 +318,7 @@ object ModelsDevApi {
         // ModelsDevAPI.resolveDevModel, in its order.
         //
         // Stage 1: the model's OWN provider — exact id, then normalized id.
-        for (key in keys) {
-            val prov = registry[key] ?: continue
-            prov.models[modelId]?.let { return it }
-            for (id in prov.models.keys.sorted()) {
-                if (normalizedModelKey(id) == wanted) prov.models[id]?.let { return it }
-            }
-        }
+        ownProviderEntry(registry, provider, modelId)?.let { return it }
         // Stage 2: every provider, on the NORMALIZED id, majority vote over
         // the declared effort sets. This is what a relay hits: its provider
         // name maps to no catalog key and its id carries a namespace
@@ -268,6 +363,41 @@ object ModelsDevApi {
             aggIndex[candidate]?.let {
                 Log.i(TAG, "aggregate fallback: $modelId -> prefix $candidate")
                 return it
+            }
+        }
+        // [PAR-261112-01] Last stage, same gate: a known id INSIDE the relay's
+        // id (iOS 3d1095b95). Every stage above anchors on the START of the
+        // id, so a relay that puts its own name in front - a CLIProxyAPI
+        // plugin publishing Kimi K3.1 as `<plugin>-kimi-k3.1` - matched
+        // nothing: no effort tiers, so the picker offered the generic ladder
+        // (XHigh, no Max) and the XHigh it sent was refused by Kimi. Last on
+        // purpose: only reached when nothing resolves today, so no id changes
+        // meaning.
+        embeddedMatch(modelId, index)?.let {
+            Log.i(TAG, "embedded id fallback: $modelId -> ${it.id}")
+            return it
+        }
+        return null
+    }
+
+    /**
+     * [PAR-261112-01] The catalog id found inside [id] at segment boundaries,
+     * skipping at least one leading segment (ids that START with a catalog id
+     * belong to the exact and prefix stages). Earliest start wins, then the
+     * longest run, and a run is never shorter than [MIN_PREFIX_SEGMENTS], so
+     * a lone word like `kimi` or `gpt` cannot match. Separators a relay may
+     * put between its own name and the model's (space, `:`, `@`) count as
+     * boundaries here. Mirrors iOS `ModelsDevAPI.embeddedMatch`.
+     */
+    internal fun embeddedMatch(id: String, index: Map<String, ModelDevEntry>): ModelDevEntry? {
+        val key = normalizedModelKey(id).replace(' ', '-').replace(':', '-').replace('@', '-')
+        val segments = key.split('-').filter { it.isNotEmpty() }
+        if (segments.size <= MIN_PREFIX_SEGMENTS) return null
+        for (start in 1..segments.size - MIN_PREFIX_SEGMENTS) {
+            var end = segments.size
+            while (end - start >= MIN_PREFIX_SEGMENTS) {
+                index[segments.subList(start, end).joinToString("-")]?.let { return it }
+                end -= 1
             }
         }
         return null
@@ -512,6 +642,53 @@ object ModelsDevApi {
         )
     }
 
+    /**
+     * [FIX-261126-02] Stage 1 of [resolveDevEntry] alone: the model's OWN
+     * provider, exact id then normalized id. The only authoritative match
+     * (iOS DevModelMatch.authoritative); every later stage is a guess from
+     * whichever publishers serve the id.
+     */
+    private fun ownProviderEntry(
+        registry: Map<String, ProviderEntry>,
+        provider: String,
+        modelId: String,
+    ): ModelDevEntry? {
+        val wanted = normalizedModelKey(modelId)
+        for (key in providerKeyMap[provider] ?: emptyList()) {
+            val prov = registry[key] ?: continue
+            prov.models[modelId]?.let { return it }
+            for (id in prov.models.keys.sorted()) {
+                if (normalizedModelKey(id) == wanted) prov.models[id]?.let { return it }
+            }
+        }
+        return null
+    }
+
+    /** [FIX-261126-02] [resolveDevEntry] plus whether the hit is the model's own provider (stage 1). */
+    internal fun resolveDevMatch(
+        registry: Map<String, ProviderEntry>,
+        provider: String,
+        modelId: String,
+    ): Pair<ModelDevEntry, Boolean>? {
+        ownProviderEntry(registry, provider, modelId)?.let { return it to true }
+        return resolveDevEntry(registry, provider, modelId)?.let { it to false }
+    }
+
+    /**
+     * [FIX-261126-02] OpenMinis#616. Which reasoning flag a model keeps after
+     * a catalog match. The model's OWN provider (stage 1) is authoritative and
+     * wins. A cross-provider guess (whichever publishers serve a bare id like
+     * `inkling`, where one says false and most others true) only fills an
+     * unknown, and never overwrites what the endpoint's /models entry or a
+     * built-in list already said - those describe this endpoint, the guess
+     * describes someone else's. Same rule as iOS ModelsDevAPI.mergedReasoning.
+     */
+    internal fun mergedReasoning(current: Boolean?, catalog: Boolean?, authoritative: Boolean): Boolean? {
+        if (catalog == null) return current
+        if (authoritative || current == null) return catalog
+        return current
+    }
+
     // MARK: - Apply models.dev data
 
     /**
@@ -524,14 +701,15 @@ object ModelsDevApi {
      * wins and the catalog only fills the one it left out. Every other field
      * keeps the catalog-first rule.
      */
-    internal fun applyDevData(model: LLMModel, devModel: ModelDevEntry): LLMModel {
+    internal fun applyDevData(model: LLMModel, devModel: ModelDevEntry, authoritative: Boolean = false): LLMModel {
         val keepReported = model.limitsReportedByEndpoint == true
         return model.copy(
             contextWindow = if (keepReported) model.contextWindow ?: devModel.contextWindow
             else devModel.contextWindow ?: model.contextWindow,
             maxOutputTokens = if (keepReported) model.maxOutputTokens ?: devModel.maxOutputTokens
             else devModel.maxOutputTokens ?: model.maxOutputTokens,
-            supportsReasoning = devModel.reasoning ?: model.supportsReasoning,
+            // [FIX-261126-02] Own provider wins; a cross-provider guess only fills null.
+            supportsReasoning = mergedReasoning(model.supportsReasoning, devModel.reasoning, authoritative),
             interleavedReasoningField = devModel.interleavedField ?: model.interleavedReasoningField,
             inputModalities = devModel.inputModalities ?: model.inputModalities,
             outputModalities = devModel.outputModalities ?: model.outputModalities,

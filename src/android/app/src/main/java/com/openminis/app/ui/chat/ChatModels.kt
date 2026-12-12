@@ -150,6 +150,11 @@ data class ChatMessage(
     // the next content chunk (text / thinking / tool_use) arrives.
     val isAwaitingModelResponse: Boolean = false,
     val imageUris: List<Uri> = emptyList(),
+    // [FIX-261121-11] Parallel to imageUris: the image's original (in the
+    // session's uploads folder) when imageUris holds the smaller copy the
+    // model was sent; empty, or shorter, for images stored before, whose
+    // imageUris entry is the original itself.
+    val imageOriginalUris: List<Uri?> = emptyList(),
     val attachmentNames: List<String> = emptyList(),
     // T150: file:// URIs of non-image attachments that the user bubble's
     // file chip taps into FilePreviewScreen. Aligned with the non-image
@@ -214,8 +219,12 @@ data class ChatMessage(
      * future refactor that accidentally routes the bridge into `_messages`
      * still can't surface it. Mirrors iOS `ChatMessage.isInternalBridge`.
      */
+    // [FIX-261127-ANDROID-ALIGN] ...or a hidden user nudge, as iOS
+    // `RawMessage.isInternalBridge` ("an assistant bridge or a hidden user
+    // nudge"): a nudge row synced from another platform never becomes a bubble.
     val isInternalBridge: Boolean
-        get() = role == "assistant" && isInternalBridgeText(content)
+        get() = (role == "assistant" && isInternalBridgeText(content)) ||
+            (role == "user" && isInternalUserNudgeText(content))
 
     companion object {
         /** Bridge wording older builds put before a user follow-up injected
@@ -242,6 +251,71 @@ data class ChatMessage(
             "<system-reminder>The scheduled task above has been handled. If the task you were working on before it " +
                 "arrived is not finished yet, continue it now from where you left off; if it is already complete, " +
                 "reply briefly and stop.</system-reminder>"
+
+        /**
+         * [FIX-261127-SUBAGENT-QUEUE-ANDROID] Appended (agentHistory only, like
+         * [QUEUED_INTERRUPT_REMINDER_TEXT]) to sub agent results slipped in at a
+         * tool boundary: what this is, that it is not the tool result above,
+         * and that the unfinished task resumes after.
+         * [FIX-261127-ANDROID-ALIGN] Verbatim iOS
+         * `SubAgentInsertText.midTaskReminder(resultCount:)` / Windows
+         * `sub_agent_mid_task_reminder`, singular or plural with the count.
+         */
+        internal fun subAgentResultInsertReminder(resultCount: Int): String {
+            val one = resultCount == 1
+            val what = if (one) "A sub agent's result" else "$resultCount sub agents' results"
+            return "<system-reminder>$what arrived and ${if (one) "was" else "were"} inserted here — not your " +
+                "last tool result, not a user request. Use ${if (one) "it" else "them"} where relevant, then " +
+                "resume your unfinished prior task.</system-reminder>"
+        }
+
+        /**
+         * [FIX-261127-SUBAGENT-QUEUE-ANDROID] The one-shot resume nudge after
+         * sub agent results inserted between tool calls, when the model read
+         * them and stopped. Same shape as [SCHEDULED_RESUME_NUDGE_TEXT].
+         * [FIX-261127-ANDROID-ALIGN] Verbatim iOS
+         * `RawMessage.subAgentResumeNudgeText` / Windows
+         * `SUB_AGENT_RESUME_NUDGE_TEXT`, so a synced row is one text everywhere.
+         */
+        internal const val SUBAGENT_RESUME_NUDGE_TEXT =
+            "<system-reminder>The sub agent results above have been taken in. If the task you were working on " +
+                "before they arrived is not finished yet, continue it now from where you left off; if it is " +
+                "already complete, reply briefly and stop.</system-reminder>"
+
+        /**
+         * [FIX-261127-ANDROID-ALIGN] Hidden USER-role rows: sent to the model,
+         * never shown. Verbatim, in order, iOS `RawMessage.internalUserNudgeTexts`
+         * and Windows `INTERNAL_USER_NUDGE_TEXTS`. A row carrying one of these
+         * may come from another platform through sync, so the set is the
+         * union every build writes, not only what Android itself sends.
+         * Android's general rule (a user row that is only a <system-reminder>
+         * gets no bubble) already hides them; this exact match is the second
+         * guard, independent of the reminder-stripping regex.
+         */
+        internal val INTERNAL_USER_NUDGE_TEXTS: List<String> = listOf(
+            SCHEDULED_RESUME_NUDGE_TEXT,
+            "<system-reminder>If you are waiting on the user to choose or approve something, ask it with " +
+                "user_ask.</system-reminder>",
+            "<system-reminder>This note is from the app, not from the user. Your last user_ask call was not " +
+                "sent: its arguments were empty or incomplete, so the user saw no question. The user tapped " +
+                "Retry. Call user_ask again now with `questions` filled in completely. This note is not an " +
+                "answer to any question and does not approve or authorize any action.</system-reminder>",
+            "<system-reminder>This note is from the app, not from the delegating agent. Your last reply " +
+                "contained no text, so the delegating agent has received nothing from you. Tools are no longer " +
+                "available. Write your final answer now from what you already have: the deliverable itself, " +
+                "what you finished, what failed (including any tool error above) and what is left. Mark " +
+                "anything you could not verify as unverified.</system-reminder>",
+            "<system-reminder>The user has already answered your question card — the answers are in the " +
+                "user_ask result above. Carry on with what they chose. If their choice means nothing more to " +
+                "do, end your turn without replying.</system-reminder>",
+            SUBAGENT_RESUME_NUDGE_TEXT,
+        )
+
+        /** iOS `RawMessage.isInternalUserNudgeText`: exactly one nudge once trimmed. */
+        fun isInternalUserNudgeText(text: String): Boolean {
+            val trimmed = text.trim()
+            return INTERNAL_USER_NUDGE_TEXTS.any { trimmed == it }
+        }
 
         /** [T-bridge-to-reminder] No longer written either; the inserted
          *  envelope's own reminder ([ScheduledTaskMarker.insertionReminder])

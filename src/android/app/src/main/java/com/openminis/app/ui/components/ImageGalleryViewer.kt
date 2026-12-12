@@ -1,5 +1,6 @@
 package com.openminis.app.ui.components
 
+import androidx.compose.material.icons.outlined.PictureInPictureAlt
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
@@ -8,8 +9,11 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -32,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,8 +45,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -63,10 +71,14 @@ import kotlinx.coroutines.launch
  * One image in an [ImageGalleryViewer]. [model] is anything Coil's
  * `AsyncImage` accepts (Uri, File, String URL, etc.); [caption] is the
  * filename/alt-text shown in the bottom capsule, hidden when blank.
+ * [notice] is a sentence shown under the caption, wrapped (never cut): what
+ * the viewer needs to know about this image, e.g. that it is not the original
+ * ([FIX-261121-11]). It is not part of the name copied, shared or saved.
  */
 data class ImageGalleryItem(
     val model: Any,
     val caption: String? = null,
+    val notice: String? = null,
 )
 
 /**
@@ -83,6 +95,10 @@ data class ImageGalleryItem(
  *  - When a page is zoomed (`scale > 1f`), pan-pointer input consumes
  *    horizontal gestures, so the pager does not flip mid-zoom — matches
  *    iOS UIScrollView-blocks-TabView-swipe behavior.
+ *  - At 1x a one-finger drag is left to the pager ([FIX-261026-02], #487:
+ *    `detectTransformGestures` consumed every drag past touch slop, so the
+ *    pager never saw one and the gallery could not be swiped at all).
+ *  - More than one item shows an "n/N" counter at the top.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -90,6 +106,15 @@ fun ImageGalleryViewer(
     items: List<ImageGalleryItem>,
     startIndex: Int = 0,
     onDismiss: () -> Unit,
+    /** [FEAT-261111-08] The page on screen changed (a floating item remembers it). */
+    onPageChange: ((Int) -> Unit)? = null,
+    /** [FEAT-261111-08] Non-null shows the Floating Window button; gets the page on screen. */
+    onFloat: ((Int) -> Unit)? = null,
+    /**
+     * [FEAT-261112-07] The chat "Add to Chat Input" adds to, when the caller
+     * knows it; null means the chat on screen.
+     */
+    addToChatSessionId: String? = null,
 ) {
     if (items.isEmpty()) {
         // Defensive: don't render an empty pager — just dismiss.
@@ -183,6 +208,10 @@ fun ImageGalleryViewer(
             pageCount = { items.size },
         )
         var showChrome by remember { mutableStateOf(true) }
+        val pageCallback by androidx.compose.runtime.rememberUpdatedState(onPageChange)
+        LaunchedEffect(pagerState) {
+            androidx.compose.runtime.snapshotFlow { pagerState.currentPage }.collect { pageCallback?.invoke(it) }
+        }
 
         Box(
             modifier = Modifier
@@ -203,6 +232,58 @@ fun ImageGalleryViewer(
                     item = items[page],
                     onTapChrome = { showChrome = !showChrome },
                 )
+            }
+
+            // ── Page counter "n/N" (#487; iOS hides its page dots) ───
+            if (items.size > 1) {
+                AnimatedVisibility(
+                    visible = showChrome,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier.align(Alignment.TopCenter),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .statusBarsPadding()
+                            .padding(top = 18.dp)
+                            .background(
+                                color = Color.Black.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(14.dp),
+                            )
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = "${pagerState.currentPage + 1}/${items.size}",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
+            }
+
+            // ── [FEAT-261111-08] Floating Window button ─────────────
+            if (onFloat != null) {
+                AnimatedVisibility(
+                    visible = showChrome,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier.align(Alignment.TopStart),
+                ) {
+                    IconButton(
+                        onClick = { onFloat(pagerState.currentPage) },
+                        modifier = Modifier
+                            .statusBarsPadding()
+                            .padding(8.dp),
+                    ) {
+                        Icon(
+                            androidx.compose.material.icons.Icons.Outlined.PictureInPictureAlt,
+                            contentDescription = stringResource(R.string.floating_window),
+                            tint = Color.White,
+                            modifier = Modifier.size(26.dp),
+                        )
+                    }
+                }
             }
 
             // ── Close button ────────────────────────────────────────
@@ -247,24 +328,36 @@ fun ImageGalleryViewer(
                         // (MessageImageGallery.swift L110-123). Hidden when
                         // the item has no caption (e.g. raw markdown image
                         // without alt text).
-                        if (!currentItem.caption.isNullOrBlank()) {
-                            Box(
+                        if (!currentItem.caption.isNullOrBlank() || !currentItem.notice.isNullOrBlank()) {
+                            androidx.compose.foundation.layout.Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
                                 modifier = Modifier
-                                    .padding(bottom = 12.dp)
+                                    .padding(start = 24.dp, end = 24.dp, bottom = 12.dp)
                                     .background(
                                         color = Color.Black.copy(alpha = 0.55f),
                                         shape = RoundedCornerShape(14.dp),
                                     )
                                     .padding(horizontal = 12.dp, vertical = 6.dp),
                             ) {
-                                Text(
-                                    text = currentItem.caption,
-                                    color = Color.White,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                if (!currentItem.caption.isNullOrBlank()) {
+                                    Text(
+                                        text = currentItem.caption,
+                                        color = Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                // [FIX-261121-11] Wrapped, so the whole sentence is read.
+                                if (!currentItem.notice.isNullOrBlank()) {
+                                    Text(
+                                        text = currentItem.notice,
+                                        color = Color.White,
+                                        fontSize = 12.sp,
+                                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                    )
+                                }
                             }
                         }
 
@@ -278,7 +371,7 @@ fun ImageGalleryViewer(
                                     shape = pillShape,
                                 )
                                 .padding(horizontal = 20.dp, vertical = 12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(32.dp),
+                            horizontalArrangement = Arrangement.spacedBy(28.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             ImageActionButton(
@@ -302,6 +395,17 @@ fun ImageGalleryViewer(
                                     }
                                 },
                             )
+                            // [FEAT-261112-07] The image on screen goes back into
+                            // the composer (only for an image that is a file).
+                            com.openminis.app.ui.chat.AddToChatInput.action(
+                                context, currentItem.model, addToChatSessionId, currentItem.caption, close = onDismiss,
+                            )?.let { addToChat ->
+                                ImageActionButton(
+                                    icon = com.openminis.app.ui.components.MenuSymbols.AttachFileAdd,
+                                    label = stringResource(R.string.add_to_chat_input_short),
+                                    onClick = addToChat,
+                                )
+                            }
                             val savedToAlbumMsg = stringResource(R.string.image_saved_to_album_toast)
                             val saveFailedMsg = stringResource(R.string.image_save_failed_toast)
                             ImageActionButton(
@@ -351,12 +455,13 @@ private fun GalleryPage(
                     translationX = offsetX,
                     translationY = offsetY,
                 )
-                // When zoomed, this pointerInput intercepts horizontal pan
-                // so the parent pager doesn't change pages while the user
-                // is panning around inside a magnified image. Mirrors iOS
-                // UIScrollView naturally blocking the parent TabView swipe.
+                // Pinch always zooms; a one-finger drag pans only when
+                // zoomed, which keeps the parent pager from changing pages
+                // while the user pans inside a magnified image (iOS: the
+                // UIScrollView blocks the TabView swipe). At 1x the drag is
+                // left unconsumed so the pager pages.
                 .pointerInput(Unit) {
-                    detectTransformGestures { _, pan, zoom, _ ->
+                    detectZoomOrZoomedPan(isZoomed = { scale > 1f }) { pan, zoom ->
                         scale = (scale * zoom).coerceIn(1f, 8f)
                         if (scale > 1f) {
                             offsetX += pan.x
@@ -380,6 +485,42 @@ private fun GalleryPage(
                     )
                 },
         )
+    }
+}
+
+/**
+ * [FIX-261026-02] A transform detector that shares drags with a pager.
+ * Unlike `detectTransformGestures`, which consumes every move past touch
+ * slop, it only handles - and consumes - a gesture that is a pinch (two or
+ * more fingers) or a drag on a zoomed page. A one-finger drag at 1x that
+ * passes touch slop is the pager's for the rest of the gesture, so a second
+ * finger landing mid-swipe does not start a zoom under a moving page.
+ */
+private suspend fun PointerInputScope.detectZoomOrZoomedPan(
+    isZoomed: () -> Boolean,
+    onGesture: (pan: Offset, zoom: Float) -> Unit,
+) {
+    awaitEachGesture {
+        awaitFirstDown(requireUnconsumed = false)
+        var swipe = Offset.Zero
+        var pagerOwns = false
+        do {
+            val event = awaitPointerEvent()
+            val fingers = event.changes.count { it.pressed }
+            if (!pagerOwns) {
+                if (fingers >= 2 || isZoomed()) {
+                    val zoom = event.calculateZoom()
+                    val pan = event.calculatePan()
+                    if (zoom != 1f || pan != Offset.Zero) {
+                        onGesture(pan, zoom)
+                        event.changes.forEach { if (it.positionChanged()) it.consume() }
+                    }
+                } else {
+                    swipe += event.calculatePan()
+                    if (swipe.getDistance() > viewConfiguration.touchSlop) pagerOwns = true
+                }
+            }
+        } while (event.changes.any { it.pressed })
     }
 }
 

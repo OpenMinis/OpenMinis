@@ -36,7 +36,8 @@ class Review0923A11yHelperSessionTest {
 
     @Test
     fun `premise - helpers read images and mount dirs by the parent's id`() {
-        assertTrue(vm.contains("helperConfig?.parentSessionId ?: activeSessionId"))
+        // [PAR-261111-04] the same rule, now through ContextOffload.sandboxOwner (parent first).
+        assertTrue(vm.contains("ContextOffload.sandboxOwner(helperConfig?.parentSessionId, activeSessionId)"))
         assertTrue(vm.contains("ReadImageTool.execute(argsJson, fsSessionId, context)"))
         assertTrue(coord.contains("buildSessionBindMounts(fsSessionId ?: sessionId)"))
     }

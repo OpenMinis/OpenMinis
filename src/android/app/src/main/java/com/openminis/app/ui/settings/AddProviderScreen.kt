@@ -75,6 +75,7 @@ import com.openminis.app.data.model.ProviderInstance
 import com.openminis.app.data.model.ProviderType
 import com.openminis.app.data.repository.ProviderRepository
 import com.openminis.app.R
+import com.openminis.app.ui.components.SecretKeyboardOptions
 import kotlinx.coroutines.launch
 import java.util.UUID
 import com.openminis.app.ui.components.MinisButton
@@ -196,7 +197,8 @@ private val providerDisplayOrder = listOf(
 // un-decodable.
 
 /** Icon and color per provider type, matching iOS SF Symbols. */
-private fun providerIcon(type: ProviderType): Pair<ImageVector, Color> = when (type) {
+// internal: the home-screen widgets draw a provider with the same icon (widget/WidgetProviderIcons).
+internal fun providerIcon(type: ProviderType): Pair<ImageVector, Color> = when (type) {
     ProviderType.openAI -> Icons.Default.Hub to Color(0xFF4CAF50)           // green
     ProviderType.anthropic -> Icons.Default.AutoAwesome to Color(0xFFAB47BC) // purple
     ProviderType.gemini -> Icons.Default.Diamond to Color(0xFF42A5F5)        // blue
@@ -399,32 +401,34 @@ private fun ChooseCredentialScreen(
     }
 }
 
+@Composable
 private fun apiKeyDescription(type: ProviderType): String = when (type) {
-    ProviderType.openAI -> "Supports OpenAI official API and compatible third-party endpoints"
-    ProviderType.anthropic -> "Use an API key from your Anthropic account"
-    ProviderType.gemini -> "Use an API key from your Google Gemini account"
-    ProviderType.openRouter -> "Use an API key from your OpenRouter account"
-    ProviderType.xAI -> "Use an API key from your xAI Console (api.x.ai)"
-    ProviderType.kimiCode -> "Use an API key from your Moonshot account"
+    ProviderType.openAI -> stringResource(R.string.auth_desc_api_key_openai)
+    ProviderType.anthropic -> stringResource(R.string.auth_desc_api_key_account, "Anthropic")
+    ProviderType.gemini -> stringResource(R.string.auth_desc_api_key_account, "Google Gemini")
+    ProviderType.openRouter -> stringResource(R.string.auth_desc_api_key_account, "OpenRouter")
+    ProviderType.xAI -> stringResource(R.string.auth_desc_api_key_xai)
+    ProviderType.kimiCode -> stringResource(R.string.auth_desc_api_key_account, "Moonshot")
     // [T-copilot-provider] Never offered (availableCredentials returns OAuth
     // only); present because this helper is total over the enum.
-    ProviderType.githubCopilot -> "GitHub Copilot requires signing in with GitHub"
-    ProviderType.openAIResponses -> "Supports the OpenAI Responses API and compatible endpoints"
+    ProviderType.githubCopilot -> stringResource(R.string.auth_desc_copilot_requires_github)
+    ProviderType.openAIResponses -> stringResource(R.string.auth_desc_api_key_responses)
     ProviderType.antigravity,
-    ProviderType.unsupported -> "This provider type is not supported on Android"
+    ProviderType.unsupported -> stringResource(R.string.auth_desc_unsupported)
 }
 
+@Composable
 private fun oauthDescription(type: ProviderType): String = when (type) {
-    ProviderType.anthropic -> "Sign in with your Claude account"
-    ProviderType.gemini -> "Sign in with Google for Cloud Code Assist"
-    ProviderType.openAI -> "Sign in with OpenAI Codex"
-    ProviderType.xAI -> "Sign in with xAI (requires SuperGrok or X Premium+)"
-    ProviderType.openRouter -> "Sign in with OpenRouter"
-    ProviderType.kimiCode -> "Sign in with your Kimi account (Coding Plan)"
-    ProviderType.githubCopilot -> "Sign in with GitHub (requires a Copilot subscription)"
-    ProviderType.openAIResponses -> "Sign in with OpenAI Codex"
+    ProviderType.anthropic -> stringResource(R.string.auth_desc_oauth_claude)
+    ProviderType.gemini -> stringResource(R.string.auth_desc_oauth_google)
+    ProviderType.openAI -> stringResource(R.string.auth_desc_oauth_codex)
+    ProviderType.xAI -> stringResource(R.string.auth_desc_oauth_xai)
+    ProviderType.openRouter -> stringResource(R.string.auth_desc_oauth_openrouter)
+    ProviderType.kimiCode -> stringResource(R.string.auth_desc_oauth_kimi)
+    ProviderType.githubCopilot -> stringResource(R.string.auth_desc_oauth_github)
+    ProviderType.openAIResponses -> stringResource(R.string.auth_desc_oauth_codex)
     ProviderType.antigravity,
-    ProviderType.unsupported -> "This provider type is not supported on Android"
+    ProviderType.unsupported -> stringResource(R.string.auth_desc_unsupported)
 }
 
 // -- Step 3: Configure & Save --
@@ -474,7 +478,9 @@ private fun ConfigureProviderScreen(
     var customBaseURL by remember { mutableStateOf(voiceTemplate?.baseURL ?: "") }
 
     SettingsScaffold(
-        title = stringResource(R.string.add_provider_configure_provider, providerType.displayName),
+        // [PAR-261112-02] A voice vendor's form names the vendor ("Configure
+        // ElevenLabs"), not the protocol it rides on ("Configure OpenAI").
+        title = stringResource(R.string.add_provider_configure_provider, voiceTemplate?.name ?: providerType.displayName),
         onBack = onBack,
     ) {
         // Identity section — Label only. Each provider auto-suggests a
@@ -507,6 +513,8 @@ private fun ConfigureProviderScreen(
                 onCustomBaseURLChange = { customBaseURL = it },
                 providerRepository = providerRepository,
                 initialAppendV1 = voiceTemplate?.appendV1,
+                keyGuide = voiceTemplate?.let { voiceKeyGuideRes(it.id) }?.let { stringResource(it) },
+                keyApplyURL = voiceTemplate?.keyApplyURL,
                 onSaved = onSaved,
             )
             ProviderCredential.oauth -> OAuthConfigSection(
@@ -533,6 +541,10 @@ private fun ColumnScope.ApiKeyConfigSection(
     // [T-android-provider-voice] Voice templates carry their own v1-suffix
     // policy (e.g. MiMo appends /v1, ElevenLabs must not). null = type default.
     initialAppendV1: Boolean? = null,
+    // [PAR-261111-03] A voice template's "how to get a key" sentence and the
+    // vendor's key page (iOS 1d8b2801b). Null for a plain protocol pick.
+    keyGuide: String? = null,
+    keyApplyURL: String? = null,
     onSaved: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -568,6 +580,7 @@ private fun ColumnScope.ApiKeyConfigSection(
                 onValueChange = onApiKeyChange,
                 placeholder = keyPlaceholder,
                 singleLine = true,
+                keyboardOptions = SecretKeyboardOptions,
                 visualTransformation = if (showApiKeyPlaintext) VisualTransformation.None else PasswordVisualTransformation(),
                 trailingIcon = {
                     IconButton(onClick = { showApiKeyPlaintext = !showApiKeyPlaintext }) {
@@ -579,6 +592,9 @@ private fun ColumnScope.ApiKeyConfigSection(
                 },
             )
         }
+    }
+    if (keyGuide != null || keyApplyURL != null) {
+        KeyGuideBlock(keyGuide, keyApplyURL)
     }
 
     // ── Endpoint (skip for OpenRouter — fixed base URL) ─────────────────
@@ -697,9 +713,12 @@ private fun ColumnScope.ApiKeyConfigSection(
         // (custom base URL filled in) — ollama / LM Studio / LiteLLM /
         // private relays need no key. Official endpoints and OAuth flows
         // keep requiring a credential. Mirrors iOS AddProviderView.
+        // [PAR-261111-03] A hosted vendor's host (OpenCode, DeepSeek, a voice
+        // template ...) always needs its key, however the URL is typed.
         enabled = apiKey.isNotBlank() || (
             customBaseURL.isNotBlank() &&
-                (providerType == ProviderType.openAI || providerType == ProviderType.anthropic)
+                (providerType == ProviderType.openAI || providerType == ProviderType.anthropic) &&
+                !com.openminis.app.data.model.ProviderEndpointTraits.requiresApiKey(customBaseURL)
         ),
     ) {
         Text(stringResource(R.string.provider_list_add_provider))
@@ -1064,6 +1083,7 @@ private fun ColumnScope.OAuthConfigSection(
                     value = manualToken,
                     onValueChange = { manualToken = it },
                     singleLine = true,
+                    keyboardOptions = SecretKeyboardOptions,
                     visualTransformation = PasswordVisualTransformation(),
                 )
             }
@@ -1130,3 +1150,57 @@ internal class SaveOnce {
 
 @Composable
 private fun rememberSaveOnce(): SaveOnce = remember { SaveOnce() }
+
+/**
+ * [PAR-261111-03] Under a voice template's key field: where the key comes from,
+ * and a link to the vendor's key page (iOS ProviderTemplate.KeyGuide,
+ * 1d8b2801b). The texts are the shared ProviderTemplates.json keyGuide.
+ */
+@Composable
+private fun KeyGuideBlock(guide: String?, url: String?) {
+    val context = LocalContext.current
+    androidx.compose.foundation.layout.Column(
+        modifier = Modifier.padding(start = 32.dp, end = 32.dp, top = 8.dp),
+    ) {
+        if (guide != null) {
+            Text(
+                text = guide,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (url != null) {
+            Text(
+                text = stringResource(R.string.voice_key_get_api_key),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .padding(top = 6.dp)
+                    .clickable {
+                        runCatching {
+                            context.startActivity(
+                                android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))
+                                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+                            )
+                        }.onFailure { com.openminis.app.logging.AppLogger.warning("AddProvider", "no app opens the key page") }
+                    }
+                    .padding(vertical = 4.dp),
+            )
+        }
+    }
+}
+
+/** [PAR-261111-03] The key guide sentence of a voice template, by template id. */
+internal fun voiceKeyGuideRes(templateId: String): Int? = when (templateId) {
+    "elevenlabs" -> R.string.voice_key_guide_elevenlabs
+    "fishaudio" -> R.string.voice_key_guide_fishaudio
+    "deepgram" -> R.string.voice_key_guide_deepgram
+    "azure-tts" -> R.string.voice_key_guide_azure_tts
+    "minimax" -> R.string.voice_key_guide_minimax
+    "alibaba" -> R.string.voice_key_guide_alibaba
+    "doubao" -> R.string.voice_key_guide_doubao
+    "xunfei" -> R.string.voice_key_guide_xunfei
+    "mimo" -> R.string.voice_key_guide_mimo
+    "deepseek" -> R.string.voice_key_guide_deepseek
+    else -> null
+}

@@ -10,9 +10,14 @@ import java.io.FileOutputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * [T-android-backup-history] Persistent record of backup runs. The Android peer
@@ -46,8 +51,21 @@ class BackupHistory internal constructor(
     private val dir: File,
     /** Where the file is written — off the caller's thread and off the cache lock. */
     private val writer: Executor = WRITER,
+    /**
+     * [T-android-backup-history-loader] Where the file is READ. A thread of its
+     * own, not [writer]: a load must never queue behind a write, which is the
+     * one thing that can sit in the disk for seconds.
+     */
+    private val loader: Executor = LOADER,
     /** [T-android-backup-log-sanitize] Applied once to each record's log on first load. */
     private val sanitize: (List<LogEntry>) -> List<LogEntry> = BackupLogRules::sanitize,
+    /**
+     * [T-android-backup-history-loader] "Is the caller the UI thread?" — a
+     * seam. JVM unit tests have no Looper, and the answer there has to be "no,
+     * reading the file on this thread is fine" so they keep their synchronous
+     * meaning.
+     */
+    private val isMainThread: () -> Boolean = IS_UI_THREAD,
 ) {
 
     /**
@@ -136,35 +154,218 @@ class BackupHistory internal constructor(
     private val storeFile: File
         get() = File(dir.apply { mkdirs() }, STORE_NAME)
 
-    @Volatile
+    /** Guards everything below. Never held across a disk operation. */
+    private val lock = Any()
+
+    /**
+     * The published history, or null until a load has run. Guarded by [lock].
+     */
     private var cache: List<Record>? = null
 
     /**
-     * [T-android-backup-history-atomic] Bumped under this object's lock with
-     * every change to [cache]; the writer records the version it put on disk,
-     * so an older snapshot can never land after a newer one.
+     * [T-android-backup-history-atomic] Bumped under [lock] with every change to
+     * [cache]; the writer records the version it put on disk, so an older
+     * snapshot can never land after a newer one.
      */
     private var version = 0L
     private val writeLock = Any()
     private var writtenVersion = 0L
     private val writeQueued = AtomicBoolean(false)
 
+    /**
+     * [T-android-backup-history-loader] Changes that arrived BEFORE the first
+     * load finished, in arrival order. Guarded by [lock].
+     *
+     * They are replayed on top of the records read from disk instead of being
+     * applied to the empty pre-load cache — applying them to that would write a
+     * list holding only the one changed record and drop the entire history.
+     */
+    private val pending = ArrayList<(List<Record>) -> List<Record>>()
+
+    /** One load per instance, however many threads ask for it. */
+    private val loadScheduled = AtomicBoolean(false)
+    private val loadFinished = CountDownLatch(1)
+
+    /** Set while [runLoad] runs, so a re-entrant caller can't queue behind itself. */
+    @Volatile
+    private var loaderThread: Thread? = null
+
+    /** Test seam: runs at the top of [load], i.e. only when the disk is about to be read. */
+    @Volatile
+    internal var loadHook: (() -> Unit)? = null
+
     /** Test seam: runs inside the disk step, under [writeLock] only. */
     @Volatile
     internal var writeHook: (() -> Unit)? = null
 
-    /** Newest first. Expired records are dropped (and rewritten) on first read. */
-    @Synchronized
+    /**
+     * [T-android-backup-history-loader] The history as the UI may render it:
+     * a StateFlow instead of a call that blocks the caller on the disk. Empty
+     * until the first load lands — which is what [loaded] is for.
+     */
+    private val _recordsFlow = MutableStateFlow<List<Record>>(emptyList())
+    val recordsFlow: StateFlow<List<Record>> = _recordsFlow.asStateFlow()
+
+    private val _loaded = MutableStateFlow(false)
+
+    /** False until the file has actually been read; the flow is empty until then. */
+    val loaded: StateFlow<Boolean> = _loaded.asStateFlow()
+
+    // [T-android-backup-history-loader] MAIN-THREAD PATH - START
+    //
+    // Everything between these two markers is reachable from a Compose
+    // composition or a click handler. NOTHING here may open the store file:
+    // `BackupHistoryLoaderGuardTest` reads this file and fails if it does.
+
+    /**
+     * The history, never at the cost of the caller's thread.
+     *
+     * Off the UI thread this keeps the old meaning: read the file if it has not
+     * been read yet, and answer with the real list. ON the UI thread it never
+     * touches the disk — it schedules the one load and answers with the
+     * snapshot published so far (empty until [loaded] turns true).
+     *
+     * That distinction is the fix for the reported hang. This used to read,
+     * decode, sanitize and possibly rename `records.json` on whatever thread
+     * called it — and every UI path called it directly. A run killed mid-write
+     * leaves RUNNING records and, once, a truncated file, which is the slow
+     * path: parse failure, a `records.json.corrupt-*` rename, then an empty
+     * history. On the UI thread that is "the app is not responding".
+     */
     fun records(): List<Record> {
-        cache?.let { return it }
-        val (raw, loaded) = load()
-        val cutoff = System.currentTimeMillis() - RETENTION_MS
-        val kept = loaded.filter { it.startedAt >= cutoff }.sortedByDescending { it.startedAt }
-        val cleaned = clean(kept)
-        if (cleaned !== kept && raw != null) keepBackup(raw)
-        if (cleaned !== kept || kept.size != loaded.size) persist(cleaned)
-        cache = cleaned
-        return cleaned
+        snapshot()?.let { return it }
+        if (isMainThread()) {
+            ensureLoaded()
+            return _recordsFlow.value
+        }
+        loadNow()
+        return snapshot() ?: _recordsFlow.value
+    }
+
+    /** The published history, or null before the first load. Cheap, no IO. */
+    private fun snapshot(): List<Record>? = synchronized(lock) { cache }
+
+    /**
+     * Start the one background load, if it has not run yet. Returns immediately;
+     * safe to call from the UI thread on every screen entry.
+     */
+    fun ensureLoaded() {
+        if (snapshot() != null) return
+        if (!loadScheduled.compareAndSet(false, true)) return
+        runCatching { loader.execute { runLoad() } }.onFailure {
+            loadScheduled.set(false)
+            AppLogger.error(TAG, "[Backup] history load not scheduled: ${it.message}")
+        }
+    }
+
+    /**
+     * Apply [op] to the loaded history right now. Returns null when the load has
+     * not finished — the caller then decides how to wait (off the UI thread) or
+     * defer (on it).
+     */
+    private fun applyNow(op: (List<Record>) -> List<Record>): List<Record>? {
+        val next = synchronized(lock) {
+            val cur = cache ?: return null
+            op(cur).also {
+                cache = it
+                version++
+            }
+        }
+        _recordsFlow.value = next
+        enqueueWrite()
+        return next
+    }
+
+    /**
+     * Queue [op] behind the load and show it immediately on top of whatever is
+     * published. The load applies it again to the real records — every op is a
+     * function of the list it is given and idempotent (upsert by id, remove by
+     * id, rename by name, clear), so the double application is harmless and the
+     * published result converges on the loaded list.
+     */
+    private fun deferUntilLoaded(op: (List<Record>) -> List<Record>) {
+        val queued = synchronized(lock) {
+            if (cache != null) false else {
+                pending.add(op)
+                true
+            }
+        }
+        if (!queued) {
+            applyNow(op)
+            return
+        }
+        _recordsFlow.value = op(_recordsFlow.value)
+        ensureLoaded()
+    }
+
+    // [T-android-backup-history-loader] MAIN-THREAD PATH - END
+
+    /**
+     * Block until a load has run. Off the UI thread only — the callers are the
+     * writer path, `Dispatchers.IO` work and the unit tests.
+     */
+    private fun loadNow() {
+        if (snapshot() != null) return
+        if (Thread.currentThread() === loaderThread) {
+            runLoad() // re-entrant: never wait for a thread that is this one
+            return
+        }
+        ensureLoaded()
+        loadFinished.await(LOAD_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+    }
+
+    /**
+     * The load: read once, prune, sanitize, reconcile interrupted runs, then
+     * replay whatever was queued while the file was being read.
+     *
+     * Runs on [loader] (or on a caller that is already off the UI thread), and
+     * takes [lock] only to publish — never around the file itself, so a reader
+     * on the UI thread is never parked behind it.
+     */
+    private fun runLoad() {
+        loaderThread = Thread.currentThread()
+        try {
+            if (snapshot() != null) return
+            val (raw, onDisk) = load()
+            val cutoff = System.currentTimeMillis() - RETENTION_MS
+            val kept = onDisk.filter { it.startedAt >= cutoff }.sortedByDescending { it.startedAt }
+            val cleaned = clean(kept)
+            if (cleaned !== kept && raw != null) keepBackup(raw)
+            // A record still RUNNING in the file was left by a process that is
+            // no longer running: this instance has not written anything yet.
+            // Reconciled here, on the load, rather than from `get()` on the
+            // caller's (UI) thread as before.
+            val reconciled = reconcileInterrupted(cleaned)
+            // Anything the load changed — a sanitized log, an expired record, a
+            // reconciled run, a change that was queued behind it — has to reach
+            // the file, or the next launch reads the old one and cleans again.
+            val cleanedChanged = cleaned !== kept || kept.size != onDisk.size
+            val reconciledChanged = reconciled !== cleaned
+            var needsWrite = cleanedChanged || reconciledChanged
+
+            val result = synchronized(lock) {
+                needsWrite = needsWrite || pending.isNotEmpty()
+                pending.fold(reconciled) { acc, op -> op(acc) }.also {
+                    pending.clear()
+                    cache = it
+                    if (needsWrite) version++
+                }
+            }
+            _recordsFlow.value = result
+            _loaded.value = true
+            if (needsWrite) enqueueWrite()
+        } catch (t: Throwable) {
+            // Unreachable in practice: load() already answers "no history" for
+            // every failure it can see. Never leave the cache null forever --
+            // that would park every later reader and defer every later write.
+            AppLogger.error(TAG, "[Backup] history load failed: ${t.message}")
+            synchronized(lock) { if (cache == null) cache = emptyList() }
+            _recordsFlow.value = synchronized(lock) { cache ?: emptyList() }
+            _loaded.value = true
+        } finally {
+            loaderThread = null
+            loadFinished.countDown()
+        }
     }
 
     /**
@@ -214,6 +415,7 @@ class BackupHistory internal constructor(
      * at; the history then starts empty.
      */
     private fun load(): Pair<String?, List<Record>> {
+        runCatching { loadHook?.invoke() }
         val f = storeFile
         if (!f.exists()) return null to emptyList()
         val text = runCatching { f.readText() }.getOrElse {
@@ -233,16 +435,21 @@ class BackupHistory internal constructor(
     }
 
     /**
-     * Update the cache now; write the file later, on [writer].
-     *
-     * Serializing and writing used to happen right here, under the lock every
-     * reader takes — so the backup page's `records()` waited for a delivery
-     * thread's disk write every few seconds. Only the cache swap is locked now.
+     * Swap the cache and queue the write. No disk work happens here — that was
+     * the other half of the problem: serializing and writing used to happen
+     * under the lock every reader took.
      */
-    @Synchronized
     private fun persist(list: List<Record>) {
-        cache = list
-        version++
+        synchronized(lock) {
+            cache = list
+            version++
+        }
+        _recordsFlow.value = list
+        enqueueWrite()
+    }
+
+    /** Queue one coalesced write on [writer]. Never blocks the caller. */
+    private fun enqueueWrite() {
         if (writeQueued.compareAndSet(false, true)) {
             runCatching { writer.execute { writeLatest() } }.onFailure {
                 writeQueued.set(false)
@@ -262,7 +469,7 @@ class BackupHistory internal constructor(
         // Cleared before the snapshot is taken: a change after this point
         // queues another pass, so it cannot be missed.
         writeQueued.set(false)
-        val (snapshot, v) = synchronized(this) { cache to version }
+        val (snapshot, v) = synchronized(lock) { cache to version }
         if (snapshot == null || v <= writtenVersion) return@synchronized
         runCatching {
             writeHook?.invoke()
@@ -280,24 +487,46 @@ class BackupHistory internal constructor(
         }.onFailure { AppLogger.error(TAG, "[Backup] history write failed: ${it.message}") }
     }
 
-    /** Write the latest state now, on the calling thread (tests). */
-    internal fun flushWrites() = writeLatest()
+    /** Load (if needed) and write the latest state now, on the calling thread (tests). */
+    internal fun flushWrites() {
+        if (snapshot() == null) loadNow()
+        writeLatest()
+    }
 
     // MARK: - Mutation
 
-    /** Insert a record, or replace the one carrying the same id. */
-    @Synchronized
-    fun upsert(record: Record) {
-        val cur = records().toMutableList()
-        val i = cur.indexOfFirst { it.id == record.id }
-        if (i >= 0) cur[i] = record else cur.add(0, record)
-        persist(cur.sortedByDescending { it.startedAt })
+    /**
+     * [T-android-backup-history-loader] Apply a change to the history.
+     *
+     * The read-modify-write is atomic under [lock], so concurrent writers cannot
+     * lose each other's records. When the file has not been read yet the change
+     * is NOT applied to the empty pre-load cache — that is the data-loss trap
+     * this whole rework had to avoid: `upsert` would have persisted a list
+     * holding one record and `remove` an empty one, overwriting the history.
+     * Off the UI thread the load is done first; on it, the change waits.
+     */
+    private fun mutate(op: (List<Record>) -> List<Record>) {
+        if (applyNow(op) != null) return
+        if (isMainThread()) {
+            deferUntilLoaded(op)
+            return
+        }
+        loadNow()
+        if (applyNow(op) != null) return
+        // The load could not produce a history at all: keep the change queued
+        // rather than writing a list built on nothing.
+        deferUntilLoaded(op)
     }
 
-    @Synchronized
-    fun remove(id: String) {
-        persist(records().filterNot { it.id == id })
+    /** Insert a record, or replace the one carrying the same id. */
+    fun upsert(record: Record) = mutate { cur ->
+        val list = cur.toMutableList()
+        val i = list.indexOfFirst { it.id == record.id }
+        if (i >= 0) list[i] = record else list.add(0, record)
+        list.sortedByDescending { it.startedAt }
     }
+
+    fun remove(id: String) = mutate { cur -> cur.filterNot { it.id == id } }
 
     /**
      * [T-android-backup-dest-edit] Follow a destination rename into the
@@ -306,45 +535,37 @@ class BackupHistory internal constructor(
      * — so without this every record written before the rename would report
      * the destination as removed while it is still configured under a new name.
      */
-    @Synchronized
-    fun renameDestination(from: String, to: String) {
-        val cur = records()
-        if (cur.none { r -> r.destinations.any { it.name == from } }) return
-        persist(
-            cur.map { r ->
-                if (r.destinations.none { it.name == from }) r
-                else r.copy(destinations = r.destinations.map { if (it.name == from) it.copy(name = to) else it })
-            },
-        )
+    fun renameDestination(from: String, to: String) = mutate { cur ->
+        if (cur.none { r -> r.destinations.any { it.name == from } }) cur
+        else cur.map { r ->
+            if (r.destinations.none { it.name == from }) r
+            else r.copy(destinations = r.destinations.map { if (it.name == from) it.copy(name = to) else it })
+        }
     }
 
-    @Synchronized
-    fun clear() {
-        persist(emptyList())
-    }
+    fun clear() = mutate { emptyList() }
 
     /**
-     * Mark any record still flagged RUNNING as failed.
+     * Mark any record still flagged RUNNING as failed. Pure: called by the load,
+     * on whatever thread it runs on, and returns [records] itself when there is
+     * nothing to reconcile.
      *
      * A run that was killed — process death, a crash, the user swiping the app
      * away — leaves its record RUNNING forever, which would render as a
-     * perpetual spinner in the list. Called at construction so the state is
-     * reconciled before the UI ever sees it.
+     * perpetual spinner in the list. This used to be called from
+     * `get()` on the caller's thread — the UI thread — which was one of the
+     * paths that made opening the backup screen read the whole file.
      */
-    @Synchronized
-    private fun reconcileInterrupted() {
-        val cur = records()
-        if (cur.none { it.status == Status.RUNNING }) return
-        persist(
-            cur.map {
-                if (it.status != Status.RUNNING) it
-                else it.copy(
-                    status = Status.FAILED,
-                    finishedAt = it.finishedAt ?: System.currentTimeMillis(),
-                    errorMessage = it.errorMessage ?: INTERRUPTED_MARKER,
-                )
-            },
-        )
+    private fun reconcileInterrupted(records: List<Record>): List<Record> {
+        if (records.none { it.status == Status.RUNNING }) return records
+        return records.map {
+            if (it.status != Status.RUNNING) it
+            else it.copy(
+                status = Status.FAILED,
+                finishedAt = it.finishedAt ?: System.currentTimeMillis(),
+                errorMessage = it.errorMessage ?: INTERRUPTED_MARKER,
+            )
+        }
     }
 
     companion object {
@@ -367,6 +588,33 @@ class BackupHistory internal constructor(
             Thread(r, "BackupHistoryWriter").apply { isDaemon = true }
         }
 
+        /**
+         * [T-android-backup-history-loader] One reader thread for the process.
+         * Separate from [WRITER] on purpose: the load happens behind a
+         * "reader never waits for the disk" guarantee, which only holds if the
+         * read cannot be stuck behind a write.
+         */
+        private val LOADER: Executor = Executors.newSingleThreadExecutor { r ->
+            Thread(r, "BackupHistoryLoader").apply { isDaemon = true }
+        }
+
+        /** A stuck load must not park a `Dispatchers.IO` caller forever. */
+        private const val LOAD_TIMEOUT_SECONDS = 30L
+
+        /**
+         * The real answer to "is this the UI thread?".
+         *
+         * `Looper.getMainLooper()` throws or answers null under a plain JVM
+         * test; both are read as "not the UI thread", which keeps `records()`
+         * synchronous there. Deliberately NOT `myLooper() === getMainLooper()`:
+         * with both null (the test case) that is `true`, which would make the
+         * tests take the deferred path.
+         */
+        private val IS_UI_THREAD: () -> Boolean = {
+            val main = runCatching { android.os.Looper.getMainLooper() }.getOrNull()
+            main != null && runCatching { android.os.Looper.myLooper() === main }.getOrDefault(false)
+        }
+
         private val JSON = Json { ignoreUnknownKeys = true; encodeDefaults = true }
         private val RECORD_LIST = ListSerializer(Record.serializer())
 
@@ -376,7 +624,16 @@ class BackupHistory internal constructor(
         fun get(context: Context): BackupHistory =
             instance ?: synchronized(this) {
                 instance ?: BackupHistory(File(context.applicationContext.filesDir, "backup-history"))
-                    .also { it.reconcileInterrupted(); instance = it }
+                    .also {
+                        // [T-android-backup-history-loader] Warming the history
+                        // now only QUEUES the read. This used to be
+                        // `reconcileInterrupted()` -> `records()` -> readText +
+                        // decode, on whichever thread first touched the history
+                        // — the UI thread, on the backup screen and on the
+                        // history detail screen.
+                        it.ensureLoaded()
+                        instance = it
+                    }
             }
     }
 }

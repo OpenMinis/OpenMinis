@@ -35,6 +35,8 @@ struct ProviderInstanceDetailView: View {
     @State private var manualTokenInputText = ""
     @State private var editingModelEntry: ModelEntry?
     @State private var pendingDeleteModelEntry: ModelEntry?
+    /// [T-hidden-models-group] Whether the "Hidden models (N)" group is open.
+    @State private var showHiddenModels = false
     @State private var showKeyRevealed = false
 
     private var instance: ProviderInstance? {
@@ -120,7 +122,7 @@ struct ProviderInstanceDetailView: View {
                 Form {
                     Section {
                         SecureField("Bearer token", text: $manualTokenInputText)
-                            .font(.system(.body, design: .monospaced))
+                            .monospacedInput(manualTokenInputText)
                             // [T-provider-label-keyboard issue #364] Opt this
                             // field OUT of AutoFill's password association, the
                             // same declaration AddProviderView has carried since
@@ -194,7 +196,7 @@ struct ProviderInstanceDetailView: View {
 
     @ViewBuilder
     private func instanceContent(_ instance: ProviderInstance) -> some View {
-        List {
+        SettingsList {
             // MARK: Label
             Section("Label") {
                 TextField("Label", text: $editingLabel)
@@ -216,6 +218,7 @@ struct ProviderInstanceDetailView: View {
                     // Label-side declaration alone does not break the pairing.
                     .textContentType(.nickname)
                     .textInputAutocapitalization(.words)
+                    .settingsFieldLabelHidden()
                     .onAppear { editingLabel = instance.label }
                     .onSubmit { saveLabel(instance) }
                     .onChange(of: editingLabel) { _ in saveLabel(instance) }
@@ -227,13 +230,26 @@ struct ProviderInstanceDetailView: View {
             } header: {
                 Text("Credential")
             } footer: {
+                // The Mac's Keychain is not "the iOS Keychain".
+                #if os(macOS)
+                Text(instance.credentialType == .apiKey
+                     ? "API key is stored securely in the Keychain."
+                     : "OAuth tokens are stored per-instance in the Keychain.")
+                #else
                 Text(instance.credentialType == .apiKey
                      ? "API key is stored securely in the iOS Keychain."
                      : "OAuth tokens are stored per-instance in the iOS Keychain.")
+                #endif
             }
 
             // MARK: Custom Base URL
             customBaseURLSection(instance)
+
+            // MARK: Network route — [T-net-ios-phase3] Settings > Network
+            #if os(iOS)
+            // The Mac's network pages (SETTINGS_PARITY #19-21) are not moved yet.
+            ProviderNetworkRouteSection(instanceId: instance.id)
+            #endif
 
             // [T-mimo-shadow-voice] These LLM-config fields are gated by their own
             // providerType/capability checks (supportsCustomUserAgent, API-format
@@ -248,10 +264,11 @@ struct ProviderInstanceDetailView: View {
                 customUserAgentSection(instance)
             }
 
-            // MARK: Response idle timeout (OpenAI-compatible Chat Completions only)
-            // [T-sse-idle-timeout] Not for Codex sign-in (Responses API), nor
-            // for any other provider type: their streams keep the 120 s default.
-            if instance.providerType == .openAI
+            // MARK: Response idle timeout (OpenAI-compatible providers)
+            // [T-sse-idle-timeout] Not for Codex sign-in, nor for any other
+            // provider type: their streams keep the 120 s default.
+            // [FIX-261029-08] The Responses API format reads it too.
+            if (instance.providerType == .openAI || instance.providerType == .openAIResponses)
                 && !(instance.credentialType == .oauth && instance.effectiveCustomBaseURL == nil) {
                 responseIdleTimeoutSection(instance)
             }
@@ -442,8 +459,15 @@ struct ProviderInstanceDetailView: View {
                         }
                     }
                 } footer: {
-                    Text("Manage ASR/TTS models and Voice Services visibility.",
-                         comment: "Voice service section footer")
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Manage ASR/TTS models and Voice Services visibility.",
+                             comment: "Voice service section footer")
+                        // [FEAT-261105-05]
+                        if CustomVoiceEntryPolicy.offersCustomVoice(instance.customVoiceVendor) {
+                            Text(AppLocalized("Add a custom voice there with Add Custom Voice.",
+                                              comment: "Provider detail: Voice Service footer pointing at the Add Custom Voice entry"))
+                        }
+                    }
                 }
             }
 
@@ -486,45 +510,18 @@ struct ProviderInstanceDetailView: View {
         let rawKey = ProviderKeychainHelper.loadAPIKey(instanceId: instance.id)
 
         HStack {
-            // Always use TextField to keep the normal keyboard (SecureField
-            // switches to a password keyboard that blocks some characters).
-            // When hidden, overlay bullet characters to mask the value.
-            //
-            // [T-provider-key-field-masked-untappable] Masking via
-            // `.opacity(0)` made the field UNEDITABLE while hidden: UIKit's
-            // hit-testing ignores views with alpha < 0.01, so taps never
-            // reached the text field and the user had to press the eye first
-            // to get a cursor. Mask by making the GLYPHS clear instead — the
-            // field stays fully tappable/focusable (and the caret stays
-            // visible as feedback), while the bullet overlay keeps the value
-            // unreadable.
-            ZStack(alignment: .leading) {
-                TextField(keyPlaceholder(instance.providerType), text: $keyInputText)
-                    // [T-provider-label-keyboard issue #364] The credential half of
-                    // the AutoFill opt-out. This field and the Label field live in
-                    // the SAME List (Section "Label", then Section "Credential"),
-                    // which is the shape that makes iOS offer the password bar on
-                    // the Label. AddProviderView declared this on all three of its
-                    // credential fields; this screen was left with only the Label
-                    // half, so the pairing was never actually broken here.
-                    //
-                    // Declared even though this is a plain TextField rather than a
-                    // SecureField (masking is done by clearing the glyph colour —
-                    // see [T-provider-key-field-masked-untappable]): the field still
-                    // holds a credential, and saying so costs nothing.
-                    .textContentType(.oneTimeCode)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .foregroundStyle(showKeyRevealed ? Color.primary : Color.clear)
-
-                if !showKeyRevealed {
-                    // Show bullet mask over the clear-glyph text field
-                    Text(keyInputText.isEmpty ? "" : String(repeating: "•", count: keyInputText.count))
-                        .foregroundStyle(.primary)
-                        .allowsHitTesting(false)
-                }
-            }
-            .font(.system(.body, design: .monospaced))
+            // [issue #441] Was a plain TextField with its glyphs cleared and a
+            // bullet overlay, chosen to avoid the "password keyboard". That kept
+            // the normal keyboard, including third-party IMEs, while the user
+            // typed a hidden key. `ProviderSecretField` is a real secure field
+            // while it is edited with the eye closed and a plain field once the
+            // eye is open. It is unfocused-masked by drawn bullets, so the field
+            // stays tappable without revealing first
+            // ([T-provider-key-field-masked-untappable]), and it is never secure
+            // while the Label above is edited (see `ProviderSecretEntryPolicy`).
+            ProviderSecretField(placeholder: keyPlaceholder(instance.providerType),
+                                text: $keyInputText,
+                                revealed: showKeyRevealed)
             .onAppear {
                 AppLogger(category: "Provider").info("apiKeyTextField onAppear instanceId=\(instance.id.prefix(8)) rawKeyHit=\(rawKey != nil) rawKeyLen=\(rawKey?.count ?? 0) prevTextLen=\(keyInputText.count)")
                 keyInputText = rawKey ?? ""
@@ -551,7 +548,7 @@ struct ProviderInstanceDetailView: View {
         .contextMenu {
             if let key = rawKey {
                 Button {
-                    UIPasteboard.general.string = key
+                    Pasteboard.string = key
                 } label: {
                     Label("Copy API Key", systemImage: "doc.on.doc")
                 }
@@ -660,8 +657,9 @@ struct ProviderInstanceDetailView: View {
     @ViewBuilder
     private func customBaseURLSection(_ instance: ProviderInstance) -> some View {
         Section {
-            TextField(customBaseURLPlaceholder(instance), text: $editingCustomBaseURL)
-                .font(.system(.body, design: .monospaced))
+            SettingsFormField(customBaseURLPlaceholder(instance), text: $editingCustomBaseURL,
+                              name: Text("Custom API Base"))
+                .monospacedInput(editingCustomBaseURL)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .keyboardType(.URL)
@@ -712,8 +710,9 @@ struct ProviderInstanceDetailView: View {
 
     private func customUserAgentSection(_ instance: ProviderInstance) -> some View {
         Section {
-            TextField(AppLocalized("Default"), text: $editingCustomUserAgent)
-                .font(.system(.body, design: .monospaced))
+            SettingsFormField(AppLocalized("Default"), text: $editingCustomUserAgent,
+                              name: Text(AppLocalized("Custom User-Agent")))
+                .monospacedInput(editingCustomUserAgent)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .onAppear { editingCustomUserAgent = instance.customUserAgent ?? "" }
@@ -765,7 +764,8 @@ struct ProviderInstanceDetailView: View {
                 HStack {
                     Text(AppLocalized("Seconds (30–3600)"))
                     Spacer()
-                    TextField("120", text: $responseIdleCustomText)
+                    SettingsFormField("120", text: $responseIdleCustomText,
+                                      name: Text(AppLocalized("Seconds (30–3600)")))
                         .keyboardType(.numberPad)
                         .multilineTextAlignment(.trailing)
                         .frame(maxWidth: 100)
@@ -927,8 +927,24 @@ struct ProviderInstanceDetailView: View {
             .padding(.vertical, 8)
         }
 
-        ForEach(entries) { entry in
-            modelEntryRow(entry, isHidden: entry.isHidden)
+        // [T-hidden-models-group] Hidden models no longer sit in the main list:
+        // it shows only what the picker offers, and the hidden ones collect in a
+        // collapsed group at the end. The eye button there unhides a model and it
+        // moves straight back up; delete works the same in both lists.
+        let split = HiddenModelsPartition.split(entries)
+        ForEach(split.visible) { entry in
+            modelEntryRow(entry, isHidden: false)
+        }
+        if !split.hidden.isEmpty {
+            DisclosureGroup(isExpanded: $showHiddenModels) {
+                ForEach(split.hidden) { entry in
+                    modelEntryRow(entry, isHidden: true)
+                }
+            } label: {
+                Label(AppLocalized("Hidden models (\(split.hidden.count))"), systemImage: "eye.slash")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 
@@ -938,7 +954,7 @@ struct ProviderInstanceDetailView: View {
                 HStack(spacing: 5) {
                     Text(entry.model.displayName)
                         .font(.subheadline)
-                        .foregroundStyle(isHidden || entry.isUnavailableFromProvider ? .secondary : .primary)
+                        .foregroundStyle(isHidden ? .secondary : .primary)
                     modalityIcons(for: entry.model)
                 }
                 HStack(spacing: 4) {
@@ -947,15 +963,6 @@ struct ProviderInstanceDetailView: View {
                         .foregroundStyle(.tertiary)
                     if entry.isCustom {
                         Text("Custom")
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(.orange)
-                    }
-                    // [T-model-absence-grace] The provider stopped listing this
-                    // model. The entry (and its overrides) is kept for the grace
-                    // window, so say why it is greyed out instead of letting it
-                    // look normal — or, as before, letting it silently vanish.
-                    if entry.isUnavailableFromProvider {
-                        Text("Not listed by provider")
                             .font(.caption2.weight(.medium))
                             .foregroundStyle(.orange)
                     }
@@ -994,7 +1001,7 @@ struct ProviderInstanceDetailView: View {
         }
         .contextMenu {
             Button {
-                UIPasteboard.general.string = "entry:\(entry.compositeKey)"
+                Pasteboard.string = "entry:\(entry.compositeKey)"
                 MinisToast.show(AppLocalized("Copied: \(entry.model.displayName)"))
             } label: {
                 Label(AppLocalized("Copy Shortcut Model ID"), systemImage: "link")
@@ -1266,7 +1273,7 @@ struct ProviderInstanceDetailView: View {
             token = nil
         }
         guard let token, !token.isEmpty else { return }
-        await MainActor.run { UIPasteboard.general.string = token }
+        await MainActor.run { Pasteboard.string = token }
     }
 
     // MARK: - Helpers
@@ -1315,6 +1322,10 @@ struct ProviderInstanceDetailView: View {
 
 struct AddCustomModelSheet: View {
     let instanceId: String
+    /// [FEAT-261105-05] Add Custom Voice: the same form and the same saved
+    /// entry, worded for a voice id, with Audio output fixed on and the
+    /// unrelated settings hidden. false = Add Custom Model exactly as before.
+    var voiceMode: Bool = false
     @ObservedObject private var store = ProviderConfigStore.shared
     @Environment(\.dismiss) private var dismiss
 
@@ -1329,15 +1340,137 @@ struct AddCustomModelSheet: View {
     @State private var contextWindowText = ""
     @State private var supportsThinking = false
     @State private var duplicateError: String?
+    /// [FEAT-261105-05] An unsaved copy of the voice being added, for Quick Test.
+    @State private var auditionEntry: ModelEntry?
 
     private var instance: ProviderInstance? { store.instance(for: instanceId) }
 
+    /// [FEAT-261104-04] The speech vendor behind this instance, for the
+    /// custom-voice hint. Same base-URL routing as VoiceProviderFactory.
+    private var voiceVendor: OpenAICompatibleVoiceVendor? { instance?.customVoiceVendor }
+
+    /// Where a voice vendor's custom voice ID comes from and what to type.
+    /// A voice cloned at the vendor is added here as an entry with Audio output.
+    /// [FEAT-261105-05] One copy of the text, shared with Add Custom Voice.
+    private var customVoiceHint: String? { CustomVoiceEntryPolicy.hint(for: voiceVendor) }
+
+    /// MiniMax voice_id naming rules, as a hint only: the entry is saved anyway.
+    private var customVoiceWarning: String? {
+        guard voiceVendor == .minimax, audioOutput else { return nil }
+        let id = modelId.trimmingCharacters(in: .whitespaces)
+        guard !id.isEmpty, !CustomVoiceProtocols.miniMaxIsModelId(id),
+              !CustomVoiceProtocols.miniMaxVoiceIdLooksValid(id) else { return nil }
+        return AppLocalized("MiniMax voice IDs are 8–256 letters, digits, - or _, start with a letter and do not end with - or _. Check this ID if reading aloud fails.",
+                            comment: "Add Custom Model warning for a MiniMax voice id that breaks the naming rules; saving is still allowed")
+    }
+
     var body: some View {
+        if voiceMode { voiceBody } else { modelBody }
+    }
+
+    /// [FEAT-261105-05] Add Custom Voice: voice id, display name, the vendor
+    /// hint and an optional listen-first Quick Test. Saving goes through the
+    /// same `addModel()` with the same entry shape.
+    private var voiceBody: some View {
+        NavigationStack {
+            List {
+                Section {
+                    TextField(CustomVoiceEntryPolicy.placeholder(for: voiceVendor)
+                                ?? AppLocalized("Voice ID", comment: "Add Custom Voice: voice id field"),
+                              text: $modelId)
+                        .monospacedInput(modelId, style: .subheadline)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .onChange(of: modelId) { _ in duplicateError = nil }
+
+                    TextField("Display name (optional)", text: $displayName)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                } header: {
+                    Text(AppLocalized("Voice ID", comment: "Add Custom Voice: voice id field"))
+                } footer: {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if let duplicateError {
+                            Text(duplicateError)
+                                .foregroundColor(.red)
+                        } else {
+                            Text(AppLocalized("Leave display name empty to use the voice ID.",
+                                              comment: "Add Custom Voice: display name field footer"))
+                        }
+                        if let customVoiceHint {
+                            Text(customVoiceHint)
+                        }
+                        if let customVoiceWarning {
+                            Text(customVoiceWarning)
+                                .foregroundColor(.orange)
+                        }
+                    }
+                }
+
+                Section {
+                    Button {
+                        auditionEntry = makeAuditionEntry()
+                    } label: {
+                        Label(AppLocalized("Test Voice", comment: "Add Custom Voice: synthesize a sample with this voice before saving"),
+                              systemImage: "play.circle")
+                    }
+                    .disabled(modelId.trimmingCharacters(in: .whitespaces).isEmpty)
+                } footer: {
+                    Text(AppLocalized("Reads a short sample with this voice. The voice is saved even if the test fails.",
+                                      comment: "Add Custom Voice: footer of the Test Voice button"))
+                }
+            }
+            .navigationTitle(AppLocalized("Add Custom Voice", comment: "Title of the form that adds a custom voice id"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Add") { addModel() }
+                        .font(.body.weight(.semibold))
+                        .disabled(modelId.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+            .onAppear { applyVoiceFlags() }
+            .sheet(item: $auditionEntry) { entry in
+                ModelQuickTestSheet(entry: entry)
+                    .id(entry.id)
+                    .presentationDetents([.medium, .large])
+            }
+        }
+    }
+
+    /// Audio output on, everything else as a fresh form leaves it (off / empty).
+    private func applyVoiceFlags() {
+        let f = CustomVoiceEntryPolicy.voiceFlags
+        imageInput = f.imageInput
+        pdfInput = f.pdfInput
+        audioInput = f.audioInput
+        videoInput = f.videoInput
+        imageOutput = f.imageOutput
+        audioOutput = f.audioOutput
+    }
+
+    /// A speech-only copy of the voice, never saved: Quick Test picks its test
+    /// from the modality, so this runs exactly one speech synthesis through the
+    /// vendor's normal path (its own error text on failure).
+    private func makeAuditionEntry() -> ModelEntry? {
+        guard let instance else { return nil }
+        let trimmedId = modelId.trimmingCharacters(in: .whitespaces)
+        guard !trimmedId.isEmpty else { return nil }
+        let name = displayName.trimmingCharacters(in: .whitespaces).isEmpty ? trimmedId : displayName
+        let model = LLMModel(id: trimmedId, displayName: name, provider: instance.label,
+                             modalityOverride: [.audioOutput])
+        return ModelEntry(providerInstanceId: instance.id, model: model, isCustom: true)
+    }
+
+    private var modelBody: some View {
         NavigationStack {
             List {
                 Section {
                     TextField("Model ID (e.g. claude-3-opus-latest)", text: $modelId)
-                        .font(.system(.subheadline, design: .monospaced))
+                        .monospacedInput(modelId, style: .subheadline)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .onChange(of: modelId) { _ in duplicateError = nil }
@@ -1348,11 +1481,20 @@ struct AddCustomModelSheet: View {
                 } header: {
                     Text("Model")
                 } footer: {
-                    if let duplicateError {
-                        Text(duplicateError)
-                            .foregroundColor(.red)
-                    } else {
-                        Text("Leave display name empty to use the model ID.")
+                    VStack(alignment: .leading, spacing: 6) {
+                        if let duplicateError {
+                            Text(duplicateError)
+                                .foregroundColor(.red)
+                        } else {
+                            Text("Leave display name empty to use the model ID.")
+                        }
+                        if let customVoiceHint {
+                            Text(customVoiceHint)
+                        }
+                        if let customVoiceWarning {
+                            Text(customVoiceWarning)
+                                .foregroundColor(.orange)
+                        }
                     }
                 }
 
@@ -1465,6 +1607,17 @@ struct AddCustomModelSheet: View {
         } else {
             duplicateError = AppLocalized("Model ID \"\(trimmedId)\" already exists.")
         }
+    }
+}
+
+extension ProviderInstance {
+    /// [FEAT-261105-05] The speech vendor that serves this instance's voices,
+    /// or nil (see CustomVoiceEntryPolicy.vendor).
+    var customVoiceVendor: OpenAICompatibleVoiceVendor? {
+        CustomVoiceEntryPolicy.vendor(
+            isOpenAIFamily: providerType == .openAI || providerType == .openAIResponses,
+            isAnthropic: providerType == .anthropic,
+            normalizedBase: (effectiveCustomBaseURL ?? "").lowercased())
     }
 }
 
@@ -1768,8 +1921,12 @@ struct ModelEntryDetailSheet: View {
     /// starts dismissing, so no keyboard state is left to be re-shown into a
     /// hierarchy that is being torn down.
     private static func endEditing() {
+        #if os(macOS)
+        NSApp.keyWindow?.makeFirstResponder(nil)
+        #else
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),
                                         to: nil, from: nil, for: nil)
+        #endif
     }
 
     /// Format token count into a human-readable string (e.g. "200K tokens", "1M tokens").
@@ -1999,6 +2156,8 @@ struct ModelEntryDetailSheet: View {
 
 // MARK: - Share Sheet
 
+// The Mac's share sheet: src/macos/Settings/Pages/ProviderPageShims.swift.
+#if os(iOS)
 private struct ProviderShareSheet: UIViewControllerRepresentable {
     let url: URL
     func makeUIViewController(context: Context) -> UIActivityViewController {
@@ -2006,6 +2165,7 @@ private struct ProviderShareSheet: UIViewControllerRepresentable {
     }
     func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
 }
+#endif
 
 
 // MARK: - [T-ios-model-refresh-visible] Refresh result line
@@ -2024,13 +2184,10 @@ struct ModelRefreshSummary {
         case .vendor:
             var line = String(format: AppLocalized("Found %lld models (%lld new, %lld removed)"),
                               outcome.diff.total, outcome.diff.added, outcome.diff.removed)
-            // A model the provider stopped listing is not deleted at once (its
-            // overrides would go with it); say so, or it looks like the
-            // refresh ignored the provider.
-            if outcome.diff.unlisted > 0 {
-                let days = Int(ProviderConfigStore.modelAbsenceGracePeriod / 86_400)
-                line += " " + String(format: AppLocalized("%lld no longer listed by the provider; kept for %lld days, then removed."),
-                                     outcome.diff.unlisted, days)
+            // [FIX-261103-02] An answer that does not cover the whole list
+            // removes nothing; say so, or the models left over look like a bug.
+            if outcome.listIncomplete {
+                line += " " + AppLocalized("The provider's list is incomplete, so nothing was removed.")
             }
             text = line
             isProblem = false
@@ -2048,3 +2205,19 @@ struct ModelRefreshSummary {
         }
     }
 }
+
+// BEGIN HiddenModelsPartition
+/// [T-hidden-models-group] Splits a provider's models into the main list and
+/// the "Hidden models (N)" group, each keeping the store's order.
+enum HiddenModelsPartition {
+    static func split<E: HiddenFlagged>(_ entries: [E]) -> (visible: [E], hidden: [E]) {
+        (entries.filter { !$0.isHidden }, entries.filter { $0.isHidden })
+    }
+}
+
+protocol HiddenFlagged {
+    var isHidden: Bool { get }
+}
+// END HiddenModelsPartition
+
+extension ModelEntry: HiddenFlagged {}

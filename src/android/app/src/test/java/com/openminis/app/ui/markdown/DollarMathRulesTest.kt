@@ -83,6 +83,12 @@ class DollarMathRulesTest {
 
     companion object {
         val VECTORS: List<Pair<String, List<String>>> = listOf(
+            // A number between dollars is a formula; an amount in a sentence is not.
+            "\$2\$ and \$2x\$ and \$0.5\$" to listOf("2", "2x", "0.5"),
+            "\$5和\$10" to listOf(),
+            "\$1,000,\$2,000" to listOf(),
+            "\$100, \$200" to listOf(),
+            "价格\$5元 原价\$6元" to listOf(),
             // Amounts.
             "It costs \$5." to listOf(),
             "From \$10.99 up" to listOf(),

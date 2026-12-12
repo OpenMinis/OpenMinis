@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="add_to_chat_input">Dodaj u unos chata</string>
+    <string name="add_to_chat_input_short">U chat</string>
+    <string name="add_to_chat_input_already">Već je u unosu</string>
+    <string name="add_to_chat_input_missing">Ova datoteka više ne postoji</string>
+    <string name="add_to_chat_input_failed">Datoteku nije moguće dodati u unos</string>
+    <string name="add_to_chat_input_added">Dodano u unos chata</string>
+</resources>

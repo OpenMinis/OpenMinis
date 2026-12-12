@@ -159,4 +159,28 @@ class CloudAsrProtocolsTest {
         assertTrue(key, key.contains("API Key"))
         assertEquals("Doubao ASR failed (HTTP 500)", CloudAsrProtocols.doubaoFailure(null, null, 500, "r"))
     }
+
+    // [FIX-261104-25] Live-key failures and the old/new console auth headers.
+    @Test
+    fun `Doubao failure kinds from the shared vectors`() {
+        val cases = vectors.getJSONArray("doubao_failure")
+        for (i in 0 until cases.length()) {
+            val c = cases.getJSONObject(i)
+            assertEquals(c.toString(), c.getString("kind").uppercase(),
+                CloudAsrProtocols.doubaoFailureKind(c.getString("status"), c.getString("message"), c.getInt("http")).name)
+        }
+    }
+
+    @Test
+    fun `Doubao auth headers from the shared vectors`() {
+        val cases = vectors.getJSONArray("doubao_auth_headers")
+        for (i in 0 until cases.length()) {
+            val c = cases.getJSONObject(i)
+            val expected = c.getJSONObject("headers")
+            val got = CloudAsrProtocols.doubaoAuthHeaders(c.getString("api_key"))
+            assertEquals(c.toString(), expected.keySet(), got.map { it.first }.toSet())
+            for ((k, v) in got) assertEquals(k, expected.getString(k), v)
+        }
+        assertEquals(emptyList<Pair<String, String>>(), CloudAsrProtocols.doubaoAuthHeaders(null))
+    }
 }

@@ -1,13 +1,16 @@
 package com.openminis.app.ui.settings
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import kotlinx.coroutines.launch
 import com.openminis.app.R
+import com.openminis.app.notification.NotificationPermissionFlow
 import com.openminis.app.tools.AgentToolSwitch
 
 /**
@@ -39,6 +42,33 @@ fun AgentToolsSettingsScreen(onBack: () -> Unit) {
         mutableStateOf(com.openminis.app.agent.userask.UserAskSettings.notifyInBackground(context))
     }
     var showWaitPicker by remember { mutableStateOf(false) }
+    // [PAR-261102-03] Whether the notify switch can do what it says. Looked at
+    // again on every return, since system settings reports nothing back.
+    val notifyScope = androidx.compose.runtime.rememberCoroutineScope()
+    var notifyGranted by remember { mutableStateOf(NotificationPermissionFlow.isGranted(context)) }
+    var notifyWaiting by remember { mutableStateOf(false) }
+    val notifyHeld by com.openminis.app.notification.UserAskNotifier.heldForPermission.collectAsState()
+    val lifecycle = androidx.compose.ui.platform.LocalLifecycleOwner.current.lifecycle
+    androidx.compose.runtime.DisposableEffect(lifecycle) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                notifyGranted = NotificationPermissionFlow.isGranted(context)
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    val waitForNotifyPermission: (suspend () -> Unit) -> Unit = { ask ->
+        notifyWaiting = true
+        notifyScope.launch {
+            try {
+                ask()
+            } finally {
+                notifyGranted = NotificationPermissionFlow.isGranted(context)
+                notifyWaiting = false
+            }
+        }
+    }
 
     SettingsScaffold(title = stringResource(R.string.settings_agent_tools), onBack = onBack) {
         SettingsSection(footer = stringResource(R.string.agent_tools_browser_footer)) {
@@ -74,13 +104,30 @@ fun AgentToolsSettingsScreen(onBack: () -> Unit) {
                 )
                 SettingsSwitchRow(
                     title = stringResource(R.string.user_ask_setting_notify),
+                    subtitle = when {
+                        !userAskNotify || notifyGranted -> null
+                        notifyWaiting -> stringResource(R.string.user_ask_notify_waiting)
+                        notifyHeld.isNotEmpty() -> stringResource(R.string.user_ask_notify_unsent)
+                        else -> stringResource(R.string.user_ask_notify_no_permission)
+                    },
                     checked = userAskNotify,
                     onCheckedChange = {
                         userAskNotify = it
                         com.openminis.app.agent.userask.UserAskSettings.setNotifyInBackground(context, it)
+                        if (it && !notifyGranted && !notifyWaiting) {
+                            waitForNotifyPermission { NotificationPermissionFlow.ensure(context) }
+                        }
                     },
-                    showDivider = false,
+                    showDivider = userAskNotify && !notifyGranted && !notifyWaiting,
                 )
+                if (userAskNotify && !notifyGranted && !notifyWaiting) {
+                    SettingsValueRow(
+                        title = stringResource(R.string.user_ask_notify_open_settings),
+                        value = "",
+                        onClick = { waitForNotifyPermission { NotificationPermissionFlow.openSettings(context) } },
+                        showDivider = false,
+                    )
+                }
             }
         }
         if (showWaitPicker) {

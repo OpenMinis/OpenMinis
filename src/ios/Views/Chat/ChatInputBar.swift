@@ -1054,9 +1054,31 @@ class PastableUITextView: UITextView, UIDropInteractionDelegate {
     /// with no app frames (crashpoint CvY8hje8GickQbwj8mQbej, iOS 16.2 iPad).
     /// Those operations describe text that no longer exists, so drop them;
     /// typing after this write registers fresh, valid ones.
+    ///
+    /// [FIX-261022-04] Never clear while an undo group is open. This write can
+    /// run inside UIKit's own typing group (send from the Return key, an IME
+    /// commit): removeAllActions() resets the grouping level to 0, the next
+    /// registration opens a by-event group that UIKit's endUndoGrouping then
+    /// closes, and the run loop's scheduled close finds no group -> uncaught
+    /// "endUndoGrouping called with no matching begin" from
+    /// __NSFirePerformWithOrder (crashpoint 2SdAqenz-eCKdwDZeULO, 1.16 (8),
+    /// iOS 27.2). Clearing on a later main-queue turn, once the groups have
+    /// closed, still drops the stale ranges before the user can press Undo.
     func applyProgrammaticText(_ newText: String) {
         text = newText
-        undoManager?.removeAllActions()
+        clearUndoWhenNoGroupIsOpen(attemptsLeft: 8)
+    }
+
+    private func clearUndoWhenNoGroupIsOpen(attemptsLeft: Int) {
+        guard let manager = undoManager else { return }
+        guard manager.groupingLevel > 0 else {
+            manager.removeAllActions()
+            return
+        }
+        guard attemptsLeft > 0 else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.clearUndoWhenNoGroupIsOpen(attemptsLeft: attemptsLeft - 1)
+        }
     }
 
     var onPasteImage: ((UIImage) -> Void)?
@@ -1092,6 +1114,74 @@ class PastableUITextView: UITextView, UIDropInteractionDelegate {
     /// The height at which typing stops growing the composer and starts
     /// scrolling inside it. Raised while the user drags the composer taller.
     var maxHeight: CGFloat = PastableUITextView.defaultMaxHeight
+
+    // MARK: Content direction [FEAT-261105-13]
+
+    /// Whether the composer is currently laid out right-to-left.
+    private(set) var contentIsRightToLeft = false
+
+    /// Follow the typed text's own direction: Arabic / Persian (first strong
+    /// character) reads and aligns right-to-left with the caret on the right;
+    /// anything else stays as it always was. An empty composer follows the
+    /// app language, so the caret starts on the same side as the placeholder.
+    /// Text with no strong character yet (digits, punctuation) keeps the
+    /// current direction, so typing "123" or a slash never flips the line.
+    /// Only the paragraph style changes - container, buttons and gestures do
+    /// not - and nothing is written while an IME composition is open.
+    func updateContentDirection() {
+        guard markedTextRange == nil else { return }
+        let wantRightToLeft: Bool
+        if let decided = ContentDirection.firstStrong(in: text) {
+            wantRightToLeft = decided == .rightToLeft
+        } else if text.isEmpty {
+            wantRightToLeft = AppLayoutDirection.appTextIsRightToLeft
+        } else {
+            wantRightToLeft = contentIsRightToLeft
+        }
+        defer { updateLeftToRightTokens() }
+        guard wantRightToLeft != contentIsRightToLeft else { return }
+        contentIsRightToLeft = wantRightToLeft
+        let style = (typingAttributes[.paragraphStyle] as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle
+            ?? NSMutableParagraphStyle()
+        style.baseWritingDirection = wantRightToLeft ? .rightToLeft : .natural
+        style.alignment = wantRightToLeft ? .right : .natural
+        var typing = typingAttributes
+        typing[.paragraphStyle] = style
+        typingAttributes = typing
+        let length = textStorage.length
+        if length > 0 {
+            // Attribute-only edit: the text, selection and undo stack stay as they are.
+            textStorage.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: length))
+        }
+    }
+
+    /// Paths and URLs typed into a right-to-left line (`/usr/local/bin`,
+    /// `https://…/v1`) are embedded left-to-right, so their slashes stay put
+    /// and the caret does not jump inside them. Attribute-only; nothing is
+    /// written to left-to-right text.
+    private var hasLeftToRightTokens = false
+    private func updateLeftToRightTokens() {
+        let full = NSRange(location: 0, length: textStorage.length)
+        guard contentIsRightToLeft || hasLeftToRightTokens else { return }
+        if hasLeftToRightTokens, full.length > 0 {
+            textStorage.removeAttribute(.writingDirection, range: full)
+        }
+        hasLeftToRightTokens = false
+        if typingAttributes[.writingDirection] != nil {
+            var typing = typingAttributes
+            typing[.writingDirection] = nil
+            typingAttributes = typing
+        }
+        guard contentIsRightToLeft else { return }
+        for range in ContentDirection.leftToRightTokenRanges(in: text) where NSMaxRange(range) <= full.length {
+            textStorage.addAttribute(.writingDirection, value: Self.leftToRightEmbedding, range: range)
+            hasLeftToRightTokens = true
+        }
+    }
+
+    private static let leftToRightEmbedding: [NSNumber] = [
+        NSNumber(value: NSWritingDirection.leftToRight.rawValue | NSWritingDirectionFormatType.embedding.rawValue)
+    ]
 
     /// [T-ipad-composer-resize] A FIXED height the user dragged the composer to.
     ///
@@ -1341,7 +1431,19 @@ class PastableUITextView: UITextView, UIDropInteractionDelegate {
         return [send, newline, up, down, tab]
     }
 
+    /// [FIX-261103-06] A press with a key comes only from a hardware keyboard
+    /// (the software keyboard sends none): tell the tracker, which decides
+    /// whether a send keeps the focus.
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if presses.contains(where: { $0.key != nil }) {
+            SoftKeyboardTracker.shared.noteHardwareKey()
+        }
+        super.pressesBegan(presses, with: event)
+    }
+
     @objc private func handleReturnKey() {
+        // Key commands fire only for hardware keys and may skip pressesBegan.
+        SoftKeyboardTracker.shared.noteHardwareKey()
         onReturnKey?()
     }
 
@@ -1635,6 +1737,99 @@ class PastableUITextView: UITextView, UIDropInteractionDelegate {
     }
 }
 
+/// [FIX-261030-10] Moves VoiceOver to a chat's composer when the chat is
+/// entered. VoiceOver users reported that the text field became hard to find:
+/// its touch target is one line tall inside a much taller card, and in the
+/// swipe order it came after every message. The chat page asks once per entry
+/// (`request`); the composer of that session answers by posting
+/// `.screenChanged` with its text view, after the push transition's own
+/// screen change has settled.
+enum ComposerVoiceOverFocus {
+    static let requestNotification = Notification.Name("ComposerVoiceOverFocus.request")
+    /// Delay before the post, so it lands after the navigation push's own
+    /// screen-change announcement instead of being overridden by it.
+    static let settleDelay: TimeInterval = 0.8
+
+    /// [FIX-261030-14] Delay used when the user activates the composer's
+    /// landing strip: just long enough for the text view to become first
+    /// responder before VoiceOver is pointed at it.
+    static let activationDelay: TimeInterval = 0.3
+
+    /// No-op unless VoiceOver is running. `activation` is a double-tap on the
+    /// landing strip: the composer then posts `.layoutChanged` (a focus move
+    /// inside the page) after `activationDelay`, instead of `.screenChanged`
+    /// after `settleDelay`.
+    static func request(sessionId: String?, activation: Bool = false) {
+        guard ComposerVoiceOverRuntime.isRunning() else { return }
+        NotificationCenter.default.post(name: requestNotification, object: nil,
+                                        userInfo: ["sessionId": sessionId ?? "", "activation": activation])
+    }
+
+    /// True when a request for `requested` addresses the composer of `own`.
+    /// An empty id is a new chat that has no session yet.
+    static func matches(requested: String, own: String?) -> Bool {
+        requested == (own ?? "")
+    }
+}
+
+// BEGIN composer-voiceover-runtime
+/// [FIX-261030-14] Whether VoiceOver-only composer affordances are on.
+/// Debug builds also honour `MINIS_UITEST_FORCE_VOICEOVER=1` in the launch
+/// environment: VoiceOver cannot run in the iOS Simulator, so the UI tests
+/// switch the VoiceOver-only elements on this way to assert on them. Release
+/// builds read the system flag only.
+enum ComposerVoiceOverRuntime {
+    static let forceEnvironmentKey = "MINIS_UITEST_FORCE_VOICEOVER"
+
+    static func isRunning(environment: [String: String] = ProcessInfo.processInfo.environment,
+                          systemRunning: Bool = UIAccessibility.isVoiceOverRunning) -> Bool {
+        #if DEBUG
+        if environment[forceEnvironmentKey] == "1" { return true }
+        #endif
+        return systemRunning
+    }
+}
+// END composer-voiceover-runtime
+
+/// [FIX-261030-14] A transparent, VoiceOver-only element filling the gap
+/// between the composer's leading and trailing buttons. The text field's own
+/// accessibility frame is one line tall, so touching the bottom of the screen
+/// under VoiceOver landed on the message list behind the composer; this strip
+/// gives that touch something to say ("Message field") and, on double-tap,
+/// moves into the text field.
+///
+/// - Absent unless VoiceOver runs (tracked live), so sighted users never meet it.
+/// - Declared in an `.overlay` of the button row's spacer: it takes no layout
+///   space, changes no frame, and goes away with the composer.
+/// - `allowsHitTesting(false)`: ordinary touches fall through to what is below.
+struct ComposerLandingStrip: View {
+    /// The row's control height; the strip is at least this tall.
+    let minHeight: CGFloat
+    let onActivate: () -> Void
+    @State private var voiceOverRunning = ComposerVoiceOverRuntime.isRunning()
+
+    var body: some View {
+        Color.clear
+            .accessibilityHidden(true)
+            .allowsHitTesting(false)
+            .overlay {
+                if voiceOverRunning {
+                    Color.clear
+                        .frame(minHeight: minHeight)
+                        .allowsHitTesting(false)
+                        .accessibilityElement()
+                        .accessibilityLabel(Text("Message field", comment: "VoiceOver label for the empty strip between the composer's buttons; double-tapping it moves into the message text field"))
+                        .accessibilityHint(Text("Double-tap to start typing", comment: "VoiceOver hint for the composer's message-field strip"))
+                        .accessibilityAction { onActivate() }
+                        .accessibilityIdentifier("composerLandingStrip")
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIAccessibility.voiceOverStatusDidChangeNotification)) { _ in
+                voiceOverRunning = ComposerVoiceOverRuntime.isRunning()
+            }
+    }
+}
+
 struct PastableTextView: UIViewRepresentable {
     @Binding var text: String
     @Binding var isFocused: Bool
@@ -1699,6 +1894,9 @@ struct PastableTextView: UIViewRepresentable {
     func makeUIView(context: Context) -> PastableUITextView {
         let tv = PastableUITextView()
         tv.delegate = context.coordinator
+        context.coordinator.observeVoiceOverFocusRequests(textView: tv)
+        // [FIX-261030-14] Lets UI tests find the composer's text view.
+        tv.accessibilityIdentifier = "composerTextView"
         tv.font = UIFont.systemFont(ofSize: FontSettings.shared.scaledChatInput(16.5))
         tv.backgroundColor = .clear
         if let maxHeightOverride { tv.maxHeight = maxHeightOverride }
@@ -1791,12 +1989,18 @@ struct PastableTextView: UIViewRepresentable {
             placeholderLabel.widthAnchor.constraint(equalTo: tv.widthAnchor),
         ])
         placeholderLabel.isHidden = !text.isEmpty
+        // [FEAT-261105-13] The placeholder is app text: right-aligned when the
+        // app is in Arabic / Persian, unchanged otherwise.
+        if AppLayoutDirection.appTextIsRightToLeft {
+            placeholderLabel.textAlignment = .right
+        }
+        tv.updateContentDirection()
 
         return tv
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView tv: PastableUITextView, context: Context) -> CGSize? {
-        let width = proposal.width ?? UIScreen.main.bounds.width
+        let width = proposal.width ?? SceneMetrics.bounds.width
         // [T-share-url-input-height] UITextView.sizeThatFits returns the
         // height typeset against the CURRENT textContainer width, not the
         // requested one. When a large block of text lands via the shared-
@@ -1843,6 +2047,8 @@ struct PastableTextView: UIViewRepresentable {
         // the placeholder. The @Binding writes kept working, which is why
         // the freeze went unnoticed. Standard UIViewRepresentable practice.
         context.coordinator.parent = self
+        // [FIX-261030-10] Which chat's VoiceOver focus requests this answers.
+        context.coordinator.sessionId = context.environment.chatSessionId
         // [T-ipad-composer-resize] Track the growth cap as the user drags. The
         // invalidate is required: `maxHeight` feeds `intrinsicContentSize` and
         // `isScrollEnabled`, neither of which UIKit re-derives on its own, so
@@ -1924,6 +2130,9 @@ struct PastableTextView: UIViewRepresentable {
                 tv.layoutIfNeeded()
             }
         }
+        // [FEAT-261105-13] A programmatic write (send clears it, a draft or a
+        // share fills it) gets the direction of its new text.
+        tv.updateContentDirection()
         tv.onPasteImage = onPasteImage
         tv.onPasteFile = onPasteFile
         tv.onPasteLongText = onPasteLongText
@@ -2587,6 +2796,43 @@ struct PastableTextView: UIViewRepresentable {
         deinit {
             contextHintDebounce?.cancel()
             hintPageTimer?.invalidate()
+            if let voiceOverFocusObserver {
+                NotificationCenter.default.removeObserver(voiceOverFocusObserver)
+            }
+        }
+
+        // MARK: - [FIX-261030-10] VoiceOver focus on chat entry
+
+        /// The chat this composer belongs to (nil for a new chat).
+        var sessionId: String?
+        private var voiceOverFocusObserver: NSObjectProtocol?
+
+        func observeVoiceOverFocusRequests(textView: UITextView) {
+            guard voiceOverFocusObserver == nil else { return }
+            voiceOverFocusObserver = NotificationCenter.default.addObserver(
+                forName: ComposerVoiceOverFocus.requestNotification, object: nil, queue: .main
+            ) { [weak self, weak textView] note in
+                guard let self, let textView,
+                      let requested = note.userInfo?["sessionId"] as? String,
+                      ComposerVoiceOverFocus.matches(requested: requested, own: self.sessionId) else { return }
+                let activation = note.userInfo?["activation"] as? Bool ?? false
+                let delay = activation ? ComposerVoiceOverFocus.activationDelay : ComposerVoiceOverFocus.settleDelay
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak textView] in
+                    // Gone, hidden or off-screen by now (popped, searching):
+                    // leave VoiceOver where it is.
+                    guard let textView, textView.window != nil, !textView.isHidden,
+                          ComposerVoiceOverRuntime.isRunning() else { return }
+                    if activation {
+                        // [FIX-261030-14] Double-tap on the landing strip.
+                        pasteLog.info("[VoiceOver] composer focus from landing strip")
+                        if !textView.isFirstResponder { textView.becomeFirstResponder() }
+                        UIAccessibility.post(notification: .layoutChanged, argument: textView)
+                    } else {
+                        pasteLog.info("[VoiceOver] composer focus on chat entry")
+                        UIAccessibility.post(notification: .screenChanged, argument: textView)
+                    }
+                }
+            }
         }
 
         /// Rotate to a random pool entry on focus gain. Called from
@@ -2768,6 +3014,8 @@ struct PastableTextView: UIViewRepresentable {
             if let label = textView.viewWithTag(999) as? UILabel {
                 label.isHidden = !textView.text.isEmpty
             }
+            // [FEAT-261105-13] Follow the direction of what was just typed.
+            (textView as? PastableUITextView)?.updateContentDirection()
             // Publish caret position for `@`-mention detection. The selectedRange
             // here is in UTF-16 units, which matches NSString offsets used by the
             // view model's mention detector.

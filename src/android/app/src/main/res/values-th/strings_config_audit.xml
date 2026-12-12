@@ -5,4 +5,22 @@
 <resources>
     <string name="config_audit_detail_status">สถานะ</string>
     <string name="config_audit_detail_reverted">ย้อนกลับแล้ว</string>
+    <string name="config_audit_summary_header">สรุปการเปลี่ยนแปลงที่อนุมัติ</string>
+    <string name="config_audit_detail_title">รายละเอียดการเปลี่ยนแปลง</string>
+    <string name="config_audit_detail_changed_by">เปลี่ยนโดย</string>
+    <string name="config_audit_detail_requested">ร้องขอเมื่อ</string>
+    <string name="config_audit_detail_resolved">แก้ไขเมื่อ</string>
+    <string name="config_audit_detail_note">หมายเหตุจากผู้ช่วย</string>
+    <string name="config_audit_detail_what_changed">สิ่งที่เปลี่ยน</string>
+    <string name="config_audit_detail_predates">ระเบียนนี้เก่ากว่าคำอธิบายที่อ่านง่าย จึงแสดงเฉพาะการเปลี่ยนแปลงดิบ</string>
+    <string name="config_audit_detail_raw">การเปลี่ยนแปลงดิบ</string>
+    <string name="config_audit_detail_setting">การตั้งค่า</string>
+    <string name="config_audit_detail_before">ก่อน</string>
+    <string name="config_audit_detail_after">หลัง</string>
+    <string name="config_audit_detail_revert">ย้อนการเปลี่ยนแปลงนี้</string>
+    <string name="config_audit_revert_undoes">การดำเนินการนี้จะย้อน:</string>
+    <string name="config_audit_actor_assistant">ผู้ช่วย</string>
+    <string name="config_audit_actor_you">คุณ</string>
+    <string name="config_audit_actor_assistant_revert">ผู้ช่วย (ย้อนกลับ)</string>
+    <string name="config_audit_actor_you_revert">คุณ (ย้อนกลับ)</string>
 </resources>

@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="filepreview_truncated_notice">Đang hiển thị %1$d KB đầu tiên trong tổng số %2$s</string>
+</resources>

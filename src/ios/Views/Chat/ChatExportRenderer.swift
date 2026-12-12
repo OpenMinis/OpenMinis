@@ -119,7 +119,8 @@ enum ChatExportContent {
     @MainActor
     static func cells(for messages: [ChatMessage], foldTools: Bool = false,
                       runningMessageId: UUID? = nil,
-                      separators: [UUID: Set<UUID>] = [:]) -> [ChatShareCell] {
+                      separators: [UUID: Set<UUID>] = [:],
+                      resumedFloor: [UUID: Int] = [:]) -> [ChatShareCell] {
         let units = ChatShareUnits.group(messages.map(ChatShareUnitSource.init(message:)))
         var blocks: [UUID: [ChatShareBlockSource]] = [:]
         var errors: Set<UUID> = []
@@ -143,9 +144,10 @@ enum ChatExportContent {
         if foldTools {
             for m in messages where m.role == .assistant {
                 let horizon = ToolFoldPlanner.foldHorizon(for: m, runningMessageId: runningMessageId,
-                                                          separators: separators)
+                                                          separators: separators, resumedFloor: resumedFloor)
                 guard horizon > 0 else { continue }
-                let runs = ToolFoldPlanner.foldedRuns(in: Array(m.blocks.prefix(horizon)))
+                let runs = ToolFoldPlanner.foldedRuns(in: Array(m.blocks.prefix(horizon)),
+                                                      turnEnded: m.id != runningMessageId)
                 if !runs.isEmpty {
                     folds[m.id] = runs.map {
                         ChatShareFold(memberIds: $0.memberIds, toolCount: $0.group.toolCount,
@@ -281,31 +283,59 @@ private struct ChatExportHeaderView: View {
     private static let avatarSize: CGFloat = 28
 
     /// The assistant's avatar as the chat header resolves it — the user's SOUL icon
-    /// (image or emoji), else the default gradient sparkle — drawn as a ringed circle:
-    /// an image fills it, a glyph sits centred on a light disc.
+    /// (image or emoji), else the default gradient sparkle.
+    ///
+    /// [FIX-261107-03] Drawn like the in-app turn header (BridgedAssistantHeaderV3):
+    /// the sparkle and an emoji stand on the page with no disc or ring; only a user
+    /// image is clipped to a ringed circle. The export used to put every glyph on a
+    /// light disc, and the PDF / image showed the default sparkle as a filled
+    /// greige SQUARE inside it: the export draws views with `CALayer.render(in:)`
+    /// (`drawVector`), which ignores the mask SwiftUI uses for
+    /// `.foregroundStyle(gradient)` on a symbol, so the gradient filled the
+    /// symbol's whole bounding box. The sparkle is therefore rasterised once with
+    /// ImageRenderer (which applies the mask) and placed as a transparent bitmap.
     @ViewBuilder
     private var avatar: some View {
         let icon = SoulStore.cachedMetadata.icon
         let size = Self.avatarSize
-        let isImage = SoulIconImage.decode(icon) != nil
-        ZStack {
-            Circle().fill(Color(uiColor: .secondarySystemBackground))
-            SoulIconView(
-                icon: icon,
-                size: isImage ? size : size * 0.55,
-                sparkleGradient: LinearGradient(
+        if SoulIconImage.decode(icon) != nil {
+            SoulIconView(icon: icon, size: size, cornerRadius: size / 2)
+                .frame(width: size, height: size)
+                .clipShape(Circle())
+                .overlay(Circle().stroke(Color(uiColor: .separator), lineWidth: 0.5))
+        } else if icon.isEmpty, let sparkle = Self.defaultSparkle {
+            Image(uiImage: sparkle)
+                .resizable()
+                .scaledToFit()
+                .frame(width: size * Self.glyphScale, height: size * Self.glyphScale)
+                .frame(width: size, height: size)
+        } else {
+            SoulIconView(icon: icon, size: size * Self.glyphScale)
+                .frame(width: size, height: size)
+        }
+    }
+
+    /// Glyph size within the avatar box: 22 of 28 pt, the in-app header's 22 pt glyph.
+    private static let glyphScale: CGFloat = 22.0 / 28.0
+
+    /// [FIX-261107-03] The in-app header's gradient sparkle as a transparent 3x
+    /// bitmap (see `avatar`). Nil only if rendering fails; the emoji sparkle is
+    /// drawn instead.
+    @MainActor private static let defaultSparkle: UIImage? = {
+        let points = avatarSize * glyphScale
+        let renderer = ImageRenderer(content:
+            Image(systemName: "sparkles")
+                .font(.system(size: points, weight: .semibold))
+                .foregroundStyle(LinearGradient(
                     colors: [Color(red: 0.72, green: 0.69, blue: 0.59),
                              Color(red: 0.6, green: 0.6, blue: 0.55)],
                     startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                cornerRadius: isImage ? size / 2 : nil
-            )
-        }
-        .frame(width: size, height: size)
-        .clipShape(Circle())
-        .overlay(Circle().stroke(Color(uiColor: .separator), lineWidth: 0.5))
-    }
+                    endPoint: .bottomTrailing))
+        )
+        renderer.scale = 3
+        renderer.isOpaque = false
+        return renderer.uiImage
+    }()
 
     /// "model · date" on one line when it fits; otherwise one part per line, so a
     /// narrow page never splits the date itself. Chosen by layout rather than by
@@ -413,7 +443,7 @@ final class ChatExportRenderer {
     /// (at the 11-inch 834pt a 7-column table still fell into the scrolling plan and
     /// was cut off at the page edge).
     static func rowWidth(wide: Bool) -> CGFloat {
-        wide ? 1024 : min(max(UIScreen.main.bounds.width, 360), 460)
+        wide ? 1024 : min(max(SceneMetrics.bounds.width, 360), 460)
     }
 
     /// The appearance of the current render and its page colour.
@@ -878,7 +908,8 @@ enum ChatExportDebugRPC {
         let foldTools = params["foldTools"] as? Bool ?? ToolFoldPlanner.isEnabled
         let cells = ChatExportContent.cells(for: messages, foldTools: foldTools,
                                             runningMessageId: vm.toolFoldRunningMessageId,
-                                            separators: vm.toolFoldSeparators)
+                                            separators: vm.toolFoldSeparators,
+                                            resumedFloor: vm.toolFoldResumedFloor)
         let unitIds = cells.reduce(into: [UUID]()) { if $0.last != $1.unitId { $0.append($1.unitId) } }
         var units = unitIds
         if let indexes = params["unitIndexes"] as? [Int] {

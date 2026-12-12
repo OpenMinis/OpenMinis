@@ -51,6 +51,7 @@ import com.openminis.app.ui.components.MinisOutlinedButton
 import com.openminis.app.ui.components.MinisTextButton
 import com.openminis.app.ui.components.safeLaunchPicker
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.openminis.app.backup.remote.BackupUrlFolderRule
 import com.openminis.app.backup.remote.RcloneBackendCatalog
 import com.openminis.app.backup.remote.RcloneRemoteStore
 import com.openminis.app.data.SafMountHelper
@@ -118,7 +119,13 @@ fun RcloneDestinationsScreen(onBack: () -> Unit) {
             return@SettingsScaffold
         }
 
-        if (browse != null) {
+        // [PAR-261112-01] Not for WebDAV: "Connect & Save" leaves the
+        // connected candidate in `browse` until the save that follows at
+        // once. Drawing the folder browser for it flashed the step this flow
+        // removes, and threw the form away, so the save ended on an empty
+        // Add Server form.
+        val pending = browse
+        if (pending != null && !BackupUrlFolderRule.applies(pending.remote.backend)) {
             // Returning to the list on success is the whole point: the form
             // used to stay put, so a successful save looked identical to one
             // that silently failed and users re-saved the same destination.
@@ -133,6 +140,12 @@ fun RcloneDestinationsScreen(onBack: () -> Unit) {
             AddServerForm(
                 vm = vm,
                 onCancel = { adding = false },
+                // Reached when the form saves by itself (WebDAV): back to the
+                // list, with the same "saved" line the folder browser gives.
+                onSaved = { savedName ->
+                    adding = false
+                    justSaved = savedName
+                },
             )
             return@SettingsScaffold
         }
@@ -263,6 +276,10 @@ internal fun AddServerForm(
     // Absolute path field — the SFTP-absolute-path lesson: always offer a
     // free-text path so a non-chrooted server can start anywhere, not just home.
     var startPath by remember { mutableStateOf("") }
+    // [PAR-261112-01] Whether a successful connection goes on to the folder
+    // browser. Never for WebDAV: its folder is part of the URL, and the
+    // browser showed that folder as "/" and asked for it a second time.
+    val browsesForFolder = pickFolder && !BackupUrlFolderRule.applies(backend.type)
 
     // NO verticalScroll here — SettingsScaffold already wraps its content in a
     // scrolling Column, and nesting a second verticalScroll gives this child an
@@ -316,19 +333,28 @@ internal fun AddServerForm(
                 value = fieldValues[f.key] ?: "",
                 onValueChange = { fieldValues[f.key] = it },
                 enabled = !busy,
+                supportingText = if (f.key == "url" && BackupUrlFolderRule.applies(backend.type)) {
+                    stringResource(R.string.backup_dest_webdav_url_hint)
+                } else {
+                    null
+                },
             )
         }
 
-        Spacer(Modifier.height(8.dp))
-        OutlinedTextField(
-            value = startPath,
-            onValueChange = { startPath = it },
-            label = { Text(stringResource(R.string.backup_dest_start_path)) },
-            placeholder = { Text(stringResource(R.string.backup_dest_start_path_hint)) },
-            singleLine = true,
-            enabled = !busy,
-            modifier = Modifier.fillMaxWidth(),
-        )
+        // WebDAV: the URL above is the whole location, so there is no
+        // separate start path to type either.
+        if (!BackupUrlFolderRule.applies(backend.type)) {
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = startPath,
+                onValueChange = { startPath = it },
+                label = { Text(stringResource(R.string.backup_dest_start_path)) },
+                placeholder = { Text(stringResource(R.string.backup_dest_start_path_hint)) },
+                singleLine = true,
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
 
         // [T-android-rclone-tls-timeout] Shown ONLY after the server has been
         // refused on certificate grounds. A permanently visible "don't verify
@@ -353,13 +379,14 @@ internal fun AddServerForm(
                     backend = backend.type,
                     displayName = displayName.trim(),
                     values = fieldValues.toMap(),
-                    startPath = startPath.trim(),
+                    startPath = if (BackupUrlFolderRule.applies(backend.type)) "" else startPath.trim(),
                     allowInsecureTLS = allowInsecureTLS,
+                    createMissingFolder = pickFolder && BackupUrlFolderRule.applies(backend.type),
                     // [T-android-connect-and-save] Restore mode: a successful
                     // connection IS the confirmation, so persist it here and
                     // return. Nothing is saved when the connection fails —
                     // this runs only on success.
-                    onConnected = if (pickFolder) null else {
+                    onConnected = if (browsesForFolder) null else {
                         { vm.saveConnected(onSaved) }
                     },
                 )
@@ -380,7 +407,7 @@ internal fun AddServerForm(
                     stringResource(
                         // "Connect" alone did not say what happens next, and
                         // what happened next differed by host.
-                        if (pickFolder) R.string.backup_dest_connect
+                        if (browsesForFolder) R.string.backup_dest_connect
                         else R.string.backup_dest_connect_and_save,
                     ),
                 )
@@ -437,6 +464,7 @@ internal fun ServerFieldInput(
         supportingText = supportingText?.let { { Text(it) } },
         singleLine = true,
         enabled = enabled,
+        keyboardOptions = if (field.isSecret) com.openminis.app.ui.components.SecretKeyboardOptions else androidx.compose.foundation.text.KeyboardOptions.Default,
         visualTransformation = if (field.isSecret) PasswordVisualTransformation()
         else androidx.compose.ui.text.input.VisualTransformation.None,
         modifier = Modifier.fillMaxWidth(),

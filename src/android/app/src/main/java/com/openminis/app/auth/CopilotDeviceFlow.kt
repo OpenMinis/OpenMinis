@@ -163,8 +163,11 @@ object CopilotDeviceFlow {
         var hasImages = false
 
         if (messages != null && messages.length() > 0) {
-            isAgentInitiated =
-                messages.optJSONObject(messages.length() - 1)?.optString("role") == "tool"
+            // [FIX-261114-46] A Responses `input` carries a tool result as a
+            // `function_call_output` item, which has no role.
+            val last = messages.optJSONObject(messages.length() - 1)
+            isAgentInitiated = last?.optString("role") == "tool" ||
+                last?.optString("type") == "function_call_output"
 
             outer@ for (i in 0 until messages.length()) {
                 val parts = messages.optJSONObject(i)?.optJSONArray("content") ?: continue
@@ -324,6 +327,11 @@ object CopilotDeviceFlow {
          * Null when the model takes no effort parameter.
          */
         val reasoningEffortValues: List<String>?,
+        /**
+         * [FIX-261114-46] `supported_endpoints` as sent, e.g. ["/responses"].
+         * Null when the answer has no such field for this model.
+         */
+        val supportedEndpoints: List<String>? = null,
     )
 
     /**
@@ -416,6 +424,15 @@ object CopilotDeviceFlow {
                         else -> false
                     },
                     reasoningEffortValues = supports?.optJSONArray("reasoning_effort")
+                        ?.let { arr ->
+                            (0 until arr.length()).mapNotNull { i ->
+                                arr.optString(i).takeIf { it.isNotEmpty() }
+                            }.takeIf { it.isNotEmpty() }
+                        },
+                    // [FIX-261114-46] Top level of the model object, next to
+                    // `capabilities`. The OpenAI and xAI models list
+                    // "/responses" alone and are refused on Chat Completions.
+                    supportedEndpoints = m.optJSONArray("supported_endpoints")
                         ?.let { arr ->
                             (0 until arr.length()).mapNotNull { i ->
                                 arr.optString(i).takeIf { it.isNotEmpty() }

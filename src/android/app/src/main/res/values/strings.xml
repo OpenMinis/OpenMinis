@@ -97,6 +97,11 @@
 
     <!-- T46: Session-list search bar -->
     <string name="search_chats_placeholder">Search chats…</string>
+    <string name="search_quick_filter_placeholder">Filter by title or last message…</string>
+    <string name="search_mode_quick">Quick Filter</string>
+    <string name="search_mode_quick_detail">Filter by title and last message</string>
+    <string name="search_mode_full">Full Text Search</string>
+    <string name="search_mode_full_detail">Search all message content</string>
     <string name="search_no_results">No results for \"%1$s\"</string>
 
     <!-- T14: Per-tool stop button (rendered on RUNNING/STREAMING tool cards) -->
@@ -157,6 +162,45 @@
     <string name="a11y_repair_failed">Repair failed — try enabling it in Settings</string>
     <string name="a11y_repair_footer_shizuku">Android removes the accessibility grant whenever an app is force-stopped, and does not restore it automatically. Shizuku can write it back directly.</string>
     <string name="a11y_repair_footer_manual">Android removes the accessibility grant whenever an app is force-stopped, and does not restore it automatically. Install and authorize Shizuku to repair this in one tap in future.</string>
+    <string name="a11y_repair_footer_direct">Android removes the accessibility grant whenever an app is force-stopped, and does not restore it automatically. Minis can restore it with the permission you allowed.</string>
+    <string name="a11y_stuck_dialog_title">Accessibility isn\'t running</string>
+    <string name="a11y_stuck_dialog_message">Android lists Minis as enabled but isn\'t running the service. Shizuku can restart it now. Other accessibility services aren\'t changed.</string>
+    <string name="a11y_restart_row">Restart accessibility service</string>
+    <string name="a11y_restart_row_sub">Android lists Minis as enabled but isn\'t running it</string>
+    <string name="a11y_restart_failed">Restart failed — turn Minis off and on in Settings</string>
+    <string name="a11y_restart_footer">Shizuku removes the Minis entry and adds it back so Android starts the service again. Other accessibility services aren\'t changed.</string>
+    <string name="a11y_restart_footer_direct">Minis removes its entry and adds it back so Android starts the service again, using the permission you allowed. Other accessibility services aren\'t changed.</string>
+    <string name="a11y_keep_online_title">Keep accessibility online</string>
+    <string name="a11y_keep_online_state_on">On</string>
+    <string name="a11y_keep_online_state_off">Off</string>
+    <string name="a11y_keep_online_subtitle">Automatically restores accessibility if the system turns it off, so the Agent doesn\'t get stuck on \"accessibility not running\".</string>
+    <string name="a11y_keep_online_learn_more">Learn more</string>
+    <string name="a11y_keep_online_show_less">Show less</string>
+    <string name="a11y_keep_online_dialog_title">Keep accessibility online?</string>
+    <string name="a11y_keep_online_benefits">Benefits</string>
+    <string name="a11y_keep_online_benefit_shizuku">Doesn\'t need Shizuku to stay online: after one grant, it can restore accessibility even if Shizuku restarts or stops.</string>
+    <string name="a11y_keep_online_benefit_no_tap">No tapping \"Repair\" each time: if the system clears or stalls accessibility, Minis retries in the background, up to 2 times.</string>
+    <string name="a11y_keep_online_benefit_interruptions">Fewer interruptions: scheduled tasks and Agent runs fail less often because accessibility dropped.</string>
+    <string name="a11y_keep_online_benefit_only_minis">Changes only Minis: TalkBack and other accessibility services are left alone.</string>
+    <string name="a11y_keep_online_benefit_turn_off">Turn it off anytime: turning off the switch revokes the permission.</string>
+    <string name="a11y_keep_online_notes">Good to know</string>
+    <string name="a11y_keep_online_note_permission">This grants the \"modify secure settings\" permission, a system-level permission. Minis uses it only to restore its own accessibility entry.</string>
+    <string name="a11y_keep_online_note_your_choice">Once you turn it off yourself, it won\'t be turned on automatically. If the app is force-stopped, it\'s restored at most once after restarting, and you\'re notified.</string>
+    <string name="a11y_keep_online_note_notified">You\'re notified every time it restores automatically.</string>
+    <string name="a11y_keep_online_allow">Allow and turn on</string>
+    <string name="a11y_keep_online_no_shizuku">Shizuku isn\'t available. Start Shizuku and try again.</string>
+    <string name="a11y_keep_online_unavailable_no_shizuku">Needs Shizuku, which isn\'t running or authorized.</string>
+    <string name="a11y_keep_online_unavailable_first_use">Available after the accessibility service has been enabled once.</string>
+    <string name="a11y_keep_online_refused">Android refused the permission. On Xiaomi phones, turn on \"USB debugging (Security settings)\" in Developer options, then try again. Repairing by hand still works.</string>
+    <string name="a11y_keep_online_revoke_pending">Revoke pending: the permission stays until Shizuku next connects, when it\'s revoked, or until Minis is uninstalled. Minis has stopped using it.</string>
+    <string name="a11y_keep_online_channel">Accessibility recovery</string>
+    <string name="a11y_keep_online_restored">Minis\'s accessibility was restored automatically.</string>
+    <string name="a11y_keep_online_failed">Restoring accessibility failed</string>
+    <string name="a11y_keep_online_restored_body">Minis\'s accessibility service was removed or stopped, and it\'s connected again. Tap to view.</string>
+    <string name="a11y_keep_online_failed_body">Tap to repair it yourself.</string>
+    <string name="a11y_keep_online_stopped">Automatic restore stopped</string>
+    <string name="a11y_keep_online_action_view">View</string>
+    <string name="a11y_keep_online_action_stop">Stop restoring automatically</string>
     <string name="bg_service_notification_title">Minis Agent Active</string>
     <string name="bg_service_notification_text">%1$s | %2$s | %3$s</string>
     <string name="bg_service_notification_text_running">%1$s | %2$s</string>
@@ -185,6 +229,7 @@
     <!-- T135 — Settings + About i18n keys -->
     <string name="settings_back">Back</string>
     <string name="settings_title">Settings</string>
+    <string name="settings_split_placeholder">Choose a setting on the left.</string>
     <string name="settings_section_llm_providers">LLM Providers</string>
     <string name="settings_section_llm_providers_footer">Configure which models the Agent uses, manage API keys &amp; OAuth for each provider, and create model groups for fallback or load balancing.</string>
     <string name="settings_manage_providers">Manage Providers</string>
@@ -196,6 +241,15 @@
     <string name="settings_section_appearance">Appearance</string>
     <string name="settings_appearance_subtitle">Theme, font size, and display</string>
     <string name="settings_section_agent_runtime">Agent Runtime</string>
+    <string name="settings_proot_compat_footer">This device\'s kernel compatibility layer does not support PRoot\'s seccomp fast path, so the sandbox switched to compatibility mode automatically. Commands work as before; ones with many small reads and writes run slower. Tap PRoot Compatibility Mode to go back.</string>
+    <string name="settings_proot_compat_ineffective_footer">The sandbox tried PRoot compatibility mode because system calls failed with "Function not implemented", but it did not help on this device. Please report this from Feedback &gt; Submit GitHub Issues.</string>
+    <string name="settings_proot_compat_title">PRoot Compatibility Mode</string>
+    <string name="settings_proot_compat_state_on">On (detected automatically)</string>
+    <string name="settings_proot_compat_state_ineffective">Off: it did not help on this device</string>
+    <string name="settings_proot_compat_reset_title">Reset Compatibility Mode?</string>
+    <string name="settings_proot_compat_reset_message">The sandbox goes back to PRoot\'s default fast path. If commands then fail with "Function not implemented" again, Minis checks once more and switches back automatically.</string>
+    <string name="settings_proot_compat_reset">Reset</string>
+    <string name="settings_proot_seccomp_status">PRoot seccomp: %1$s</string>
     <string name="settings_skills">Skills</string>
     <string name="settings_skills_subtitle">Manage Minis Agent skills and instructions</string>
     <string name="settings_memory">Memory</string>
@@ -306,7 +360,7 @@
     <string name="soul_section_preview">Preview</string>
     <string name="soul_section_identity">Identity</string>
     <string name="soul_section_personality">Personality Prompt</string>
-    <string name="soul_personality_footer">Edited as the Markdown body of SOUL.md. Length cap is language-aware: Chinese ≤ 1600 characters OR English ≤ 1000 words (the rule is picked by the majority language). Over-limit bodies are rejected on save and ignored at prompt-build time.</string>
+    <string name="soul_personality_footer">Edited as the Markdown body of SOUL.md. Length cap: %1$d tokens by the app’s own count (each Chinese, Japanese or Korean character or full-width punctuation mark counts 1; each other word counts 1). Over-limit bodies are rejected on save and ignored at prompt-build time.</string>
     <string name="soul_field_name">Name</string>
     <string name="soul_field_style">Style</string>
     <string name="soul_field_lang">Language</string>
@@ -315,11 +369,9 @@
     <string name="soul_lang_en">English</string>
     <string name="soul_body_placeholder">Describe how the Agent should sound, think, and behave…</string>
     <string name="soul_length_indicator">%1$d characters</string>
-    <string name="soul_count_zero">0 chars</string>
-    <string name="soul_count_chars">%1$d / %2$d chars</string>
-    <string name="soul_count_words">%1$d / %2$d words</string>
-    <string name="soul_over_limit_chinese">Over limit: %1$d / %2$d chars. Chinese ≤ %2$d chars or English ≤ %3$d words.</string>
-    <string name="soul_over_limit_english">Over limit: %1$d / %2$d words. Chinese ≤ %3$d chars or English ≤ %2$d words.</string>
+    <string name="soul_count_zero">0 tokens</string>
+    <string name="soul_count_tokens">%1$d / %2$d tokens</string>
+    <string name="soul_over_limit_tokens">Over limit: %1$d / %2$d tokens.</string>
     <string name="soul_save">Save</string>
     <string name="soul_cancel">Cancel</string>
     <string name="soul_ok">OK</string>
@@ -333,8 +385,25 @@
     <string name="soul_save_error_title">Couldn\'t save</string>
     <string name="soul_icon_choose_emoji">Choose Emoji</string>
     <string name="soul_icon_choose_image">Choose Image</string>
-    <string name="soul_icon_image_hint">Cropped to a square and rounded</string>
+    <string name="soul_icon_image_hint">Any image works. You choose the square to use, and it\'s shown as a circle.</string>
+    <string name="soul_icon_crop_title">Move and Scale</string>
+    <string name="soul_icon_crop_hint">Drag to move, pinch to zoom.</string>
+    <string name="soul_icon_crop_choose">Choose</string>
+    <string name="soul_icon_crop_reset">Reset</string>
     <string name="soul_icon_use_default">Use Default</string>
+    <!-- [PAR-261116-01] Settings > Soul > You: the user's own picture, name and what the assistant calls them. -->
+    <string name="soul_user_section">You</string>
+    <string name="soul_user_picture">Picture</string>
+    <string name="soul_user_picture_not_set">Not Set</string>
+    <string name="soul_user_display_name">Display Name</string>
+    <string name="soul_user_call_me">Call Me</string>
+    <string name="soul_user_optional">Optional</string>
+    <string name="soul_user_remove_picture">Remove Picture</string>
+    <string name="soul_user_footer">Call Me is sent to your chosen model provider with every chat so the assistant can address you. Your picture stays on this device and in backups, and is never sent to a model.</string>
+    <string name="soul_user_your_picture">Your Picture</string>
+    <string name="soul_user_edit_in_settings">Edit in Settings…</string>
+    <string name="soul_user_assistant_calls_you">Assistant calls you: %1$s</string>
+    <string name="soul_user_emoji_title">Your picture</string>
     <string name="soul_icon_emoji_title">Identity icon</string>
     <string name="soul_icon_emoji_field">Or type an emoji</string>
     <string name="soul_icon_set">Set</string>
@@ -370,6 +439,14 @@
     <string name="move_to_sheet_title">Move to…</string>
     <string name="move_to_sheet_empty">No other sessions available.</string>
     <string name="move_to_sheet_untitled">Untitled chat</string>
+    <string name="composer_move_to">Move to…</string>
+    <string name="composer_move_merge_title">This chat already has a draft</string>
+    <string name="composer_move_merge_body">Append adds what you are moving after it. Replace discards that draft.</string>
+    <string name="composer_move_merge_append">Append</string>
+    <string name="composer_move_merge_replace">Replace</string>
+    <string name="composer_move_done">Moved to %1$s</string>
+    <string name="composer_move_undo">Undo</string>
+    <string name="composer_move_failed">Could not move. Nothing was changed.</string>
     <string name="time_just_now">Just now</string>
     <string name="time_minutes_ago">%1$d min ago</string>
     <string name="time_hours_ago">%1$d hr ago</string>
@@ -468,6 +545,10 @@
     <string name="webpreview_open_external">Open in external browser</string>
     <string name="webpreview_open_external_failed">No app available to open this</string>
     <string name="webpreview_open_in_browser">Open in browser</string>
+    <string name="webpreview_downloading_file">Downloading %1$s… %2$s</string>
+    <string name="webpreview_cannot_preview_file">%1$s can\'t be shown here.</string>
+    <string name="webpreview_download_failed">Couldn\'t download %1$s: %2$s</string>
+    <string name="webpreview_back_to_page">Back to page</string>
     <string name="webpreview_open_fullscreen">Open fullscreen</string>
     <string name="webpreview_more">More</string>
     <string name="webpreview_collapse">Collapse</string>
@@ -548,6 +629,15 @@
     <string name="group_new_name_hint">New Group Name</string>
     <string name="group_name_hint">Group Name</string>
     <string name="group_desc_hint">Description (optional, guides auto-grouping)</string>
+    <string name="group_global_auto_grouping_title">Global Auto-Grouping</string>
+    <string name="group_global_auto_grouping_subtitle">Files new chats into a matching group automatically. Also in Settings.</string>
+    <string name="session_auto_filed">Added by auto-grouping</string>
+    <string name="session_auto_filed_remove">Remove from Group</string>
+    <string name="session_preview_photo">Photo</string>
+    <string name="session_preview_video">Video</string>
+    <string name="session_preview_audio">Audio</string>
+    <string name="session_preview_file">File</string>
+    <string name="session_preview_file_named">File: %1$s</string>
     <string name="group_create">Create</string>
     <string name="group_section_header">Groups</string>
     <string name="group_none">No Group</string>
@@ -570,6 +660,7 @@
     <string name="group_move_action">Move</string>
     <string name="group_collapse">Collapse group</string>
     <string name="group_expand">Expand group</string>
+    <string name="group_select_count_spoken">%1$d of %2$d selected</string>
     <string name="sessionlist_settings">Settings</string>
     <string name="sessionlist_shell">Shell</string>
     <string name="sessionlist_shell_terminal">Shell Terminal</string>
@@ -581,6 +672,12 @@
     <string name="sessionlist_export">Export</string>
     <string name="sessionlist_export_json">JSON</string>
     <string name="sessionlist_export_plain">Plain Text</string>
+    <!-- [FEAT-261126-02] Long-press > Schedule submenu -->
+    <string name="sessionlist_schedule">Schedule</string>
+    <string name="sessionlist_schedule_followup">Follow up in this chat</string>
+    <string name="sessionlist_schedule_rerun">Re-run a message</string>
+    <string name="sessionlist_schedule_agent">Run via sub-agent</string>
+    <string name="sessionlist_schedule_new">Start a new chat</string>
     <!-- T-export-optimize (b443b54d) — batched/zipped export progress + preview -->
     <string name="export_summary_format">Format</string>
     <string name="export_summary_format_value_json">JSON</string>
@@ -600,8 +697,12 @@
     <string name="sessionlist_edit_title_category">Edit Title &amp; Category</string>
     <string name="sessionlist_regenerate_title">Regenerate Title</string>
     <string name="sessionlist_regenerating_title">Regenerating title…</string>
+    <string name="sessionlist_regenerate_icon">Regenerate Icon</string>
+    <string name="sessionedit_icons_recent">Recent</string>
+    <string name="sessionedit_icons_all">All Icons</string>
     <string name="sessionlist_duplicate">Duplicate</string>
     <string name="sessionlist_search_action">Search</string>
+    <string name="sessionlist_new_chat_with_group">New Chat with Group</string>
     <string name="sessionlist_dismiss">Dismiss</string>
     <string name="sessionlist_delete_one_title">Delete conversation?</string>
     <string name="sessionlist_delete_n_title">Delete %1$d conversations?</string>
@@ -621,6 +722,7 @@
     <string name="browser_minis_browsing">Minis is browsing</string>
     <!-- Streaming indicator shown while the assistant is composing a reply. %1$s is the Soul-customized assistant name (default "Minis"). -->
     <string name="chat_typing_indicator">%1$s is thinking</string>
+    <string name="chat_first_token_wait">Connected · waiting for the first token · %1$ds</string>
     <string name="read_aloud_unavailable">Read aloud failed: no usable voice engine. Check Voice Output settings or install a system speech engine.</string>
     <string name="chat_error_stream_dropped_partial">The connection dropped — this reply may be incomplete. Tap Retry to continue.</string>
     <!-- Composer placeholder. %1$s is the Soul-customized assistant name (default "Minis"). The parenthetical is an inline hint reminding the user that typing '@' opens the file-mention picker. T-android-placeholder-single-line collapses the prior two-row (title + hint) layout into a single line, matching iOS 19e1d61f. -->
@@ -630,6 +732,10 @@
     <string name="chat_input_placeholder_hint_3">Try dragging text into the chat to send it</string>
     <string name="chat_input_placeholder_hint_4">Long-press anywhere in a reply to select and copy it all</string>
     <string name="browser_takeover">Takeover</string>
+    <string name="browser_in_control">You’re in control</string>
+    <string name="browser_minis_paused">Minis is paused</string>
+    <string name="browser_hand_back">Hand Back</string>
+    <string name="browser_takeover_pending">Pausing after this step…</string>
     <string name="browser_settings_done">Done</string>
     <string name="browser_settings_user_agent">User Agent</string>
     <string name="browser_settings_ua_mobile_chrome">Mobile Chrome (Android)</string>
@@ -720,6 +826,15 @@
     <string name="appearance_theme_system">System</string>
     <string name="appearance_theme_light">Light</string>
     <string name="appearance_theme_dark">Dark</string>
+    <string name="appearance_section_glass">Glass Effect</string>
+    <string name="appearance_glass_off">Off</string>
+    <string name="appearance_glass_subtle">Subtle</string>
+    <string name="appearance_glass_standard">Standard</string>
+    <string name="appearance_glass_strong">Strong</string>
+    <string name="appearance_glass_footer">Applies to the chat and home screens. Choose Off for the plain look and the lowest GPU use. Some system settings cannot be read by apps.</string>
+    <string name="appearance_glass_following_system">Turned off to follow your system settings.</string>
+    <string name="appearance_glass_requires_13">Requires Android 13</string>
+    <string name="appearance_glass_unsupported">Not supported on this device</string>
     <string name="appearance_section_launch">Launch Session</string>
     <string name="appearance_launch_footer">Choose what to show when the app starts. \"Auto\" opens a new chat if the last session is older than 15 minutes.</string>
     <string name="appearance_launch_auto">Auto</string>
@@ -739,9 +854,35 @@
     <string name="appearance_show_chat_title_footer">Display the current session title as a floating pill at the top of the chat while scrolling through history.</string>
     <string name="chat_title_pill_session_default">Untitled</string>
     <string name="appearance_section_grouping">Grouping</string>
-    <string name="appearance_auto_grouping">Auto-Grouping</string>
-    <string name="appearance_auto_grouping_subtitle">File new chats into a matching group</string>
-    <string name="appearance_auto_grouping_footer">When a chat\'s title is first generated, also file it into a matching existing group. Runs once per chat, only uses groups you already created, and leaves the chat ungrouped when nothing matches.</string>
+    <string name="appearance_auto_grouping">Global Auto-Grouping</string>
+    <string name="appearance_auto_grouping_subtitle">File new chats into a matching group automatically</string>
+    <string name="appearance_auto_grouping_footer">When a chat\'s title is first generated, also file it into the existing group that matches it best. Runs once per chat and leaves the chat ungrouped when nothing matches. Same switch as the first row of Move to Group.</string>
+    <!-- [PAR-261028-08] Unread section -->
+    <string name="appearance_unread_section">Show Unread Section</string>
+    <string name="appearance_unread_section_size">Unread Section Size</string>
+    <string name="appearance_unread_section_footer">Chats with new replies also show at the top of the list and keep their usual place too. Appears only when you have more than 4 pinned chats and groups. Once read, they stay at the top, dimmed, for 30 minutes.</string>
+    <string name="unread_section_title">Unread</string>
+    <!-- [FEAT-261107-09] Recent section (temporary, HomeSection.RECENT) -->
+    <string name="recent_section_title">Recent</string>
+    <string name="appearance_recent_section">Show Recent Section</string>
+    <string name="appearance_recent_section_size">Recent Section Size</string>
+    <string name="appearance_recent_section_footer">Unread chats, running chats and chats active in the last hour also show at the top of the list and keep their usual place too. Once read, they stay there, dimmed, until an hour after their last activity. The section appears only when there are more than 4 pinned chats and groups.</string>
+    <string name="unread_section_mark_all">Mark All as Read</string>
+    <string name="unread_mark_read">Mark as Read</string>
+    <string name="unread_mark_unread">Mark as Unread</string>
+    <string name="unread_undo">Undo</string>
+    <plurals name="unread_section_show_more">
+        <item quantity="one">Show %1$d More</item>
+        <item quantity="other">Show %1$d More</item>
+    </plurals>
+    <plurals name="unread_marked_all">
+        <item quantity="one">Marked %1$d chat as read</item>
+        <item quantity="other">Marked %1$d chats as read</item>
+    </plurals>
+    <plurals name="unread_section_count">
+        <item quantity="one">%1$d chat</item>
+        <item quantity="other">%1$d chats</item>
+    </plurals>
     <string name="appearance_section_tool_preview">Tool Status Bar</string>
     <string name="appearance_tool_preview_footer">Show a live preview thumbnail alongside the tool status bar during Agent execution.</string>
     <string name="appearance_tool_preview_title">Tool Preview Window</string>
@@ -769,6 +910,56 @@
     <string name="appearance_app_icon_light">Light</string>
     <string name="appearance_app_icon_dark">Dark</string>
     <string name="env_var_title">Environment Variables</string>
+    <string name="env_var_import">Import</string>
+    <string name="env_var_import_paste">Paste</string>
+    <string name="env_var_import_file">Choose File</string>
+    <string name="env_var_import_paste_title">Paste .env or JSON</string>
+    <string name="env_var_import_paste_hint">One KEY=value per line, or a JSON object.</string>
+    <string name="env_var_import_preview">Preview</string>
+    <string name="env_var_import_read_failed">Could not read the file</string>
+    <string name="env_var_import_title">Import Environment Variables</string>
+    <string name="env_var_import_nothing">No variables found.</string>
+    <string name="env_var_import_summary">%1$d entries: %2$d new / %3$d conflicts / %4$d invalid</string>
+    <string name="env_var_import_policy_skip">Skip</string>
+    <string name="env_var_import_policy_overwrite">Overwrite</string>
+    <string name="env_var_import_button">Import %1$d</string>
+    <string name="env_var_import_done">Imported %1$d, skipped %2$d, failed %3$d</string>
+    <string name="env_var_import_reveal">Show value</string>
+    <string name="env_var_import_compare">Compare with existing</string>
+    <string name="env_var_import_conflict_detail">Existing %1$s → new %2$s</string>
+    <string name="env_var_import_warn_no_expansion">Variable references are not expanded</string>
+    <string name="env_var_import_warn_coerced">Converted to text</string>
+    <string name="env_var_import_status_new">New</string>
+    <string name="env_var_import_status_conflict">Conflict</string>
+    <string name="env_var_import_status_identical">Identical</string>
+    <string name="env_var_import_status_invalid_key">Invalid name</string>
+    <string name="env_var_import_status_invalid_value">Invalid value</string>
+    <string name="env_var_import_status_sanitized">Minis does not support multi-line values</string>
+    <string name="env_var_import_status_empty">Empty</string>
+    <string name="env_var_import_status_duplicate">Duplicate in file</string>
+    <string name="env_var_import_error_too_large">The file is larger than 1 MB.</string>
+    <string name="env_var_import_error_too_many">The file has more than 500 entries.</string>
+    <string name="env_var_import_error_invalid_json">The file is not valid JSON.</string>
+    <string name="env_var_import_error_not_object">The JSON top level must be an object.</string>
+    <string name="env_var_export">Export</string>
+    <string name="env_var_export_title">Export Variables</string>
+    <string name="env_var_export_count">%1$d variables will be exported.</string>
+    <string name="env_var_export_empty">No variables to export.</string>
+    <string name="env_var_export_mode_base64">Base64 (recommended)</string>
+    <string name="env_var_export_mode_base64_desc">Every value base64-encoded. Lossless when imported back into Minis.</string>
+    <string name="env_var_export_mode_plain">Plain</string>
+    <string name="env_var_export_mode_plain_desc">KEY=value where the value allows it, for docker, dotenv and source. Other values stay base64.</string>
+    <string name="env_var_export_mode_template">Template (names only)</string>
+    <string name="env_var_export_mode_template_desc">Names and notes without any values. Contains no secrets.</string>
+    <string name="env_var_export_save">Save to File</string>
+    <string name="env_var_export_copy">Copy to Clipboard</string>
+    <string name="env_var_export_confirm_title">Export Secrets?</string>
+    <string name="env_var_export_confirm_message">The export contains %1$d usable secrets. Base64 is only an encoding, not encryption: anyone with the file or clipboard can read them.</string>
+    <string name="env_var_export_confirm_message_plain">The export contains %1$d usable secrets in plain text: anyone with the file or clipboard can read them directly.</string>
+    <string name="env_var_export_confirm_ok">Export</string>
+    <string name="env_var_export_saved">Exported.</string>
+    <string name="env_var_export_save_failed">Could not write the file.</string>
+    <string name="env_var_export_copied">Copied. The clipboard is cleared in 2 minutes.</string>
     <string name="env_var_add">Add</string>
     <string name="env_var_privacy_header">Privacy</string>
     <string name="env_var_privacy_toggle">Privacy Mode</string>
@@ -802,6 +993,11 @@
     <string name="log_no_files">No log files</string>
     <string name="log_section_storage">Storage</string>
     <string name="log_section_storage_footer">Total log storage: %1$s</string>
+    <string name="log_cpu_guard_notice_title">A thread stayed at high CPU. View the record</string>
+    <string name="log_cpu_guard_notice_dismiss">Dismiss</string>
+    <string name="log_cpu_guard_notice_footer">Minis noticed one of its background threads running at full speed in one place for a long time. Nothing was stopped. The record holds thread names and code locations only, no chat content; you can share it from its page when reporting a problem.</string>
+    <string name="log_section_cpu_guard">CPU Records</string>
+    <string name="log_section_cpu_guard_footer">Written when a background thread stays at high CPU in one place. The most recent 5 are kept.</string>
     <string name="log_delete_all_title">Delete All Logs</string>
     <string name="log_delete_confirm_title">Delete All Logs?</string>
     <string name="log_delete_confirm_text">This will delete %1$s of log files. This action cannot be undone.</string>
@@ -836,6 +1032,7 @@
     <string name="perm_level_not_allowed">Not Allowed</string>
     <!-- T296: Permissions screen — section headers, minis-config switch, tool titles -->
     <string name="perm_section_config_tool">Configuration Tool</string>
+    <string name="perm_section_agent_self_config">Agent Self-Configuration</string>
     <!-- T336: dedicated SectionCard per integration CLI. Each surfaces
          the CLI title + description, the agent tri-state policy, and
          the system-layer authorization status with an inline action
@@ -856,6 +1053,7 @@
     <string name="perm_allow_minis_config">Allow minis-config</string>
     <string name="perm_minis_config_desc">When disabled, the Agent cannot read or modify any settings via minis-config. The change history at Logs → Config Changes remains accessible. The Agent will receive a permission_denied error and can guide you via deep links instead.</string>
     <string name="perm_section_privacy">Privacy</string>
+    <string name="perm_section_privacy_data">Privacy &amp; Data</string>
     <string name="perm_section_media">Media</string>
     <string name="perm_section_system">System</string>
     <string name="perm_tool_calendar">Calendar</string>
@@ -931,6 +1129,8 @@
 
     <!-- [T-android-privileged-backend] Privileged backend (Shizuku / AXManager) -->
     <string name="perm_section_privileged_backend">Privileged Backend</string>
+    <string name="perm_section_device_control">Device Control</string>
+    <string name="perm_background_keepalive">Background keep-alive settings</string>
     <string name="perm_privileged_cli_description">Let the Agent run ADB-level system commands through a privileged backend (Shizuku or AXManager)</string>
 
     <string name="skill_title">Skills</string>
@@ -963,6 +1163,9 @@
     <string name="skill_detail_label_version">Version</string>
     <string name="skill_detail_label_modified">Last Modified</string>
     <string name="skill_detail_label_source">Source</string>
+    <string name="skill_detail_label_triggers">Triggers</string>
+    <string name="skill_prompt_limits_note_title">How the agent reads skills</string>
+    <string name="skill_prompt_limits_note_body">When the agent loads the skill list, it reads only the first %1$d characters of each skill\'s description and the first %2$d characters of its triggers. Anything longer never reaches the model, so put the key use cases first.</string>
     <string name="skill_copy_source_url">Copy Source URL</string>
     <string name="skill_source_url_copied">Source URL copied</string>
     <string name="skill_detail_update_url">Update from URL</string>
@@ -1018,11 +1221,28 @@
     <string name="storage_overview_logs_caches">Logs &amp; Caches</string>
     <string name="storage_clear_logs_caches_button">Clear Logs &amp; Caches</string>
     <string name="storage_clear_logs_caches_footer">Deletes all logs, including crash reports, and cached data such as model lists and old share files. Logs older than 15 days are also deleted automatically. Chats, files and settings are not affected.</string>
+    <!-- [PAR-261028-05] Clear Temporary Files -->
+    <string name="storage_overview_shell_temp">Shell Temporary Files</string>
+    <string name="storage_clear_temp_button">Clear Temporary Files</string>
+    <string name="storage_clear_temp_footer">Deletes the files in the Shell Container\'s /tmp. Sockets used by running programs and files changed in the last 10 minutes are kept. Chats, files and settings are not affected.</string>
+    <string name="storage_clear_temp_confirm_title">Clear Temporary Files?</string>
+    <string name="storage_clear_temp_confirm_message">Some temporary files may still be in use. Clearing them can disrupt tasks that are running, such as background services, proxies, logs being written, and backups, exports or shares in progress. Stop those tasks first if you can.</string>
+    <string name="storage_clear_temp_done">Temporary files were cleared.</string>
+    <string name="storage_clear_temp_freed">Freed %1$s</string>
+    <plurals name="storage_clear_temp_kept">
+        <item quantity="one">%1$d item still in use was kept.</item>
+        <item quantity="other">%1$d items still in use were kept.</item>
+    </plurals>
+    <plurals name="storage_clear_temp_failed">
+        <item quantity="one">%1$d item could not be removed.</item>
+        <item quantity="other">%1$d items could not be removed.</item>
+    </plurals>
     <string name="storage_clear_logs_caches_confirm_title">Clear Logs &amp; Caches?</string>
     <string name="storage_clear_logs_caches_confirm_message">Crash reports are deleted too, so send any you need first. Chats, files and settings are not affected.</string>
     <string name="storage_clear_logs_caches_confirm">Clear</string>
     <string name="storage_clear_partial_failure">Could not delete %1$d item(s), e.g. %2$s. They may be read-only; see the sandbox cleanup steps.</string>
     <string name="storage_clear_confirm_text">This will delete %1$s of files. This action cannot be undone.</string>
+    <string name="storage_media_row">Media</string>
     <string name="storage_clear_confirm_button">Clear %1$s</string>
     <!-- [T-android-storage-usage-cache] Storage multi-select batch actions -->
     <string name="storage_batch_clear_button">Clear Files</string>
@@ -1078,6 +1298,8 @@
     <string name="rootfs_status_section">Status</string>
     <string name="rootfs_installed_label">Installed</string>
     <string name="rootfs_size_label">Size</string>
+    <string name="rootfs_size_calculate">Calculate</string>
+    <string name="rootfs_size_calculating">Calculating…</string>
     <string name="rootfs_path_label">Path</string>
     <string name="rootfs_browse_section">Browse</string>
     <string name="rootfs_browse_files_label">Browse Files</string>
@@ -1149,6 +1371,13 @@
     <string name="provider_refresh_result_kept">Couldn\'t refresh: %1$s. The current list was kept.</string>
     <string name="provider_refresh_result_builtin">Couldn\'t get the provider\'s list (%1$s). Added %2$d models built into Minis.</string>
     <string name="provider_refresh_result_fallback">The provider\'s list was unavailable (%1$s); used the public catalog: %2$d models.</string>
+    <plurals name="provider_refresh_result_removed">
+        <item quantity="one">Removed %1$d model the provider no longer lists.</item>
+        <item quantity="other">Removed %1$d models the provider no longer lists.</item>
+    </plurals>
+    <string name="provider_refresh_result_incomplete">The provider\'s list is incomplete, so nothing was removed.</string>
+    <!-- [FIX-261030-12] Appended to the refresh result. %1$d = models the provider no longer lists, %2$d = grace window in days. -->
+    <!-- [FIX-261030-12] %1$d = models deleted because the provider had not listed them for %2$d days. -->
     <string name="provider_detail_add_custom_model">Add Custom Model</string>
     <string name="provider_detail_delete_provider">Delete Provider</string>
     <string name="provider_detail_delete_model">Delete Model</string>
@@ -1261,7 +1490,6 @@
     <!-- [T-android-model-absence-grace] Shown when the provider has stopped
          listing a model; the entry is retained with its overrides through the
          grace window rather than being deleted. -->
-    <string name="model_not_listed_by_provider">Not listed by provider</string>
     <string name="model_group_detail_more_options">More options</string>
     <string name="model_group_detail_remove_from_group">Remove from group</string>
     <string name="model_group_detail_add_models">Add Models</string>
@@ -1397,6 +1625,8 @@
         <item quantity="other">%d minutes before</item>
     </plurals>
     <string name="settings_dynamic_island_unsupported">Your current system version doesn\'t support Live Updates yet (requires Android 16+ with the feature enabled).</string>
+    <string name="settings_dynamic_island_not_allowed">Android 16 is installed, but the system does not let Minis show Live Updates. The Live Updates switch for Minis may be off, or this system may not offer Live Updates to apps.</string>
+    <string name="settings_dynamic_island_open_settings">Open Live Updates settings</string>
 
     <!-- T182 agent loop section i18n -->
     <string name="agent_loop_section_title">Models Minis Can Call at Runtime</string>
@@ -1458,6 +1688,7 @@
     <string name="chat_speed_fast">Fast</string>
     <string name="chat_speed_ultrafast">Ultrafast</string>
     <string name="chat_menu_auto_compact">Auto Compact</string>
+    <string name="chat_menu_speak_responses">Speak Responses</string>
     <string name="context_near_capacity_title">Context Near Capacity</string>
     <string name="context_near_capacity_message">Conversation context is nearly full. Compact the history to free up space before sending. Enabling auto-compact will do this automatically from now on.</string>
     <string name="context_compact_and_send">Compact &amp; Send</string>
@@ -1659,7 +1890,7 @@
     <string name="backup_yes">Yes</string>
     <string name="backup_no">No</string>
     <string name="backup_section_restore">Restore</string>
-    <string name="backup_restore_footer">Merge: items are matched by id. Existing items are only replaced when the backup\'s copy is newer. Nothing is deleted.</string>
+    <string name="backup_restore_footer">Merge: nothing on this device is deleted. Conversations are matched by id and the newer copy is kept. Providers, models and groups take the backup\'s settings, and files from the backup replace the same files here.</string>
     <string name="backup_count_chats">%1$d messages · %2$d files · %3$s</string>
     <string name="backup_count_items">%1$d items · %2$s</string>
     <string name="backup_count_skills">%1$d skills · %2$d files · %3$s</string>
@@ -1681,12 +1912,16 @@
     <string name="backup_report_missing_files">Missing files</string>
     <string name="backup_report_issues">Issues</string>
     <string name="backup_report_notices_footer">These were left out when the backup was created, by its size limit or because they weren\'t downloaded on that device. Nothing went wrong during the restore.</string>
+    <string name="restore_provider_look_alike">Providers: “%1$s” from the backup looks like “%2$s” already on this device (same type and address). Both were kept, each with its own models. If you do not need the extra one, delete it in Settings → Providers.</string>
     <string name="backup_report_notices">Not included in this backup</string>
     <string name="backup_report_failed">%1$s: %2$s</string>
     <string name="backup_report_size_skipped">%1$s: %2$d file(s) skipped when the backup was made (over the size limit)</string>
     <string name="backup_report_not_downloaded">%1$s: %2$d file(s) not included \u2014 they weren\'t downloaded on the source device</string>
     <string name="backup_report_missing_from_package">%1$s: %2$d file(s) were listed in the backup but missing from it — the backup is incomplete</string>
     <string name="backup_report_unreadable">%1$s: %2$d item(s) could not be read</string>
+    <string name="backup_report_rejected_paths">%1$s: %2$d file(s) weren\'t restored (unsafe path)</string>
+    <string name="backup_report_write_failed">%1$s: %2$d file(s) could not be written on this device</string>
+    <string name="backup_report_index_lines">%1$d line(s) of the backup\'s file list could not be read</string>
     <string name="backup_creds_restored">API keys were restored for %1$d provider(s) along with their settings. Existing keys on this device were kept. OAuth logins may still need to be renewed if their tokens have expired.</string>
     <string name="backup_creds_kept">Your existing API keys were kept — the backup\'s keys matched credentials already on this device, so nothing needed to be overwritten.</string>
     <string name="backup_creds_none">This backup was created without API keys, so restored providers have no credentials — enter each API key or sign in again before use.</string>
@@ -1753,6 +1988,9 @@
     <string name="backup_dest_edit_connection_title">Edit Connection</string>
     <string name="backup_dest_configuration">Configuration</string>
     <string name="backup_dest_detail_footer">Tap the name or folder to change them, or edit the connection to change the address and password.</string>
+    <!-- PAR-261112-01: WebDAV keeps its backup folder in the URL -->
+    <string name="backup_dest_detail_footer_url_folder">Tap the name to change it, or edit the connection to change the address, the folder in it, and the password.</string>
+    <string name="backup_dest_webdav_url_hint">The full WebDAV address, including https:// and the folder backups go in. A folder that doesn\'t exist yet is created.</string>
     <string name="backup_dest_type">Type</string>
     <string name="backup_dest_name">Name</string>
     <string name="backup_dest_backup_folder">Backup folder</string>
@@ -1807,11 +2045,23 @@
     <string name="mount_detail_name_invalid">Mount name must not be empty, contain \'/\', or be \'.\' or \'..\'</string>
     <string name="mount_path_unavailable">Path unavailable</string>
     <string name="mount_add_failed">Could not add mount. Name may be taken or invalid.</string>
+    <!-- [PAR-261028-06] Mounts that need their folder picked again -->
+    <string name="mount_needs_reauth">Needs re-authorization</string>
+    <string name="mount_reselect_folder">Re-select Folder</string>
+    <string name="mount_reauth_banner_message">Access to a folder does not carry over to a new device or a restored backup. Tap Re-select Folder and pick the same folder again; its mount name and settings are kept.</string>
+    <plurals name="mount_reauth_banner_title">
+        <item quantity="one">A folder needs to be selected again</item>
+        <item quantity="other">%1$d folders need to be selected again</item>
+    </plurals>
 
     <!-- T241: slash command panel + Choose Model sheet -->
     <string name="slash_compact_subtitle">Compress conversation history into summary</string>
-    <string name="slash_memory_writes_on">Writes on — tap to toggle</string>
-    <string name="slash_memory_writes_off">Writes off — tap to toggle</string>
+    <string name="slash_memory_on">Memory on: read and written in this chat. Tap to turn off.</string>
+    <string name="slash_memory_off">Memory off: not read or written in this chat. Tap to turn on.</string>
+    <string name="memory_toggle_on_notice">Memory on for this chat: memory is read and can be written.</string>
+    <string name="memory_toggle_off_notice">Memory off for this chat: memory is no longer read or written.</string>
+    <string name="appearance_section_context">Context</string>
+    <string name="appearance_auto_compact_footer">When a chat nears its model\'s context limit, compact older messages into a summary and send without asking. Off by default: Minis asks first. The \"%1$s\" button turns this on.</string>
     <string name="slash_thinking_subtitle">Thinking %1$s — tap to toggle</string>
     <string name="slash_thinking_unsupported">Not supported by current model</string>
     <string name="slash_clear_subtitle">Clear all messages in this session</string>
@@ -1872,6 +2122,8 @@
     <string name="voice_panel_tip_double_tap_edit">Double-tap text to edit</string>
     <string name="voice_panel_tip_tap_to_continue">Tap mic to continue</string>
     <string name="voice_panel_tip_hold_delete">Hold ⌫ to delete</string>
+    <string name="voice_panel_paste">Paste</string>
+    <string name="voice_panel_clear_all">Clear all</string>
     <string name="voice_panel_recognizing">Recognizing…</string>
     <string name="voice_panel_editing">Editing — tap mic to resume</string>
     <string name="voice_panel_exit_edit">Exit</string>
@@ -1946,11 +2198,14 @@
     <string name="system_permissions_a11y_restricted_header">Toggle greyed out? (\"Restricted setting\")</string>
     <string name="system_permissions_a11y_restricted_footer">Android blocks the accessibility toggle for apps installed from a downloaded APK file. This is an OS security policy, not a Minis bug — nothing is wrong with your install. Allowing restricted settings only re-enables the toggle; it grants nothing on its own, and you still choose whether to turn the service on.</string>
     <string name="system_permissions_a11y_restricted_manual">Allow restricted settings</string>
-    <string name="system_permissions_a11y_restricted_manual_sub">App info → ⋮ menu (top right) → Allow restricted settings</string>
+    <string name="system_permissions_a11y_restricted_manual_steps">Try turning on Minis under Accessibility first. If Android blocks it, look for \"Allow restricted settings\" on that prompt. Otherwise find it on this app\'s info page: it may be under the ⋮ menu, or further down the page.</string>
+    <string name="system_permissions_a11y_restricted_manual_open">Opens this app\'s info page</string>
     <string name="system_permissions_a11y_restricted_shizuku">Allow restricted settings via Shizuku</string>
     <string name="system_permissions_a11y_restricted_shizuku_sub">One tap — clears the flag without leaving Minis</string>
     <string name="system_permissions_a11y_restricted_working">Allowing…</string>
     <string name="system_permissions_a11y_restricted_failed">Failed — use the manual steps below</string>
+    <string name="system_permissions_a11y_restricted_possible">If the Minis toggle is greyed out, Android may be blocking it because this copy was installed from a downloaded APK file. If it can be switched on, you can ignore this.</string>
+    <string name="system_permissions_a11y_restricted_already">Already allowed it? Turn on Minis under Settings → Accessibility. This notice goes away once the service is on.</string>
     <string name="a11y_service_label">Minis Accessibility</string>
     <string name="a11y_service_description">Lets Minis read on-screen UI structure, perform taps and gestures, and receive system events on behalf of Agents invoking android-a11y-cli.</string>
     <string name="a11y_service_summary">UI-layer automation backend for Minis</string>
@@ -1985,6 +2240,8 @@
     <string name="webapp_sheet_cta">Add to Home Screen</string>
     <string name="webapp_pin_success">Added to home screen</string>
     <string name="webapp_source_missing_title">Source file no longer exists</string>
+    <string name="attachment_file_missing">This file no longer exists.</string>
+    <string name="attachment_image_original_missing">The original is gone. This is the smaller copy sent to the model.</string>
     <string name="webapp_source_missing_body">The file backing this shortcut was moved or deleted.</string>
     <string name="webapp_open_in_minis">Open in Minis</string>
     <!-- T-pwa-preview-polish: floating toolbar -->
@@ -2003,6 +2260,11 @@
     <!-- T-imgsize: composer-side image-budget Snackbar messages -->
     <string name="image_input_rejected_hint">The request included %1$d image(s) and this model may not accept image input — try a vision-capable model, or turn off “Image Input” for it in the model’s details.</string>
     <string name="image_budget_total_exceeded">Total image size exceeds 25MB; later images dropped</string>
+    <!-- PAR-261112-01: attachments that could not be stored on the device and were left out of the message -->
+    <plurals name="attachment_save_failed">
+        <item quantity="one">%d attachment could not be saved and was not sent</item>
+        <item quantity="other">%d attachments could not be saved and were not sent</item>
+    </plurals>
     <!-- T-request-imgsize: request-level image-budget Snackbar message -->
     <string name="composer_swipe_release_to_send">Release to send</string>
     <string name="composer_swipe_release_to_queue">Release to queue</string>
@@ -2196,6 +2458,10 @@
     <string name="appearance_font_scale_large">Large</string>
     <string name="split_no_conversation_title">No Conversation Selected</string>
     <string name="split_no_conversation_subtitle">Select a conversation or start a new one</string>
+    <string name="folder_drop_failed">Could not add these files to a new chat</string>
+    <string name="chat_questions_waiting">Questions waiting: %1$d</string>
+    <string name="split_no_conversations_subtitle">Start a new chat to begin</string>
+    <string name="split_loading_conversations">Loading conversations…</string>
     <string name="external_link_blocked">Blocked link to external app (%1$s)</string>
     <string name="external_link_no_app">No app available to open this link.</string>
     <string name="selection_copy_full_text">Copy Full Text</string>
@@ -2222,7 +2488,19 @@
     <string name="helper_status_rejected">Rejected</string>
     <string name="agent_callback_result">Agent result</string>
     <string name="agent_callback_progress">Agent progress</string>
+    <string name="agent_callback_expiring">Agent time warning</string>
+    <string name="agent_callback_interrupted">Agent interrupted</string>
     <string name="agent_callback_turn">Turn %1$d</string>
+    <string name="agent_progress_n_earlier">%1$d earlier</string>
+    <string name="agent_progress_hide_earlier">Hide earlier</string>
+    <string name="agent_progress_show_earlier_spoken">Show %1$d earlier progress reports</string>
+    <string name="agent_progress_hide_earlier_spoken">Hide earlier progress reports</string>
+    <string name="sub_agent_pill_a11y_title">Sub agent</string>
+    <string name="sub_agent_pill_running_for">Running for %1$s</string>
+    <string name="sub_agent_pill_list_hint">Shows every running sub agent</string>
+    <string name="sub_agent_pill_list_title">Active Sub Agents (%1$d)</string>
+    <string name="sub_agent_pill_list_empty">No sub agents are running.</string>
+    <string name="sub_agent_pill_running">Running</string>
     <string name="agent_open_detail">Open agent details</string>
     <string name="settings_agent_tools">Agent Tools</string>
     <string name="settings_agent_tools_subtitle">Which optional tools the agent may use</string>
@@ -2325,9 +2603,13 @@
     <string name="agent_control_resumed">Resumed a sub agent</string>
     <string name="agent_control_steered">Sent a course correction</string>
     <string name="agent_control_stopped">Stopped a sub agent</string>
+    <string name="agent_control_extended_n">Extended a sub agent by %1$d min</string>
+    <string name="agent_control_extend_asked">Asked to extend a sub agent</string>
     <string name="agent_control_generic">Sub agent control</string>
     <string name="agent_detail_interaction">Interaction</string>
     <string name="agent_detail_interaction_progress">Progress report</string>
+    <string name="agent_detail_interaction_expiring">Time warning</string>
+    <string name="agent_detail_interaction_interrupted">Interrupted</string>
     <string name="agent_detail_interaction_final">Final result</string>
     <string name="agent_detail_job">Job</string>
     <!-- [T-subagent-detail-rich] sub agent detail card: chips, task, timeline, actions -->
@@ -2514,6 +2796,7 @@
     <string name="quota_prepaid_no_percent">Prepaid balance — no total cap, so no percentage is shown.</string>
     <string name="quota_account_rejected">The provider says this account can\'t serve requests right now.</string>
     <string name="quota_no_limit">No limit</string>
+    <string name="quota_pool_no_key_balance">This key has no balance of its own</string>
     <string name="quota_of_used">%1$s of %2$s used</string>
     <string name="quota_console_link">Usage on the provider\'s website</string>
     <string name="quota_console_link_hint">Opens in the in-app browser</string>
@@ -2637,6 +2920,12 @@
     <string name="user_ask_setting_footer">Lets the assistant ask you to choose between options, or to confirm a risky action before doing it, on a card in the chat. Only in chats you are in — never for sub agents, Shortcuts or scheduled tasks. When off, the assistant decides for itself and does not take risky actions without your go-ahead.</string>
     <!-- [T-android-user-ask-notify] user_ask background notification. -->
     <string name="user_ask_setting_notify">Notify when in the background</string>
+    <string name="user_ask_notify_waiting">Waiting for permission…</string>
+    <string name="user_ask_notify_unsent">A question was not posted: notification permission is off.</string>
+    <string name="user_ask_notify_no_permission">Notification permission is off, so nothing can be posted.</string>
+    <string name="user_ask_notify_open_settings">Open System Settings</string>
+    <string name="notif_permission_title">Notifications are off</string>
+    <string name="notif_permission_message">Minis needs notification permission to send notifications. Open Settings to allow it.</string>
     <string name="user_ask_notif_high_risk">Needs your approval · High risk</string>
     <string name="user_ask_notif_open_app">Open App</string>
     <string name="user_ask_notif_hidden_body">A question is waiting for your answer</string>
@@ -2660,6 +2949,8 @@
     <string name="response_idle_timeout_seconds_field">Seconds (30–3600)</string>
     <!-- [ISS-038] Suffix word of a duplicated session's title: "Foo (Copy)", "Foo (Copy 2)". The word only. -->
     <string name="session_duplicate_suffix">Copy</string>
+    <!-- [FIX-261105-10] Title suffix of a chat restored as a copy beside the existing one. -->
+    <string name="restore_keep_both_title_suffix">(from backup)</string>
     <!-- [T-storage-orphan-cleanup] Settings > Storage: orphaned session files -->
     <string name="storage_overview_orphaned">Orphaned Session Files</string>
     <string name="storage_orphan_clean_button">Clean Up Orphaned Session Files</string>
@@ -2674,6 +2965,8 @@
     <string name="storage_orphan_result_none">No orphaned session files were found.</string>
     <string name="storage_orphan_footer">Orphaned session files were left behind by conversations that no longer exist, for example ones deleted by an older version of the app. They are not in the list below. Cleaning them up does not touch your chats, skills, memory or shared files.</string>
     <!-- [T-tool-preview-longpress-close] Long-press the tool status bar preview -->
+    <string name="tool_preview_move_right">Move Preview to Right</string>
+    <string name="tool_preview_move_left">Move Preview to Left</string>
     <string name="tool_preview_close_menu">Close Preview Window</string>
     <string name="tool_preview_closed_toast">Preview window closed. You can turn it back on in Settings &gt; Appearance.</string>
     <!-- [T-restore-progress-localized] Restore progress lines -->
@@ -2721,4 +3014,119 @@
     <string name="mcp_dcr_registration_unreadable">The registration response could not be read.</string>
     <string name="mcp_dcr_http_status">%1$s returned HTTP %2$d.</string>
     <string name="mcp_dcr_unreadable">%1$s returned data that could not be read.</string>
+    <!-- [FIX-261029-04] GH #485: a request refused as too large -->
+    <string name="request_too_large_images_reduced">The provider refused the request as too large, so fewer images are sent to the model from now on (up to %1$s). Your chat still has every image.</string>
+    <string name="request_too_large_image_dropped">The provider refused an image as too large, so images over %1$s are no longer sent to the model. Your chat still has them.</string>
+    <string name="request_too_large_final_error">This request is too large for the provider, even with images left out. Remove earlier images from the chat, or start a new chat.</string>
+    <!-- [FEAT-261104-05] Custom (vendor-cloned) voices -->
+    <string name="custom_voice_error">%1$s voice error %2$s: %3$s</string>
+    <string name="custom_voice_reason_voice_not_found">The voice ID does not exist in this account. Check the ID you entered.</string>
+    <string name="custom_voice_reason_voice_denied">This account is not allowed to use this voice.</string>
+    <string name="custom_voice_reason_concurrency">Too many requests at once for this plan. Try again shortly.</string>
+    <string name="custom_voice_reason_balance">Not enough balance or credits on the account.</string>
+    <string name="custom_voice_reason_bad_key">The API key is invalid.</string>
+    <string name="custom_voice_reason_timeout">The session timed out. Try again.</string>
+    <string name="custom_voice_reason_elevenlabs_voice_not_found">The voice ID does not exist in this account. Copy the voice_id again from Voices on elevenlabs.io.</string>
+    <string name="custom_voice_reason_elevenlabs_paid">This needs a paid ElevenLabs subscription.</string>
+    <string name="custom_voice_reason_model_denied">This account is not allowed to use this model.</string>
+    <string name="custom_voice_reason_minimax_2042">Only the account that created this voice can use it.</string>
+    <string name="custom_voice_reason_minimax_2043">This model does not support this voice ID.</string>
+    <string name="custom_voice_reason_minimax_2038">The account has not completed real-name verification.</string>
+    <string name="custom_voice_reason_doubao_mismatch">The voice does not match its resource. A cloned voice (S_…) must have finished training and belong to this account.</string>
+    <string name="custom_voice_reason_text_too_long">The text is too long for one request.</string>
+    <string name="custom_voice_reason_xunfei_26004">The res_id is invalid. It only works with the App ID it was trained under.</string>
+    <string name="custom_voice_reason_xunfei_10010">No licence for this service, or the licence is used up.</string>
+    <string name="custom_voice_reason_xunfei_11200">This feature is not enabled for the App ID.</string>
+    <string name="custom_voice_reason_xunfei_11201">The App ID has reached its daily limit.</string>
+    <string name="custom_voice_reason_xunfei_10313">The App ID and API key do not match.</string>
+    <string name="custom_voice_reason_xunfei_401">The signature was rejected. Check the API Key and API Secret.</string>
+    <string name="custom_voice_reason_xunfei_403">Rejected. Check the device clock and the IP whitelist.</string>
+    <string name="custom_voice_hint_elevenlabs">Custom voice: paste the voice_id from Voices on elevenlabs.io, then turn on Audio Output for this model.</string>
+    <string name="custom_voice_hint_minimax">Custom voice: enter the voice_id you chose when cloning the voice, then turn on Audio Output for this model.</string>
+    <string name="custom_voice_hint_doubao">Custom voice: enter the cloned voice ID (it starts with S_), then turn on Audio Output for this model.</string>
+    <string name="custom_voice_hint_alibaba">Custom voice: enter the voice_id returned when the voice was created (model-prefix-ID), then turn on Audio Output for this model. It is read with the model it was created for.</string>
+    <string name="custom_voice_hint_zhipu">Custom voice: enter the voice returned by voice cloning, then turn on Audio Output for this model.</string>
+    <string name="custom_voice_hint_xunfei">Custom voice: enter x5_clone:&lt;res_id&gt; (standard) or x6_clone:&lt;res_id&gt; (multi-style), then turn on Audio Output for this model.</string>
+    <string name="custom_voice_reason_fish_400">The voice ID is invalid. Check the ID you entered; preset names such as nova cannot be used.</string>
+    <string name="custom_voice_reason_fish_402">This model has no credit on the account. Use fish-audio/s2.1-pro-free, or add API credit on fish.audio.</string>
+    <string name="custom_voice_reason_fish_429">Too many requests at once (the Starter tier allows 5). Try again shortly.</string>
+    <string name="custom_voice_reason_deepseek_rejected">DeepSeek refused this content (content review).</string>
+    <string name="custom_voice_reason_deepseek_too_long">The audio is too long or too large for DeepSeek.</string>
+    <string name="custom_voice_reason_deepseek_429">Too many requests at once or too often. Try again shortly.</string>
+    <string name="custom_voice_hint_fishaudio">Custom voice: paste a Fish voice ID (copy it from the fish.audio voice library, or clone a voice and copy its ID), then turn on Audio Output for this model. Free model: fish-audio/s2.1-pro-free.</string>
+    <string name="custom_voice_minimax_id_warning">MiniMax voice IDs are 8–256 letters, digits, - or _, start with a letter and do not end with - or _. Check this ID if reading aloud fails.</string>
+    <!-- [FEAT-261115-06] Usage statistics: the first-launch notice and Settings > Privacy.
+         Shown only in builds configured for statistics. Wording: privacy draft, sections 3 and 4. -->
+    <string name="stats_notice_title">About anonymous usage statistics</string>
+    <string name="stats_notice_body">To keep improving Minis\'s experience and stability, official builds collect a small amount of anonymous usage data: launch counts and approximate usage time, approximate counts of new and active chats, chat turns, crash counts, plus app and OS versions, language and country or region. We never collect your conversations, files, keys or IP address. You can review, adjust or turn this off at any time in Settings → Privacy → Anonymous usage statistics.</string>
+    <string name="stats_notice_body_consent">To keep improving Minis\'s experience and stability, we would like official builds to send a small amount of anonymous usage data: launch counts and approximate usage time, approximate counts of new and active chats, chat turns, crash counts, plus app and OS versions, language and country or region. We never collect your conversations, files, keys or IP address. You can change this at any time in Settings → Privacy → Anonymous usage statistics. Nothing is sent before you make a choice.</string>
+    <string name="stats_banner_body">To keep improving Minis\'s experience and stability, official builds collect a small amount of anonymous usage data, such as launch counts, approximate usage time and crash counts. We never collect your conversations, files, keys or IP address.</string>
+    <string name="stats_banner_body_consent">To keep improving Minis\'s experience and stability, we would like official builds to send a small amount of anonymous usage data, such as launch counts, approximate usage time and crash counts. Nothing is sent before you make a choice.</string>
+    <string name="stats_notice_got_it">Got it</string>
+    <string name="stats_notice_go_to_turn_off">Go to turn off</string>
+    <string name="stats_notice_agree">Agree and turn on</string>
+    <string name="stats_notice_decline">Don\'t turn on</string>
+    <string name="stats_section_title">Privacy</string>
+    <string name="stats_switch_title">Anonymous usage statistics</string>
+    <string name="stats_switch_subtitle">Sends usage duration, rough chat activity and crash counts. Never includes conversations or files.</string>
+    <string name="stats_switch_optout_note">To know how many people turn this off, we send one minimal opt-out record at that moment (date, platform, app version and channel only — no usage data), and nothing after that.</string>
+    <string name="stats_view_data">View data to be sent</string>
+    <string name="stats_preview_title">What will be sent</string>
+    <string name="stats_reset_id">Reset anonymous identifier</string>
+    <string name="stats_reset_done">A new anonymous identifier will be used.</string>
+    <string name="stats_delete">Delete my statistics data</string>
+    <string name="stats_delete_confirm">This deletes server records tied to your current identifier. Analytics details expire automatically within about 90 days.</string>
+    <string name="stats_delete_action">Delete</string>
+    <string name="stats_delete_done">Your statistics data was deleted.</string>
+    <string name="stats_delete_failed">Could not reach the server. Nothing was deleted; try again later.</string>
+    <string name="stats_notice_learn_more">Learn more</string>
+    <string name="stats_learn_more_body">What we collect\n• A random install identifier (not a serial number or advertising ID), used only to avoid counting the same device twice\n• A daily summary kept only as coarse ranges: launches, foreground time, new and active chats, chat turns\n• The number of crashes that day\n• App version, OS major version, channel and language; country or region is inferred on the server\n\nWhat we never collect\n• Your conversations, prompts, files, file names or paths\n• API keys, custom endpoints or account details\n• Your IP address, device serial number or advertising ID\n\nDaily summaries are kept for 90 days. You can view, turn off, reset or delete this data at any time in Settings → Privacy → Anonymous usage statistics.</string>
+    <string name="stats_privacy_policy">Full privacy policy</string>
+    <string name="stats_privacy_policy_pending">A link to the full privacy policy will be added here.</string>
+    <string name="stats_preview_raw">View raw data</string>
+    <string name="stats_preview_list">View as list</string>
+    <string name="stats_preview_empty">Nothing to send yet.</string>
+    <string name="stats_field_date">Date</string>
+    <string name="stats_field_launches">Launch count</string>
+    <string name="stats_field_usage_time">Usage time</string>
+    <string name="stats_field_new_chats">New chats</string>
+    <string name="stats_field_active_chats">Active chats</string>
+    <string name="stats_field_chat_turns">Chat turns</string>
+    <string name="stats_field_crashes">Crashes</string>
+    <string name="stats_field_app_version">App version</string>
+    <string name="stats_field_channel">Channel</string>
+    <string name="stats_field_os">OS</string>
+    <string name="stats_field_language">Language</string>
+    <string-array name="stats_tier_launches">
+        <item>0</item>
+        <item>1–2</item>
+        <item>3–5</item>
+        <item>6–10</item>
+        <item>11+</item>
+    </string-array>
+    <string-array name="stats_tier_usage_time">
+        <item>Under 1 min</item>
+        <item>1–5 min</item>
+        <item>5–30 min</item>
+        <item>30–120 min</item>
+        <item>Over 2 h</item>
+    </string-array>
+    <string-array name="stats_tier_chats">
+        <item>0</item>
+        <item>1</item>
+        <item>2–3</item>
+        <item>4–10</item>
+        <item>11+</item>
+    </string-array>
+    <string-array name="stats_tier_turns">
+        <item>0</item>
+        <item>1–5</item>
+        <item>6–20</item>
+        <item>21–50</item>
+        <item>51+</item>
+    </string-array>
+    <string name="empty_chat_hint_title">Workspace layout</string>
+    <string name="empty_chat_hint_per_chat">Each chat gets its own **workspace**, **attachments**, **offloads**, and **browser** folders — wiped when the session ends.</string>
+    <string name="empty_chat_hint_shared">All chats share **shared**, **skills**, **memory**, and **mounts** — persistent across sessions.</string>
+    <string name="chat_link_session_missing">This chat no longer exists</string>
 </resources>

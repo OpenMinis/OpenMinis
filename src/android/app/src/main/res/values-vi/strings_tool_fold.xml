@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [T-port-fold-tools] Fold consecutive tool calls. Translations copied from iOS Localizable.xcstrings. -->
+<resources>
+    <string name="tool_fold_setting_title">Gộp các lệnh gọi công cụ liên tiếp</string>
+    <string name="tool_fold_section">Lệnh gọi công cụ</string>
+    <string name="tool_fold_setting_footer">Các lệnh gọi công cụ liên tiếp được hiển thị thành một dòng. Nhấn vào để xem từng lệnh gọi.</string>
+    <string name="tool_fold_ran_n_tools">Đã chạy %1$d công cụ</string>
+    <string name="tool_fold_n_failed">%1$d không thành công</string>
+    <string name="tool_fold_n_cancelled">%1$d đã hủy</string>
+    <string name="tool_fold_expand_hint">Hiện từng lệnh gọi công cụ</string>
+    <string name="tool_fold_collapse_hint">Ẩn các lệnh gọi công cụ</string>
+</resources>

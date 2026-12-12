@@ -86,6 +86,7 @@
     <string name="cfgr_image_output">图片输出</string>
     <string name="cfgr_input_font_size">输入框字号</string>
     <string name="cfgr_it_is_also_in_x">它也在这些分组中：%1$s</string>
+    <string name="cfgr_auto_compact">自动压缩</string>
     <string name="cfgr_keep_screen_awake_during_tasks">任务期间保持屏幕常亮</string>
     <string name="cfgr_llm_models">模型</string>
     <string name="cfgr_llm_provider_instances">服务商</string>
@@ -120,6 +121,8 @@
     <string name="cfgr_primary_model_x">首选模型：%1$s</string>
     <string name="cfgr_privacy_mode">隐私模式</string>
     <string name="cfgr_provider_x_x">服务商「%1$s」的%2$s</string>
+    <string name="cfgr_refresh_model_list">刷新模型列表</string>
+    <string name="cfgr_refresh_the_model_list_of_provider_x">刷新服务商「%1$s」的模型列表</string>
     <string name="cfgr_request_format">请求格式</string>
     <string name="cfgr_request_format_x">请求格式：%1$s</string>
     <string name="cfgr_return_key_behavior">回车键行为</string>
@@ -133,6 +136,9 @@
     <string name="cfgr_soul_name">助手名字</string>
     <string name="cfgr_soul_personality_body">SOUL.md 正文</string>
     <string name="cfgr_soul_style">助手风格</string>
+    <string name="cfgr_what_the_assistant_calls_you">助手对你的称呼</string>
+    <string name="cfgr_your_display_name">你的显示名称</string>
+    <string name="cfgr_your_picture">你的头像</string>
     <string name="cfgr_status">状态</string>
     <string name="cfgr_system">跟随系统</string>
     <string name="cfgr_text_input">文本输入</string>
@@ -142,6 +148,7 @@
     <string name="cfgr_thinking_rule_x_x">思考规则「%1$s」的%2$s</string>
     <string name="cfgr_thinking_rules">思考规则</string>
     <string name="cfgr_tool_preview">工具实时预览</string>
+    <string name="cfgr_tool_preview_trailing">工具预览放在右侧</string>
     <string name="cfgr_fold_consecutive_tool_calls">折叠连续的工具调用</string>
     <string name="cfgr_ultra">极限</string>
     <string name="cfgr_use_openai_responses_api">使用 OpenAI Responses API</string>
@@ -192,7 +199,7 @@
     <string name="cfgr_reasoning_override">思考强度</string>
     <string name="cfgr_sub_agent_order">子 Agent 顺序</string>
     <string name="cfgr_unknown_sub_agent_x">未知子 Agent %1$s</string>
-    <string name="cfgr_auto_grouping">自动分组</string>
+    <string name="cfgr_auto_grouping">全局自动分组</string>
     <string name="cfgr_speed">速度</string>
     <string name="cfgr_standard">标准</string>
     <string name="cfgr_fast">快速</string>
@@ -241,4 +248,26 @@
     <string name="cfgr_5_minutes_before">提前 5 分钟</string>
     <string name="cfgr_15_minutes_before">提前 15 分钟</string>
     <string name="cfgr_whole_wait">整个等待期间</string>
+    <string name="cfgr_glass_effect">玻璃效果</string>
+    <string name="cfgr_subtle">轻微</string>
+    <string name="cfgr_strong">强烈</string>
+    <!-- [FEAT-261108-01] -->
+    <string name="cfgr_control_server">控制服务器</string>
+    <string name="cfgr_tailscale_default">Tailscale（默认）</string>
+    <!-- [FEAT-261121-07] -->
+    <string name="cfgr_trash">回收站</string>
+    <string name="cfgr_trash_keep_days">回收站：保留天数</string>
+    <string name="cfgr_trash_size_limit_mb">回收站：大小上限（MB）</string>
+    <string name="cfgr_trash_max_item_mb">回收站：可复制的最大文件（MB）</string>
+    <string name="cfgr_mcp_servers">MCP 服务器</string>
+    <string name="cfgr_mcp_server_x_x">MCP 服务器“%1$s” – %2$s</string>
+    <string name="cfgr_url">URL</string>
+    <string name="cfgr_command">命令</string>
+    <string name="cfgr_arguments">参数</string>
+    <string name="cfgr_headers">请求头</string>
+    <string name="cfgr_environment">环境变量</string>
+    <string name="cfgr_startup_timeout">启动超时</string>
+    <string name="cfgr_add_mcp_server_x_x">添加 MCP 服务器“%1$s”（%2$s）</string>
+    <string name="cfgr_delete_mcp_server_x">删除 MCP 服务器“%1$s”</string>
+    <string name="cfgr_restore_a_removed_mcp_server">恢复已删除的 MCP 服务器</string>
 </resources>

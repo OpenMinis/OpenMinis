@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="attachment_too_large">ไฟล์แนบที่ไม่ได้ส่งเพราะมีขนาดใหญ่เกินไป: %1$d รายการ รูปภาพมีขนาดได้สูงสุด %2$d MB ไฟล์อื่นสูงสุด %3$d MB</string>
+    <string name="attachment_image_as_file">รูปภาพที่อ่านเป็นรูปไม่ได้ถูกแนบเป็นไฟล์: %1$d รายการ</string>
+</resources>

@@ -199,13 +199,16 @@ object UserAskParser {
         var options: List<UserAskOption>? = null
         val rawOptions = when (val v = q.opt("options")) {
             is JSONArray -> v
-            is String -> decodeArray(v, "questions[$i].options") { return bad(it) }
+            is String -> if (type != UserAskQuestionType.OPTIONS) null else decodeArray(v, "questions[$i].options") { return bad(it) }
             else -> null
         }
-        if (rawOptions != null && rawOptions.length() > 0) {
-            if (type != UserAskQuestionType.OPTIONS) {
-                return bad("questions[$i] is a confirm: it takes no `options` (the card shows Cancel / Allow). Put the exact action in `question` and the consequence in `impact`.")
-            }
+        // [GH #493] A confirm's `options` are ignored, like its `default` and
+        // `multi_select`: the card is always Cancel / Allow. OpenAI's
+        // Responses endpoint normalizes a tool schema without `strict` into
+        // strict mode, which makes every optional field required, so a
+        // confirm there always arrives with two filler options; rejecting
+        // them left no confirm the model could send at all.
+        if (type == UserAskQuestionType.OPTIONS && rawOptions != null && rawOptions.length() > 0) {
             if (rawOptions.length() < MIN_OPTIONS) {
                 return bad("questions[$i].options needs at least $MIN_OPTIONS genuinely different choices. With only one sensible choice, do not ask: take it and state the assumption. For an open question, omit `options`.")
             }

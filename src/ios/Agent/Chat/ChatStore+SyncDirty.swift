@@ -14,7 +14,6 @@
 import Foundation
 import SQLite3
 import SwiftAnthropic
-import UIKit
 import os.log
 
 // MARK: - Sync Support
@@ -26,23 +25,32 @@ extension ChatStore {
     // MARK: - Sync Dirty Tracking
 
     /// Mark a record as needing sync to iCloud. Only active in DEBUG builds.
-    func markDirty(recordType: String, recordId: String, operation: String = "upsert", priority: Int = 0) {
+    ///
+    /// [T-sync-sessionfile-state-gated] Returns whether a dirty row was
+    /// actually written (v1 or v2). False when sync is not initialized (no
+    /// zone yet - sync off / v2 flag off), the category is turned off, or the
+    /// insert failed. Callers that remember "already queued" (the session file
+    /// scan) must only remember what returned true.
+    @discardableResult
+    func markDirty(recordType: String, recordId: String, operation: String = "upsert", priority: Int = 0) -> Bool {
         // DIAG: log every silent early-return so "I added a Skill but
         // no markDirty appears in logs" can be diagnosed without
         // re-instrumenting. Previously both guards returned silently,
         // making it impossible to distinguish "code path not reached"
         // from "user toggled the category off in Settings".
-        guard !syncZoneName.isEmpty else {
+        let skip = SyncDirtyEnqueue.skipReason(zoneName: syncZoneName,
+                                               uploadAllowed: UploadPolicy.allowsRecordType(recordType))
+        if skip == .syncNotInitialized {
             iCloudLogger.info("[iCloudTrace] markDirty SKIP type=\(recordType) id=\(recordId.prefix(20)) op=\(operation) reason=zoneEmpty(syncNotInitialized)")
-            return
+            return false
         }
         // User-configurable upload policy: skip categories the user has
         // disabled in iCloud Sync settings (Chat Sessions / Skills /
         // Providers / Environments / Session Files). SyncDeviceV2 is
         // always allowed because peer discovery depends on it.
-        guard UploadPolicy.allowsRecordType(recordType) else {
+        if skip == .uploadPolicyDisabled {
             iCloudLogger.info("[iCloudTrace] markDirty SKIP type=\(recordType) id=\(recordId.prefix(20)) op=\(operation) reason=uploadPolicyDisabled(user-toggled-off-in-Settings)")
-            return
+            return false
         }
         // [T-icloud-record-delete-resurrection] A local op=delete on these
         // types must leave a recent-delete tombstone so an inbound merge that
@@ -133,6 +141,7 @@ extension ChatStore {
         // looks up by V2-suffixed type names, so dual-writing here lets
         // both engines coexist during the v2 rollout. v1 ignores rows it
         // doesn't recognize; v2 ignores the un-suffixed names.
+        var v2StepRC: Int32 = -999
         if v2Type != recordType {
             var v2Stmt: OpaquePointer?
             if sqlite3_prepare_v2(db, sql, -1, &v2Stmt, nil) == SQLITE_OK {
@@ -142,7 +151,9 @@ extension ChatStore {
                 sqlite3_bind_text(v2Stmt, 4, (operation as NSString).utf8String, -1, nil)
                 sqlite3_bind_int(v2Stmt, 5, Int32(priority))
                 sqlite3_bind_double(v2Stmt, 6, now)
-                sqlite3_step(v2Stmt)
+                v2StepRC = sqlite3_step(v2Stmt)
+            } else {
+                Self.logDirtyQueueSQLFailure("markDirty INSERT type=\(v2Type)", db: db)
             }
             sqlite3_finalize(v2Stmt)
 
@@ -169,11 +180,25 @@ extension ChatStore {
                 }
             }
         }
+        return SyncDirtyEnqueue.enqueued(v1Written: writeV1Row && stepRC == SQLITE_DONE,
+                                         v2Written: v2StepRC == SQLITE_DONE)
     }
 
     /// Map a v1 record type name to its v2 counterpart for dual-writing.
     /// Returns the input unchanged when no mapping exists (e.g. unknown
     /// types from future code paths).
+    /// [T-icloud-dirty-table-fresh-install] A dirty-queue statement that
+    /// fails to prepare stops every upload while looking like "nothing to
+    /// send", so say so — at most a few times per process, since it would
+    /// otherwise repeat on every write.
+    nonisolated(unsafe) private static var dirtyQueueSQLFailureLogs = 0
+    private static func logDirtyQueueSQLFailure(_ what: String, db: OpaquePointer?) {
+        guard dirtyQueueSQLFailureLogs < 5 else { return }
+        dirtyQueueSQLFailureLogs += 1
+        let msg = String(cString: sqlite3_errmsg(db))
+        iCloudLogger.error("[iCloudTrace] dirty queue SQL failed (\(what)): \(msg) — uploads are blocked until this is fixed")
+    }
+
     private static func v2RecordType(forV1 v1Type: String) -> String {
         switch v1Type {
         case "Session":         return "SessionV2"
@@ -681,15 +706,20 @@ extension ChatStore {
         """
         var stmt: OpaquePointer?
         var records: [DirtyRecord] = []
-        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
-            while sqlite3_step(stmt) == SQLITE_ROW {
-                records.append(DirtyRecord(
-                    recordType: String(cString: sqlite3_column_text(stmt, 0)),
-                    recordId: String(cString: sqlite3_column_text(stmt, 1)),
-                    zoneName: String(cString: sqlite3_column_text(stmt, 2)),
-                    operation: String(cString: sqlite3_column_text(stmt, 3))
-                ))
-            }
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+            // [T-icloud-dirty-table-fresh-install] Was silent: an empty result
+            // here reads as "nothing dirty" and the device stops uploading.
+            Self.logDirtyQueueSQLFailure("loadDirtyRecords SELECT", db: db)
+            sqlite3_finalize(stmt)
+            return []
+        }
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            records.append(DirtyRecord(
+                recordType: String(cString: sqlite3_column_text(stmt, 0)),
+                recordId: String(cString: sqlite3_column_text(stmt, 1)),
+                zoneName: String(cString: sqlite3_column_text(stmt, 2)),
+                operation: String(cString: sqlite3_column_text(stmt, 3))
+            ))
         }
         sqlite3_finalize(stmt)
         return records
@@ -1025,61 +1055,198 @@ extension ChatStore {
 
     /// Scan workspace/offloads/attachments dirs for a session and markDirty for each file.
     /// Returns number of files marked.
+    ///
+    /// [T-sync-sessionfile-changed-only] `onlyChanged` marks only files whose
+    /// (size, mtime) differ from what was recorded the last time this scan
+    /// marked them (`session_file_sync_state`), and files never recorded.
+    /// Field logs 2026-10-13/14: a scheduled chat re-marked its whole folder
+    /// (1128 files, 28 MB) at the end of every run, so every run re-uploaded
+    /// all of it (~1.2 GB/day) and the uploads came back as inbound echoes.
+    /// Only the end-of-run flush passes true; migration re-upload, forced
+    /// session sync and forceMarkSessionDirty keep marking everything, so a
+    /// manual sync still re-sends the full folder.
     @discardableResult
-    func scanAndMarkSessionFiles(sessionId: String, priority: Int = 0) -> Int {
+    func scanAndMarkSessionFiles(sessionId: String, priority: Int = 0, onlyChanged: Bool = false) -> Int {
         let fm = FileManager.default
-        let library = fm.urls(for: .libraryDirectory, in: .userDomainMask).first!
+        let library = AppDirectories.library
         let sessionDir = library.appendingPathComponent("MinisChat/minis/\(sessionId)")
         guard fm.fileExists(atPath: sessionDir.path) else { return 0 }
-        // Standardize to resolve /private/var vs /var symlink differences
-        let sessionDirStd = sessionDir.standardizedFileURL.path
 
-        let subdirs = ["workspace", "offloads", "attachments", "browser"]
-        var count = 0
+        let scan = SessionFileScan.enumerate(sessionDir: sessionDir,
+                                             maxFileSize: UploadPolicy.maxFileSizeBytes,
+                                             skipDirNames: Self.syncSkipDirNames)
+        let previous = onlyChanged ? loadSessionFileSyncState(sessionId: sessionId) : [:]
+        let toMark = onlyChanged ? SessionFileScan.changed(scan.files, previous: previous) : scan.files
         var subdirCounts: [String: Int] = [:]
-        var totalBytes: Int = 0
+        var totalBytes: Int64 = 0
+        var enqueued: [SessionFileScan.File] = []
+        for file in toMark {
+            guard markDirty(recordType: "SessionFile", recordId: "\(sessionId):\(file.relativePath)", priority: priority) else {
+                continue
+            }
+            enqueued.append(file)
+            let subdir = file.relativePath.split(separator: "/", maxSplits: 1).first.map(String.init) ?? file.relativePath
+            subdirCounts[subdir, default: 0] += 1
+            totalBytes += file.signature.size
+        }
+        // [T-sync-sessionfile-state-gated] Record only files whose dirty row
+        // was actually written. When markDirty skipped them (sync not
+        // initialized / v2 off - no zone yet, Session Files turned off, insert
+        // failed) recording them would make the next scan treat them as
+        // already sent, and they would never upload once sync comes up.
+        if !enqueued.isEmpty {
+            saveSessionFileSyncState(sessionId: sessionId, files: enqueued)
+        }
+        let count = enqueued.count
+        let notQueued = toMark.count - enqueued.count
+        let unchanged = scan.files.count - toMark.count
+        if count > 0 || notQueued > 0 || scan.skippedOversize > 0 || scan.skippedJunkDirs > 0 {
+            let breakdown = subdirCounts.sorted { $0.value > $1.value }.map { "\($0.key)=\($0.value)" }.joined(separator: " ")
+            iCloudLogger.info("[iCloud] ⏱ scanAndMarkSessionFiles[\(sessionId.prefix(8))]: \(count) files (\(totalBytes / 1024)KB) unchanged=\(unchanged) notQueued=\(notQueued) onlyChanged=\(onlyChanged) cap=\(UploadPolicy.maxFileSizeBytes / 1024)KB skippedOversize=\(scan.skippedOversize) skippedJunkDirs=\(scan.skippedJunkDirs) [\(breakdown)]")
+        } else if unchanged > 0 {
+            iCloudLogger.debug("[iCloud] scanAndMarkSessionFiles[\(sessionId.prefix(8))]: 0 files, unchanged=\(unchanged)")
+        }
+        return count
+    }
+
+    /// [T-sync-sessionfile-changed-only] (size, mtime) recorded per file the
+    /// last time it was marked dirty, for one session.
+    private func loadSessionFileSyncState(sessionId: String) -> [String: SessionFileSignature] {
+        var result: [String: SessionFileSignature] = [:]
+        var stmt: OpaquePointer?
+        let sql = "SELECT rel_path, size, mtime FROM session_file_sync_state WHERE session_id = ?"
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            sqlite3_bind_text(stmt, 1, (sessionId as NSString).utf8String, -1, nil)
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                guard let raw = sqlite3_column_text(stmt, 0) else { continue }
+                result[String(cString: raw)] = SessionFileSignature(
+                    size: sqlite3_column_int64(stmt, 1),
+                    mtime: sqlite3_column_double(stmt, 2))
+            }
+        }
+        sqlite3_finalize(stmt)
+        return result
+    }
+
+    private func saveSessionFileSyncState(sessionId: String, files: [SessionFileScan.File]) {
+        exec("SAVEPOINT session_file_sync_state")
+        var stmt: OpaquePointer?
+        let sql = "INSERT OR REPLACE INTO session_file_sync_state (session_id, rel_path, size, mtime) VALUES (?, ?, ?, ?)"
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            for file in files {
+                sqlite3_reset(stmt)
+                sqlite3_bind_text(stmt, 1, (sessionId as NSString).utf8String, -1, nil)
+                sqlite3_bind_text(stmt, 2, (file.relativePath as NSString).utf8String, -1, nil)
+                sqlite3_bind_int64(stmt, 3, file.signature.size)
+                sqlite3_bind_double(stmt, 4, file.signature.mtime)
+                sqlite3_step(stmt)
+            }
+        }
+        sqlite3_finalize(stmt)
+        exec("RELEASE session_file_sync_state")
+    }
+}
+
+// BEGIN SessionFileScan
+/// [T-sync-sessionfile-changed-only] What a session-file scan sees, and which
+/// of it changed since the last mark. Pure: no ChatStore, no SQLite.
+struct SessionFileSignature: Equatable {
+    let size: Int64
+    let mtime: Double
+}
+
+enum SessionFileScan {
+    struct File {
+        /// "workspace/…", "offloads/…", "attachments/…" or "browser/…".
+        let relativePath: String
+        let signature: SessionFileSignature
+    }
+
+    struct Result {
+        var files: [File] = []
         var skippedOversize = 0
-        var skippedDisabled = 0
-        var skippedJunkDir = 0
+        var skippedJunkDirs = 0
+    }
+
+    static let subdirs = ["workspace", "offloads", "attachments", "browser"]
+
+    /// Regular files under the session's synced subdirectories, minus hidden
+    /// files, junk directories and files over `maxFileSize`.
+    static func enumerate(sessionDir: URL, maxFileSize: Int, skipDirNames: Set<String>) -> Result {
+        let fm = FileManager.default
+        var result = Result()
+        let sessionDirStd = sessionDir.standardizedFileURL.path
+        let sessionDirRawPrefix = sessionDir.path + "/"
         for subdir in subdirs {
             let dirURL = sessionDir.appendingPathComponent(subdir)
             guard let enumerator = fm.enumerator(
                 at: dirURL,
-                includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey, .isDirectoryKey],
+                includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey, .isDirectoryKey, .contentModificationDateKey],
                 options: [.skipsHiddenFiles]
             ) else { continue }
-            var subdirCount = 0
             for case let fileURL as URL in enumerator {
                 // Skip entire junk directories (build artifacts, caches, VCS internals)
-                let isDir = (try? fileURL.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
-                if isDir {
-                    if Self.syncSkipDirNames.contains(fileURL.lastPathComponent) {
+                let values = try? fileURL.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .fileSizeKey, .contentModificationDateKey])
+                if values?.isDirectory == true {
+                    if skipDirNames.contains(fileURL.lastPathComponent) {
                         enumerator.skipDescendants()
-                        skippedJunkDir += 1
+                        result.skippedJunkDirs += 1
                     }
                     continue
                 }
-                guard (try? fileURL.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true else { continue }
-                let fileSize = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-                // Skip files exceeding max sync size (single source of truth: UploadPolicy)
-                let maxSize = UploadPolicy.maxFileSizeBytes
-                if fileSize > maxSize { skippedOversize += 1; continue }
-                // recordId format: "sessionId:subdir/relativePath"
-                let fileStd = fileURL.standardizedFileURL.path
-                let prefix = sessionDirStd + "/"
-                let relativePath = fileStd.hasPrefix(prefix) ? String(fileStd.dropFirst(prefix.count)) : fileURL.lastPathComponent
-                markDirty(recordType: "SessionFile", recordId: "\(sessionId):\(relativePath)", priority: priority)
-                count += 1
-                subdirCount += 1
-                totalBytes += fileSize
+                guard values?.isRegularFile == true else { continue }
+                let fileSize = values?.fileSize ?? 0
+                if fileSize > maxFileSize { result.skippedOversize += 1; continue }
+                // The enumerator hands back URLs built under `sessionDir`, so the
+                // plain path normally already starts with it. Standardizing every
+                // file was ~2/3 of this scan's CPU (Minis-1.16-1.trace); keep it
+                // only as the fallback for a path spelled differently
+                // (/private/var vs /var).
+                let relativePath: String
+                let rawPath = fileURL.path
+                if rawPath.hasPrefix(sessionDirRawPrefix) {
+                    relativePath = String(rawPath.dropFirst(sessionDirRawPrefix.count))
+                } else {
+                    let fileStd = fileURL.standardizedFileURL.path
+                    let prefix = sessionDirStd + "/"
+                    relativePath = fileStd.hasPrefix(prefix) ? String(fileStd.dropFirst(prefix.count)) : fileURL.lastPathComponent
+                }
+                let mtime = values?.contentModificationDate?.timeIntervalSince1970 ?? 0
+                result.files.append(File(relativePath: relativePath,
+                                         signature: SessionFileSignature(size: Int64(fileSize), mtime: mtime)))
             }
-            if subdirCount > 0 { subdirCounts[subdir] = subdirCount }
         }
-        if count > 0 || skippedOversize > 0 || skippedJunkDir > 0 {
-            let breakdown = subdirCounts.sorted { $0.value > $1.value }.map { "\($0.key)=\($0.value)" }.joined(separator: " ")
-            iCloudLogger.info("[iCloud] ⏱ scanAndMarkSessionFiles[\(sessionId.prefix(8))]: \(count) files (\(totalBytes / 1024)KB) cap=\(UploadPolicy.maxFileSizeBytes / 1024)KB skippedOversize=\(skippedOversize) skippedJunkDirs=\(skippedJunkDir) [\(breakdown)]")
+        return result
+    }
+
+    /// Files never recorded, or whose size or mtime moved since. A file whose
+    /// mtime could not be read (0) always counts as changed, so an unreadable
+    /// attribute can only cost a re-upload, never a missed one.
+    static func changed(_ files: [File], previous: [String: SessionFileSignature]) -> [File] {
+        files.filter { file in
+            guard file.signature.mtime != 0, let last = previous[file.relativePath] else { return true }
+            return last != file.signature
         }
-        _ = skippedDisabled
-        return count
     }
 }
+// END SessionFileScan
+
+// BEGIN SyncDirtyEnqueue
+/// [T-sync-sessionfile-state-gated] Whether markDirty can queue a row, and
+/// whether it did. Pure, so the session-file state gate can be tested.
+enum SyncDirtyEnqueue: Equatable {
+    case syncNotInitialized     // no zone yet: sync off, or its engine not started
+    case uploadPolicyDisabled   // the user turned the category off
+
+    static func skipReason(zoneName: String, uploadAllowed: Bool) -> SyncDirtyEnqueue? {
+        if zoneName.isEmpty { return .syncNotInitialized }
+        if !uploadAllowed { return .uploadPolicyDisabled }
+        return nil
+    }
+
+    /// Queued when either the v1 or the v2 dirty row was written.
+    static func enqueued(v1Written: Bool, v2Written: Bool) -> Bool {
+        v1Written || v2Written
+    }
+}
+// END SyncDirtyEnqueue

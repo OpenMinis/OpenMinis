@@ -174,7 +174,7 @@ class StopChoiceTest {
         assertTrue(vm.contains("cancellable = name != \"shell_execute\" && !isDelegation,"))
         assertTrue(vm.contains("toolInterrupted -> ToolBlockStatus.CANCELLED"))
         val loop = vm.substringAfter("    private suspend fun runAgentLoopBody(")
-        val boundary = loop.indexOf("StopScopePolicy.endsTurnAtBoundary(toolStopHere, insertPending = insertBatch.isNotEmpty())")
+        val boundary = loop.indexOf("StopScopePolicy.endsTurnAtBoundary(toolStopHere, insertPending = insertKeepsTurn)")
         assertTrue("after the batch is known, before it is inserted",
             boundary > loop.indexOf("val insertBatch = QueuedPromptBatching.nextInsertBatch(_promptQueue.value)") &&
                 boundary < loop.indexOf("injectQueuedPromptsAsNewTurn("))

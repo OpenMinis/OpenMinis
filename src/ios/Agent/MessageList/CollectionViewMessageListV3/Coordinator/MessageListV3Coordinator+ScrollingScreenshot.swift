@@ -353,7 +353,7 @@ extension CollectionViewMessageListV3.Coordinator {
 
             screenshotLogger.info("captureScrolling: turn=[\(Int(turnTopY)),\(Int(turnBottomY))] totalH=\(Int(totalH)) usableH=\(Int(usableH))")
 
-            let scale = UIScreen.main.scale
+            let scale = SceneMetrics.displayScale
             let cvWidth = cv.bounds.width
 
             // --- DEBUG: log appearance state ---

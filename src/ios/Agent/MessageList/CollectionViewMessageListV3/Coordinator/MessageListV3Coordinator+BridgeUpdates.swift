@@ -66,6 +66,7 @@ extension CollectionViewMessageListV3.Coordinator {
             bridge.onStop = isActive ? { [weak self] in self?.onStop?() } : nil
             bridge.browserPool = vm.browserTabPool
             bridge.toolSnapshots = vm.toolSnapshots
+            bridge.autoRetryMax = isLiveTail ? vm.autoRetryMax : 0
             bridge.autoRetryAttempt = isLiveTail ? vm.autoRetryAttempt : 0
             bridge.autoRetryCountdown = isLiveTail ? vm.autoRetryCountdown : 0
             // [T-ios-session-status-mismatch] Defense-in-depth: even if vm.canResume

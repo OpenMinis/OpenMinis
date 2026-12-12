@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="attachment_too_large">Allegati non inviati perché troppo grandi: %1$d. Le immagini possono arrivare a %2$d MB, gli altri file a %3$d MB.</string>
+    <string name="attachment_image_as_file">Immagini non leggibili come immagini, allegate come file: %1$d.</string>
+</resources>

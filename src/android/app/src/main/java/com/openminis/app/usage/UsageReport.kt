@@ -50,6 +50,18 @@ data class UsageQuery(
     val firstWeekday: DayOfWeek = DayOfWeek.MONDAY,
     val liveInstances: List<LiveInstance> = emptyList(),
     val liveModels: List<LiveModel> = emptyList(),
+    /**
+     * [FEAT-261031-03, GH #449] "Start a new period": rows before this instant
+     * are left out of every figure, as if they were not there. Nothing is
+     * deleted, so clearing it brings them back. null = count everything.
+     */
+    val countFromMs: Long? = null,
+    /**
+     * [FEAT-261031-03, GH #449] Leave out rows whose provider instance was
+     * deleted from Settings > Providers (the "removed" rows). Rows with no
+     * recorded instance are kept: they are not known to be removed.
+     */
+    val hideRemovedInstances: Boolean = false,
 )
 
 data class Tokens(
@@ -141,6 +153,13 @@ object UsageReportBuilder {
         val counted = ArrayList<Counted>(rows.size)
         val liveById = q.liveInstances.associateBy { it.id }
         rows.forEachIndexed { i, row ->
+            // [FEAT-261031-03, GH #449] Out of scope rows count nowhere, not
+            // even as skipped.
+            if (q.countFromMs != null && row.atMs < q.countFromMs) return@forEachIndexed
+            if (q.hideRemovedInstances) {
+                val id = row.providerInstanceId?.trim()?.takeIf { it.isNotEmpty() }
+                if (id != null && id !in liveById) return@forEachIndexed
+            }
             when (val p = StoredUsageJson.parse(row.usageJson)) {
                 StoredUsageParse.NoUsage -> noUsage++
                 StoredUsageParse.Invalid -> invalid++
@@ -154,12 +173,19 @@ object UsageReportBuilder {
         // 2. Range: local midnights, right edge = tomorrow 00:00 (spec 7.2).
         val today = Instant.ofEpochMilli(q.nowMs).atZone(q.zone).toLocalDate()
         val endMs = startOf(today.plusDays(1), q.zone)
-        val startDate: LocalDate? = when (q.range) {
+        val rangeStartDate: LocalDate? = when (q.range) {
             UsageRange.TODAY -> today
             UsageRange.LAST_7_DAYS -> today.minusDays(6)
             UsageRange.LAST_30_DAYS -> today.minusDays(29)
             UsageRange.ALL -> counted.filter { it.row.atMs < endMs }.minOfOrNull { it.row.atMs }
                 ?.let { Instant.ofEpochMilli(it).atZone(q.zone).toLocalDate() }
+        }
+        // [FEAT-261031-03, GH #449] A period that began inside the range starts
+        // the range on its day, so the calendar days, the daily average and
+        // the chart cover the period rather than empty days before it.
+        val periodStartDate = q.countFromMs?.let { Instant.ofEpochMilli(it).atZone(q.zone).toLocalDate() }
+        val startDate: LocalDate? = rangeStartDate?.let {
+            if (periodStartDate != null && periodStartDate.isAfter(it) && !periodStartDate.isAfter(today)) periodStartDate else it
         }
         val startMs = startDate?.let { startOf(it, q.zone) }
         val included = if (startMs == null) emptyList() else counted.filter { it.row.atMs in startMs until endMs }

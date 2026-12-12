@@ -44,7 +44,11 @@ internal class OffloadArgs(argv: List<String>, booleanFlags: Set<String> = empty
                     // flag. Without the declared-boolean set, `--compact foo`
                     // would greedily consume `foo` as the value of `--compact`
                     // and swallow the positional.
-                    if (key in effectiveBooleanFlags || next == null || next.startsWith("-")) {
+                    // [PAR-261101-11] `--lat -33.8` is a value: a negative number
+                    // is not a flag, and it used to turn --lat into one.
+                    if (key in effectiveBooleanFlags || next == null ||
+                        (next.startsWith("-") && !isNegativeNumber(next))
+                    ) {
                         fs.add(key)
                     } else {
                         vs[key] = next
@@ -59,6 +63,12 @@ internal class OffloadArgs(argv: List<String>, booleanFlags: Set<String> = empty
         positional = pos
         flags = fs
         values = vs
+    }
+
+    companion object {
+        private val NEGATIVE_NUMBER = Regex("""-\d*\.?\d+""")
+
+        fun isNegativeNumber(token: String): Boolean = NEGATIVE_NUMBER.matches(token)
     }
 
     fun hasFlag(vararg names: String): Boolean = names.any { it in flags }

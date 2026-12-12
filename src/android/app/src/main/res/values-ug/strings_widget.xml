@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-WIDGET-V1-ANDROID] Home-screen widgets. -->
+<resources>
+    <string name="widget_chats_name">سۆھبەتلەر</string>
+    <string name="widget_chats_desc">يېقىنقى سۆھبەتلىرىڭىز بىر چېكىش بىلەن</string>
+    <string name="widget_quick_name">تېز مەشغۇلاتلار</string>
+    <string name="widget_empty">تېخى سۆھبەت يوق. باشلاش ئۈچۈن + نى چېكىڭ.</string>
+    <string name="widget_updated_ago">يېڭىلاندى: %1$s</string>
+    <string name="widget_voice">ئاۋاز</string>
+    <string name="widget_camera">كامېرا</string>
+    <string name="widget_hide_content_title">كىچىك قوراللاردا سۆھبەت مەزمۇنىنى يوشۇرۇش</string>
+    <string name="widget_hide_content_footer">باش ئېكران كىچىك قوراللىرى پەقەت سۆھبەت ماۋزۇسىنىلا كۆرسىتىدۇ، ئۇچۇر ئالدىن كۆرۈنۈشىنى كۆرسەتمەيدۇ.</string>
+    <!-- [FEAT-WIDGET-V1.5-ANDROID] Usage & Balance widget. -->
+    <string name="widget_usage_name">ئىشلىتىش مىقدارى ۋە قالدۇق</string>
+    <string name="widget_usage_desc">توكېن ئىشلىتىش مىقدارى ياكى مەلۇم تەمىنلىگۈچىنىڭ قالدۇقى</string>
+    <string name="widget_usage_all_providers">بارلىق تەمىنلىگۈچىلەر</string>
+    <string name="widget_usage_no_balance">تېخى قالدۇق سانلىق مەلۇماتى يوق</string>
+    <string name="widget_usage_no_balance_hint">پەقەت Minis قالدۇقىنى يۈكلەپ بولغان تەمىنلىگۈچىلەرنىلا تاللىغىلى بولىدۇ. قالدۇقىنى يۈكلەش ئۈچۈن Minis تا تەمىنلىگۈچىنى ئېچىڭ. كىچىك قورال ئۆزلۈكىدىن ھەرگىز تورغا ئۇلانمايدۇ.</string>
+    <string name="widget_usage_items">كۆرسىتىدىغان تۈرلەر</string>
+    <!-- [FEAT-WIDGET-V2-ANDROID] Chats widget: content types and scope. -->
+    <string name="widget_unfinished">تاماملانمىغان</string>
+    <string name="widget_all_chats">بارلىق سۆھبەتلەر</string>
+    <string name="widget_unfinished_empty">سىزنى ساقلاۋاتقان نەرسە يوق</string>
+    <string name="widget_pinned_empty">مىخلانغان سۆھبەت يوق</string>
+    <!-- [FEAT-WIDGET-USAGE-POLISH-ANDROID] After the change figure on the usage widget. -->
+    <string name="widget_usage_vs_previous">ئالدىنقى مەزگىلگە سېلىشتۇرغاندا</string>
+</resources>

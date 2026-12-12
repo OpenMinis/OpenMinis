@@ -47,7 +47,7 @@ enum ChatStoreSyncHydrators {
         h.register(
             recordType: "SessionFileV2",
             builder: { id in await buildSessionFile(id: id) },
-            merger: { record in await mergeSessionFile(record: record) }
+            reportingMerger: { record in await mergeSessionFile(record: record) }
         )
         h.register(
             recordType: "SkillV2",
@@ -81,7 +81,7 @@ enum ChatStoreSyncHydrators {
         h.register(
             recordType: "ProviderModelEntryV3",
             builder: { id in await buildProviderModelEntryV3(id: id) },
-            merger: { record in await mergeProviderModelEntryV3(record: record) },
+            reportingMerger: { record in await mergeProviderModelEntryV3(record: record) },
             deletionApplier: { id in await deleteProviderModelEntryV3(id: id) }
         )
         h.register(
@@ -192,6 +192,12 @@ enum ChatStoreSyncHydrators {
         let parentFieldPresent = record.fields["parentSessionId"] != nil
         let parentSessionId = optionalStringField(record, "parentSessionId")
         let parentToolUseId = optionalStringField(record, "parentToolUseId")
+        // [FEAT-261104-01] Same presence idiom: an older build omits it.
+        let folderSourcePresent = record.fields["folderSource"] != nil
+        let folderSource = optionalStringField(record, "folderSource")
+        // [FIX-261105-10] nil when absent (older build) or not a JSON object;
+        // the merge keeps the local value then.
+        let lineage = SessionLineage.normalized(optionalStringField(record, "lineage"))
 
         var session = ChatSession(
             id: id, title: title, category: category, modelId: modelId,
@@ -209,7 +215,10 @@ enum ChatStoreSyncHydrators {
             remoteHasFolderField: folderFieldPresent,
             remoteParentSessionId: parentSessionId,
             remoteParentToolUseId: parentToolUseId,
-            remoteHasParentField: parentFieldPresent
+            remoteHasParentField: parentFieldPresent,
+            remoteFolderSource: folderSource,
+            remoteHasFolderSourceField: folderSourcePresent,
+            remoteLineage: lineage
         )
     }
 
@@ -252,7 +261,9 @@ enum ChatStoreSyncHydrators {
             updatedAt: updatedAt
         )
         guard !folder.name.isEmpty else { return }
-        await ChatStore.shared.applyRemoteFolder(folder)
+        // [FEAT-261104-01] Absent key (older build) → nil → keep the local value.
+        let autoAssign = record.fields["autoAssign"] != nil ? intField(record, "autoAssign").map { $0 != 0 } : nil
+        await ChatStore.shared.applyRemoteFolder(folder, autoAssign: autoAssign)
     }
 
     /// Inbound op=delete on FolderV2: members' folder_id cleared, folder row
@@ -299,7 +310,8 @@ enum ChatStoreSyncHydrators {
             modelId: optionalStringField(record, "modelId"),
             modelDisplayName: optionalStringField(record, "modelDisplayName"),
             providerType: optionalStringField(record, "providerType"),
-            providerInstanceId: optionalStringField(record, "providerInstanceId")
+            providerInstanceId: optionalStringField(record, "providerInstanceId"),
+            sentTime: optionalStringField(record, "sentTime")
         )
     }
 
@@ -396,7 +408,7 @@ enum ChatStoreSyncHydrators {
         guard parts.count == 2 else { return nil }
         let sessionId = String(parts[0])
         let relativePath = String(parts[1])
-        let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first!
+        let library = AppDirectories.library
         let fileURL = library.appendingPathComponent("MinisChat/minis/\(sessionId)/\(relativePath)")
         guard FileManager.default.fileExists(atPath: fileURL.path) else { return nil }
         let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path)
@@ -433,14 +445,15 @@ enum ChatStoreSyncHydrators {
         return portable
     }
 
-    private static func mergeSessionFile(record: PortableRecord) async {
+    /// [T-sync-apply-idempotent] `.applied` only when the file was written.
+    private static func mergeSessionFile(record: PortableRecord) async -> SyncMergeOutcome {
         guard let sessionId = stringField(record, "sessionId"),
               let relativePath = stringField(record, "relativePath"),
               let asset = record.assets["asset"] else {
             logger.warning("[SyncCore] mergeSessionFile: missing asset for id=\(record.id.id.prefix(16))")
-            return
+            return .unchanged
         }
-        let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first!
+        let library = AppDirectories.library
         let destURL = library.appendingPathComponent("MinisChat/minis/\(sessionId)/\(relativePath)")
         let fm = FileManager.default
         let remoteFileUpdatedAt = dateField(record, "updatedAt") ?? record.updatedAt
@@ -453,7 +466,7 @@ enum ChatStoreSyncHydrators {
         // files so a deleted session's content doesn't reappear on disk.)
         if await ChatStore.shared.isResurrectionOfDeleted(sessionId, remoteUpdatedAt: remoteFileUpdatedAt) {
             logger.info("[SyncCore] mergeSessionFile SKIP (session recently deleted — resurrection blocked): \(sessionId.prefix(8))/\(relativePath)")
-            return
+            return .unchanged
         }
         // [T-icloud-cloud-overwrites-local-edits] Local-newer guard. The
         // inbound record carries `updatedAt` (= sender's file mtime), and
@@ -470,7 +483,7 @@ enum ChatStoreSyncHydrators {
             let slack: TimeInterval = 5
             if localMtime.timeIntervalSince(remoteFileUpdatedAt) > slack {
                 logger.info("[SyncCore] mergeSessionFile SKIP (local newer): \(sessionId.prefix(8))/\(relativePath) localMtime=\(localMtime) remoteUpdatedAt=\(remoteFileUpdatedAt)")
-                return
+                return .unchanged
             }
         }
         do {
@@ -480,8 +493,10 @@ enum ChatStoreSyncHydrators {
             // [T-ios-log-noise-reduction] INFO→DEBUG: per-file apply trace,
             // high-volume during batch sync; not actionable in production.
             logger.debug("[SyncCore] applied SessionFileV2: \(sessionId.prefix(8))/\(relativePath) size=\(asset.size)")
+            return .applied
         } catch {
             logger.error("[SyncCore] mergeSessionFile failed \(sessionId)/\(relativePath): \(error.localizedDescription)")
+            return .unchanged
         }
     }
 
@@ -575,10 +590,19 @@ enum ChatStoreSyncHydrators {
     // MARK: - ProviderConfig
 
     private static func buildProviderConfig() async -> PortableRecord? {
-        let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first!
+        let library = AppDirectories.library
         let configURL = library.appendingPathComponent("MinisChat/provider-config.json")
-        guard let data = try? Data(contentsOf: configURL),
-              let json = String(data: data, encoding: .utf8) else { return nil }
+        guard var data = try? Data(contentsOf: configURL) else { return nil }
+        // Provider items kept on this device (MinisMac --dev-provider) never
+        // upload. Re-encoded only when there are any, so the usual upload
+        // stays the file's own bytes.
+        let localOnly = LocalOnlyProviders.rules
+        if !localOnly.isEmpty {
+            guard let config = try? JSONDecoder().decode(ProviderConfig.self, from: data),
+                  let filtered = try? JSONEncoder().encode(config.withoutLocalOnly(localOnly)) else { return nil }
+            data = filtered
+        }
+        guard let json = String(data: data, encoding: .utf8) else { return nil }
         // Reuse v1's export — it already pulls API keys out of the
         // Keychain and base64-encodes them with savedAt timestamps.
         let secrets: String = {
@@ -729,7 +753,7 @@ enum ChatStoreSyncHydrators {
     // MARK: - EnvVars
 
     private static func buildEnvVars() async -> PortableRecord? {
-        let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first!
+        let library = AppDirectories.library
         let envURL = library.appendingPathComponent("MinisChat/env-vars.json")
         guard let data = try? Data(contentsOf: envURL),
               let json = String(data: data, encoding: .utf8) else { return nil }
@@ -1068,6 +1092,12 @@ enum ChatStoreSyncHydrators {
             return
         }
 
+        // [FIX-261107-11] (INV-261107-04) Local text about to be replaced by
+        // different text is copied out first (MemoryOverwriteBackup).
+        if let localText = try? String(contentsOf: url, encoding: .utf8),
+           !localText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            MemoryOverwriteBackup.save(stem: "GLOBAL", content: localText)
+        }
         try? fm.createDirectory(at: url.deletingLastPathComponent(),
                                  withIntermediateDirectories: true)
         do {
@@ -1076,6 +1106,8 @@ enum ChatStoreSyncHydrators {
             // to the record's updatedAt so the apply doesn't masquerade as a
             // fresh local edit (same fix as MCPServers / SOUL.md).
             try? fm.setAttributes([.modificationDate: remoteUpdatedAt], ofItemAtPath: url.path)
+            // [FIX-261107-04] The file is now the remote copy: not a local edit.
+            MemoryScanBaseline.recordInbound(fileName: "GLOBAL.md", mtime: remoteUpdatedAt)
             logger.info("[SyncCore] applied MemoryGlobalV2 (\(text.count) chars, remoteUpdatedAt=\(remoteUpdatedAt))")
             NotificationCenter.default.post(name: .memoryFilesDidChange, object: nil)
         } catch {
@@ -1085,83 +1117,64 @@ enum ChatStoreSyncHydrators {
 
     // MARK: - Memory Daily (per-day log, Set Union merge)
 
-    /// Lightweight entry parsed from a daily log block delimited by <!-- timestamp -->.
-    private struct MemoryEntry: Codable, Equatable {
-        let timestamp: String   // "YYYY-MM-DD HH:mm:ss" — dedup key
-        let content: String     // block body (everything after the <!-- --> line)
-    }
+    /// Daily log block. [FIX-261107-02] The parse / serialise / merge rules
+    /// live in `MemoryDailyCodec` (pure, standalone-tested).
+    private typealias MemoryEntry = MemoryDailyCodec.Entry
 
-    /// Parse a daily log file into its constituent MemoryEntry blocks.
-    /// Splits on "<!-- " prefix lines (used as block boundaries by executeMemoryWrite).
     private static func parseMemoryEntries(from text: String) -> [MemoryEntry] {
-        let lines = text.components(separatedBy: "\n")
-        var entries: [MemoryEntry] = []
-        var currentTimestamp: String? = nil
-        var currentLines: [String] = []
-
-        for line in lines {
-            if line.hasPrefix("<!-- "), line.hasSuffix(" -->") {
-                // Flush previous block
-                if let ts = currentTimestamp {
-                    let body = currentLines.joined(separator: "\n")
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !body.isEmpty {
-                        entries.append(MemoryEntry(timestamp: ts, content: body))
-                    }
-                }
-                // Start new block — extract timestamp between "<!-- " and " -->"
-                let inner = String(line.dropFirst(5).dropLast(4))
-                currentTimestamp = inner
-                currentLines = []
-            } else {
-                currentLines.append(line)
-            }
-        }
-        // Flush last block
-        if let ts = currentTimestamp {
-            let body = currentLines.joined(separator: "\n")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if !body.isEmpty {
-                entries.append(MemoryEntry(timestamp: ts, content: body))
-            }
-        }
-        return entries
+        MemoryDailyCodec.parse(text)
     }
 
-    /// Serialise a list of MemoryEntry back into daily log file format (newest first).
     private static func serialiseMemoryEntries(_ entries: [MemoryEntry]) -> String {
-        let sorted = entries.sorted { $0.timestamp > $1.timestamp }
-        return sorted.map { "<!-- \($0.timestamp) -->\n\($0.content)\n" }
-                     .joined(separator: "\n")
+        MemoryDailyCodec.serialise(entries)
     }
 
     private static func buildMemoryDaily(dateKey: String) async -> PortableRecord? {
-        // Only sync last 30 days
-        let cutoff = Calendar.current.date(byAdding: .day, value: -30, to: Date()) ?? Date()
-        let fmt = DateFormatter(); fmt.dateFormat = "yyyy-MM-dd"
-        if let fileDate = fmt.date(from: dateKey), fileDate < cutoff {
-            return nil  // Too old — skip
-        }
-
+        // [FIX-261107-04] (TEST-261107-01) No date window. A "last 30 days
+        // only" check here returned nil for every older day, and SyncCore
+        // treats a nil from a registered builder as "row gone" and clears the
+        // dirty row - so FIX-261107-02's backfill and force sync still pushed
+        // no day older than 30 days (on the iPhone 11: 8 of 8 dropped). Each
+        // nil below says why, because the SyncCore line cannot tell.
         let url = AIChatViewModel.minisMemoryPersistentDir
                     .appendingPathComponent("\(dateKey).md")
-        guard let text = try? String(contentsOf: url, encoding: .utf8),
-              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        else { return nil }
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            logger.info("[SyncCore] buildMemoryDaily \(dateKey): file gone — not pushed")
+            return nil
+        }
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else {
+            logger.warning("[SyncCore] buildMemoryDaily \(dateKey): file unreadable (locked / not UTF-8) — not pushed")
+            return nil
+        }
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            logger.info("[SyncCore] buildMemoryDaily \(dateKey): file empty — not pushed")
+            return nil
+        }
 
+        // [FIX-261107-02] (INV-261107-01 RC1) A file without `<!-- ts -->`
+        // markers (plain markdown from a file tool / shell, or CRLF line ends)
+        // used to parse to zero entries; this builder returned nil and SyncCore
+        // took that as "row gone" and dropped the dirty row, so the day never
+        // reached iCloud. The codec now keeps such text as a preamble entry.
         let entries = parseMemoryEntries(from: text)
-        guard !entries.isEmpty else { return nil }
+        guard !entries.isEmpty else {
+            logger.warning("[SyncCore] buildMemoryDaily \(dateKey): no content blocks (only empty markers) — not pushed")
+            return nil
+        }
 
         guard let jsonData = try? JSONEncoder().encode(entries),
               let jsonStr = String(data: jsonData, encoding: .utf8) else { return nil }
 
-        let mtime: Date = {
-            if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
-               let d = attrs[.modificationDate] as? Date { return d }
-            return Date()
-        }()
-
-        let synced = SyncedMemoryDaily(id: dateKey, entriesJson: jsonStr, updatedAt: mtime)
+        // [FIX-261107-02] (INV-261107-01 RC5) updatedAt is the PUSH time, not
+        // the file's mtime. Peers poll `updatedAt > max(last run - 5 min,
+        // now - 24 h)`, so a day pushed late (detected after a relaunch,
+        // backfilled, force-synced) carried an old mtime and stayed invisible
+        // to that poll. Daily logs merge by union and never compare
+        // updatedAt, so this costs nothing there; and with the receiving
+        // side stamping max(record time, previous mtime), a device whose
+        // union gained entries re-pushes the union once, so the server copy
+        // converges when two devices wrote the same day.
+        let synced = SyncedMemoryDaily(id: dateKey, entriesJson: jsonStr, updatedAt: Date())
         return SyncableTypeRegistry.shared.metadata(for: "MemoryDailyV2")?.buildPortable(synced)
     }
 
@@ -1185,39 +1198,19 @@ enum ChatStoreSyncHydrators {
            let localText = try? String(contentsOf: url, encoding: .utf8) {
             localEntries = parseMemoryEntries(from: localText)
         }
+        let localMtime = (try? fm.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
 
-        // Set Union by timestamp key.
-        // - Same timestamp + same content → idempotent (skip).
-        // - Same timestamp + different content → keep BOTH as independent
-        //   entries, with the remote one stored under a content-hashed
-        //   suffix key so it doesn't collide with the local one. The
-        //   serialised file will show both as separate `<!-- ts -->` blocks
-        //   sharing the same timestamp (effectively "append the conflicting
-        //   block to the end" once sorted). Hashing the content makes the
-        //   suffix deterministic — re-merging the same pair never produces
-        //   a third copy, so the file can't grow on each sync round.
-        var merged: [String: MemoryEntry] = [:]
-        for e in localEntries { merged[e.timestamp] = e }
-        for e in remoteEntries {
-            if let existing = merged[e.timestamp] {
-                if existing.content != e.content {
-                    // Conflict: deterministic suffix from content hash.
-                    let hashSuffix = String(abs(e.content.hashValue) % 100_000_000)
-                    let conflictKey = "\(e.timestamp)#\(hashSuffix)"
-                    if merged[conflictKey] == nil {
-                        merged[conflictKey] = e
-                        logger.warning("[SyncCore] mergeMemoryDaily: same-timestamp conflict at \(e.timestamp), kept both as separate entries")
-                    }
-                    // else: this exact remote variant already merged in
-                    // — idempotent, no-op (prevents file growth on re-sync)
-                }
-                // else: identical content, idempotent — no-op
-            } else {
-                merged[e.timestamp] = e   // new entry from remote
-            }
-        }
-
-        let newCount = merged.count - localEntries.count
+        // Set Union by timestamp key (MemoryDailyCodec.merge): same key + same
+        // content is idempotent; same key + different content keeps both, the
+        // remote one under a content-hash suffix. [FIX-261107-02] RC2: local
+        // text outside any marker is a preamble entry, so it survives the
+        // rewrite below instead of being erased; and the suffix hash is stable
+        // across launches (String.hashValue is seeded per process, so the old
+        // "deterministic" suffix could add another copy on every launch).
+        let merged = MemoryDailyCodec.merge(local: localEntries, remote: remoteEntries)
+        // Against the distinct local keys: a file with two blocks under one
+        // timestamp collapses to one entry, which must not read as "new".
+        let newCount = merged.count - Set(localEntries.map(\.timestamp)).count
         // [T-icloud-local-edit-clobber] Union added nothing → don't rewrite.
         // The rewrite would bump the file mtime, the dirty scanner would
         // re-push the (unchanged) day, and every peer's apply would do the
@@ -1226,13 +1219,35 @@ enum ChatStoreSyncHydrators {
         if newCount == 0, fm.fileExists(atPath: url.path) {
             return
         }
-        let allEntries = Array(merged.values)
+        let allEntries = merged
         let newText = serialiseMemoryEntries(allEntries)
 
         try? fm.createDirectory(at: url.deletingLastPathComponent(),
                                  withIntermediateDirectories: true)
         do {
             try newText.write(to: url, atomically: true, encoding: .utf8)
+            // [FIX-261107-02] (RC3) Like GLOBAL.md / SOUL.md: the apply is not a
+            // fresh local edit. The mtime becomes max(record updatedAt, the
+            // file's previous mtime) - a local edit not pushed yet still reads
+            // as newer than the dirty scanner's baseline and is pushed; an
+            // untouched file is not stamped "now".
+            if let remoteUpdatedAt = dateField(record, "updatedAt") {
+                let stamp = max(remoteUpdatedAt, localMtime ?? .distantPast)
+                try? fm.setAttributes([.modificationDate: stamp], ofItemAtPath: url.path)
+            }
+            // [FIX-261107-04] (TEST-261107-01 issue 2) When the file now holds
+            // exactly the remote record's entries, record its mtime as the dirty
+            // scanner's baseline: it is not a local edit, and pushing it back
+            // was an echo (128 days after one full pull on the iPhone 11). When
+            // the union also holds local-only entries, leave the baseline alone
+            // so the scanner pushes the union and the two devices converge.
+            let pushBack = MemoryFileSyncRules.inboundNeedsPushBack(
+                mergedKeys: Set(allEntries.map(\.timestamp)),
+                remoteKeys: Set(remoteEntries.map(\.timestamp)))
+            if !pushBack,
+               let mtime = (try? fm.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date {
+                MemoryScanBaseline.recordInbound(fileName: "\(dateKey).md", mtime: mtime)
+            }
             logger.info("[SyncCore] applied MemoryDailyV2 dateKey=\(dateKey) totalEntries=\(allEntries.count) newFromRemote=\(newCount)")
             NotificationCenter.default.post(name: .memoryFilesDidChange, object: nil)
         } catch {
@@ -1267,6 +1282,8 @@ enum ChatStoreSyncHydrators {
     /// Returns nil if no row exists (caller treats nil as "drop dirty,
     /// nothing to push").
     private static func buildProviderInstanceV3(id: String) async -> PortableRecord? {
+        // A provider kept on this device (MinisMac --dev-provider) never uploads.
+        guard LocalOnlyProviders.rules.keepsInstance(id) else { return nil }
         guard let db = ProviderConfigStore.shared.db else { return nil }
         guard let row = await db.instanceRow(id: id) else { return nil }
         let synced = SyncedProviderInstanceV3(
@@ -1372,6 +1389,8 @@ enum ChatStoreSyncHydrators {
     private static func buildProviderModelEntryV3(id: String) async -> PortableRecord? {
         guard let db = ProviderConfigStore.shared.db else { return nil }
         guard let row = await db.entryRow(id: id) else { return nil }
+        // Nor do the model entries of such a provider.
+        guard LocalOnlyProviders.rules.keepsEntry(instanceID: (row["provider_instance_id"] as? String) ?? "") else { return nil }
         let synced = SyncedProviderModelEntryV3(
             id: id,
             providerInstanceId: (row["provider_instance_id"] as? String) ?? "",
@@ -1392,10 +1411,12 @@ enum ChatStoreSyncHydrators {
             .buildPortable(synced)
     }
 
-    private static func mergeProviderModelEntryV3(record: PortableRecord) async {
+    /// [T-sync-apply-idempotent] `.applied` only when the entry row was
+    /// written; tombstoned, LWW-older and not-yet-open cases are `.unchanged`.
+    private static func mergeProviderModelEntryV3(record: PortableRecord) async -> SyncMergeOutcome {
         guard let db = ProviderConfigStore.shared.db else {
             logger.warning("[v3] mergeProviderModelEntryV3 DROPPED (DB not open yet) id=\(record.id.id.prefix(8)) — will re-pull")
-            return
+            return .unchanged
         }
         let rawId = record.id.id
         let entryUpdatedAt = dateField(record, "updatedAt") ?? Date()
@@ -1459,7 +1480,7 @@ enum ChatStoreSyncHydrators {
             // ("inbound from iCloud: applied=… skipped=… blocked=…") still
             // reports the aggregate at INFO either way.
             logger.debug("[v3] mergeProviderModelEntryV3 SKIP (recently deleted locally): id=\(id.prefix(16))")
-            return
+            return .unchanged
         }
         let applied = await db.upsertEntryFromInbound(
             id: id,
@@ -1496,6 +1517,7 @@ enum ChatStoreSyncHydrators {
                 await MainActor.run { ProviderConfigStore.shared.learnLegacyUuids(pairs) }
             }
         }
+        return applied ? .applied : .unchanged
     }
 
     private static func deleteProviderModelEntryV3(id: String) async {
@@ -1511,6 +1533,10 @@ enum ChatStoreSyncHydrators {
         // and delete the canonical row too. Delete both forms so an
         // un-normalized raw-uuid row (if any) is also cleared.
         let canonical = await MainActor.run { ProviderConfigStore.shared.canonicalEntryId(forLegacy: id) }
+        // [FIX-261103-02] And the other way: a delete under the composite key
+        // must reach this device's row when that row is keyed by its own uuid.
+        let localUUID = await MainActor.run { ProviderConfigStore.shared.entry(for: id)?.uuid }
+        if let localUUID, localUUID != id { await db.deleteEntryRow(id: localUUID) }
         await db.deleteEntryRow(id: id)
         if let canonical, canonical != id {
             await db.deleteEntryRow(id: canonical)
@@ -1522,6 +1548,8 @@ enum ChatStoreSyncHydrators {
     }
 
     private static func buildProviderModelGroupV3(id: String) async -> PortableRecord? {
+        // Nor a group kept on this device (the one --dev-provider makes).
+        guard LocalOnlyProviders.rules.keepsGroup(id) else { return nil }
         guard let db = ProviderConfigStore.shared.db else { return nil }
         guard let row = await db.groupRow(id: id) else { return nil }
         let synced = SyncedProviderModelGroupV3(
@@ -1948,3 +1976,107 @@ enum ProviderV3Bootstrap {
         logger.info("[v3] ProviderV3Bootstrap.setEnabled(\(enabled))")
     }
 }
+
+// BEGIN MemoryDailyCodec
+/// [FIX-261107-02] (INV-261107-01 RC1/RC2) The daily memory log
+/// (`YYYY-MM-DD.md`) as MemoryDailyV2 entries. Pure: the standalone tests
+/// compile this block.
+///
+/// A file is a sequence of blocks, each opened by a `<!-- <timestamp> -->`
+/// line (what memory_write writes). Text before the first marker - or a whole
+/// file with no markers at all (plain markdown written by a file tool, the
+/// shell or another editor) - is the PREAMBLE: one entry under the key
+/// `preamble`, written back at the top of the file without a marker. Line
+/// ends are normalised (CRLF / CR to LF) first, so a Windows-edited file's
+/// markers are still recognised.
+///
+/// Wire format unchanged: `[{"timestamp", "content"}]`. An older peer receiving
+/// the preamble entry writes it as a `<!-- preamble -->` block, which this
+/// codec reads back as the same entry.
+enum MemoryDailyCodec {
+    struct Entry: Codable, Equatable {
+        let timestamp: String   // "YYYY-MM-DD HH:mm:ss", "preamble", or "<key>#<hash>"
+        let content: String
+    }
+
+    static let preambleKey = "preamble"
+
+    static func normalize(_ text: String) -> String {
+        text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+    }
+
+    /// The marker's key when [line] is a `<!-- key -->` line.
+    private static func markerKey(_ line: String) -> String? {
+        let t = line.trimmingCharacters(in: .whitespaces)
+        guard t.hasPrefix("<!-- "), t.hasSuffix(" -->"), t.count >= 9 else { return nil }
+        let inner = String(t.dropFirst(5).dropLast(4)).trimmingCharacters(in: .whitespaces)
+        return inner.isEmpty ? nil : inner
+    }
+
+    static func parse(_ rawText: String) -> [Entry] {
+        let lines = normalize(rawText).components(separatedBy: "\n")
+        var entries: [Entry] = []
+        var key: String? = preambleKey
+        var body: [String] = []
+        func flush() {
+            guard let k = key else { return }
+            let content = body.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !content.isEmpty { entries.append(Entry(timestamp: k, content: content)) }
+        }
+        for line in lines {
+            if let k = markerKey(line) {
+                flush()
+                key = k
+                body = []
+            } else {
+                body.append(line)
+            }
+        }
+        flush()
+        return entries
+    }
+
+    /// The file text: the plain preamble first (no marker), then every other
+    /// entry newest first as `<!-- key -->` blocks.
+    static func serialise(_ entries: [Entry]) -> String {
+        let preamble = entries.first { $0.timestamp == preambleKey }
+        let blocks = entries.filter { $0.timestamp != preambleKey }
+            .sorted { $0.timestamp > $1.timestamp }
+            .map { "<!-- \($0.timestamp) -->\n\($0.content)\n" }
+        var parts: [String] = []
+        if let preamble { parts.append(preamble.content + "\n") }
+        parts.append(contentsOf: blocks)
+        return parts.joined(separator: "\n")
+    }
+
+    /// Union by key. Same key and content: kept once. Same key, different
+    /// content: the remote variant is added under `<key>#<stable hash>`, so
+    /// merging the same pair again adds nothing.
+    static func merge(local: [Entry], remote: [Entry]) -> [Entry] {
+        var order: [String] = []
+        var byKey: [String: Entry] = [:]
+        func add(_ e: Entry) {
+            if byKey[e.timestamp] == nil { order.append(e.timestamp) }
+            byKey[e.timestamp] = e
+        }
+        local.forEach(add)
+        for e in remote {
+            if let existing = byKey[e.timestamp] {
+                guard existing.content != e.content else { continue }
+                let conflictKey = "\(e.timestamp)#\(stableHash(e.content) % 100_000_000)"
+                if byKey[conflictKey] == nil { add(Entry(timestamp: conflictKey, content: e.content)) }
+            } else {
+                add(e)
+            }
+        }
+        return order.compactMap { byKey[$0] }
+    }
+
+    /// FNV-1a 64 of the UTF-8 bytes: the same on every launch and device.
+    static func stableHash(_ s: String) -> UInt64 {
+        var h: UInt64 = 0xcbf29ce484222325
+        for b in s.utf8 { h = (h ^ UInt64(b)) &* 0x100000001b3 }
+        return h
+    }
+}
+// END MemoryDailyCodec

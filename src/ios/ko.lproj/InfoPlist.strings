@@ -1,7 +1,7 @@
 /* Info.plist permission strings — 한국어 */
 
-"NSLocationWhenInUseUsageDescription" = "Minis는 세션 기록을 위해 에이전트 세션이 시작된 위치를 기록합니다.";
-"NSLocationAlwaysAndWhenInUseUsageDescription" = "Minis는 백그라운드에서 에이전트 작업을 계속 실행하기 위해 백그라운드 위치를 사용합니다. 위치 데이터는 세션 연결 기록에만 사용됩니다.";
+"NSLocationWhenInUseUsageDescription" = "Minis는 날씨 확인, 주변 장소 찾기, 경로 계획처럼 작업에 위치가 필요할 때 위치를 사용합니다. 위치 정보는 해당 대화에서 선택한 AI 제공업체에만 전송됩니다.";
+"NSLocationAlwaysAndWhenInUseUsageDescription" = "작업이 백그라운드에서 실행되는 동안 Minis가 위치를 사용하도록 허용합니다. 예를 들어 날씨 알림처럼 현재 위치가 필요한 예약 작업이 있습니다. 위치 정보는 선택한 AI 제공업체에만 전송됩니다.";
 "NSCalendarsUsageDescription" = "Minis는 AI 에이전트가 일정을 조회하고, 여유 시간을 확인하고, 대신 이벤트를 생성할 수 있도록 캘린더 접근 권한을 사용합니다.";
 "NSCalendarsFullAccessUsageDescription" = "Minis는 AI 에이전트가 일정을 조회하고, 여유 시간을 확인하고, 대신 이벤트를 생성할 수 있도록 캘린더 접근 권한을 사용합니다.";
 "NSRemindersUsageDescription" = "Minis는 AI 에이전트가 미리 알림을 조회하고 생성할 수 있도록 미리 알림 접근 권한을 사용합니다.";

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [T-backup-restore-semantics / B01] Restore page copy for the restore semantics
+     decided 2026-10-15: the backup wins items present on both sides (API keys
+     included, OAuth sign-ins only when expired); nothing only on this device is
+     deleted. Replaces backup_restore_footer / backup_creds_restored /
+     backup_creds_kept, whose text promised the opposite. -->
+<resources>
+    <string name="backup_restore_merge_footer">Khôi phục sẽ hợp nhất bản sao lưu vào thiết bị này. Khi một mục có ở cả hai nơi — một nhà cung cấp, cài đặt của một mô hình hoặc một nhóm mô hình trùng tên — phiên bản trong bản sao lưu sẽ được dùng, kể cả khi mục trên thiết bị này mới hơn. Điều đó bao gồm cả API Key; tài khoản đã đăng nhập trên thiết bị này được giữ lại trừ khi phiên đăng nhập đã hết hạn. Những gì chỉ có trên thiết bị này sẽ không bị xóa.</string>
+    <string name="backup_restore_creds_restored">Đã khôi phục thông tin xác thực cho %1$d nhà cung cấp từ bản sao lưu. API Key trong bản sao lưu thay thế API Key trên thiết bị này; tài khoản đã đăng nhập trên thiết bị này được giữ lại trừ khi phiên đăng nhập đã hết hạn.</string>
+    <string name="backup_restore_creds_kept">Không có thông tin xác thực nào bị thay đổi: API Key trên thiết bị này đã khớp với bản sao lưu, và các tài khoản đã đăng nhập ở đây được giữ lại vì phiên đăng nhập chưa bị đánh dấu là hết hạn.</string>
+</resources>

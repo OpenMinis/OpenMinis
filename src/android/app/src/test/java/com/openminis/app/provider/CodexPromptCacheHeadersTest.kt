@@ -95,7 +95,14 @@ class CodexPromptCacheHeadersTest {
             assertFalse(request.url.toString(), request.url.host == "chatgpt.com")
             assertNull(request.url.toString(), request.header("Session_id"))
             assertNull(request.url.toString(), request.header("Conversation_id"))
-            assertTrue("the body key is not affected", body.getString("prompt_cache_key").startsWith("minis-"))
+            // [FIX-261029-10] The body key follows the iOS allowlist: a base the
+            // user switched to the Responses API keeps it; a custom base that
+            // was not (it goes over Chat Completions in practice) gets none.
+            if (provider === providers.last()) {
+                assertFalse("no opt-in, custom base: no key", body.has("prompt_cache_key"))
+            } else {
+                assertTrue("the body key is not affected", body.getString("prompt_cache_key").startsWith("minis-"))
+            }
         }
     }
 
@@ -104,7 +111,7 @@ class CodexPromptCacheHeadersTest {
         val src = ProductionSources.read("provider/openai/OpenAIProvider.kt")
         assertTrue(src.contains("promptCacheKey = body.optString(\"prompt_cache_key\"),"))
         val build = src.substring(src.indexOf("internal suspend fun buildRequest("))
-        val oauthStart = build.indexOf("if (isOAuth && !forceChatCompletions) {")
+        val oauthStart = build.indexOf("if (isCodexOAuth) {")
         val oauthEnd = build.indexOf("return builder.build()", oauthStart)
         val set = build.indexOf("for ((name, value) in codexConversationHeaders(promptCacheKey)) builder.header(name, value)")
         assertTrue(set in oauthStart until oauthEnd)

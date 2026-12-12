@@ -386,10 +386,12 @@ class TerminalEmulator(cols: Int = 80, rows: Int = 24) {
 
     private fun handleITermOsc(payload: String) {
         val eq = payload.indexOf('=')
-        if (eq <= 0 || payload.substring(0, eq) != "MinisOpenURL") return
+        val key = if (eq > 0) payload.substring(0, eq) else return
+        // [FEAT-261111-08] `minis-open --float` prints MinisOpenFloat.
+        if (key != "MinisOpenURL" && key != "MinisOpenFloat") return
         val urlString = payload.substring(eq + 1)
         if (urlString.isEmpty()) return
-        com.openminis.app.terminal.MinisOpenUrlBroker.offer(urlString)
+        com.openminis.app.terminal.MinisOpenUrlBroker.offer(urlString, null, key == "MinisOpenFloat")
     }
 
     private fun switchBuffer(toAlternate: Boolean) {

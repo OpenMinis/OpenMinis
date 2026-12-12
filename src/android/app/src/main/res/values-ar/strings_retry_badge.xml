@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- العربية (ar). Generated from the English base; keep keys in base order. -->
+<resources>
+    <string name="retry_badge_a11y">جارٍ إعادة المحاولة، المحاولة %1$d من %2$d. اضغط لعرض المحاولات.</string>
+    <string name="retry_sheet_title">إعادة المحاولة التلقائية</string>
+    <string name="retry_sheet_subtitle">الطلبات التي أُعيدت محاولتها خلال هذه المهمة. تُمسح القائمة عند انتهاء الرد.</string>
+    <string name="retry_sheet_empty">لا توجد محاولات معادة في هذه المهمة.</string>
+    <string name="retry_record_title">المحاولة %1$d من %2$d</string>
+    <string name="retry_record_error">الخطأ: %1$s</string>
+    <string name="retry_record_model">النموذج: %1$s</string>
+    <string name="retry_record_endpoint">نقطة النهاية: %1$s</string>
+    <string name="retry_record_delay">الانتظار قبل إعادة المحاولة: %1$d ث</string>
+    <string name="retry_record_switched">نموذج مختلف عن المحاولة السابقة</string>
+</resources>

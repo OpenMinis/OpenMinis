@@ -659,10 +659,12 @@ object ChatViewModelStore {
      * something; anything else falls through to a fresh id.
      */
     @Synchronized
-    fun newChatDraftId(groupId: String? = null, folderId: String? = null): String {
+    fun newChatDraftId(groupId: String? = null, folderId: String? = null, resume: Boolean = true): String {
         val key = draftSlotKey(groupId, folderId)
         purgeExpiredDrafts(parkedDraftClock())
-        parkedDrafts.remove(key)?.let { parked ->
+        // [PAR-261101-19] A drop asks for a fresh chat: its files must not land
+        // in text the user left there, and that draft stays parked.
+        if (resume) parkedDrafts.remove(key)?.let { parked ->
             if (isResumableDraft(parked.draftId)) {
                 Log.d(TAG, "newChatDraftId: resuming parked draft ${parked.draftId} slot=$key")
                 return parked.draftId

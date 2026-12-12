@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
+import androidx.compose.material.icons.outlined.AddCircleOutline
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -43,6 +44,8 @@ fun ShadowVoiceDetailScreen(
     instanceId: String,
     providerRepository: ProviderRepository,
     onBack: () -> Unit,
+    /** [PAR-261111-03] Opens Add Custom Voice for this instance; null hides the row. */
+    onAddCustomVoice: ((instanceId: String) -> Unit)? = null,
 ) {
     val config by providerRepository.config.collectAsState()
     val instance = config.instances.find { it.id == instanceId }
@@ -81,9 +84,25 @@ fun ShadowVoiceDetailScreen(
                 inputModels.forEach { VoiceModelRow(it, isInput = true, onClick = { quickTestEntry = it }) }
             }
         }
-        if (outputModels.isNotEmpty()) {
-            SettingsSection(header = stringResource(R.string.voice_service_text_to_speech)) {
+        // [PAR-261111-03] For a vendor with custom voices the Text to Speech
+        // section always shows (even with no TTS entry yet), ends with "Add
+        // Custom Voice", and its footer is the vendor's hint (iOS d330dba8e).
+        val customVoiceVendor = com.openminis.app.provider.voice.VoiceProviderFactory.customVoiceVendor(instance)
+            .takeIf { onAddCustomVoice != null }
+        if (outputModels.isNotEmpty() || customVoiceVendor != null) {
+            SettingsSection(
+                header = stringResource(R.string.voice_service_text_to_speech),
+                footer = customVoiceVendor?.let { stringResource(customVoiceHintRes(it)) },
+            ) {
                 outputModels.forEach { VoiceModelRow(it, isInput = false, onClick = { quickTestEntry = it }) }
+                if (customVoiceVendor != null && onAddCustomVoice != null) {
+                    SettingsRow(
+                        title = stringResource(R.string.custom_voice_add),
+                        icon = Icons.Outlined.AddCircleOutline,
+                        onClick = { onAddCustomVoice(instanceId) },
+                        showDivider = false,
+                    )
+                }
             }
         }
 

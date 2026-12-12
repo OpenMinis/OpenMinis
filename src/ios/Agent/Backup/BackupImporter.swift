@@ -22,14 +22,90 @@ actor BackupImporter {
         /// verify, since a truncated package would otherwise be applied
         /// half-way before anything noticed.
         var skipIntegrityCheck = false
-        /// §8.2's "keep both" option for session id collisions.
-        var duplicateSessionsInsteadOfMerging = false
+        /// [FIX-261105-10] Per-chat mode, keyed by the package's session id
+        /// (src/shared/backup-restore/keep_both.md §1). A chat not listed is
+        /// merged, as before. Replaces the old `duplicateSessionsInsteadOfMerging`
+        /// flag, which was declared but never read.
+        var perItem: [String: ItemMode] = [:]
+        /// [FIX-261105-11] Credential keys whose existing local value the
+        /// package's value replaces (keep_both.md §5). Only `env:<NAME>` is
+        /// acted on (name matched case-insensitively); `mcp:` / `provider:`
+        /// are reserved and any other key is ignored. Empty = an existing
+        /// value is never replaced.
+        var overwrite: Set<String> = []
         /// Required when the package declares `encryption`; ignored otherwise.
         var passphrase: String?
+        /// [FEAT-261105-15] A package the caller already unpacked, verified and
+        /// decrypted (the handoff receiver, which also narrows it to the items
+        /// the user accepted). Read in place and not deleted; the zip step,
+        /// integrity pass and decryption are skipped.
+        var unpackedRoot: URL?
+        /// [FEAT-261105-15] A handoff import's kept copies are named after the
+        /// sending device ("Trip (from iPhone)") and carry `handoff` lineage
+        /// instead of "(from backup)" / `keep_both`.
+        var keepBothOrigin: KeepBothOrigin?
+        /// [FIX-261106-05] Set by the import for an ordinary restore: a local
+        /// file changed after the backup was taken is kept, not replaced.
+        /// Left nil for a handoff import, whose package already carries the
+        /// user's per-item choice.
+        var localNewer: BackupLocalNewerPolicy?
+
+        struct KeepBothOrigin {
+            var deviceName: String
+            var deviceFp: String?
+            /// Package session id -> last message both devices had.
+            var forkPoints: [String: String] = [:]
+        }
+
+        /// [FIX-261105-11] Upper-cased variable names named by `env:` keys in
+        /// `overwrite` - the env var store keeps names upper-cased.
+        var overwriteEnvNames: Set<String> {
+            Set(overwrite.compactMap { key -> String? in
+                guard key.hasPrefix("env:") else { return nil }
+                let name = key.dropFirst(4).trimmingCharacters(in: .whitespacesAndNewlines)
+                return name.isEmpty ? nil : name.uppercased()
+            })
+        }
+    }
+
+    /// [FIX-261105-10] What to do with one chat of the package.
+    /// Wire spelling: "merge" / "keep_both" / "skip"; any other string
+    /// ("replace" is reserved for later) reads as merge, never as an error.
+    enum ItemMode: String, Codable, Equatable {
+        case merge
+        case keepBoth = "keep_both"
+        case skip
+        /// [FEAT-261105-15] Handoff "replace":
+        /// the package's chat replaces this device's; local-only messages are
+        /// deleted, and the row's updatedAt becomes max(local, package) + 1 s
+        /// so a shared sync domain does not bring the old copy back.
+        case replace
+
+        init(wire: String?) {
+            self = wire.flatMap(ItemMode.init(rawValue:)) ?? .merge
+        }
+
+        init(from decoder: Decoder) throws {
+            self.init(wire: try? decoder.singleValueContainer().decode(String.self))
+        }
+
+        /// A wire map ({"S1": "keep_both", ...}) as importer options.
+        static func perItem(fromWire map: [String: String]) -> [String: ItemMode] {
+            map.mapValues { ItemMode(wire: $0) }
+        }
+    }
+
+    /// [FIX-261105-10] A chat restored as a copy: the package's session id
+    /// and the copy's new id.
+    struct KeptBoth: Codable, Equatable {
+        let id: String
+        let newId: String
     }
 
     struct CategoryReport {
         var category: String
+        /// [FIX-261105-10] Chats restored as a copy next to the local one.
+        var keptBoth: [KeptBoth] = []
         var imported = 0
         var updated = 0
         var skipped = 0
@@ -52,12 +128,30 @@ actor BackupImporter {
         /// "your backup was incomplete" is something the user must be told
         /// while they still have the source device.
         var missingBlobs = 0
+        /// [FIX-261030-02] Package paths not restored because they were unsafe
+        /// (`BackupPath.Rejection`): how many, why (one raw value per path),
+        /// and the first 20 as "path (reason)".
+        var rejectedCount = 0
+        var rejectedReasons: [String] = []
+        var rejected: [String] = []
+        /// [FIX-261030-04] Directory entries restored as directories.
+        var directoriesCreated = 0
         /// Providers whose Keychain credentials were written back (§5.4).
         var credentialsRestored = 0
         /// Credentials left alone because a local one already exists — an old
         /// backup must not clobber a key the user has since rotated.
         var credentialsKept = 0
+        /// [FIX-261106-05] Local files (memory, Soul, chat / shared / skill
+        /// files) kept because they changed here after the backup was taken.
+        var keptNewerLocal = 0
+        /// [FIX-261106-05] Chats not restored because they were running.
+        /// Counted apart from `skipped` ("Already up to date"): they were not
+        /// up to date, they were busy.
+        var skippedRunning = 0
         var failed: String?
+        /// [T-b01-xplat-decode] Why something in this category could not be
+        /// read; copied into `Report.warnings` when the category finishes.
+        var warnings: [String] = []
     }
 
     struct Report {
@@ -71,10 +165,16 @@ actor BackupImporter {
         var wasEncrypted = false
         var warnings: [String] = []
         var duration: TimeInterval = 0
+        /// [FIX-261030-04] files.index lines that could not be used, and why
+        /// (one `LineRejection` raw value per line). They used to vanish.
+        var indexLinesRejected = 0
+        var indexLineReasons: [String] = []
 
         var totalImported: Int { categories.reduce(0) { $0 + $1.imported } }
         var totalUpdated: Int { categories.reduce(0) { $0 + $1.updated } }
         var totalSkipped: Int { categories.reduce(0) { $0 + $1.skipped } }
+        var totalKeptNewerLocal: Int { categories.reduce(0) { $0 + $1.keptNewerLocal } }
+        var totalSkippedRunning: Int { categories.reduce(0) { $0 + $1.skippedRunning } }
         var totalUnreadable: Int { categories.reduce(0) { $0 + $1.unreadable } }
     }
 
@@ -84,7 +184,6 @@ actor BackupImporter {
         case incompatibleFormat(found: String, supported: String)
         case integrityFailed([String])
         case insufficientDiskSpace(needed: Int64, available: Int64)
-        case sessionsRunning([String])
         case passphraseRequired
 
         var errorDescription: String? {
@@ -98,8 +197,6 @@ actor BackupImporter {
                 return "Integrity check failed for \(paths.count) file(s): \(paths.prefix(3).joined(separator: ", "))"
             case .insufficientDiskSpace(let need, let have):
                 return "Not enough free space: needs ~\(need / 1_000_000)MB, \(have / 1_000_000)MB available"
-            case .sessionsRunning(let ids):
-                return "\(ids.count) session(s) are currently running. Stop them before restoring."
             case .passphraseRequired:
                 return "This backup is encrypted. Enter its passphrase to restore."
             }
@@ -133,7 +230,7 @@ actor BackupImporter {
         let work = fm.temporaryDirectory
             .appendingPathComponent("minisbak-import-\(UUID().uuidString)", isDirectory: true)
         defer { try? fm.removeItem(at: work) }
-        let root = try unpack(packageURL, to: work)
+        let root = try options.unpackedRoot ?? unpack(packageURL, to: work)
 
         progress?(AppLocalized("Reading manifest…"))
         let manifest = try readManifest(at: root)
@@ -142,6 +239,10 @@ actor BackupImporter {
         var report = Report(backupId: manifest.backupId,
                             createdAt: manifest.createdAt,
                             sourcePlatform: manifest.app.platform)
+        var options = options
+        if options.unpackedRoot == nil {
+            options.localNewer = BackupLocalNewerPolicy(backupCreatedAt: manifest.createdAt)
+        }
 
         // Order matters and follows §8.1 exactly:
         //   integrity (no passphrase needed — hashes are of the ciphertext)
@@ -149,7 +250,7 @@ actor BackupImporter {
         //   → manifest MAC → decrypt.
         // Checking integrity first means a truncated package is rejected before
         // the user is even asked for a passphrase.
-        if !options.skipIntegrityCheck {
+        if !options.skipIntegrityCheck && options.unpackedRoot == nil {
             progress?(AppLocalized("Verifying integrity…"))
             let (checked, failed) = verifyIntegrity(manifest: manifest, root: root)
             report.integrityChecked = checked
@@ -157,7 +258,7 @@ actor BackupImporter {
             guard failed.isEmpty else { throw ImportError.integrityFailed(failed) }
         }
 
-        if let encryption = manifest.encryption {
+        if let encryption = manifest.encryption, options.unpackedRoot == nil {
             progress?(AppLocalized("Decrypting…"))
             guard encryption.scheme == BackupCrypto.scheme else {
                 throw BackupCrypto.CryptoError.unsupportedScheme(encryption.scheme)
@@ -197,7 +298,7 @@ actor BackupImporter {
         // every category reported 0 imported with NO error — a silent empty
         // restore the user would read as success. If encrypted members are
         // present, the manifest must say so.
-        if manifest.encryption == nil, hasEncryptedMembers(in: root) {
+        if manifest.encryption == nil || options.unpackedRoot != nil, hasEncryptedMembers(in: root) {
             throw ImportError.unreadablePackage(
                 "This package contains encrypted content but its manifest declares none — it may have been modified.")
         }
@@ -210,7 +311,10 @@ actor BackupImporter {
 
         // Index the package's file tree once; every file-carrying category
         // filters this rather than re-reading the index per category.
-        let fileIndex = readFileIndex(at: root)
+        let indexRead = readFileIndex(at: root)
+        let fileIndex = indexRead.entries
+        report.indexLinesRejected = indexRead.rejected.count
+        report.indexLineReasons = indexRead.rejected.map(\.reason.rawValue)
 
         // [T-ios-backup-rollback-persistence] The rollback snapshot must NOT
         // live under `work`, which the `defer` above deletes: on the one
@@ -251,6 +355,7 @@ actor BackupImporter {
                 cat.notDownloadedInPackage = fileIndex
                     .filter { $0.category == category.rawValue && $0.skipped == "not_downloaded" }.count
                 report.categories.append(cat)
+                report.warnings.append(contentsOf: cat.warnings)
             } catch {
                 logger.error("[Restore] category \(category.rawValue) failed: \(error.localizedDescription)")
                 var cat = CategoryReport(category: category.rawValue)
@@ -268,7 +373,7 @@ actor BackupImporter {
         await reloadStores(for: wanted)
 
         report.duration = Date().timeIntervalSince(started)
-        logger.info("[Restore] done id=\(manifest.backupId) imported=\(report.totalImported) updated=\(report.totalUpdated) skipped=\(report.totalSkipped)")
+        logger.info("[Restore] done id=\(manifest.backupId) imported=\(report.totalImported) updated=\(report.totalUpdated) skipped=\(report.totalSkipped) unreadable=\(report.totalUnreadable) warnings=\(report.warnings.count)")
         return report
     }
 
@@ -320,8 +425,17 @@ actor BackupImporter {
                 members.append(url)
             }
         }
+        // [FEAT-261027-04] Resolve BOTH sides before the prefix strip, as the
+        // exporter does: on macOS `temporaryDirectory` is the unresolved
+        // /var/folders/… while the enumerator yields /private/var/…, so a raw
+        // character-count drop cut 8 characters too few ("npacked/…"), the AAD
+        // never matched, and every encrypted package - from any platform -
+        // failed on the Mac as "damaged or tampered with". (iOS's tmp is
+        // already resolved, which is why it never showed there.)
+        let base = root.standardizedFileURL.resolvingSymlinksInPath().path
         for url in members {
-            let rel = String(url.path.dropFirst(root.path.count + 1))
+            let full = url.standardizedFileURL.resolvingSymlinksInPath().path
+            let rel = full.hasPrefix(base + "/") ? String(full.dropFirst(base.count + 1)) : url.lastPathComponent
             let plain = url.deletingPathExtension()
             let isSecrets = plain.lastPathComponent == "secrets.json"
             // The AAD the exporter used is the shipped name (with `.enc`), so
@@ -424,7 +538,7 @@ actor BackupImporter {
         // unpack + staging copies.
         let needed = Int64(Double(manifest.categories.values.reduce(0) { $0 + $1.bytes }) * 1.2)
         if needed > 0 {
-            let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            let docs = AppDirectories.documents
             let free = (try? docs.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
                 .volumeAvailableCapacityForImportantUsage ?? Int64.max
             if free < needed {

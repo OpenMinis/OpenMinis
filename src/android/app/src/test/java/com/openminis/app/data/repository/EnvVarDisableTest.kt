@@ -214,7 +214,12 @@ class EnvVarDisableTest {
                 Regex("""customEnvironment\.putAll\(\s*(envVars|.*allAsDict)""").containsMatchIn(src))
         }
         val terminal = ProductionSources.read("sandbox/TerminalSession.kt")
-        assertTrue(terminal.contains("terminalEnvironment(\n                        PRootKernel.customEnvironment,\n                        ExecutionCoordinator.envVarRepository?.allAsDict().orEmpty(),"))
+        // Whatever the indentation: FIX-261115-10 moved this call one block out
+        // and the exact-spaces form of this guard failed from then on.
+        assertTrue(
+            Regex("""terminalEnvironment\(\s*PRootKernel\.customEnvironment,\s*ExecutionCoordinator\.envVarRepository\?\.allAsDict\(\)\.orEmpty\(\),""")
+                .containsMatchIn(terminal),
+        )
     }
 
     // ---- minis-config ----------------------------------------------------
@@ -301,7 +306,8 @@ class EnvVarDisableTest {
         assertFalse(base.any { "restart" in it })
         assertTrue(base.containsAll(setOf("env_var_action_disable", "env_var_action_enable", "mcp_form_env_disabled_warning")))
         val dirs = res.listFiles()!!.filter { File(it, "strings_envvar_state.xml").exists() }.map { it.name }
-        assertEquals(23, dirs.size)
+        // values + 25 locales (ar added by FEAT-261105-03, ug by FEAT-261111-10, vi by FEAT-261121-01).
+        assertEquals(26, dirs.size)
         for (d in dirs) assertEquals(d, base, names(d))
         val screen = ProductionSources.read("ui/settings/EnvironmentVariablesScreen.kt")
         assertFalse(screen.contains("restart_hint"))

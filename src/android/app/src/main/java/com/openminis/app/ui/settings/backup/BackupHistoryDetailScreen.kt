@@ -191,7 +191,13 @@ fun BackupHistoryDetailScreen(
                         // Only when the saved destination still exists — a row
                         // for a server the user has since removed has nowhere
                         // to go.
-                        onClick = onOpenDestination?.let { open -> { open(d.name) } },
+                        // [FIX-261029-02] Not for a local folder: the browser
+                        // lists through rclone, which has no remote for a SAF
+                        // tree (#496: "didn't find section in config file").
+                        // The restore screen leaves them out for the same reason.
+                        onClick = onOpenDestination
+                            ?.takeIf { opensDestinationBrowser(d) }
+                            ?.let { open -> { open(d.name) } },
                     )
                 }
             }
@@ -458,6 +464,14 @@ private fun StatusValue(status: BackupHistory.Status) {
 }
 
 /** One destination's outcome: a tick or a cross, the name, and the reason. */
+/**
+ * [FIX-261029-02] Whether a destination row leads to the server browser. Every
+ * local-folder outcome carries its kind: the kind was recorded (edcda2a12,
+ * 1.13) before local folders existed (fdcc86a1a, 1.14).
+ */
+internal fun opensDestinationBrowser(d: BackupHistory.DestinationOutcome): Boolean =
+    !com.openminis.app.backup.remote.RcloneRemoteStore.isLocalFolder(d.kind.orEmpty())
+
 @Composable
 private fun DestinationOutcomeRow(
     outcome: BackupHistory.DestinationOutcome,

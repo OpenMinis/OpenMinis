@@ -150,7 +150,11 @@ let sdk = sh(["xcrun", "--sdk", "macosx", "--show-sdk-path"]).1.trimmingCharacte
 let catalyst = ["-D", "IMAGE_REAL_IOS_A", "-target", "arm64-apple-ios17.0-macabi", "-sdk", sdk,
                 "-Fsystem", "\(sdk)/System/iOSSupport/System/Library/Frameworks",
                 "-L", "\(sdk)/System/iOSSupport/usr/lib"]
+// The extracted code names the Shared/Platform image type; compile the real shim with it.
+let platformImage = source("Shared/Platform/PlatformImage.swift")
+guard !platformImage.isEmpty else { print("  ❌ Shared/Platform/PlatformImage.swift not found"); exit(1) }
 let files = ["deps.swift": depsSwift, "real.swift": realSwift, "Fixtures.swift": fixtures,
+             "PlatformImage.swift": platformImage,
              "Scenarios.swift": scenarios, "main.swift": "runScenarios()\n"]
 let digest = SHA256.hash(data: Data((files.sorted { $0.key < $1.key }.map { $0.key + $0.value } + catalyst).joined().utf8))
     .prefix(8).map { String(format: "%02x", $0) }.joined()

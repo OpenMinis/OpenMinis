@@ -64,6 +64,13 @@ struct AppLogger {
 
     private static let levelLock = NSLock()
 
+    /// [FIX-261019-19] `cachedLevel` was read before the first unlock (as
+    /// `.info`); read the stored level again.
+    static func reloadLevelFromDefaults() {
+        guard let raw = UserDefaults.standard.object(forKey: levelKey) as? Int, let lvl = Level(rawValue: raw) else { return }
+        levelLock.lock(); cachedLevel = lvl; levelLock.unlock()
+    }
+
     static var level: Level {
         get {
             levelLock.lock(); defer { levelLock.unlock() }

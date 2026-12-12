@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261121-06] Delete confirmation for protected folders: the dialog,
+     its notification, and the switches in Settings. -->
+<resources>
+    <string name="file_guard_title_delete">Minis хочет удалить файлы</string>
+    <string name="file_guard_title_replace">Minis хочет заменить файлы</string>
+    <string name="file_guard_row_folder">Папка</string>
+    <string name="file_guard_row_files">Файлы</string>
+    <string name="file_guard_row_asked_by">Запросил</string>
+    <string name="file_guard_asker_terminal">Терминал</string>
+    <string name="file_guard_asker_untitled_chat">Чат без названия</string>
+    <string name="file_guard_more_waiting">и ещё %1$d в ожидании</string>
+    <string name="file_guard_consequence_delete">Если вы разрешите, файлы будут удалены навсегда, и восстановить их будет нельзя. Команда ждёт вашего ответа.</string>
+    <string name="file_guard_consequence_replace">Если вы разрешите, существующие файлы будут заменены, а их текущее содержимое восстановить будет нельзя. Команда ждёт вашего ответа.</string>
+    <string name="file_guard_other_requests">Ещё запросов в ожидании: %1$d</string>
+    <string name="file_guard_allow_once">Разрешить один раз</string>
+    <string name="file_guard_allow_session">Разрешить эту папку для этого чата</string>
+    <string name="file_guard_allow_terminal">Разрешить для этой папки до перезапуска</string>
+    <string name="file_guard_deny">Не разрешать</string>
+    <string name="file_guard_stop_command">Остановить эту команду</string>
+    <string name="file_guard_notif_channel">Запросы на удаление файлов</string>
+    <string name="file_guard_notif_title">Minis ждёт вашего ответа</string>
+    <string name="file_guard_notif_body_delete">Команда хочет удалить файлы в папке %1$s. Откройте Minis, чтобы разрешить или отклонить.</string>
+    <string name="file_guard_notif_body_replace">Команда хочет заменить файлы в папке %1$s. Откройте Minis, чтобы разрешить или отклонить.</string>
+    <string name="file_guard_settings_header">Защита от удаления</string>
+    <string name="file_guard_settings_footer">Minis спросит, прежде чем shell-команды ассистента удалят или заменят файлы в этих папках. Не охватывается: файлы, перезаписанные на месте, инструменты записи файлов ассистента и файлы, которые вы удаляете сами в приложении. У внешних папок есть отдельный переключатель на странице каждой папки.</string>
+    <string name="file_guard_settings_shared">Общая папка</string>
+    <string name="file_guard_settings_memory">Память</string>
+    <string name="file_guard_settings_skills">Навыки</string>
+    <string name="file_guard_settings_mcp_servers">Серверы MCP</string>
+    <string name="file_guard_settings_workspace">Рабочие пространства чатов</string>
+    <string name="file_guard_settings_workspace_desc">По умолчанию выключено: команды создают и удаляют там много файлов.</string>
+    <string name="file_guard_mount_confirm">Спрашивать перед удалением</string>
+    <string name="file_guard_mount_confirm_desc">Спрашивать, прежде чем shell-команды ассистента удалят или заменят файлы в этой папке.</string>
+</resources>

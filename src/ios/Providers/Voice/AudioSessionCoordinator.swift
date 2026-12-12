@@ -1,6 +1,5 @@
 import Foundation
 import AVFoundation
-import UIKit
 
 // MARK: - AudioSessionCoordinator
 //
@@ -257,6 +256,34 @@ final class AudioSessionCoordinator {
     /// (interruption or secondary-audio-silence hint). Guards the resume so we
     /// never resume playback the USER paused.
     private var pausedByExternalAudio = false
+    /// Whether the latched pause came from an interruption (call, alarm) rather
+    /// than the secondary-audio hint. Only a hint-based pause can be re-checked
+    /// against the live hint; an interruption has no such property to poll.
+    private var externalPauseFromInterruption = false
+
+    /// What currently holds reply TTS from the outside, for logs:
+    /// "none", "hint" or "interruption".
+    var externalPauseKind: String {
+        guard pausedByExternalAudio else { return "none" }
+        return externalPauseFromInterruption ? "interruption" : "hint"
+    }
+
+    /// [T-tts-auto-read-silent] Lift a hint-based external-audio pause whose
+    /// cause is gone. The pause is latched by a single signal (route change,
+    /// hint BEGIN) and lifted only by a matching later one, which iOS does not
+    /// guarantee: a route change that read the hint as true while the app woke
+    /// in the background, with no route change after it, held every reply for
+    /// the rest of the process while the UI said "reading". Callers re-check at
+    /// the points where it matters (a new reading starts, held audio waits) and
+    /// this reads the live hint: if nothing should silence us any more, resume.
+    /// Returns whether the pause was lifted.
+    @discardableResult
+    func revalidateExternalPause(reason: String) -> Bool {
+        guard pausedByExternalAudio, !externalPauseFromInterruption else { return false }
+        guard !AVAudioSession.sharedInstance().secondaryAudioShouldBeSilencedHint else { return false }
+        resumeTTSAfterExternalAudio(reason: "\(reason)(hint clear)")
+        return true
+    }
 
     private func registerInterruptionObserver() {
         NotificationCenter.default.addObserver(
@@ -309,11 +336,15 @@ final class AudioSessionCoordinator {
     /// WE own the pause, or the matching `.end` won't resume. `pause()` now
     /// latches `isPaused` even with no live player and gates `pumpPlayback`, so
     /// the queue can't sneak a unit out under the recorder.
-    private func pauseTTSForExternalAudio(reason: String) {
+    private func pauseTTSForExternalAudio(reason: String, fromInterruption: Bool = false) {
         // Idempotent: repeated BEGIN signals (interruption + secondary-hint can
         // both fire) must not clear an already-recorded pause intent.
-        guard !pausedByExternalAudio else { return }
+        guard !pausedByExternalAudio else {
+            if fromInterruption { externalPauseFromInterruption = true }
+            return
+        }
         pausedByExternalAudio = true
+        externalPauseFromInterruption = fromInterruption
         VoiceOutputPlayer.shared.pause()
         // [T-tts-external-pause-stuck] Show the pause in the UI. Without this the
         // capsule kept spinning as "reading" while nothing could play.
@@ -325,6 +356,7 @@ final class AudioSessionCoordinator {
     private func resumeTTSAfterExternalAudio(reason: String) {
         guard pausedByExternalAudio else { return }
         pausedByExternalAudio = false
+        externalPauseFromInterruption = false
         VoiceOutputPlayer.shared.resume()
         VoiceOutputState.shared.reflectExternalPause(false)
         logger.info("[AudioSession] \(reason) → TTS resumed")
@@ -342,6 +374,7 @@ final class AudioSessionCoordinator {
     func clearExternalPauseLatch(reason: String) -> Bool {
         guard pausedByExternalAudio else { return false }
         pausedByExternalAudio = false
+        externalPauseFromInterruption = false
         logger.info("[AudioSession] \(reason) → external-audio pause overridden by user")
         return true
     }
@@ -356,7 +389,7 @@ final class AudioSessionCoordinator {
             // Previously we only flagged the session inactive; the TTS queue
             // kept "playing" into a dead session. Pause it so the queue
             // survives and can resume when the interruption ends.
-            pauseTTSForExternalAudio(reason: "interruption-began")
+            pauseTTSForExternalAudio(reason: "interruption-began", fromInterruption: true)
         case .ended:
             logger.info("[AudioSession] interruption ended → re-asserting")
             apply(reason: "interruption-ended")

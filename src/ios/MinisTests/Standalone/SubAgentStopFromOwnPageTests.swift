@@ -60,12 +60,13 @@ check("one shared user-stop in the registry: mute parent, then cancel the siblin
       && reg.contains("parentVM.muteDelegationResults(reason: reason)\n        }\n        return cancelSiblings(ofChild: childSessionId, reason: reason)"))
 check("the card uses it", card.contains("AgentJobRegistry.shared.stopSubAgentByUser(\n                        childSessionId: childId"))
 check("the vm routes a sub agent's own Stop through it, else plain cancel()",
-      runner.contains("func stopByUser() {") && runner.contains("if isHelper, let sid = sessionId,")
+      runner.contains("func stopByUser(scope: StopScope = .everything) {") && runner.contains("if isHelper, let sid = sessionId,")
       && runner.contains("AgentJobRegistry.shared.stopSubAgentByUser(\n               childSessionId: sid"))
-// [T-stop-confirm] 4: the composer Stop (setting off), its "Stop this task?"
-// dialog's Stop, Stop All and Stop & New Chat.
-check("composer Stop, its confirmation, Stop All and Stop & New Chat call stopByUser",
-      chat.components(separatedBy: "vm.stopByUser()").count - 1 == 4)
+// [T-stop-confirm] 5: the composer Stop (setting off), its "Stop this task?"
+// dialog's Stop, the [T-stop-scope] "Stop what?" choice (one call, scope
+// passed), and New Chat's two stops (turn only / everything).
+check("composer Stop, its confirmation, Stop what? and New Chat's stops call stopByUser",
+      chat.components(separatedBy: "vm.stopByUser(").count - 1 == 5)
 check("…and none of them calls a raw vm.cancel() any more",
       !chat.contains("vm.cancel()\n                NotificationCenter.default.post(name: .newChatRequested")
       && !chat.contains("{ vm.cancel() }"))

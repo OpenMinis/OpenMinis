@@ -39,19 +39,21 @@ object ClaudeCliMimicryHeaders {
      *
      * Values are pinned on purpose. `User-Agent` is version-gated by the
      * backend (below claude-cli/2.1.251 a Fable 5.1 request is refused
-     * outright, and below 2.1.280 an Opus 5.5 one is; the floor only rises)
-     * outright), while the `X-Stainless-*` values describe the TypeScript SDK
-     * and Node runtime rather than the CLI, and move on their own cadence.
-     * Bumping either speculatively is how a working fingerprint gets broken.
+     * outright, below 2.1.280 an Opus 5.5 one is, and below 2.1.290 a Fable
+     * 5.2 one is; the floor only rises), while the `X-Stainless-*` values
+     * describe the TypeScript SDK and Node runtime rather than the CLI.
+     * Bumping either speculatively is how a working fingerprint gets broken:
+     * [PAR-261110-01] moved all three together to the 2.1.321 client that
+     * upstream measured (CLIProxyAPI b4e7dbd2: SDK 0.128.0, Node v26.12.1).
      */
     val ALL: List<Pair<String, String>> = listOf(
-        "User-Agent" to "claude-cli/2.1.280 (external, cli)",
+        "User-Agent" to "claude-cli/2.1.321 (external, cli)",
         "X-Stainless-Lang" to "js",
-        "X-Stainless-Package-Version" to "0.106.0",
+        "X-Stainless-Package-Version" to "0.128.0",
         "X-Stainless-OS" to "Linux",
         "X-Stainless-Arch" to "arm64",
         "X-Stainless-Runtime" to "node",
-        "X-Stainless-Runtime-Version" to "v24.18.0",
+        "X-Stainless-Runtime-Version" to "v26.12.1",
         "X-Stainless-Retry-Count" to "0",
         "X-Stainless-Timeout" to "600",
         "X-App" to "cli",

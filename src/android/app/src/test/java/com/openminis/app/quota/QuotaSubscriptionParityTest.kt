@@ -181,9 +181,9 @@ C2:
   bind subscription -> subject assumedSubjectWide
 C3:
   plan=- source=officialHeaders
-  pool model:opus kind=usageWindow label=model:opus verdict=- unlimited=false remaining=- windows=[7d/604800/0.95/1800400000]
+  pool model:opus kind=usageWindow label=Opus verdict=- unlimited=false remaining=- windows=[7d/604800/0.95/1800400000]
     status=low deciding=7d pct=95 figure=-
-  pool model:sonnet kind=usageWindow label=model:sonnet verdict=- unlimited=false remaining=- windows=[7d/604800/0.5/-]
+  pool model:sonnet kind=usageWindow label=Sonnet verdict=- unlimited=false remaining=- windows=[7d/604800/0.5/-]
     status=available deciding=7d pct=50 figure=-
   pool subscription kind=usageWindow label=Claude subscription verdict=warning unlimited=false remaining=- windows=[5h/18000/0.12/-]
     status=low deciding=5h pct=12 figure=-
@@ -192,9 +192,9 @@ C3:
   bind subscription -> subject assumedSubjectWide
 C4:
   plan=- source=providerDashboardAPI
-  pool model:opus kind=usageWindow label=model:opus verdict=- unlimited=false remaining=- windows=[7d/604800/0/-]
+  pool model:opus kind=usageWindow label=Opus verdict=- unlimited=false remaining=- windows=[7d/604800/0/-]
     status=available deciding=7d pct=0 figure=-
-  pool model:sonnet kind=usageWindow label=model:sonnet verdict=- unlimited=false remaining=- windows=[7d/604800/0.125/1800345600]
+  pool model:sonnet kind=usageWindow label=Sonnet verdict=- unlimited=false remaining=- windows=[7d/604800/0.125/1800345600]
     status=available deciding=7d pct=12.5 figure=-
   pool subscription kind=usageWindow label=Claude subscription verdict=- unlimited=false remaining=- windows=[5h/18000/0.07/1800010800,7d/604800/0.35/1800345600]
     status=available deciding=7d pct=35 figure=5h 7% / 7d 35%
@@ -232,7 +232,7 @@ C10:
   bind model:gpt-5.3-codex-spark -> model(gpt-5.3-codex-spark) explicitUpstream
 M1:
   plan=- source=providerDashboardAPI
-  pool model:opus kind=usageWindow label=model:opus verdict=- unlimited=false remaining=- windows=[7d/604800/0.2/-]
+  pool model:opus kind=usageWindow label=Opus verdict=- unlimited=false remaining=- windows=[7d/604800/0.2/-]
     status=available deciding=7d pct=20 figure=-
   pool subscription kind=usageWindow label=Claude subscription verdict=warning unlimited=false remaining=- windows=[5h/18000/0.81/1800010800,7d/604800/0.35/1800345600]
     status=low deciding=5h pct=81 figure=5h 81% / 7d 35%

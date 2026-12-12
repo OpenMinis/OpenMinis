@@ -71,7 +71,6 @@ import CryptoKit
 import Foundation
 import ImageIO
 import SQLite3
-import UIKit
 import os.log
 
 private let logger = AppLogger(category: "AIChatVM")
@@ -193,7 +192,10 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// finalizes as resumable — see runAgentLoop's tail — so the user gets
     /// an inline explanation + Resume affordance rather than an unbounded
     /// runaway. Mirrors Android ChatViewModel.MAX_AGENT_TURNS.
-    static let maxAgentTurns = 200
+    /// [FEAT-261020-17] 200 -> 500 on all three platforms. The single source
+    /// for the cap: sub-agent helpers and scheduled jobs use the same number
+    /// (HelperRunner.helperMaxTurns), and the stop message prints it.
+    static let maxAgentTurns = 500
     /// [T-chat-auto-compact-inloop] Max in-loop auto-compactions per single
     /// user turn. Beyond this the loop stops as exhausted rather than
     /// compacting endlessly (which would defeat the maxAgentTurns backstop).
@@ -362,7 +364,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         // trigger for the post-stop sync hold — let the held catch-up sync run
         // before the app suspends, instead of waiting out the 60s window.
         backgroundSyncHoldObserver = NotificationCenter.default.addObserver(
-            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
+            forName: AppLifecycle.didEnterBackground, object: nil, queue: .main
         ) { [weak self] _ in
             guard let self else { return }
             // [T-tool-bg-suspended-hint] Remember when we went to background so
@@ -378,7 +380,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         // hint. In-memory only; mirrors the BackgroundInterruptionTracker gate
         // (skip when enhanced background is already effective).
         bgHintForegroundObserver = NotificationCenter.default.addObserver(
-            forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main
+            forName: AppLifecycle.willEnterForeground, object: nil, queue: .main
         ) { [weak self] _ in
             guard let self else { return }
             Task { @MainActor in self.markLongBackgroundBrowserTasks() }
@@ -400,7 +402,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         // willEnterForeground only fires from background, missing the
         // inactive case entirely.
         snapshotForegroundObserver = NotificationCenter.default.addObserver(
-            forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
+            forName: AppLifecycle.didBecomeActive, object: nil, queue: .main
         ) { [weak self] _ in
             guard let self else { return }
             Task { @MainActor in
@@ -472,8 +474,12 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
 
         syncChangeObserver = NotificationCenter.default.addObserver(
             forName: .cloudSyncDidFetchChanges, object: nil, queue: .main
-        ) { [weak self] _ in
+        ) { [weak self] note in
             guard let self, let sid = self.sessionId else { return }
+            // [T-sync-reload-scope] Skip batches that did not touch this
+            // conversation's messages (provider entries, session files,
+            // other sessions). A post without scope info still reloads.
+            if !CloudSyncChangeScope.shouldReload(sessionId: sid, userInfo: note.userInfo) { return }
             // Only the foreground-visible VM reacts. ViewModelCache holds
             // every session the user has ever opened in this launch, and
             // each instance is a notification subscriber — without this
@@ -630,7 +636,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         // A media attachment preempted reply TTS — stop the System synthesizer
         // (cloud queue already stopped by the coordinator). Don't auto-resume.
         mediaPreemptCancellable = NotificationCenter.default
-            .publisher(for: AudioSessionCoordinator.replyTTSPreemptedNotification)
+            .publisher(for: AudioSessionPlatform.replyTTSPreemptedNotification)
             .sink { [weak self] _ in
                 guard let self else { return }
                 if self.speechSynthesizer.isSpeaking {
@@ -649,7 +655,13 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
             .sink { [weak self] enabled in
                 guard let self else { return }
                 self.objectWillChange.send()
-                if !enabled { self.stopSpeech() }
+                if !enabled {
+                    // [T-shortcut-speech-mode] Switching Read replies off is a
+                    // "be quiet now": a Shortcut's "on" must not keep reading
+                    // the rest of this turn after the user asked for silence.
+                    if self.turnSpeechOverride == .on { self.turnSpeechOverride = .auto }
+                    self.stopSpeech()
+                }
             }
     }
 
@@ -842,6 +854,12 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// spends it, and it survives Retry.
     var sentPastExtrapolatedLimitThisLoop = false
 
+    /// [FEAT-261027-13] Until when the composer's stop button ignores taps:
+    /// set by every send or queue (see StopTapGuard). Not published - the
+    /// send itself redraws the button, and the button schedules its own
+    /// redraw for the deadline.
+    var stopTapLockedUntil: Date?
+
     @Published var isProcessing = false {
         didSet {
             _deinitSnapshot = "isProcessing=\(isProcessing) session=\(sessionId ?? "nil") draft=\(draftId ?? "nil")"
@@ -869,7 +887,10 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                 // around the stall, so we can confirm whether the 0x8BADF00D
                 // watchdog lands inside _fillLayoutHole, SwiftUI Layout, or
                 // elsewhere — and correlate with the content being rendered.
+                // The logger snapshots UIKit text views; iOS only.
+                #if os(iOS)
                 StreamingHangLogger.shared.acquire(reason: "isProcessing=true session=\(sessionId ?? "nil")")
+                #endif
             } else if !isProcessing && oldValue {
                 // [T-ios-defer-icloud-sync-after-stop] Agent loop finished. Do
                 // NOT flush the deferred iCloud push or replay a pull reload now
@@ -878,7 +899,9 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                 // stay paused for the grace window, then a single catch-up sync
                 // runs on release (60s timer / leave session / background).
                 beginPostStopSyncHold()
+                #if os(iOS)
                 StreamingHangLogger.shared.release(reason: "isProcessing=false session=\(sessionId ?? "nil")")
+                #endif
                 // [T-p0-programmatic-prompt] A silent (programmatic) turn ends
                 // here whether it completed or was cancelled; never let the
                 // flag leak into the user's next manual send.
@@ -889,6 +912,13 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                 turnWasSilentProgrammatic = programmaticSilentTurn
                 programmaticSilentTurn = false
                 programmaticTurnOrigin = nil  // [T-user-ask]
+                // [T-shortcut-speech-mode] Same rule for the read-aloud choice;
+                // also forget choices of prompts withdrawn from the queue.
+                turnSpeechOverride = .auto
+                if !queuedSpeechOverrides.isEmpty {
+                    let live = Set(promptQueue.map(\.id))
+                    queuedSpeechOverrides = queuedSpeechOverrides.filter { live.contains($0.key) }
+                }
                 // [T-ios-context-usage-hint] Offer the usage line for this
                 // turn. Only for a turn the user started and let finish:
                 // a cancelled turn's usage is whatever call happened to be
@@ -981,7 +1011,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                 let inTransitionWindow = transitionSuspended
                 if !inTransitionWindow,
                    !streamingUIUpdatesSuspended,
-                   UIApplication.shared.applicationState == .active,
+                   AppLifecycle.isActive,
                    let sid = sessionId, Self.activeSessionId == sid {
                     retrySnapshotReloadSignal.send()
                 } else {
@@ -991,7 +1021,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                     let reason: String
                     if streamingUIUpdatesSuspended {
                         reason = "suspended"
-                    } else if UIApplication.shared.applicationState != .active {
+                    } else if !AppLifecycle.isActive {
                         reason = "backgrounded"
                     } else if let sid = sessionId, Self.activeSessionId != sid {
                         reason = "no subscriber (active=\(Self.activeSessionId?.prefix(8) ?? "nil"))"
@@ -1161,6 +1191,10 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     @Published var transientNotice: String?
 
     @Published var autoRetryAttempt: Int = 0
+    /// [FIX-261106-07] Attempts in the ladder now running (5 for a network
+    /// error, 2 for a server 5xx inside a group, 1 for a 429 retry), so the
+    /// pill shows "1/2" rather than a fixed "/5".
+    var autoRetryMax: Int = 0
     @Published var autoRetryCountdown: Int = 0
     /// [T-ios-empty-after-toolresult-reminder] Guards the one-shot
     /// `<system-reminder>` retry when the server returns an empty response
@@ -1204,6 +1238,12 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// (`ToolFoldPlanner.foldHorizon`). Kept here rather than in the list so a
     /// re-created chat view still knows them. Cleared when a loop starts/ends.
     var toolFoldSeparators: [UUID: Set<UUID>] = [:]
+    /// [FIX-261030-11] For a message this loop resumed (`runAgentLoop(resumingAt:)`):
+    /// how many blocks it had in the store then. The fold horizon never drops
+    /// below it (`ToolFoldPlanner.foldHorizon(blockIds:separators:resumedFloor:)`),
+    /// so the part written before a crash stays folded after the resume. Set
+    /// only on the resume path; cleared when a loop starts and when it ends.
+    var toolFoldResumedFloor: [UUID: Int] = [:]
     /// Fires with the message id after a request added to `toolFoldSeparators`.
     let toolFoldSeparatorSignal = PassthroughSubject<UUID, Never>()
     /// Content offset Y published on each scroll event (for debug jitter monitoring).
@@ -1283,15 +1323,20 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// [T-chat-auto-compact-opt-in] Global (cross-session) opt-in: when the
     /// context-capacity threshold fires, compact automatically instead of
     /// prompting — the same no-UI path shortcut sessions already use. Set
-    /// from the confirm dialog's "Compact & Enable Auto-Compact" button or
-    /// the "..." menu's Auto Compact toggle; persisted in UserDefaults so
-    /// future conversations inherit it.
-    @Published var autoCompactEnabled: Bool = UserDefaults.standard.bool(forKey: "autoCompactOnThreshold") {
+    /// from the confirm dialog's "Compact & Enable Auto-Compact" button, or
+    /// Settings > Appearance > Auto-Compact / minis-config chat.autoCompact
+    /// [FIX-261106-06]; persisted in UserDefaults so every conversation
+    /// shares it. Read from UserDefaults at send time (`autoCompactSetting`),
+    /// so switching it off in Settings applies to chats already open.
+    static let autoCompactKey = "autoCompactOnThreshold"
+    @Published var autoCompactEnabled: Bool = UserDefaults.standard.bool(forKey: AIChatViewModel.autoCompactKey) {
         didSet {
             guard autoCompactEnabled != oldValue else { return }
-            UserDefaults.standard.set(autoCompactEnabled, forKey: "autoCompactOnThreshold")
+            UserDefaults.standard.set(autoCompactEnabled, forKey: Self.autoCompactKey)
         }
     }
+    /// The current global setting, not this view model's copy from init.
+    var autoCompactSetting: Bool { UserDefaults.standard.bool(forKey: Self.autoCompactKey) }
     /// When true, shows a prompt telling user to start a new session or clear chat.
     @Published var showContextExhaustedPrompt = false
     /// Message text held back while the compact-before-send prompt is shown.
@@ -1476,10 +1521,6 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
 
     // MARK: - Private
 
-    /// Approximate current time string, rounded to the hour for cache stability.
-    var _cachedTimeString: String = ""
-    var _cachedTimeDate: Date = .distantPast
-
     /// Session ID for persistence integration. Set by the view on appear.
     var sessionId: String? {
         didSet {
@@ -1509,6 +1550,17 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// The draft ID assigned by the parent view (e.g. "__new__<UUID>").
     /// Included in `.sessionDidCreate` notification so the parent can correlate.
     var draftId: String?
+
+    /// [INV-261108-02] The draft's session creation in flight, if any. Callers
+    /// that arrive while it runs (another model-picker tap, a send, a skills
+    /// toggle) wait for it instead of creating a second session.
+    var ensureSessionInFlight: Task<String, Never>?
+
+    /// [INV-261108-02 round 3] A specific model the user picked on this draft
+    /// in the model picker. Applied by createInitialBinding when the session
+    /// is created (by the send); picking never creates the session itself.
+    /// A group pick goes to `initialGroupId` instead.
+    var draftModelSource: SessionModelSource?
 
     /// Source tag written to the session record on creation (e.g. "shortcut").
     var sessionSource: String?
@@ -1646,7 +1698,13 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         case debugRPC
     }
     var compactOrigin: CompactOrigin?
-    var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
+    var backgroundTaskID: BackgroundTaskIdentifier = .invalid
+    /// [T-la-finish-without-grant] The run's finite background task was given
+    /// up mid-run (a continued-processing task holds the app), so
+    /// `backgroundTaskID` is `.invalid` although the run still has to finish
+    /// its Live Activity and post its notification. Lets
+    /// `endBackgroundProcessing` through its "already ended" guard once.
+    var finishPendingWithoutGrant = false
 
     /// [T-ios-bgkeepalive-diag] Process-wide count of LIVE
     /// `beginBackgroundTask` grants, so crash diagnostics can report whether a
@@ -1700,11 +1758,28 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// conversation", which is the whole of what the card's Stop means for the
     /// parent. Cleared whenever a new turn begins.
     var delegationResultsMuted = false
+    /// [T-stop-scope] The last Stop was "Stop Current Turn Only": sub agents
+    /// and scheduled tasks were deliberately left running. While set,
+    /// `userDidCancel` no longer mutes sub agent results (they are what the
+    /// user chose to keep), and a wait-mode `subagent_task` whose turn was
+    /// cancelled moves its agent to the background instead of cancelling it.
+    /// Written by every `cancel()`; cleared when a new turn begins.
+    var stopKeepsBackgroundWork = false
     /// [T-p0-programmatic-prompt] True while the current turn was started by
     /// `submitProgrammaticPrompt(silent: true)`; suppresses the send and
     /// completion haptics for that turn only. Cleared on every
     /// isProcessing → false transition.
     var programmaticSilentTurn = false
+    /// [T-shortcut-speech-mode] Read-aloud choice of the prompt the current turn
+    /// is answering (OpenMinis#463). Set when a Shortcut's prompt starts a turn
+    /// or is taken off the queue, reset to `.auto` on every isProcessing → false
+    /// transition, so the next turn follows Read Replies again.
+    var turnSpeechOverride: TurnSpeechOverride = .auto
+    /// [T-shortcut-speech-mode] Choices of prompts still waiting in
+    /// `promptQueue`, by prompt id. Absent = `.auto`. Applied when the prompt is
+    /// delivered (`removeQueueTake`), not when it is queued, so a queued "off"
+    /// never silences the turn that is running at the time.
+    var queuedSpeechOverrides: [UUID: TurnSpeechOverride] = [:]
     /// [T-user-ask] Origin of a programmatic prompt that STARTED the current
     /// run (Shortcut / CLI / job) — such a run has no one to ask, so user_ask
     /// is not exposed. Cleared on every isProcessing → false transition.
@@ -1735,12 +1810,39 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// helper's wall-clock budget runs out: the loop then gives the child ONE
     /// more turn without tools to write its deliverable (see runAgentLoop).
     var helperWrapUpRequested = false
+    /// [FEAT-261028-04] The parent extended the budget after the wrap-up
+    /// was requested: the loop clears the request at the top of its next
+    /// turn and gives the tools back if the wrap-up turn already took them.
+    var helperWrapUpRevoked = false
+    /// [FEAT-261028-04] One-shot note about the time budget (the warning
+    /// shortly before it runs out, or an extension), appended to the child's
+    /// next request like the turn countdown. Request-only, never persisted.
+    var helperBudgetNotice: String?
     /// [T-subagent-timeout-reason] Set by HelperRunner right before it
     /// cancels this helper because the budget AND the wrap-up grace ran out.
     /// That `cancel()` also sets `userDidCancel`; this flag is what tells the
     /// runner's timeout stop apart from a real user / parent Stop when the
     /// ending is classified. Reset when the runner starts a run.
     var helperStoppedForTimeout = false
+    /// [FIX-261102-13] The clock, not a person, stopped this helper's tool for
+    /// the wrap-up turn. Decides the wording of the cancelled result.
+    var helperToolStopForBudget = false
+    /// [FIX-261107-22] Stream stalls in this helper's run (the stall watchdog
+    /// cut a request that went silent). Reset when the runner starts a run;
+    /// read when the ending is classified, so stalls are reported as stalls.
+    var helperStallCount = 0
+    /// [FIX-261107-22] The silence that counted as the last stall, in seconds.
+    var helperStallSeconds = 120
+    /// [FIX-261107-22] The "keep each tool call small" note went in with a
+    /// re-send after a stall; once per run is enough.
+    var helperStallHintSent = false
+    /// [FIX-261102-13] This run's loop has a model call open that is not the
+    /// wrap-up turn and has produced no text yet, so it may yet think past the
+    /// grace. The budget watcher cuts it when the patience ends.
+    var helperAwaitingModel = false
+    /// [FIX-261102-13] Agent loops still on the stack. `cancel()` clears
+    /// `isProcessing` at once; a tool that ignores the stop shows only here.
+    var helperActiveLoops = 0
     /// [T-subagent-termination] The loop sent this helper its one-shot
     /// closing request after a turn that ended with no text. Read by
     /// HelperRunner when it records how the run ended.
@@ -1866,6 +1968,14 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// grown since the last badge, i.e. this run genuinely produced a new
     /// completion. [T-ios-unread-dot-reappears]
     var lastBadgedAssistantTurnCount: Int = -1
+    /// [T-unread-dot-while-viewing] True while an AIChatView of this vm is
+    /// on screen (counted in its onAppear / onDisappear). Unlike
+    /// `activeSessionId`, it does not depend on which id spelling - draft or
+    /// real - the selection currently holds. A count, not a flag: when
+    /// SwiftUI replaces a view, the new one usually appears before the old one
+    /// disappears, and a flag would end up false while the chat is visible.
+    var chatOnScreenCount = 0
+    var isChatOnScreen: Bool { chatOnScreenCount > 0 }
 
     // MARK: - Slash Commands (stored state)
     // Method bodies live in AIChatViewModel+SlashCommands.swift; stored

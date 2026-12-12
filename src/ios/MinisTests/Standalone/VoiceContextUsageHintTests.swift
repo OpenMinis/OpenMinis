@@ -54,7 +54,7 @@ let bar = src("Views/Chat/ChatInputBar.swift")
 check("sources readable", !voice.isEmpty && !view.isEmpty && !bar.isEmpty)
 
 check("voice panel takes the hint as a parameter", voice.contains("    var contextUsageHint: ContextUsageHint? = nil"))
-check("AIChatView passes vm.contextUsageHint to the voice panel", view.contains("                    contextUsageHint: vm.contextUsageHint\n                )"))
+check("AIChatView passes vm.contextUsageHint to the voice panel", view.contains("                    contextUsageHint: vm.contextUsageHint,\n"))
 check("status line swaps to the usage text", voice.contains("if let hint = voiceUsageHint {\n            Text(Self.highlightedUsageLine(hint))"))
 check("…and otherwise shows stateLabel (follows viewModel.state on revert)", voice.contains("        } else {\n            Text(stateLabel)"))
 check("fixed window 3.5 s, debounce 0.4 s", voice.contains("static let usageHintDuration: TimeInterval = 3.5") && voice.contains("static let usageHintDebounce: TimeInterval = 0.4"))

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [T-port-sched-pill] Scheduled-task pill under the chat's top bar. Translations copied from iOS Localizable.xcstrings. -->
+<resources>
+    <string name="sched_pill_running">Đang chạy</string>
+    <string name="sched_pill_waiting">Đang chờ</string>
+    <string name="sched_pill_run_now">Chạy ngay</string>
+    <string name="sched_pill_hide">Ẩn bộ đếm ngược này</string>
+    <string name="sched_pill_cancel_all">Hủy tất cả tác vụ đã lên lịch</string>
+    <string name="sched_pill_cancel_all_title">Hủy tất cả tác vụ đã lên lịch?</string>
+    <string name="sched_pill_cancel_all_confirm">Hủy tất cả</string>
+    <string name="sched_pill_not_now">Để sau</string>
+    <string name="sched_pill_cancel_all_message">Mọi tác vụ còn được lên kế hoạch trong cuộc trò chuyện này sẽ bị hủy.</string>
+    <string name="sched_pill_a11y_title">Tác vụ đã lên lịch sắp tới</string>
+    <string name="sched_pill_a11y_running">Lần chạy đang diễn ra</string>
+    <string name="sched_pill_a11y_waiting">Đang chờ tác vụ khác hoàn tất</string>
+    <string name="sched_pill_a11y_upcoming_left">Lần chạy sắp tới · còn %1$d</string>
+    <string name="sched_pill_a11y_upcoming">Lần chạy sắp tới</string>
+    <string name="sched_pill_a11y_run_of">Lần chạy %1$d/%2$d</string>
+    <string name="sched_pill_a11y_run">Lần chạy %1$d</string>
+    <string name="sched_pill_a11y_next_in">Lần chạy tiếp theo sau %1$s</string>
+    <string name="sched_pill_a11y_more">+%1$d nữa</string>
+    <string name="sched_pill_a11y_hint">Mở chi tiết tác vụ</string>
+</resources>

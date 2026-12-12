@@ -8,7 +8,9 @@ struct OffloadPermissionSettingsView: View {
     @State private var correctionDataCleared = false
 
     var body: some View {
-        List {
+        PermissionsList {
+            // iOS background keep-alive; the Mac keeps running in the background.
+            #if os(iOS)
             Section("Background") {
                 NavigationLink {
                     EnhancedBackgroundSettingsView()
@@ -16,6 +18,7 @@ struct OffloadPermissionSettingsView: View {
                     Label("Background", systemImage: "location.circle.fill")
                 }
             }
+            #endif
 
             Section {
                 Toggle("Allow minis-config", isOn: $configGate.enabled)
@@ -90,8 +93,13 @@ struct OffloadPermissionSettingsView: View {
         }
     }
 
+    /// The Mac leaves out the commands it does not provide (HealthKit,
+    /// HomeKit, Clipboard: PLATFORM_DIFFS M-1); on iOS every tool is listed.
     private var settingsCommands: [OffloadCommandInfo] {
-        OffloadPermissionManager.allCommands.filter { $0.showInSettings }
+        OffloadPermissionManager.allCommands.filter {
+            $0.showInSettings
+                && PlatformCapabilities.current.state(String($0.name.dropFirst("apple-".count))) != .unavailable
+        }
     }
 }
 
@@ -109,15 +117,18 @@ private struct CommandPermissionRow: View {
     var body: some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
-                Text(command.displayLabel)
-                Text(command.description)
+                // [T-i18n-runtime-keys] These are String values, and
+                // Text(String) is shown verbatim - never looked up - so every
+                // language saw the English names although the catalog has them.
+                Text(AppLocalized(String.LocalizationValue(command.displayLabel)))
+                Text(AppLocalized(String.LocalizationValue(command.description)))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
             Spacer()
             Picker("", selection: $level) {
                 ForEach(OffloadPermissionLevel.allCases, id: \.self) { lvl in
-                    Text(lvl.displayName).tag(lvl)
+                    Text(AppLocalized(String.LocalizationValue(lvl.displayName))).tag(lvl)
                 }
             }
             .pickerStyle(.menu)
@@ -125,5 +136,19 @@ private struct CommandPermissionRow: View {
                 manager.setPermissionLevel(newValue, for: command.name)
             }
         }
+    }
+}
+
+/// iOS's List; a grouped Form on the Mac, where a List row cuts a section
+/// footer to one line whatever its text asks for (SETTINGS_PARITY #24).
+private struct PermissionsList<Content: View>: View {
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        #if os(macOS)
+        Form { content }.formStyle(.grouped)
+        #else
+        List { content }
+        #endif
     }
 }

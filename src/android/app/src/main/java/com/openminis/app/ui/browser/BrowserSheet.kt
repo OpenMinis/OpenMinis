@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.PhoneAndroid
@@ -51,6 +52,7 @@ import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -81,10 +83,6 @@ import com.openminis.app.browser.UserAgentProfile
 import com.openminis.app.ui.chat.StandardChatSheet
 import kotlinx.coroutines.launch
 import com.openminis.app.ui.components.DecorativeSpinner
-import com.openminis.app.ui.components.rememberDecorativeTick
-import com.openminis.app.ui.components.decorativePhase
-import com.openminis.app.ui.components.decorativePingPong
-import androidx.compose.ui.graphics.graphicsLayer
 
 /**
  * Bottom sheet presenting the browser tab pool with tab bar, URL bar,
@@ -108,7 +106,17 @@ fun BrowserSheet(
     val isLoading = selectedTab?.manager?.isLoading?.collectAsState()?.value ?: false
     val canGoBack = selectedTab?.manager?.canGoBack?.collectAsState()?.value ?: false
     val canGoForward = selectedTab?.manager?.canGoForward?.collectAsState()?.value ?: false
-    val isAgentBusy = tabPool.isAgentBusy
+    // [UI-261102-01 Android] Who drives: the agent, the user after Takeover,
+    // or (between the two) the agent finishing the action it was running.
+    val takeoverActive by tabPool.takeoverActive.collectAsState()
+    val actionsInFlight by tabPool.agentActionsInFlight.collectAsState()
+    val driver = BrowserDriver.of(tabPool.isAgentBusy, takeoverActive, actionsInFlight)
+    // The user's own browser controls are off while the agent drives or is
+    // still finishing its action; never both at once.
+    val isAgentBusy = driver.lockedForUser
+    // Closing the browser after a takeover hands it back (iOS UI-261020-03):
+    // nobody is left to press Hand Back, and the agent would wait 5 minutes.
+    DisposableEffect(tabPool) { onDispose { tabPool.handBackFromUI() } }
     // [ISS-033] The selected tab's own mode (set_user_agent can make it differ
     // from the default); the default only when no tab is open.
     val defaultProfile = tabPool.currentUserAgentProfile.collectAsState().value
@@ -120,6 +128,10 @@ fun BrowserSheet(
     // [T-android-browser-download-ux] Downloads panel + badge state.
     var showDownloads by remember { mutableStateOf(false) }
     val downloadEntries by tabPool.downloads.collectAsState()
+    // [FIX-261104-05 Android] The selected tab's page in BrowserFullScreen.
+    var fullScreen by remember { mutableStateOf(false) }
+    val canFullScreen = selectedTab != null && currentURL.isNotEmpty()
+    LaunchedEffect(canFullScreen) { if (!canFullScreen) fullScreen = false }
 
     val accent = MaterialTheme.colorScheme.primary
     val secondaryBg = MaterialTheme.colorScheme.surfaceContainer
@@ -236,7 +248,7 @@ fun BrowserSheet(
             ) {
                 Row(
                     modifier = Modifier
-                        .fillMaxWidth()
+                        .weight(1f)
                         .height(36.dp)
                         .background(tertiaryBg, RoundedCornerShape(10.dp))
                         .border(
@@ -297,6 +309,16 @@ fun BrowserSheet(
                         }
                     }
                 }
+                // [UI-261102-01 Android] Takeover / Hand Back beside the
+                // address field: nothing covers the page.
+                if (driver != BrowserDriver.USER_IDLE) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    BrowserTakeoverControl(
+                        driver = driver,
+                        onTakeover = { tabPool.takeOverFromUI() },
+                        onHandBack = { tabPool.handBackFromUI() },
+                    )
+                }
             }
 
             if (isLoading) {
@@ -314,7 +336,11 @@ fun BrowserSheet(
                     .fillMaxWidth()
                     .nestedScroll(webViewScrollGuard),
             ) {
-                if (selectedTab != null && currentURL.isNotEmpty()) {
+                if (fullScreen) {
+                    // [FIX-261104-05 Android] The WebView is in full screen;
+                    // one view cannot be in two places.
+                    Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface))
+                } else if (selectedTab != null && currentURL.isNotEmpty()) {
                     // Only mount the WebView once there's something to display.
                     // Mounting an empty WebView (no URL loaded) corrupts the
                     // OpenGL swap behavior for the hosting ModalBottomSheet —
@@ -325,6 +351,7 @@ fun BrowserSheet(
                     BrowserWebView(
                         webView = selectedTab.manager.webView,
                         modifier = Modifier.fillMaxSize(),
+                        manager = selectedTab.manager,
                     )
                 } else {
                     Box(
@@ -340,14 +367,8 @@ fun BrowserSheet(
                     }
                 }
 
-                if (isAgentBusy) {
-                    AgentBrowsingOverlay(
-                        accent = accent,
-                        // [T-android-browser-release-all-semantics] Takeover
-                        // hands the wheel to the user — the page they are
-                        // looking at must stay exactly as it is.
-                        onTakeover = { tabPool.releaseAllTabsToUser() },
-                    )
+                if (driver.lockedForUser && !fullScreen) {
+                    AgentDrivingFrame()
                 }
             }
 
@@ -418,7 +439,7 @@ fun BrowserSheet(
                     androidx.compose.material3.BadgedBox(
                         badge = {
                             if (badgeCount > 0) {
-                                androidx.compose.material3.Badge { Text("$badgeCount") }
+                                com.openminis.app.ui.components.CountBadge(badgeCount)
                             }
                         },
                     ) {
@@ -431,6 +452,12 @@ fun BrowserSheet(
                         )
                     }
                 }
+                ToolbarIcon(
+                    icon = Icons.Default.Fullscreen,
+                    contentDesc = stringResource(R.string.webapp_action_fullscreen),
+                    enabled = canFullScreen,
+                    onClick = { fullScreen = true },
+                )
                 if (isLoading) {
                     ToolbarIcon(
                         icon = Icons.Default.Close,
@@ -450,6 +477,24 @@ fun BrowserSheet(
                 }
             }
         }
+    }
+
+    if (fullScreen && selectedTab != null) {
+        BrowserFullScreen(
+            manager = selectedTab.manager,
+            onExit = { fullScreen = false },
+            overlay = {
+                if (driver.lockedForUser) AgentDrivingFrame()
+            },
+            controls = {
+                BrowserTakeoverControl(
+                    driver = driver,
+                    onTakeover = { tabPool.takeOverFromUI() },
+                    onHandBack = { tabPool.handBackFromUI() },
+                    onDark = true,
+                )
+            },
+        )
     }
 
     if (showDownloads) {
@@ -578,62 +623,6 @@ private fun BrowserAddressBarIcon(isLoading: Boolean, accent: Color) {
                 modifier = Modifier.size(22.dp),
                 strokeWidth = 1.5.dp,
                 periodMs = 1000,
-            )
-        }
-    }
-}
-
-/** Breathing-light overlay shown when the agent is controlling the browser. */
-@Composable
-private fun AgentBrowsingOverlay(accent: Color, onTakeover: () -> Unit) {
-    // [T-android-decorative-anim-perf] The breathing dot used to rebuild
-    // `accent.copy(alpha = …)` in composition every frame; now the alpha is
-    // a layer property read from the shared tick and the background colour
-    // is constant.
-    val tick = rememberDecorativeTick()
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.35f))
-            .clickable(enabled = false) {},
-        contentAlignment = Alignment.Center,
-    ) {
-        Row(
-            modifier = Modifier
-                .background(Color.Black.copy(alpha = 0.7f), CircleShape)
-                .padding(horizontal = 20.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .graphicsLayer {
-                        alpha = 0.3f + 0.7f * decorativePingPong(decorativePhase(tick.value, 3000))
-                    }
-                    .background(accent, CircleShape),
-            )
-            Spacer(Modifier.width(12.dp))
-            Text(
-                stringResource(R.string.browser_minis_browsing),
-                color = Color.White.copy(alpha = 0.9f),
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-            )
-            Spacer(Modifier.width(12.dp))
-            Box(
-                modifier = Modifier
-                    .width(1.dp)
-                    .height(14.dp)
-                    .background(Color.White.copy(alpha = 0.3f)),
-            )
-            Spacer(Modifier.width(12.dp))
-            Text(
-                stringResource(R.string.browser_takeover),
-                color = accent,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.clickable(onClick = onTakeover),
             )
         }
     }

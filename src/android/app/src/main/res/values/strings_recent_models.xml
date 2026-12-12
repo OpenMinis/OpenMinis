@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- [FEAT-261125-40] Model picker: the user's recent manual picks. -->
+    <string name="model_picker_recent_section">Recent Used</string>
+    <string name="model_picker_recent_show_more">Show %d More</string>
+    <string name="model_picker_recent_show_less">Show Less</string>
+</resources>

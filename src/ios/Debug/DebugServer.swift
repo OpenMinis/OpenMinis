@@ -81,6 +81,14 @@ final class DebugServer: @unchecked Sendable {
     /// and the EBADF branch in acceptLoop already breaks cleanly. Total cost is
     /// ~ms on the foreground transition — cheaper than risking a "dead but
     /// looks alive" socket again.
+    /// [FEAT-261030-03] 8321, or MINIS_DEBUG_PORT from the launch environment.
+    /// A Simulator shares the Mac's loopback, where 8321 can already be taken
+    /// (an iproxy to a device, a tunnel); the malloc-diagnostics runs launch
+    /// with SIMCTL_CHILD_MINIS_DEBUG_PORT set.
+    static var configuredPort: UInt16 {
+        ProcessInfo.processInfo.environment["MINIS_DEBUG_PORT"].flatMap { UInt16($0) } ?? 8321
+    }
+
     func restartIfDead(port: UInt16 = 8321) {
         if listenSocket >= 0 {
             print("[DebugServer] foreground transition — rebuilding listener on :\(port)")

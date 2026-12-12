@@ -45,8 +45,8 @@ class CodexRoutingHintAndTiersTest {
         assertTrue(src.contains(
             "codexRoutingHint(body.optString(\"model\"), body.optString(\"service_tier\")),\n            promptCacheKey = body.optString(\"prompt_cache_key\"),",
         ))
-        val build = src.substring(src.indexOf("internal suspend fun buildRequest(bodyStr: String, routingHint: String? = null, promptCacheKey: String? = null): Request {"))
-        val oauthStart = build.indexOf("if (isOAuth && !forceChatCompletions) {")
+        val build = src.substring(src.indexOf("internal suspend fun buildRequest("))
+        val oauthStart = build.indexOf("if (isCodexOAuth) {")
         val oauthEnd = build.indexOf("return builder.build()", oauthStart)
         val set = build.indexOf("routingHint?.let { builder.header(CODEX_ROUTING_HINT_HEADER, it) }")
         assertTrue("set inside the Codex OAuth branch", set in oauthStart until oauthEnd)
@@ -86,18 +86,19 @@ class CodexRoutingHintAndTiersTest {
     }
 
     @Test
-    fun `ultrafast is catalogue-declared or whitelisted, as on ios`() {
+    fun `the catalogue decides when it describes the model, else the whitelist`() {
         fun m(id: String, tiers: List<String>?) = LLMModel(id, id, "OpenAI", serviceTiers = tiers)
         val none = emptyList<String>()
         // Declared by the model's own entry: yes, even off the whitelist.
         assertTrue(SpeedTiers.supportsUltrafast(m("gpt-7", listOf("priority", "ultrafast")), none))
         // Declared by the account-wide list the last discovery recorded.
         assertTrue(SpeedTiers.supportsUltrafast(m("GPT-5.6-Sol", null), listOf("gpt-5.6-sol")))
-        // [T-android-ultrafast-align] The whitelist applies even when the catalogue
-        // described the model and left Ultrafast out (the account's catalogue lists
-        // only "priority" today, and Astra is still offered Ultrafast).
-        assertTrue(SpeedTiers.supportsUltrafast(m("gpt-6-astra", listOf("priority")), none))
-        assertTrue(SpeedTiers.supportsUltrafast(m("gpt-6-astra", null), none))
+        // [FIX-261118-02] A catalogue entry without "ultrafast" is final, even
+        // for a whitelisted id; the whitelist speaks only when nothing describes it.
+        assertFalse(SpeedTiers.supportsUltrafast(m("gpt-6.2-sol", listOf("priority")), none))
+        assertTrue(SpeedTiers.supportsUltrafast(m("gpt-6.2-sol", null), none))
+        assertFalse(SpeedTiers.supportsUltrafast(m("gpt-6-astra", listOf("priority")), none))
+        assertFalse(SpeedTiers.supportsUltrafast(m("gpt-6-astra", null), none))
         // Off the whitelist and not declared: no.
         assertFalse(SpeedTiers.supportsUltrafast(m("gpt-6.1-sol", emptyList()), none))
         assertFalse(SpeedTiers.supportsUltrafast(m("gpt-6.1-sol", listOf("priority")), none))
@@ -110,11 +111,12 @@ class CodexRoutingHintAndTiersTest {
         fun tier(model: LLMModel) = OpenAIProvider(apiKey = "k", model = model, basePath = "https://api.openai.com/v1", useResponsesAPI = true)
             .buildResponsesAPIBody(listOf(LLMMessage(LLMMessage.Role.USER, "hi")), null, 1024, false, emptyList())
             .optString("service_tier")
-        assertEquals("ultrafast", tier(LLMModel("gpt-6-astra", "A", "OpenAI", serviceTiers = listOf("priority"))))
+        assertEquals("priority", tier(LLMModel("gpt-6-astra", "A", "OpenAI", serviceTiers = listOf("priority"))))
         assertEquals("priority", tier(LLMModel("gpt-6.1-sol", "S", "OpenAI", serviceTiers = listOf("priority"))))
         assertEquals("ultrafast", tier(LLMModel("gpt-7", "7", "OpenAI", serviceTiers = listOf("priority", "ultrafast"))))
         assertEquals("ultrafast", tier(LLMModel("gpt-6-astra", "A", "OpenAI", serviceTiers = listOf("priority", "ultrafast"))))
-        assertEquals("ultrafast", tier(LLMModel("gpt-6-astra", "A", "OpenAI")))
+        assertEquals("priority", tier(LLMModel("gpt-6-astra", "A", "OpenAI")))
+        assertEquals("ultrafast", tier(LLMModel("gpt-6.2-sol", "S", "OpenAI")))
     }
 
     @Test

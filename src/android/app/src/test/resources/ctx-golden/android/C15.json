@@ -9,7 +9,7 @@
           },
           {
             "kind": "text",
-            "text": "<user-attached-files>\n  <file path=\"/var/minis/attachments/uploads/big.bin\" url=\"minis://attachments/uploads/big.bin\" size=\"67108864\" modified=\"2025-10-09T08:53:20Z\" />\n  <file path=\"/var/minis/attach\u2026[922 chars sha256:41075c571452]"
+            "text": "<user-attached-files>\n  <file path=\"/var/minis/attachments/uploads/big.bin\" url=\"minis://attachments/uploads/big.bin\" size=\"67108864\" modified=\"2025-10-09T08:53:20Z\" />\n  <file path=\"/var/minis/attach\u2026[990 chars sha256:de021ebb82e4]"
           }
         ],
         "role": "user"
@@ -24,7 +24,7 @@
           },
           {
             "kind": "text",
-            "text": "<user-attached-files>\n  <file path=\"/var/minis/attachments/uploads/big.bin\" url=\"minis://attachments/uploads/big.bin\" size=\"67108864\" modified=\"2025-10-09T08:53:20Z\" />\n  <file path=\"/var/minis/attach\u2026[922 chars sha256:41075c571452]"
+            "text": "<user-attached-files>\n  <file path=\"/var/minis/attachments/uploads/big.bin\" url=\"minis://attachments/uploads/big.bin\" size=\"67108864\" modified=\"2025-10-09T08:53:20Z\" />\n  <file path=\"/var/minis/attach\u2026[990 chars sha256:de021ebb82e4]"
           }
         ],
         "role": "user"
@@ -35,7 +35,7 @@
         "parts": [
           {
             "kind": "text",
-            "text": "More files<user-attached-files>\n  <file path=\"/var/minis/attachments/uploads/big.bin\" url=\"minis://attachments/uploads/big.bin\" size=\"67108864\" modified=\"2025-10-09T08:53:20Z\" />\n  <file path=\"/var/mi\u2026[932 chars sha256:b4b12b70edd4]"
+            "text": "More files<user-attached-files>\n  <file path=\"/var/minis/attachments/uploads/big.bin\" url=\"minis://attachments/uploads/big.bin\" size=\"67108864\" modified=\"2025-10-09T08:53:20Z\" />\n  <file path=\"/var/mi\u2026[1000 chars sha256:d11e878369e7]"
           }
         ],
         "role": "user"
@@ -46,7 +46,7 @@
         "parts": [
           {
             "kind": "text",
-            "text": "More files<user-attached-files>\n  <file path=\"/var/minis/attachments/uploads/big.bin\" url=\"minis://attachments/uploads/big.bin\" size=\"67108864\" modified=\"2025-10-09T08:53:20Z\" />\n  <file path=\"/var/mi\u2026[932 chars sha256:b4b12b70edd4]"
+            "text": "More files<user-attached-files>\n  <file path=\"/var/minis/attachments/uploads/big.bin\" url=\"minis://attachments/uploads/big.bin\" size=\"67108864\" modified=\"2025-10-09T08:53:20Z\" />\n  <file path=\"/var/mi\u2026[1000 chars sha256:d11e878369e7]"
           }
         ],
         "role": "user"
@@ -63,7 +63,7 @@
           },
           {
             "kind": "text",
-            "text": "<user-attached-files>\n  <file path=\"/var/minis/attachments/uploads/big.bin\" url=\"minis://attachments/uploads/big.bin\" size=\"67108864\" modified=\"2025-10-09T08:53:20Z\" />\n  <file path=\"/var/minis/attach\u2026[922 chars sha256:41075c571452]"
+            "text": "<user-attached-files>\n  <file path=\"/var/minis/attachments/uploads/big.bin\" url=\"minis://attachments/uploads/big.bin\" size=\"67108864\" modified=\"2025-10-09T08:53:20Z\" />\n  <file path=\"/var/minis/attach\u2026[990 chars sha256:de021ebb82e4]"
           }
         ],
         "role": "user"
@@ -78,7 +78,7 @@
           },
           {
             "kind": "text",
-            "text": "<user-attached-files>\n  <file path=\"/var/minis/attachments/uploads/big.bin\" url=\"minis://attachments/uploads/big.bin\" size=\"67108864\" modified=\"2025-10-09T08:53:20Z\" />\n  <file path=\"/var/minis/attach\u2026[922 chars sha256:41075c571452]"
+            "text": "<user-attached-files>\n  <file path=\"/var/minis/attachments/uploads/big.bin\" url=\"minis://attachments/uploads/big.bin\" size=\"67108864\" modified=\"2025-10-09T08:53:20Z\" />\n  <file path=\"/var/minis/attach\u2026[990 chars sha256:de021ebb82e4]"
           }
         ],
         "role": "user"
@@ -89,7 +89,7 @@
         "parts": [
           {
             "kind": "text",
-            "text": "More files<user-attached-files>\n  <file path=\"/var/minis/attachments/uploads/big.bin\" url=\"minis://attachments/uploads/big.bin\" size=\"67108864\" modified=\"2025-10-09T08:53:20Z\" />\n  <file path=\"/var/mi\u2026[932 chars sha256:b4b12b70edd4]"
+            "text": "More files<user-attached-files>\n  <file path=\"/var/minis/attachments/uploads/big.bin\" url=\"minis://attachments/uploads/big.bin\" size=\"67108864\" modified=\"2025-10-09T08:53:20Z\" />\n  <file path=\"/var/mi\u2026[1000 chars sha256:d11e878369e7]"
           }
         ],
         "role": "user"
@@ -100,7 +100,7 @@
         "parts": [
           {
             "kind": "text",
-            "text": "More files<user-attached-files>\n  <file path=\"/var/minis/attachments/uploads/big.bin\" url=\"minis://attachments/uploads/big.bin\" size=\"67108864\" modified=\"2025-10-09T08:53:20Z\" />\n  <file path=\"/var/mi\u2026[932 chars sha256:b4b12b70edd4]"
+            "text": "More files<user-attached-files>\n  <file path=\"/var/minis/attachments/uploads/big.bin\" url=\"minis://attachments/uploads/big.bin\" size=\"67108864\" modified=\"2025-10-09T08:53:20Z\" />\n  <file path=\"/var/mi\u2026[1000 chars sha256:d11e878369e7]"
           }
         ],
         "role": "user"

@@ -5,6 +5,73 @@ import WebKit
 
 private let storageLogger = AppLogger(category: "Storage")
 
+// BEGIN TemporaryFilesCleanup
+/// [T-storage-clear-temp] What "Clear Temporary Files" removes and keeps.
+///
+/// Two places hold temporary files, and neither was reachable from this page:
+///   * the app's own `tmp/` (the "Temporary Files" row): picker, paste and
+///     drop copies, share copies, browser screenshots, export and backup
+///     leftovers. Nothing sweeps it as a whole; iOS purges it only when it
+///     decides to.
+///   * the shell's `/tmp` (`Documents/alpine-rootfs/data/tmp`), which used to
+///     be counted inside "Shell Container" and is often gigabytes.
+enum TemporaryFilesCleanup {
+    /// Top-level names in the app's `tmp/` that are never removed:
+    /// `ishsock*` are the shell's AF_UNIX sockets (ISHKernel
+    /// setUpUnixSocketPrefix), deleting one breaks a guest server listening
+    /// on it; `skill-zip` is SkillZipPackager's cache, reused by sync.
+    static func isProtected(_ name: String) -> Bool {
+        name.hasPrefix("ishsock") || name == "skill-zip"
+    }
+
+    /// Names that belong to a backup or restore run (the same patterns
+    /// BackupExportJournal.sweepAbandoned matches).
+    static func isBackupArtifact(_ name: String, packageExtension: String) -> Bool {
+        ["minisbak-", "backup-", "restore-", "server-restore-"].contains(where: name.hasPrefix)
+            || name.hasSuffix("." + packageExtension)
+    }
+
+    /// While a backup or restore runs, its work files are in use. iCloud
+    /// backups stage under a bare UUID name, so besides the known patterns
+    /// anything touched in the last `recentWindow` is left alone as well.
+    static let recentWindow: TimeInterval = 10 * 60
+
+    /// Whether one top-level entry of the app's `tmp/` should be removed.
+    static func shouldRemove(name: String, isSocketOrPipe: Bool, modified: Date?,
+                             backupActive: Bool, packageExtension: String,
+                             now: Date = Date()) -> Bool {
+        if isProtected(name) || isSocketOrPipe { return false }
+        guard backupActive else { return true }
+        if isBackupArtifact(name, packageExtension: packageExtension) { return false }
+        if let modified, now.timeIntervalSince(modified) < recentWindow { return false }
+        return true
+    }
+
+    /// Run inside the guest, never as a host-side delete: fakefs keeps each
+    /// file's metadata in meta.db, and removing data/tmp/* behind its back
+    /// would leave inode rows pointing at nothing.
+    ///
+    /// Sockets and FIFOs are kept at any depth (a running server, tmux, a
+    /// proxy listens on them); directories are then removed only if empty,
+    /// so a directory still holding one survives. `-xdev` keeps it from
+    /// crossing into anything mounted under /tmp. `rmdir` failing on a
+    /// non-empty directory is expected, hence the trailing `true`.
+    ///
+    /// Every tool is busybox by absolute path, never looked up in PATH. On a
+    /// test iPhone 11 /usr/local/sbin held wrapper scripts named `find` and
+    /// `rm` (a replay mock) that answer `find … -exec rm` with exit 0 and
+    /// delete nothing: the clean-up reported success and freed 0 of 300 MB.
+    /// A user's own wrappers or aliases can shadow these the same way, and
+    /// /bin/busybox is part of every Alpine rootfs.
+    static let shellCommand =
+        "/bin/busybox find /tmp -xdev -mindepth 1 ! -type d ! -type s ! -type p -exec /bin/busybox rm -f {} + ; "
+        + "/bin/busybox find /tmp -xdev -mindepth 1 -depth -type d -exec /bin/busybox rmdir {} + 2>/dev/null ; true"
+
+    /// The guest's /tmp below the rootfs root, as the storage scan sees it.
+    static let shellTmpRelativePath = "alpine-rootfs/data/tmp"
+}
+// END TemporaryFilesCleanup
+
 class StorageManagementViewModel: ObservableObject {
     /// [T-child-delete-storage] A top-level session with its hidden agent
     /// children folded in (their ids, for cascading "clear files").
@@ -19,6 +86,9 @@ class StorageManagementViewModel: ObservableObject {
     }
 
     @Published var shellContainerSize: Int64 = 0
+    /// [T-storage-clear-temp] The guest's /tmp, split out of the shell
+    /// container so the user can see what "Clear Temporary Files" frees.
+    @Published var shellTemporarySize: Int64 = 0
     @Published var chatDatabaseSize: Int64 = 0
     @Published var logsAndCachesSize: Int64 = 0
     @Published var temporarySize: Int64 = 0
@@ -202,13 +272,147 @@ class StorageManagementViewModel: ObservableObject {
             modifiedSince: .distantPast)
         await Task.detached(priority: .userInitiated) {
             let fm = FileManager.default
-            let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            let caches = AppDirectories.caches
             let children = (try? fm.contentsOfDirectory(at: caches, includingPropertiesForKeys: nil)) ?? []
             for url in children where url.lastPathComponent.hasPrefix("com.openminis.app.") {
                 try? fm.removeItem(at: url)
             }
         }.value
         load()
+    }
+
+    // MARK: - Temporary files ([T-storage-clear-temp])
+
+    /// What `clearTemporaryFiles` did.
+    struct TemporaryCleanupResult: Equatable {
+        enum ShellOutcome: Equatable {
+            /// The shell's /tmp was cleaned (possibly freeing nothing).
+            case cleaned
+            /// The shell has not booted this launch, so nothing could run in
+            /// it; its /tmp is untouched.
+            case notRunning
+            /// The guest command could not start or timed out.
+            case failed
+        }
+        var freedBytes: Int64
+        /// App tmp/ entries kept on purpose (sockets, caches, a running backup).
+        var skippedCount: Int
+        /// App tmp/ entries whose removal failed.
+        var failedCount: Int
+        var shell: ShellOutcome
+    }
+
+    @Published var isClearingTemporaryFiles = false
+
+    /// Whether the app has a tmp/ of its own to count and clear. Not on an
+    /// unsandboxed Mac, whose temporary directory every app shares
+    /// (MacStorageSupport.ownsTemporaryDirectory).
+    static var hasAppTemporaryDirectory: Bool {
+        #if os(macOS)
+        MacStorageSupport.ownsTemporaryDirectory
+        #else
+        true
+        #endif
+    }
+
+    private var appTemporaryDirectory: URL? {
+        Self.hasAppTemporaryDirectory ? fm.temporaryDirectory : nil
+    }
+
+    /// Allocated bytes of one entry: a file's own size, a directory's
+    /// contents. Symlinks count as themselves, as in the full scan.
+    private func entrySize(_ url: URL) -> Int64 {
+        let v = try? url.resourceValues(forKeys: Set(Self.sizeKeys))
+        if v?.isDirectory == true, v?.isSymbolicLink != true {
+            return entries(under: url).reduce(0) { $0 + $1.size }
+        }
+        return allocatedSize(v)
+    }
+
+    /// Remove the app's tmp/ and the shell's /tmp, keeping what
+    /// `TemporaryFilesCleanup` protects. The user confirmed a warning that
+    /// files still in use may be removed, so there is no age filter outside
+    /// a running backup: a temporary file the user asked to clear but that
+    /// survives because it is "recent" would read as the button not working.
+    @MainActor
+    @discardableResult
+    func clearTemporaryFiles() async -> TemporaryCleanupResult? {
+        guard !isClearingTemporaryFiles, !isLoading else { return nil }
+        isClearingTemporaryFiles = true
+        defer { isClearingTemporaryFiles = false }
+
+        var backupActive = await BackupActivityLock.shared.isBusy
+            || BackupRunController.shared.isRunning
+        #if DEBUG
+        // ICloudBackupManager exists only in DEBUG builds
+        // (Agent/Sync/ICloudBackupManager.swift); Release has no iCloud backup to wait for.
+        backupActive = backupActive
+            || ICloudBackupManager.shared.isBackingUp
+            || ICloudBackupManager.shared.isRestoring
+        #endif
+        let shellBooted = ISHKernel.shared.isBooted
+        let shellTmpURL = RootfsManager.shared.dataPath.appendingPathComponent("tmp", isDirectory: true)
+
+        let started = Date()
+        let result = await Task.detached(priority: .userInitiated) { [weak self] () -> TemporaryCleanupResult in
+            var result = TemporaryCleanupResult(freedBytes: 0, skippedCount: 0, failedCount: 0, shell: .notRunning)
+            guard let self else { return result }
+
+            // ---- the app's tmp/ ----
+            let kids = self.appTemporaryDirectory.flatMap { tmp in try? self.fm.contentsOfDirectory(
+                at: tmp, includingPropertiesForKeys: [.contentModificationDateKey], options: []) } ?? []
+            for url in kids {
+                var st = stat()
+                let type = lstat(url.path, &st) == 0 ? st.st_mode & S_IFMT : 0
+                let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+                guard TemporaryFilesCleanup.shouldRemove(
+                    name: url.lastPathComponent,
+                    isSocketOrPipe: type == S_IFSOCK || type == S_IFIFO,
+                    modified: modified,
+                    backupActive: backupActive,
+                    packageExtension: BackupFormat.fileExtension
+                ) else {
+                    result.skippedCount += 1
+                    continue
+                }
+                let size = self.entrySize(url)
+                do {
+                    try self.fm.removeItem(at: url)
+                    result.freedBytes += size
+                } catch {
+                    result.failedCount += 1
+                    storageLogger.warning("📦 [Storage] temp clean: could not remove \(url.lastPathComponent): \(error.localizedDescription)")
+                }
+            }
+
+            // ---- the shell's /tmp, from inside the guest ----
+            guard shellBooted else { return result }
+            let before = self.entrySize(shellTmpURL)
+            let exec = ISHShellExecutor.executeCommandSync(
+                TemporaryFilesCleanup.shellCommand, timeout: 120, lineCallback: nil)
+            let after = self.entrySize(shellTmpURL)
+            result.freedBytes += max(0, before - after)
+            if exec.error != ISHShellExecutorError.none {
+                result.shell = .failed
+                storageLogger.error("📦 [Storage] temp clean: guest /tmp command failed error=\(exec.error.rawValue) exit=\(exec.exitCode) \(exec.errorOutput.suffix(300))")
+            } else if before > after {
+                result.shell = .cleaned
+            } else if after > 1 << 20 {
+                // A "success" that freed nothing from a non-trivial /tmp is
+                // not success: what is kept (sockets, FIFOs, the directories
+                // holding them) is near zero bytes. This is how the PATH
+                // wrapper case surfaced, so report it instead of "cleared".
+                result.shell = .failed
+                storageLogger.error("📦 [Storage] temp clean: guest /tmp command exited \(exec.exitCode) but freed nothing of \(after) bytes")
+            } else {
+                result.shell = .cleaned
+            }
+            return result
+        }.value
+
+        storageLogger.info("📦 [Storage] temp clean: freed \(result.freedBytes) bytes, skipped \(result.skippedCount), failed \(result.failedCount), shell \(result.shell), backupActive=\(backupActive), in \(Int(Date().timeIntervalSince(started) * 1000))ms")
+        await load().value
+        return result
     }
 
     /// [T-storage-session-cache] The page's `onAppear` entry: a full scan the
@@ -230,9 +434,9 @@ class StorageManagementViewModel: ObservableObject {
             guard let self else { return }
             let started = Date()
 
-            let libraryURL = self.fm.urls(for: .libraryDirectory, in: .userDomainMask).first!
-            let documentsURL = self.fm.urls(for: .documentDirectory, in: .userDomainMask).first!
-            let tmpURL = self.fm.temporaryDirectory
+            let libraryURL = AppDirectories.library
+            let documentsURL = AppDirectories.documents
+            let tmpURL = self.appTemporaryDirectory
 
             let chatSessions = await ChatStore.shared.listSessions()
             let sessionIds = Set(chatSessions.map(\.id))
@@ -242,6 +446,7 @@ class StorageManagementViewModel: ObservableObject {
                 chatSessions.compactMap { s in s.parentSessionId.flatMap { p in p.isEmpty ? nil : (s.id, p) } })
 
             var shell: Int64 = 0
+            var shellTmp: Int64 = 0
             var staleRootfs: Int64 = 0
             var db: Int64 = 0
             var logsCaches: Int64 = 0
@@ -256,9 +461,12 @@ class StorageManagementViewModel: ObservableObject {
             // tree RootfsManager could neither delete nor reuse and moved aside.
             // Each occurrence leaves a full rootfs copy behind, so it gets its own
             // line rather than being folded into "other".
+            let shellTmpPrefix = TemporaryFilesCleanup.shellTmpRelativePath + "/"
             for (rel, size) in self.entries(under: documentsURL) {
                 total += size
-                if rel.hasPrefix("alpine-rootfs/") || rel == "alpine-rootfs" {
+                if rel.hasPrefix(shellTmpPrefix) {
+                    shellTmp += size
+                } else if rel.hasPrefix("alpine-rootfs/") || rel == "alpine-rootfs" {
                     shell += size
                 } else if rel.hasPrefix(".alpine-rootfs-broken-") {
                     staleRootfs += size
@@ -298,10 +506,20 @@ class StorageManagementViewModel: ObservableObject {
             }
 
             // ---- tmp ----------------------------------------------------------
-            for (_, size) in self.entries(under: tmpURL) {
+            for (_, size) in tmpURL.map(self.entries(under:)) ?? [] {
                 total += size
                 tmpTotal += size
             }
+
+            #if os(macOS)
+            // ---- the Mac's caches and the data root's other folders ----------
+            for root in MacStorageSupport.extraDataRoots {
+                for (_, size) in self.entries(under: root.url) {
+                    total += size
+                    if root.isCaches { logsCaches += size }
+                }
+            }
+            #endif
 
             // Rows: top-level sessions only; each carries its own files plus
             // every descendant's. The global total below still sums raw
@@ -322,7 +540,7 @@ class StorageManagementViewModel: ObservableObject {
             let ledger = SessionStorageLedger(rows: rows, directoryBytes: minisSizes)
 
             let sessionsTotal = minisSizes.values.reduce(0, +)
-            let classified = shell + staleRootfs + db + logsCaches + tmpTotal + orphaned + sharedData + sessionsTotal
+            let classified = shell + shellTmp + staleRootfs + db + logsCaches + tmpTotal + orphaned + sharedData + sessionsTotal
             // Residual, never negative: a file counted into two buckets would
             // otherwise render as a nonsensical negative "Other".
             let other = max(0, total - classified)
@@ -330,7 +548,7 @@ class StorageManagementViewModel: ObservableObject {
             // Snapshot into immutable bindings before the hop. Capturing the
             // accumulator `var`s directly is an error under the Swift 6 language
             // mode, and the values are final at this point anyway.
-            let finalShell = shell, finalStale = staleRootfs, finalDB = db
+            let finalShell = shell, finalShellTmp = shellTmp, finalStale = staleRootfs, finalDB = db
             let finalLogs = logsCaches, finalTmp = tmpTotal, finalOrphaned = orphaned
             let finalShared = sharedData
             let finalTotal = total
@@ -338,6 +556,7 @@ class StorageManagementViewModel: ObservableObject {
 
             await MainActor.run {
                 self.shellContainerSize = finalShell
+                self.shellTemporarySize = finalShellTmp
                 self.staleRootfsSize = finalStale
                 self.chatDatabaseSize = finalDB
                 self.logsAndCachesSize = finalLogs
@@ -355,7 +574,7 @@ class StorageManagementViewModel: ObservableObject {
     // MARK: - Session actions ([T-storage-session-cache])
 
     private var minisBaseURL: URL {
-        fm.urls(for: .libraryDirectory, in: .userDomainMask)[0]
+        AppDirectories.library
             .appendingPathComponent("MinisChat/minis", isDirectory: true)
     }
 
@@ -368,7 +587,7 @@ class StorageManagementViewModel: ObservableObject {
 
     /// minis.db with its -wal / -shm siblings, as the full scan buckets it.
     private func databaseSize() -> Int64 {
-        let dir = fm.urls(for: .libraryDirectory, in: .userDomainMask)[0]
+        let dir = AppDirectories.library
             .appendingPathComponent("MinisChat", isDirectory: true)
         let files = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: Self.sizeKeys)) ?? []
         return files.filter { $0.lastPathComponent.hasPrefix("minis.db") }
@@ -399,7 +618,11 @@ class StorageManagementViewModel: ObservableObject {
         case .delete:
             // The sidebar's delete funnel: stop agents and drop in-memory
             // state, then the store removes rows, children and directories.
+            #if os(macOS)
+            await MacStorageSupport.tearDownForDeletion(Set(ids))
+            #else
             await ContentView.tearDownForDeletion(Set(ids))
+            #endif
             for id in ids { await ChatStore.shared.deleteSession(id) }
             // With descendants: an agent child can be the open conversation too.
             NotificationCenter.default.post(name: .sessionsDeletedElsewhere, object: nil, userInfo: ["ids": directories])
@@ -555,6 +778,9 @@ struct StorageManagementView: View {
     @State private var showCleanOrphansConfirmation = false
     @State private var orphanPreview: StorageManagementViewModel.OrphanPreview?
     @State private var orphanCleanupResult: StorageManagementViewModel.OrphanCleanupResult?
+    // [T-storage-clear-temp]
+    @State private var showClearTempConfirmation = false
+    @State private var tempCleanupResult: StorageManagementViewModel.TemporaryCleanupResult?
 
     /// A clear/delete waiting for its confirmation.
     struct PendingSessionAction: Identifiable {
@@ -568,7 +794,7 @@ struct StorageManagementView: View {
     /// clean-up. They hang here and not on `storageContent`'s own chain: with
     /// five alerts on one expression the type checker gave up on it.
     var body: some View {
-        storageContent
+        temporaryCleanupAlerts
             .alert("Clean Up Orphaned Session Files?", isPresented: $showCleanOrphansConfirmation) {
                 Button("Clean Up", role: .destructive) {
                     Task { orphanCleanupResult = await vm.cleanOrphanedSessions() }
@@ -587,14 +813,62 @@ struct StorageManagementView: View {
             }
     }
 
+    /// [T-storage-clear-temp] The two alerts of "Clear Temporary Files", on
+    /// their own layer for the same type-checker reason as the orphan ones.
+    private var temporaryCleanupAlerts: some View {
+        storageContent
+            .alert("Clear Temporary Files?", isPresented: $showClearTempConfirmation) {
+                Button("Clear", role: .destructive) {
+                    Task { tempCleanupResult = await vm.clearTemporaryFiles() }
+                }
+                Button("Cancel", role: .cancel) { }
+            } message: {
+                Text("Some temporary files may still be in use. Clearing them can disrupt tasks that are running, such as background services, proxies, logs being written, and backups, exports or shares in progress. Stop those tasks first if you can.")
+            }
+            .alert(tempCleanupResult.map(tempResultTitle) ?? "", isPresented: Binding(
+                get: { tempCleanupResult != nil },
+                set: { if !$0 { tempCleanupResult = nil } }
+            ), presenting: tempCleanupResult) { _ in
+                Button("OK", role: .cancel) { }
+            } message: { result in
+                Text(tempResultMessage(result))
+            }
+    }
+
+    private func tempResultTitle(_ result: StorageManagementViewModel.TemporaryCleanupResult) -> String {
+        AppLocalized("Freed \(vm.format(result.freedBytes))")
+    }
+
+    private func tempResultMessage(_ result: StorageManagementViewModel.TemporaryCleanupResult) -> String {
+        var lines: [String] = []
+        switch result.shell {
+        case .cleaned:
+            break
+        case .notRunning:
+            lines.append(AppLocalized("The Shell Container is not running yet, so its temporary files were not cleared. Open the terminal once, then try again."))
+        case .failed:
+            lines.append(AppLocalized("The Shell Container's temporary files could not be cleared. Try again later."))
+        }
+        if result.failedCount > 0 {
+            lines.append(AppLocalized("\(result.failedCount) items could not be removed."))
+        }
+        if result.skippedCount > 0 {
+            lines.append(AppLocalized("\(result.skippedCount) items still in use were kept."))
+        }
+        return lines.isEmpty ? AppLocalized("Temporary files were cleared.") : lines.joined(separator: "\n\n")
+    }
+
     private var storageContent: some View {
-        List {
+        SettingsList {
             Section {
                 storageRow(icon: "terminal", color: .gray, label: "Shell Container", value: vm.format(vm.shellContainerSize))
+                storageRow(icon: "clock.arrow.circlepath", color: .gray, label: "Shell Temporary Files", value: vm.format(vm.shellTemporarySize))
                 storageRow(icon: "cylinder", color: .blue, label: "Chat Database", value: vm.format(vm.chatDatabaseSize))
                 storageRow(icon: "doc", color: .indigo, label: "Session Files", value: vm.format(vm.totalSessionSize))
                 storageRow(icon: "doc.text", color: .orange, label: "Logs & Caches", value: vm.format(vm.logsAndCachesSize))
-                storageRow(icon: "clock", color: .teal, label: "Temporary Files", value: vm.format(vm.temporarySize))
+                if StorageManagementViewModel.hasAppTemporaryDirectory {
+                    storageRow(icon: "clock", color: .teal, label: "Temporary Files", value: vm.format(vm.temporarySize))
+                }
                 conditionalOverviewRows
                 storageRow(icon: "ellipsis", color: .gray, label: "Other", value: vm.format(vm.otherSize))
                 HStack {
@@ -607,7 +881,11 @@ struct StorageManagementView: View {
             } header: {
                 Text("Overview")
             } footer: {
+                #if os(macOS)
+                Text("Total is the space Minis's data takes up on this Mac. \"Other\" covers everything not itemized above, so the categories always add up to the total.")
+                #else
                 Text("Total is the app's full container size and should match the figure iOS Settings shows for Minis. \"Other\" covers everything not itemized above, so the categories always add up to the total.")
+                #endif
             }
 
             // [T-storage-clear-logs-caches]
@@ -628,6 +906,30 @@ struct StorageManagementView: View {
                 .disabled(vm.isClearingLogsAndCaches)
             } footer: {
                 Text("Deletes all logs, including crash reports, and cached data such as model lists and web page caches. Logs older than 15 days are also deleted automatically. Chats, files and settings are not affected.")
+            }
+
+            // [T-storage-clear-temp]
+            Section {
+                Button(role: .destructive) {
+                    showClearTempConfirmation = true
+                } label: {
+                    HStack {
+                        if vm.isClearingTemporaryFiles {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("Clearing…")
+                        } else {
+                            Label("Clear Temporary Files", systemImage: "trash")
+                        }
+                    }
+                }
+                .disabled(vm.isClearingTemporaryFiles || vm.isLoading)
+            } footer: {
+                if StorageManagementViewModel.hasAppTemporaryDirectory {
+                    Text("Deletes the app's temporary files and the files in the Shell Container's /tmp. Sockets used by running programs are kept. Chats, files and settings are not affected.")
+                } else {
+                    Text("Deletes the files in the Shell Container's /tmp. Sockets used by running programs are kept. Chats, files and settings are not affected.")
+                }
             }
 
             orphanCleanupSection
@@ -656,10 +958,23 @@ struct StorageManagementView: View {
         // the whole container. Pull to refresh forces a full rescan.
         .onAppear { vm.loadIfNeeded() }
         .refreshable {
-            guard !isSelecting, vm.processingIds.isEmpty, !vm.isCleaningOrphans else { return }
+            guard !isSelecting, vm.processingIds.isEmpty, !vm.isCleaningOrphans, !vm.isClearingTemporaryFiles else { return }
             await vm.load().value
         }
         .toolbar {
+            #if os(macOS)
+            // No pull to refresh on the Mac.
+            ToolbarItem(placement: .automatic) {
+                Button {
+                    guard !isSelecting, vm.processingIds.isEmpty, !vm.isCleaningOrphans, !vm.isClearingTemporaryFiles else { return }
+                    vm.load()
+                } label: {
+                    Label("Refresh", systemImage: "arrow.clockwise")
+                }
+                .keyboardShortcut("r", modifiers: .command)
+                .disabled(vm.isLoading)
+            }
+            #endif
             ToolbarItem(placement: .navigationBarTrailing) {
                 if isSelecting || (!vm.isLoading && !vm.sessions.isEmpty) {
                     Button(isSelecting ? AppLocalized("Done") : AppLocalized("Select")) {
@@ -808,6 +1123,22 @@ struct StorageManagementView: View {
                 sessionLabel(session, busy: busy)
             }
             .disabled(busy)
+            #if os(macOS)
+            // The Mac's row menu; a grouped form has no swipe actions.
+            .contextMenu {
+                Button {
+                    confirm(.clearFiles, [session.id])
+                } label: {
+                    Label("Clear Files", systemImage: "xmark.bin")
+                }
+                .disabled(session.totalSize == 0)
+                Button(role: .destructive) {
+                    confirm(.delete, [session.id])
+                } label: {
+                    Label("Delete", systemImage: "trash")
+                }
+            }
+            #else
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                 // Not `role: .destructive`: that animates the row away before
                 // the confirmation is answered.
@@ -825,6 +1156,7 @@ struct StorageManagementView: View {
                 .tint(.orange)
                 .disabled(session.totalSize == 0)
             }
+            #endif
         }
     }
 
@@ -1000,17 +1332,29 @@ struct SessionStorageDetailView: View {
     }()
 
     private var minisURL: URL {
-        let lib = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first!
-        return lib.appendingPathComponent("MinisChat/minis/\(session.id)", isDirectory: true)
+        AppDirectories.library.appendingPathComponent("MinisChat/minis/\(session.id)", isDirectory: true)
     }
 
     private var totalFileSize: Int64 { currentMinisSize }
     private var hasFiles: Bool { totalFileSize > 0 }
 
     var body: some View {
-        List {
+        SettingsList {
             Section("Minis Files") {
                 if currentMinisSize > 0 {
+                    #if os(macOS)
+                    // Until the file browser is on the Mac (SETTINGS_PARITY #14a).
+                    Button {
+                        MacStorageSupport.showInFinder(minisURL)
+                    } label: {
+                        HStack {
+                            Label("Show in Finder", systemImage: "folder")
+                            Spacer()
+                            Text(formatter.string(fromByteCount: currentMinisSize))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    #else
                     NavigationLink {
                         FileBrowserView(rootPath: minisURL)
                     } label: {
@@ -1021,6 +1365,7 @@ struct SessionStorageDetailView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
+                    #endif
                 } else {
                     Text("No minis files")
                         .foregroundStyle(.secondary)

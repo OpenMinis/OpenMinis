@@ -27,6 +27,7 @@ extension AIChatViewModel {
     func updateMentionMenuState() {
         // Never show alongside the slash menu.
         if showSlashMenu {
+            mentionAnchor = -1
             if showMentionMenu {
                 mentionPickerLogger.info("[MentionPicker] event=dismiss reason=slashMenuOpen show=true→false")
                 dismissMentionMenu()
@@ -63,6 +64,7 @@ extension AIChatViewModel {
         }
 
         guard anchor >= 0 else {
+            mentionAnchor = -1
             // Logging the "text has @ but no anchor found" branch is
             // diagnostically useful for the "why didn't the menu open"
             // report, but if it fires on every keystroke for a message
@@ -138,14 +140,18 @@ extension AIChatViewModel {
                         let waitMs = Int(Date().timeIntervalSince(waitStart) * 1000)
                         let stillScanning = FileMentionIndex.shared.isScanning
                         let nowEntries = FileMentionIndex.shared.entries.count
-                        // Preserve original guard semantics: `mentionAnchor` is
-                        // a non-optional Int initialized to -1, so the original
-                        // `!= nil` check was always true. We log when the @
-                        // context drifted (anchor differs from the trigger we
-                        // recorded) but still set show=true to match prior
-                        // behavior exactly — this commit is diagnostic-only.
+                        // A drift to another live `@` (anchor moved but still
+                        // valid) is only logged and still presents; a vanished
+                        // anchor (-1) does not present - see the guard below.
                         if self.mentionAnchor != deferredAnchor {
                             mentionPickerLogger.info("[MentionPicker] event=deferredAnchorDrift waitMs=\(waitMs) anchorChanged from=\(deferredAnchor) to=\(self.mentionAnchor) stillScanning=\(stillScanning) entries=\(nowEntries)")
+                        }
+                        // [T-ios-mention-select-range] The `@` went away during
+                        // the wait (deleted, composer cleared): opening now
+                        // would show a menu bound to a stale anchor.
+                        guard self.mentionAnchor >= 0 else {
+                            mentionPickerLogger.info("[MentionPicker] event=presentDeferredSkipped reason=anchorGone waitMs=\(waitMs)")
+                            return
                         }
                         self.showMentionMenu = true
                         mentionPickerLogger.info("[MentionPicker] event=presentDeferred waitMs=\(waitMs) stillScanning=\(stillScanning) entries=\(nowEntries)")
@@ -220,8 +226,33 @@ extension AIChatViewModel {
     /// Leaves a trailing space so the user can keep typing.
     func selectMention(_ entry: FileMentionEntry) {
         guard mentionAnchor >= 0 else { return }
-        let nsText = inputText as NSString
-        let anchor = min(mentionAnchor, nsText.length)
+        // [T-ios-mention-select-range] The anchor can be stale (the `@` was
+        // deleted while the menu was opening); never build a range from it
+        // blindly - that raised NSRangeException in 1.16(3).
+        guard let insertion = MentionInsertion.replace(text: inputText, anchor: mentionAnchor, path: entry.linuxPath) else {
+            mentionPickerLogger.info("[MentionPicker] event=selectStaleAnchor anchor=\(self.mentionAnchor) inputLen=\((self.inputText as NSString).length)")
+            dismissMentionMenu()
+            return
+        }
+        mentionPickerLogger.info("[MentionPicker] event=select basename=\(entry.basename) pathLen=\((entry.linuxPath as NSString).length) candidatesAtSelect=\(self.filteredMentionEntries.count)")
+        // Dismiss *before* text mutation so `updateMentionMenuState` in the
+        // didSet doesn't re-open on the fresh input.
+        dismissMentionMenu()
+        inputText = insertion.text
+        pendingCaret = insertion.caret
+    }
+
+}
+
+// BEGIN MentionInsertion
+/// Replaces the `@<token>` starting at `anchor` (a UTF-16 offset) with
+/// `@<path> `. Returns nil when `anchor` is out of range or no longer sits on
+/// an `@`, so a stale anchor can neither crash nor overwrite other text.
+enum MentionInsertion {
+    static func replace(text: String, anchor: Int, path: String) -> (text: String, caret: Int)? {
+        let nsText = text as NSString
+        guard anchor >= 0, anchor < nsText.length,
+              nsText.character(at: anchor) == UInt16(UnicodeScalar("@").value) else { return nil }
         // Replacement span: from `@` up to the next whitespace (or end).
         var endOffset = anchor + 1
         while endOffset < nsText.length {
@@ -229,18 +260,12 @@ extension AIChatViewModel {
             if let s = UnicodeScalar(ch), CharacterSet.whitespacesAndNewlines.contains(s) { break }
             endOffset += 1
         }
-        let replacement = "@\(entry.linuxPath) "
+        let replacement = "@\(path) "
         let newText = nsText.replacingCharacters(
             in: NSRange(location: anchor, length: endOffset - anchor),
             with: replacement
         )
-        let newCaret = anchor + (replacement as NSString).length
-        mentionPickerLogger.info("[MentionPicker] event=select basename=\(entry.basename) pathLen=\((entry.linuxPath as NSString).length) candidatesAtSelect=\(self.filteredMentionEntries.count)")
-        // Dismiss *before* text mutation so `updateMentionMenuState` in the
-        // didSet doesn't re-open on the fresh input.
-        dismissMentionMenu()
-        inputText = newText
-        pendingCaret = newCaret
+        return (newText, anchor + (replacement as NSString).length)
     }
-
 }
+// END MentionInsertion

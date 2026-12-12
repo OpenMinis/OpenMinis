@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="retry_badge_a11y">再試行中、%2$d 回中 %1$d 回目。タップして再試行を表示します。</string>
+    <string name="retry_sheet_title">自動再試行</string>
+    <string name="retry_sheet_subtitle">このタスク中に再試行されたリクエストです。返信が終わると一覧は消去されます。</string>
+    <string name="retry_sheet_empty">このタスクでは再試行していません。</string>
+    <string name="retry_record_title">再試行 %1$d / %2$d</string>
+    <string name="retry_record_error">エラー: %1$s</string>
+    <string name="retry_record_model">モデル: %1$s</string>
+    <string name="retry_record_endpoint">エンドポイント: %1$s</string>
+    <string name="retry_record_delay">再試行まで %1$d 秒待機</string>
+    <string name="retry_record_switched">前回の再試行とは別のモデル</string>
+</resources>

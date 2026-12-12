@@ -442,6 +442,7 @@ class CompactToolPairingTest {
         // [B02] Chat Completions tool ids go out through the per-request wire map.
         assertTrue(oai.contains("put(\"id\", wireIds.idFor(tu.id))"))
         assertTrue(oai.contains("put(\"tool_call_id\", wireIds.idFor(tr.id))"))
-        assertTrue(oai.contains("put(\"call_id\", capResponsesId(callId))"))
+        // [FIX-261102-10] So do Responses ids; the 64-char cap is ResponsesWireIds.isLegalCallId.
+        assertTrue(oai.contains("put(\"call_id\", wireIds.callId(callId))"))
     }
 }

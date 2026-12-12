@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="retry_badge_a11y">กำลังลองใหม่ ครั้งที่ %1$d จาก %2$d แตะเพื่อดูการลองใหม่</string>
+    <string name="retry_sheet_title">ลองใหม่อัตโนมัติ</string>
+    <string name="retry_sheet_subtitle">คำขอที่ลองใหม่ระหว่างงานนี้ รายการจะถูกล้างเมื่อคำตอบสิ้นสุด</string>
+    <string name="retry_sheet_empty">ไม่มีการลองใหม่ในงานนี้</string>
+    <string name="retry_record_title">ลองใหม่ครั้งที่ %1$d จาก %2$d</string>
+    <string name="retry_record_error">ข้อผิดพลาด: %1$s</string>
+    <string name="retry_record_model">โมเดล: %1$s</string>
+    <string name="retry_record_endpoint">เอนด์พอยต์: %1$s</string>
+    <string name="retry_record_delay">รอ %1$d วินาทีก่อนลองใหม่</string>
+    <string name="retry_record_switched">เป็นโมเดลที่ต่างจากการลองใหม่ครั้งก่อน</string>
+</resources>

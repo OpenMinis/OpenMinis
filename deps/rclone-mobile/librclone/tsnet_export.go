@@ -67,6 +67,15 @@ func MinisTsSetDefaultRouteInterface(ifName *C.char) {
 	tsnet.SetDefaultRouteInterface(C.GoString(ifName))
 }
 
+// MinisTsSetControlURL sets the coordination server for the next
+// MinisTsStart ("" = Tailscale's own; FEAT-261108-01). Only https URLs are
+// accepted; the error says why a value was refused.
+//
+//export MinisTsSetControlURL
+func MinisTsSetControlURL(controlURL *C.char) *C.char {
+	return tsResult("", tsnet.SetControlURL(C.GoString(controlURL)))
+}
+
 // MinisTsStart starts the node. authKey may be empty (interactive login; the
 // AuthURL then shows up in MinisTsStatus).
 //

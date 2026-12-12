@@ -127,10 +127,19 @@ extension ContentView {
                 isSelecting = true
                 selectedIds = [sid]
                 scrollToId = sid
+            case .markRead(let sid):
+                SessionBadgeStore.shared.markRead(sid)
+            case .markUnread(let sid):
+                SessionBadgeStore.shared.markUnread(sid)
             case .moveToFolder(let sid):
                 let filed = sessions.first(where: { $0.id == sid })?.isFiled ?? false
                 folderPickerRequest = FolderPickerRequest(
                     sessionIds: [sid], fromMultiSelect: false, anyFiled: filed)
+            case .removeFromFolder(let sid):
+                Task { @MainActor in
+                    await ChatStore.shared.setFolder(nil, forSessions: [sid])
+                    refreshSessionList()
+                }
             case .delete(let sid):
                 print("[DELETE] Context menu tapped for session: \(sid)")
                 Task { @MainActor in

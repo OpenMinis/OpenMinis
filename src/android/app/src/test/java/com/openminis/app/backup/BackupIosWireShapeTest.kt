@@ -58,7 +58,9 @@ class BackupIosWireShapeTest {
             i++
         }
         val body = source.substring(bodyStart + 1, i)
-        val prop = Regex("""^\s+(?:let|var) (\w+): ([^=/{\n]+?)\s*(?://.*)?$""")
+        // [FEAT-261113-06] A default value may follow the type
+        // (`var categorySource: String? = nil`).
+        val prop = Regex("""^\s+(?:let|var) (\w+): ([^=/{\n]+?)\s*(?:= [^/{\n]+?)?\s*(?://.*)?$""")
         return body.lines().mapNotNull { line ->
             val m = prop.find(line) ?: return@mapNotNull null
             if (line.contains("{")) return@mapNotNull null
@@ -108,6 +110,7 @@ class BackupIosWireShapeTest {
         description = "Things for the office",
         createdAt = 1_757_000_000_000,
         updatedAt = 1_757_000_500_000,
+        autoAssign = true, // [FEAT-261104-02]
     )
 
     private val record: JsonObject get() = BackupExporter.sessionRecord(session).jsonObject
@@ -207,5 +210,50 @@ class BackupIosWireShapeTest {
     fun `a folder written by the new exporter reads back with its description on Android`() {
         val back = (BackupRecordMapper.folder(folderRec, existing = null) as BackupRecordMapper.Decoded.Apply).entity
         assertEquals(folder, back)
+    }
+
+    // -- Skills: data/skills.jsonl [FIX-261119-A] ---------------------------
+
+    /** `let a: T, b: U?` lines too, which the importer's local struct uses. */
+    private fun declaredProps(source: String, header: String): List<SwiftProp> {
+        val start = source.indexOf(header)
+        require(start >= 0) { "declaration not found: $header" }
+        val body = source.substring(source.indexOf('{', start) + 1, source.indexOf("\n        }", start))
+        return body.lines().map { it.trim() }.filter { it.startsWith("let ") || it.startsWith("var ") }.flatMap { line ->
+            line.drop(4).split(", ").mapNotNull { part ->
+                val name = part.substringBefore(":").trim()
+                val type = part.substringAfter(":", "").trim()
+                if (name.isEmpty() || type.isEmpty()) null else SwiftProp(name, type.endsWith("?"))
+            }
+        }
+    }
+
+    @Test
+    fun `a skill record has exactly the fields iOS writes, and every one iOS requires to read it`() {
+        val written = storedProps(swiftSource("src/ios/Agent/Backup/BackupExporter.swift"), "private struct SkillRecord: Codable")
+        val read = declaredProps(swiftSource("src/ios/Agent/Backup/BackupImporter+Categories.swift"), "struct SkillRecord: Codable")
+        assertEquals(
+            listOf("id", "name", "description", "version", "isEnabled", "installedAt", "updatedAt", "body", "sourceURL"),
+            written.map { it.name },
+        )
+        assertEquals(written.map { it.name }.toSet(), read.map { it.name }.toSet())
+        assertEquals(listOf("sourceURL"), read.filter { it.optional }.map { it.name })
+        assertTrue(swiftSource("src/ios/Agent/Backup/BackupExporter.swift").contains("BackupRecordEnvelope(t: \"SkillV2\", d: row)"))
+        assertEquals("SkillV2", BackupRestoreSkills.RECORD_TYPE)
+
+        val row = com.openminis.app.data.repository.SkillRepository.Skill(
+            id = "notes", name = "My Notes", description = "d", version = "2.0.0", isEnabled = false,
+            installedAt = 1_758_000_000_000, updatedAt = 1_758_000_060_000, sourceURL = "https://example.com/s",
+        )
+        val full = BackupRestoreSkills.exportRecord("notes", row, "just text", 0)
+        assertEquals(written.map { it.name }.toSet(), full.keys)
+        // No row and no source: every field iOS requires is still there.
+        val bare = BackupRestoreSkills.exportRecord("notes", null, "just text", 1_758_000_000_000)
+        assertEquals(read.filter { !it.optional }.map { it.name }.toSet(), bare.keys)
+        val iso = Regex("""\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z""")
+        for (key in listOf("installedAt", "updatedAt")) {
+            assertTrue(key, iso.matches(full[key]!!.jsonPrimitive.content) && iso.matches(bare[key]!!.jsonPrimitive.content))
+        }
+        assertEquals(false, full["isEnabled"]!!.jsonPrimitive.booleanOrNull)
     }
 }

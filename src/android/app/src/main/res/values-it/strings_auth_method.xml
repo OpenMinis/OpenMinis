@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [PAR-261112-02] Add Provider > Auth Method: what each method is. -->
+<resources>
+    <string name="auth_desc_api_key_account">Usa una chiave API del tuo account %1$s</string>
+    <string name="auth_desc_api_key_xai">Usa una chiave API della tua xAI Console (api.x.ai)</string>
+    <string name="auth_desc_api_key_openai">Supporta l\'API ufficiale di OpenAI e gli endpoint di terze parti compatibili</string>
+    <string name="auth_desc_api_key_responses">Supporta l\'API Responses di OpenAI e gli endpoint compatibili</string>
+    <string name="auth_desc_copilot_requires_github">GitHub Copilot richiede l\'accesso con GitHub</string>
+    <string name="auth_desc_unsupported">Questo tipo di provider non è supportato su Android</string>
+    <string name="auth_desc_oauth_xai">Accedi con xAI (richiede SuperGrok o X Premium+)</string>
+    <string name="auth_desc_oauth_kimi">Accedi con il tuo account Kimi (Coding Plan)</string>
+    <string name="auth_desc_oauth_github">Accedi con GitHub (richiede un abbonamento a Copilot)</string>
+    <string name="auth_desc_oauth_claude">Accedi con il tuo account Claude</string>
+    <string name="auth_desc_oauth_google">Accedi con Google per Cloud Code Assist</string>
+    <string name="auth_desc_oauth_codex">Accedi con OpenAI Codex</string>
+    <string name="auth_desc_oauth_openrouter">Accedi con OpenRouter</string>
+</resources>

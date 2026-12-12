@@ -117,10 +117,19 @@ class SoulIconTest {
         assertTrue(names.contains("TOO_LARGE"))
     }
 
-    /** Rounded, not circular — a circle eats the corners at 18dp. */
+    /**
+     * [FIX-261123-AVATAR-ANDROID] Both pictures are circles, as on iOS: the
+     * one shared glyph clips images to CircleShape, and the rounded-rectangle
+     * constant is gone so no caller can bring it back by accident.
+     */
     @Test
-    fun `corner radius matches the ios app-icon proportion`() {
-        assertEquals(0.22f, SoulIcon.CORNER_RADIUS_FRACTION, 0.0001f)
+    fun `the assistant picture is clipped to a circle`() {
+        val src = java.io.File("src/main/java/com/openminis/app/ui/settings/SoulSettingsScreen.kt").readText()
+        val glyph = src.substringAfter("internal fun SoulIconGlyph(").substringBefore("icon.isNotEmpty() ->")
+        assertTrue(glyph.contains(".clip(CircleShape)"))
+        assertFalse(glyph.contains("RoundedCornerShape"))
+        val icon = java.io.File("src/main/java/com/openminis/app/agent/SoulIcon.kt").readText()
+        assertFalse(icon.contains("const val CORNER_RADIUS_FRACTION"))
     }
 
     /** The cap must match iOS, since the value syncs between platforms. */

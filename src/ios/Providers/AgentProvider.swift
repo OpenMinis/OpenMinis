@@ -1,14 +1,158 @@
+import CryptoKit
 import Foundation
 
 // MARK: - Cross-Provider Helpers
 
-/// Sanitize a tool-use ID so it is valid for all providers.
-/// Anthropic requires `^[a-zA-Z0-9_-]+$`; OpenAI Responses API can produce
-/// IDs containing `|` (e.g. `call_xxx|fc_yyy`).  Replace any disallowed
-/// character with `-`.
-func sanitizeToolId(_ id: String) -> String {
-    let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "_-"))
-    return String(id.unicodeScalars.map { allowed.contains($0) ? Character($0) : Character("-") })
+// BEGIN WireToolId
+/// [B02-wire-tool-id] Longest tool id an Anthropic or Chat Completions request
+/// carries. 40 rather than 64: strict OpenAI-compatible gateways (DeepSeek, see
+/// a66417686) reject longer ids, and relays forward Chat Completions bodies to
+/// Anthropic / Bedrock-style upstreams. Android uses the same value.
+let wireToolIdMaxLength = 40
+
+/// The tool id as it goes on the wire for Anthropic Messages and Chat
+/// Completions. Stored history keeps the raw id - only request encoding calls
+/// this - so a session can switch back to Responses and still split a combined
+/// `call_id|fc_id` into its two halves.
+///
+/// 1. Keep the part before the first `|` (a Responses combined id's call_id).
+/// 2. Replace every code point outside `[A-Za-z0-9_-]` with `-` (Anthropic's
+///    id pattern, which relays converting Chat Completions enforce too).
+/// 3. If that is empty or longer than 40, use `call_` + the first 35 hex
+///    chars of SHA-256 over the raw id's UTF-8.
+///
+/// Deterministic, so tool_use and tool_result encoded separately still pair.
+/// Cross-platform vectors: src/shared/tool-id/wire_tool_id_vectors.json.
+func wireToolId(_ raw: String) -> String {
+    let scalars = raw.unicodeScalars
+    let head = scalars.firstIndex(of: "|").map { scalars[..<$0] } ?? scalars[...]
+    var clean = String.UnicodeScalarView()
+    for s in head { clean.append(isWireToolIdScalar(s) ? s : "-") }
+    if clean.isEmpty || clean.count > wireToolIdMaxLength { return hashedWireToolId(raw) }
+    return String(clean)
+}
+
+/// `call_` + the first 35 hex chars of SHA-256(raw): 40 chars, always legal.
+func hashedWireToolId(_ raw: String) -> String {
+    let hex = SHA256.hash(data: Data(raw.utf8)).map { String(format: "%02x", $0) }.joined()
+    return "call_" + hex.prefix(wireToolIdMaxLength - "call_".count)
+}
+
+private func isWireToolIdScalar(_ s: Unicode.Scalar) -> Bool {
+    switch s.value {
+    case 0x30...0x39, 0x41...0x5A, 0x61...0x7A, 0x5F, 0x2D: return true  // 0-9 A-Z a-z _ -
+    default: return false
+    }
+}
+
+/// The wire ids of one request. `wireToolId` keeps only the call_id of a
+/// combined id, so two raw ids that share a call_id but differ in fc_id would
+/// collide - a duplicate tool_use id on Anthropic, a mis-paired result on Chat
+/// Completions. Raw ids are claimed in history order: the first keeps its
+/// plain wire id and any later raw id that lands on a taken one gets the hash
+/// form, which differs because the raw ids do. History only grows at the end,
+/// so earlier assignments stay stable from one request to the next.
+struct WireToolIds {
+    private var map: [String: String] = [:]
+    /// (raw length, wire length) of each distinct raw id the wire form changed.
+    private(set) var rewritten: [(rawLength: Int, wireLength: Int)] = []
+
+    init<S: Sequence>(rawIds: S) where S.Element == String {
+        var owner: [String: String] = [:]  // wire id -> raw id that claimed it
+        for raw in rawIds where map[raw] == nil {
+            var wire = wireToolId(raw)
+            if let claimed = owner[wire], claimed != raw { wire = hashedWireToolId(raw) }
+            map[raw] = wire
+            owner[wire] = raw
+            if wire != raw { rewritten.append((raw.count, wire.count)) }
+        }
+    }
+
+    func wire(_ raw: String) -> String { map[raw] ?? wireToolId(raw) }
+
+    /// Lengths only - an id can carry session details, so it is never logged.
+    var lengthSummary: String? {
+        guard let longest = rewritten.max(by: { $0.rawLength < $1.rawLength }) else { return nil }
+        return "rewritten=\(rewritten.count) rawLen=\(longest.rawLength) wireLen=\(longest.wireLength)"
+    }
+}
+
+/// [FIX-261102-09] The `call_id` and `function_call.id` of one Responses
+/// request. Stored history keeps upstream ids verbatim, and a Chat Completions
+/// upstream may use a colon (`shell_execute:3`), which Responses refuses:
+///   400 Invalid 'input[11].id': 'fc_syn_shell_execute:3'
+/// on every retry, since the request is rebuilt from the same history. The
+/// rule is `[A-Za-z0-9_-]`, and `fc_` first for the item id.
+///
+/// A legal id goes out byte for byte: real Responses ids must keep pairing with
+/// the server. Only an illegal one is rewritten: bad characters become `-`, and
+/// a result with nothing readable left or a name already taken uses the hash of
+/// the raw id. Legal ids claim their names first, so the outcome does not
+/// depend on history order. `call` is the one map for function_call and
+/// function_call_output, so a rewritten pair stays paired.
+struct ResponsesWireIds {
+    static let maxLength = 64
+
+    private var calls: [String: String] = [:]
+    private var items: [String: String] = [:]
+    /// Distinct raw call ids the wire form changed. Ids are never logged.
+    private(set) var rewrittenCount = 0
+
+    /// `calls` in history order: call ids and captured item ids as stored
+    /// (already split), tool results included so an orphan still maps.
+    init(calls raw: [(callId: String, fcId: String?)]) {
+        var taken = Set(raw.map(\.callId).filter(Self.isLegalCallId))
+        for id in taken { calls[id] = id }
+        for id in raw.map(\.callId) where calls[id] == nil {
+            var clean = String.UnicodeScalarView()
+            for s in id.unicodeScalars.prefix(Self.maxLength) { clean.append(isWireToolIdScalar(s) ? s : "-") }
+            let readable = clean.contains { $0 != "-" && $0 != "_" }
+            let wire = readable && !taken.contains(String(clean)) ? String(clean) : hashedWireToolId(id)
+            calls[id] = wire
+            taken.insert(wire)
+            rewrittenCount += 1
+        }
+        var names = Set(raw.compactMap(\.fcId).filter(Self.isLegalItemId))
+        for (callId, fcId) in raw {
+            let key = Self.itemKey(callId, fcId)
+            if let fcId, Self.isLegalItemId(fcId) { items[key] = fcId; continue }
+            if items[key] != nil { continue }
+            let plain = "fc_syn_\(call(callId).suffix(24))"
+            let name = names.contains(plain) ? "fc_syn_" + hashedWireToolId(key) : plain
+            items[key] = name
+            names.insert(name)
+        }
+    }
+
+    func call(_ raw: String) -> String { calls[raw] ?? hashedWireToolId(raw) }
+
+    func item(callId: String, fcId: String?) -> String {
+        items[Self.itemKey(callId, fcId)] ?? "fc_syn_" + hashedWireToolId(Self.itemKey(callId, fcId))
+    }
+
+    private static func itemKey(_ callId: String, _ fcId: String?) -> String { "\(callId)|\(fcId ?? "")" }
+
+    private static func isLegalCallId(_ id: String) -> Bool {
+        !id.isEmpty && id.unicodeScalars.count <= maxLength && id.unicodeScalars.allSatisfy(isWireToolIdScalar)
+    }
+
+    private static func isLegalItemId(_ id: String) -> Bool {
+        id.hasPrefix("fc_") && id.count > 3 && isLegalCallId(id)
+    }
+}
+// END WireToolId
+
+extension WireToolIds {
+    /// Every tool_use / tool_result id in `messages`, in order.
+    init(messages: [AgentMessage]) {
+        self.init(rawIds: messages.lazy.flatMap(\.parts).compactMap { part -> String? in
+            switch part {
+            case .toolUse(let id, _, _, _): return id
+            case .toolResult(let id, _, _, _, _, _, _, _, _): return id
+            default: return nil
+            }
+        })
+    }
 }
 
 // MARK: - Canonical Tool Definitions
@@ -287,6 +431,12 @@ struct AgentMessage: @unchecked Sendable {
     /// via id instead of sort_order. nil while the message is still in-flight
     /// (e.g. mid-stream before persist).
     var dbMessageId: String? = nil
+    /// [FIX-261029-09] A user prompt's send time ("2026-10-29 10:42 +08:00",
+    /// UserMessageTime.stamp), persisted as RawMessage.sentTime. The request
+    /// side appends "[Current time: ...]" from it (effectiveHistoryFilters);
+    /// the stored parts never contain it. nil when the prompt was sent within
+    /// 15 minutes of the previous stamp (FIX-261029-22).
+    var sentTime: String? = nil
     /// [T-edit-anchor-link] In-memory identity linking a user-bubble entry to
     /// its chat bubble(s) (`ChatMessage.historyAnchorId`). Never persisted or
     /// synced: every load mints fresh ones on both sides from the same row.
@@ -327,6 +477,10 @@ enum AgentStreamEvent: @unchecked Sendable {
     /// level is off. Carries nothing: it only tells the stall watchdog the
     /// stream is alive. Never sent for keepalives, comments or empty chunks.
     case streamActivity
+    /// [FIX-261018-12] Why a provider refused the request (Anthropic
+    /// `stop_details`, e.g. category "cyber"). Sent just before
+    /// `.done(stopReason: .refusal)` when the provider reports it.
+    case refusalDetails(category: String?, explanation: String?)
     /// Response finished.
     case done(stopReason: AgentStopReason)
 }
@@ -363,9 +517,11 @@ protocol AgentProvider {
     /// Default max output tokens for this provider.
     var defaultMaxTokens: Int { get }
     /// [T-sse-idle-timeout] How long the agent loop waits for the next stream
-    /// event (the first one included) before calling the stream stalled.
-    /// 120 s unless a provider says otherwise; only the OpenAI-compatible
-    /// Chat Completions path reads a per-provider setting.
+    /// event before calling the stream stalled. 120 s unless a provider says
+    /// otherwise; only the OpenAI-compatible provider reads a per-provider
+    /// setting (Chat Completions and, since FIX-261029-08, Responses). The
+    /// FIRST event may take longer on a large request: see
+    /// `ResponseIdleTimeoutSetting.firstAnswerWait`.
     var responseIdleTimeout: TimeInterval { get }
 
     /// Provider-specific streaming implementation. Receives a thinking level
@@ -431,6 +587,25 @@ enum ResponseIdleTimeoutSetting {
     /// session's own 600 s alone.
     static func requestTimeout(forIdleSeconds idle: Int, sessionDefault: Int = 600) -> TimeInterval? {
         idle > sessionDefault ? TimeInterval(idle + 30) : nil
+    }
+
+    /// [FIX-261029-08] The longest the first event of an answer is waited for,
+    /// however large the request (a response idle timeout set above it still
+    /// wins).
+    static let firstAnswerCapSeconds = 600
+
+    /// [FIX-261029-08] How long to wait for the FIRST event of an answer to a
+    /// request of `promptTokens`: the response idle timeout, or 1.2 s per
+    /// 1000 tokens when that is longer, up to `firstAnswerCapSeconds` - the
+    /// rule Windows has had since cd930ed3e (2026-10-15). Before it answers
+    /// the server reads the whole request, and without a prompt cache that
+    /// takes minutes for a long conversation: GH #503's ~300k-token request
+    /// to a local server sent only keepalives for over 120 s, the watchdog
+    /// gave up, and the re-send started the read over. Once the answer
+    /// streams, a silence still ends it after the idle timeout.
+    static func firstAnswerWait(idleSeconds: Int, promptTokens: Int) -> Int {
+        let read = max(0, promptTokens) * 6 / 5000
+        return max(idleSeconds, min(read, firstAnswerCapSeconds))
     }
 }
 // END ResponseIdleTimeoutSetting

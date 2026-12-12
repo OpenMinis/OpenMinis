@@ -64,8 +64,8 @@ enum ProgrammaticSubmitOutcome: Equatable {
 
 extension AIChatViewModel {
 
-    /// Inject `text` (plus any attachments already staged on `attachments`)
-    /// into this session as a user turn, atomically choosing between starting
+    /// Inject `text` (plus `attachments`) into this session as a user turn,
+    /// atomically choosing between starting
     /// a loop and queueing behind the running one.
     ///
     /// Must be called on the main actor and must not be preceded by an
@@ -75,6 +75,9 @@ extension AIChatViewModel {
     /// - Parameters:
     ///   - text: the prompt. Trimmed; an empty prompt with no ready
     ///     attachment is rejected rather than silently dropped.
+    ///   - attachments: [FIX-261018-07] files sent with this prompt. They
+    ///     travel with it, never through the composer's `attachments`, which
+    ///     holds what the USER has staged and is not touched here.
     ///   - origin: who is asking (logs only in P0).
     ///   - silent: suppress the send/enqueue haptic and, for a `.sent` turn,
     ///     the completion haptic. A `.queued` prompt drains inside the user's
@@ -88,13 +91,18 @@ extension AIChatViewModel {
     ///     prompt is dropped when that alert is cancelled (or never seen and
     ///     cleared by the next loadSession). The agent loop's in-loop guard
     ///     compacts on its own, so nothing is lost by skipping the alert.
+    ///   - speech: [T-shortcut-speech-mode] read-aloud choice for the turn
+    ///     that answers THIS prompt. A queued prompt carries it until it is
+    ///     delivered; the turn running meanwhile keeps its own.
     @MainActor
     @discardableResult
     func submitProgrammaticPrompt(_ text: String,
+                                  attachments promptAttachments: [InputAttachment] = [],
                                   origin: ProgrammaticPromptOrigin,
                                   silent: Bool = true,
                                   presetToolCall: ScheduledPresetToolCallRequest? = nil,
-                                  bypassContextPrompt: Bool = false) -> ProgrammaticSubmitOutcome {
+                                  bypassContextPrompt: Bool = false,
+                                  speech: TurnSpeechOverride = .auto) -> ProgrammaticSubmitOutcome {
         let tag = "📨[Programmatic] origin=\(origin.logLabel) vm=\(vmInstanceId) sid=\(sessionId?.prefix(8) ?? "nil")"
 
         guard remoteDeviceId == nil else {
@@ -105,10 +113,10 @@ extension AIChatViewModel {
         // send() prunes non-ready attachments before its own guard, so a
         // pure-attachment prompt whose files never loaded would pass a naive
         // check here and still vanish inside send(). Mirror that pruning.
-        let readyAttachments = attachments.filter { $0.loadState == .ready }
+        let readyAttachments = promptAttachments.filter { $0.loadState == .ready }
         guard !trimmed.isEmpty || !readyAttachments.isEmpty else {
-            logger.warning("\(tag) REJECTED — empty prompt and no ready attachment (staged=\(self.attachments.count))")
-            return .rejected(reason: attachments.isEmpty ? "empty_prompt" : "attachments_not_ready")
+            logger.warning("\(tag) REJECTED — empty prompt and no ready attachment (given=\(promptAttachments.count))")
+            return .rejected(reason: promptAttachments.isEmpty ? "empty_prompt" : "attachments_not_ready")
         }
         if isCompacting {
             // compactAndSend has its own queue + post-compact drain; a foreign
@@ -135,10 +143,12 @@ extension AIChatViewModel {
         // resets `voiceUsedInComposition`, so a write/restore pair would
         // shut an open mention popup and disturb the caret mid-typing.
         //
-        // `attachments` stays shared on purpose — the CLI and the Shortcut
-        // intent both stage files onto it before calling (see
-        // SessionsOffloadBridge.stageAttachments / SendPromptIntent), and the
-        // doc comment above promises they are included.
+        // [FIX-261018-07] The same now holds for files. `attachments` used to
+        // stay shared — the CLI and the Shortcut staged files onto it before
+        // calling — so every programmatic turn, a scheduled fire included,
+        // also SENT whatever images the user had staged and cleared the tray.
+        // Files now ride `promptAttachments`, and the composer's own
+        // `attachments` are neither read nor cleared on this path.
 
         // Registered before the hand-off: once send()/enqueuePrompt() accept
         // the prompt, the turn that carries it may be requested at any later
@@ -164,7 +174,8 @@ extension AIChatViewModel {
             // device run 15:53 showed a helper result abandoning the parent's
             // remaining plan at the next tool boundary).
             let gentle: Bool = { if case .job = origin { return true } else { return false } }()
-            enqueuePrompt(silent: silent, deferUntilIdle: gentle, overrideText: text)
+            enqueuePrompt(silent: silent, deferUntilIdle: gentle, overrideText: text,
+                          overrideAttachments: readyAttachments)
             guard promptQueue.count == before + 1 else {
                 logger.warning("\(tag) REJECTED — enqueuePrompt did not accept the prompt (queue \(before) → \(self.promptQueue.count))")
                 undoPresetRegistration()
@@ -172,6 +183,9 @@ extension AIChatViewModel {
             }
             if silent, let queuedId = promptQueue.last?.id {
                 silentQueuedPromptIds.insert(queuedId)
+            }
+            if speech != .auto, let queuedId = promptQueue.last?.id {
+                queuedSpeechOverrides[queuedId] = speech
             }
             logger.info("\(tag) QUEUED — position \(self.promptQueue.count), loop still running")
             // Defensive: if the loop flipped idle in the same runloop turn
@@ -185,6 +199,7 @@ extension AIChatViewModel {
         // other exit from send() is a silent return.
         programmaticSilentTurn = silent
         programmaticTurnOrigin = origin  // [T-user-ask] no one to ask in this run
+        turnSpeechOverride = speech      // [T-shortcut-speech-mode]
         // [T-loop-reminder-scheduled-exempt] A scheduled fire starting a turn
         // on an idle session: its poll is an expected repeat, not a loop. (A
         // queued fire is exempted where it is taken off the queue instead.)
@@ -192,20 +207,46 @@ extension AIChatViewModel {
             toolLoopDetector.exemptNextCallForScheduledFire()
         }
         if bypassContextPrompt { skipCompactCheck = true }
-        send(overrideText: text)
+        send(overrideText: text, overrideAttachments: readyAttachments)
         // send() consumes the flag at its context check; an earlier return
         // must not leave it armed for the user's next message.
         if bypassContextPrompt { skipCompactCheck = false }
         guard isProcessing else {
             programmaticSilentTurn = false
             programmaticTurnOrigin = nil
+            turnSpeechOverride = .auto
             let reason = showContextExhaustedPrompt ? "context_exhausted" : "send_declined"
             logger.warning("\(tag) REJECTED — send() did not start a loop (\(reason))")
             undoPresetRegistration()
             return .rejected(reason: reason)
         }
-        logger.info("\(tag) SENT — new loop started silent=\(silent)")
+        logger.info("\(tag) SENT — new loop started silent=\(silent) speech=\(speech.rawValue)")
         return .sent
+    }
+}
+
+// MARK: - Read-aloud choice for intent sends  [T-shortcut-speech-mode]
+
+extension AIChatViewModel {
+
+    /// `send(overrideText:)` for the intents that call it directly (Quick Task,
+    /// Follow Up Session, Ask Minis), carrying their read-aloud choice into the
+    /// turn it starts.
+    ///
+    /// Only an idle session takes the choice: a busy one makes `send()` return
+    /// without starting anything, and setting the flag there would change how
+    /// the turn already running is spoken. The callers wait for idle first.
+    @MainActor
+    func send(overrideText text: String, attachments files: [InputAttachment] = [], speech: TurnSpeechOverride) {
+        guard speech != .auto, !isProcessing else {
+            send(overrideText: text, overrideAttachments: files)
+            return
+        }
+        turnSpeechOverride = speech
+        send(overrideText: text, overrideAttachments: files)
+        // send() flips isProcessing synchronously when it starts a turn; any
+        // other exit left nothing to apply the choice to.
+        if !isProcessing { turnSpeechOverride = .auto }
     }
 }
 
@@ -492,7 +533,8 @@ extension AIChatViewModel {
                 title: callback?.title ?? "",
                 status: callback?.status ?? "",
                 deferUntilIdle: prompt.deferUntilIdle,
-                reminderSent: prompt.reminderSent)
+                reminderSent: prompt.reminderSent,
+                timeLeft: callback?.timeLeft)
         }
     }
 
@@ -511,8 +553,15 @@ extension AIChatViewModel {
     }
 
     /// [T-queued-callback-reminder] `history` (an outbound request copy) with
-    /// `reminder` appended to the tail of its last message, or nil when that
-    /// message cannot carry it.
+    /// `reminder` appended to the tail of its last message.
+    ///
+    /// [FIX-261030-16] When that message cannot carry it - the tail is not a
+    /// user turn (an assistant turn at a resumed / retried request), or a user
+    /// turn with neither a tool result nor text - a synthetic user message
+    /// carrying the reminder is appended instead. It used to return nil and the
+    /// reminder was only logged as skipped, so the parent never learned that
+    /// its sub agent's result was waiting. Request copy only, like the rest:
+    /// never written to `agentHistory`, `messages` or the store.
     ///
     /// Same placement as the empty-response nudges
     /// (`historyWithEmptyToolResultReminder` /
@@ -522,8 +571,9 @@ extension AIChatViewModel {
     /// exactly as they were — otherwise onto the last text part of a user
     /// message. Never written to `agentHistory` or `messages`.
     static func historyAppendingRequestReminder(_ reminder: String,
-                                                to history: [AgentMessage]) -> [AgentMessage]? {
-        guard let lastIdx = history.indices.last, history[lastIdx].role == .user else { return nil }
+                                                to history: [AgentMessage]) -> [AgentMessage] {
+        let synthetic = history + [AgentMessage(role: .user, parts: [.text(reminder)])]
+        guard let lastIdx = history.indices.last, history[lastIdx].role == .user else { return synthetic }
         var parts = history[lastIdx].parts
         let suffix = "\n\n" + reminder
         if let partIdx = parts.indices.last(where: {
@@ -539,7 +589,7 @@ extension AIChatViewModel {
         }), case let .text(existing) = parts[partIdx] {
             parts[partIdx] = .text(existing + suffix)
         } else {
-            return nil
+            return synthetic
         }
         var out = history
         out[lastIdx] = AgentMessage(
@@ -582,6 +632,17 @@ extension AIChatViewModel {
             messages.removeAll { msg in msg.isQueued && msg.queuedPromptId.map { dropped.contains($0) } == true }
             silentQueuedPromptIds.subtract(dropped)
         }
+        // [T-shortcut-speech-mode] Every consumer (idle drain, turn-end drain,
+        // finish-branch and tool-gap injection) takes prompts through here, and
+        // each take is answered as its own turn — so this is where the delivered
+        // prompts' read-aloud choice becomes the turn's. Even an all-`.auto`
+        // take resets it: a user's follow-up injected into a Shortcut's "on"
+        // run must not be read aloud on the Shortcut's say-so.
+        if !delivered.isEmpty {
+            turnSpeechOverride = TurnSpeechOverride.forBatch(
+                delivered.map { queuedSpeechOverrides[$0.id] ?? .auto })
+        }
+        for id in taken { queuedSpeechOverrides.removeValue(forKey: id) }
         logger.info("📨[QueueTake] deliver=\(take.deliver.count) coalesced=\(take.coalesced.count) scheduled=\(take.scheduledJobId?.prefix(8) ?? "-") left=\(self.promptQueue.count)")
         return delivered
     }
@@ -634,13 +695,59 @@ enum QueuedCallbackReminder {
         let status: String
         let deferUntilIdle: Bool
         let reminderSent: Bool
+        /// [FEAT-261028-04] `time_left` of an `expiring` callback.
+        var timeLeft: String? = nil
     }
 
     /// The callbacks a reminder should list now, in queue order.
+    /// [FIX-261030-16] One per job: the newest queued one (an older copy it
+    /// superseded is not listed, reminded or not).
     static func pending(_ candidates: [Candidate]) -> [Candidate] {
-        candidates.filter {
-            $0.callbackKind == "finished" && $0.deferUntilIdle && !$0.reminderSent && !$0.jobId.isEmpty
-        }
+        newestPerJob(candidates.filter {
+            $0.callbackKind == "finished" && $0.deferUntilIdle && !$0.jobId.isEmpty
+        }).filter { !$0.reminderSent }
+    }
+
+    /// [FEAT-261028-04] Queued time warnings a reminder should list now.
+    /// Same rules as `pending`: background job prompts, each listed once
+    /// (a newer warning replaces the queued one, so it is listed again).
+    /// [FIX-261030-16] Merged by job, the newest warning per job. A job with a
+    /// finished callback queued is over: its warning ("extend now") is moot
+    /// and is left out - HelperRunner removes it at finish, this covers a
+    /// queue it did not reach (the parent's view model re-created). Merging
+    /// is per job only: one job's result never hides another job's warning.
+    static func pendingExpiring(_ candidates: [Candidate]) -> [Candidate] {
+        let finishedJobs = Set(candidates.filter { $0.callbackKind == "finished" && !$0.jobId.isEmpty }.map(\.jobId))
+        return newestPerJob(candidates.filter {
+            $0.callbackKind == "expiring" && $0.deferUntilIdle && !$0.jobId.isEmpty && !finishedJobs.contains($0.jobId)
+        }).filter { !$0.reminderSent }
+    }
+
+    /// The last candidate of each job, in queue order.
+    static func newestPerJob(_ candidates: [Candidate]) -> [Candidate] {
+        var last: [String: Int] = [:]
+        for (i, c) in candidates.enumerated() { last[c.jobId] = i }
+        return candidates.enumerated().filter { last[$0.element.jobId] == $0.offset }.map(\.element)
+    }
+
+    /// [FEAT-261028-04] The reminder for queued time warnings. Unlike a
+    /// finished result this cannot wait for the turn end: by then the sub
+    /// agent may already be on its wrap-up turn.
+    static func expiringText(for pending: [Candidate]) -> String? {
+        guard !pending.isEmpty else { return nil }
+        let list = pending.map { c -> String in
+            let title = c.title.isEmpty ? "Sub agent" : c.title
+            return "\(title) (job \(c.jobId), about \(c.timeLeft ?? "a minute") left)"
+        }.joined(separator: "; ")
+        return """
+        <system-reminder>
+        Time warning: sub agent(s) you delegated are about to run out of their time budget: \(list)
+
+        They keep working. If one deserves more time, call subagent_task with action="extend", its job_id and minutes now, from inside this turn. If you cannot judge whether it is worth the time and tokens, ask the user with user_ask. Otherwise do nothing: when the time is up it writes its deliverable, which arrives as a finished callback.
+
+        Don't mention this reminder to the user.
+        </system-reminder>
+        """
     }
 
     /// The reminder text for `pending`, or nil when there is nothing to say.

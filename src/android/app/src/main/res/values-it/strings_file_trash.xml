@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261121-07] The Trash for files the assistant deletes in a protected
+     folder: the dialog's extra wording, Settings > Storage > Trash, the page
+     that lists what is in it, and the confirmation for the `trash` command. -->
+<resources>
+    <string name="file_trash_title_cannot">Impossibile spostare nel Cestino</string>
+    <string name="file_trash_consequence_cannot">Questi file non possono essere messi nel Cestino (non c\'è spazio, superano i limiti, sono hard link o la copia non è riuscita). Se consenti, verranno eliminati definitivamente.</string>
+    <string name="file_trash_consequence_trash">I file consentiti vanno nel Cestino e vengono conservati per %1$s.</string>
+    <string name="file_trash_consequence_cross">Questa cartella è fuori dalla memoria dell\'app: i file vengono copiati nel Cestino, e potrebbe volerci un po\'.</string>
+    <string name="file_trash_move">Sposta nel Cestino</string>
+    <string name="file_trash_delete_permanently">Elimina definitivamente</string>
+    <plurals name="file_trash_days">
+        <item quantity="one">%d giorno</item>
+        <item quantity="many">%d di giorni</item>
+        <item quantity="other">%d giorni</item>
+    </plurals>
+    <plurals name="file_trash_items">
+        <item quantity="one">%d elemento</item>
+        <item quantity="many">%d di elementi</item>
+        <item quantity="other">%d elementi</item>
+    </plurals>
+    <string name="file_trash_header">Cestino</string>
+    <string name="file_trash_keep_for">Conserva per</string>
+    <string name="file_trash_size_limit">Limite di dimensione</string>
+    <string name="file_trash_no_limit">Nessun limite</string>
+    <string name="file_trash_in_trash">Nel Cestino</string>
+    <string name="file_trash_empty_state">Vuoto</string>
+    <string name="file_trash_items_size">%1$s · %2$s</string>
+    <string name="file_trash_empty_button">Svuota il Cestino</string>
+    <string name="file_trash_any_size">qualsiasi dimensione</string>
+    <string name="file_trash_footer">Se attivo, i file che l\'assistente elimina in una cartella protetta vengono spostati qui dopo la tua autorizzazione e rimossi definitivamente dopo il tempo indicato sopra o quando il Cestino supera il limite di dimensione. I file in una cartella esterna vengono copiati nella memoria dell\'app, il che richiede tempo e spazio; il limite di dimensione vale anche per loro, e un singolo file oltre %1$s non viene copiato: in tal caso ti viene chiesto se eliminarlo definitivamente. Il Cestino esiste solo su questo dispositivo e non fa parte dei backup.</string>
+    <string name="file_trash_turn_off_title">Disattivare il Cestino?</string>
+    <string name="file_trash_turn_off_message">Il Cestino contiene %1$s. Le nuove eliminazioni non verranno più conservate.</string>
+    <string name="file_trash_turn_off_keep">Conserva i file fino alla scadenza</string>
+    <string name="file_trash_turn_off_empty">Svuota subito il Cestino</string>
+    <string name="file_trash_empty_title">Svuotare il Cestino?</string>
+    <string name="file_trash_empty_message">%1$s verranno eliminati definitivamente. L\'operazione non può essere annullata.</string>
+    <string name="file_trash_group_time">Data</string>
+    <string name="file_trash_group_asker">Richiesto da</string>
+    <string name="file_trash_group_folder">Cartella</string>
+    <string name="file_trash_deleted_files">File eliminati</string>
+    <string name="file_trash_is_empty">Il Cestino è vuoto.</string>
+    <string name="file_trash_ended_chat">Una chat terminata</string>
+    <string name="file_trash_unknown">Sconosciuto</string>
+    <string name="file_trash_batch_title">Eliminazione</string>
+    <string name="file_trash_files">File</string>
+    <plurals name="file_trash_orphans">
+        <item quantity="one">%d file senza registro (conservato fino alla scadenza)</item>
+        <item quantity="many">%d di file senza registro (conservati fino alla scadenza)</item>
+        <item quantity="other">%d file senza registro (conservati fino alla scadenza)</item>
+    </plurals>
+    <string name="file_trash_incomplete">Non tutto ciò che questo comando ha eliminato è qui: alcuni file non è stato possibile conservarli.</string>
+    <string name="file_trash_restore">Ripristina</string>
+    <string name="file_trash_restore_all">Ripristina tutto</string>
+    <string name="file_trash_restore_to_shared">Ripristina nella cartella condivisa</string>
+    <string name="file_trash_batch_footer">Ripristina rimette i file dove si trovavano. Un file il cui nome è di nuovo occupato torna con un nuovo nome; nulla viene sostituito. Ripristina nella cartella condivisa li mette in /var/minis/shared/Restored from Trash.</string>
+    <string name="file_trash_delete_title">Eliminare definitivamente?</string>
+    <string name="file_trash_cannot_undo">L\'operazione non può essere annullata.</string>
+    <plurals name="file_trash_restored">
+        <item quantity="one">%d elemento ripristinato.</item>
+        <item quantity="many">%d di elementi ripristinati.</item>
+        <item quantity="other">%d elementi ripristinati.</item>
+    </plurals>
+    <plurals name="file_trash_restored_renamed">
+        <item quantity="one">%d ha ricevuto un nuovo nome perché quello originale è occupato.</item>
+        <item quantity="many">%d di elementi hanno ricevuto un nuovo nome perché quelli originali sono occupati.</item>
+        <item quantity="other">%d hanno ricevuto un nuovo nome perché quelli originali sono occupati.</item>
+    </plurals>
+    <plurals name="file_trash_restore_failed">
+        <item quantity="one">%d non è stato ripristinato: la cartella di origine non esiste più o non ha spazio. Usa Ripristina nella cartella condivisa.</item>
+        <item quantity="many">%d di elementi non sono stati ripristinati: le cartelle di origine non esistono più o non hanno spazio. Usa Ripristina nella cartella condivisa.</item>
+        <item quantity="other">%d non sono stati ripristinati: le cartelle di origine non esistono più o non hanno spazio. Usa Ripristina nella cartella condivisa.</item>
+    </plurals>
+    <!-- [FEAT-261121-08] The offer to turn the Trash on, and a long copy's progress. -->
+    <string name="file_trash_turn_on_allow">Attiva il Cestino e consenti</string>
+    <string name="file_trash_suggest_caption">I file eliminati vengono conservati per %1$s e possono essere ripristinati in Impostazioni › Spazio di archiviazione › Cestino.</string>
+    <string name="file_trash_allow_without">Consenti una volta senza Cestino</string>
+    <string name="file_trash_dont_suggest">Non suggerire più il Cestino</string>
+    <string name="file_trash_now_on">Il Cestino è attivo. Gestiscilo in Impostazioni › Spazio di archiviazione › Cestino.</string>
+    <string name="file_trash_moving">Spostamento nel Cestino</string>
+    <string name="file_trash_progress_now">%1$d completati · %2$s · ora %3$s (%4$s di %5$s)</string>
+    <string name="file_trash_progress">%1$d completati · %2$s</string>
+    <string name="file_trash_cli_title">Eliminare dal Cestino?</string>
+    <string name="file_trash_cli_message">L\'assistente ha chiesto di eliminare definitivamente %1$s (%2$s) dal Cestino. L\'operazione non può essere annullata.</string>
+</resources>

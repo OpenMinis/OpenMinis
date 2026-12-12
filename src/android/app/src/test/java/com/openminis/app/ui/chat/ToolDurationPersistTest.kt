@@ -50,7 +50,7 @@ class ToolDurationPersistTest {
         val blocks = listOf("a", "b", "c").map {
             AssistantBlock(id = it, kind = "tool_use", toolStatus = ToolBlockStatus.SUCCESS, toolName = "shell_execute", durationMs = restored.getValue(it))
         } + AssistantBlock(id = "r", kind = "text", content = "Done.\nAll good.")
-        val run = ToolFoldPlanner.foldedRuns(blocks).single()
+        val run = ToolFoldPlanner.foldedRuns(blocks, turnEnded = true).single()
         assertEquals(3, run.group.toolCount)
         assertEquals(9000L, run.durationMs)
         assertEquals("9s", formatToolDuration(run.durationMs!!))
@@ -76,7 +76,7 @@ class ToolDurationPersistTest {
             AssistantBlock(id = "b", kind = "tool_use", toolStatus = ToolBlockStatus.SUCCESS, toolName = "shell_execute", durationMs = 0),
             AssistantBlock(id = "r", kind = "text", content = "Done.\nAll good."),
         )
-        assertEquals(null, ToolFoldPlanner.foldedRuns(blocks).single().durationMs)
+        assertEquals(null, ToolFoldPlanner.foldedRuns(blocks, turnEnded = true).single().durationMs)
     }
 
     @Test fun `an iOS row carries its duration to Android`() {

@@ -151,19 +151,13 @@ fun ModelGroupDetailScreen(
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.model_group_detail_back))
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                ),
+                colors = com.openminis.app.ui.components.glassTopBarColors(),
             )
         },
         containerColor = MaterialTheme.colorScheme.background,
     ) { padding ->
-        LazyColumn(
-            state = lazyListState,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-        ) {
+        // [UI-261113-16] The list runs behind the see-through top bar.
+        com.openminis.app.ui.components.GlassBarLazyColumn(padding = padding, state = lazyListState) {
             // ── Name section ──────────────────────────────────────────
             item {
                 SettingsSection(
@@ -332,17 +326,11 @@ fun ModelGroupDetailScreen(
                         val instance = config.instances.find { it.id == entry.providerInstanceId }
                         val instanceLabel = instance?.label
                         val providerDisabled = instance?.isEnabled == false
-                        // [T-android-model-absence-grace] The provider stopped
-                        // listing this model. The entry (and its overrides) is
-                        // retained through the grace window, so say why the row
-                        // is dimmed instead of letting it look normal — or, as
-                        // before, letting it silently vanish from the group.
-                        val notListed = entry.isUnavailableFromProvider
                         var showMenu by remember { mutableStateOf(false) }
 
                         ReorderableItem(reorderState, key = entryId) { _ ->
                             ListItem(
-                                modifier = Modifier.alpha(if (providerDisabled || notListed) 0.4f else 1f),
+                                modifier = Modifier.alpha(if (providerDisabled) 0.4f else 1f),
                                 headlineContent = {
                                     // [T-model-row-premature-wrap] Name and quota pill on
                                     // one line when they fit, else the name keeps the width
@@ -363,12 +351,11 @@ fun ModelGroupDetailScreen(
                                     )
                                 },
                                 supportingContent = {
-                                    if (providerDisabled || notListed) {
+                                    if (providerDisabled) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Text(instanceLabel ?: "")
                                             Text(
-                                                if (providerDisabled) " · Provider disabled"
-                                                else " · " + stringResource(R.string.model_not_listed_by_provider),
+                                                " · Provider disabled",
                                                 color = MaterialTheme.colorScheme.error,
                                                 style = MaterialTheme.typography.bodySmall,
                                             )

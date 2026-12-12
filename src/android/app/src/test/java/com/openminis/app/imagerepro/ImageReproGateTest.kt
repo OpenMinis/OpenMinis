@@ -246,12 +246,16 @@ class ImageReproGateTest {
         assertTrue("downscaleForModel keeps PNG as PNG", budget.contains("if (png) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG"))
     }
 
-    /** (A) P-a7: ReadImageTool and resizeJpegToMaxEdge decode at full size; downscaleForModel samples. */
-    @Test fun `P-a7 read_image and browser resize decode the full image, no inSampleSize`() {
+    /**
+     * (A) P-a7: resizeJpegToMaxEdge decodes at full size; downscaleForModel samples.
+     * [FIX-261121-02] read_image no longer does: it decodes sampled, through the codec,
+     * and turns an OutOfMemoryError into a tool error.
+     */
+    @Test fun `P-a7 browser resize decodes the full image, read_image decodes sampled`() {
         val tool = ProductionSources.read("tools/ReadImageTool.kt")
-        assertTrue(tool.contains("BitmapFactory.decodeFile(file.absolutePath)\n"))
-        assertFalse(tool.contains("inSampleSize"))
-        assertTrue("catches Exception, not OutOfMemoryError", tool.contains("} catch (e: Exception) {") && !tool.contains("OutOfMemoryError") && !tool.contains("Throwable"))
+        assertTrue(tool.contains("codec.decodeFile(file.absolutePath, sampleSizeFor(srcW, srcH, w, h))"))
+        assertFalse(tool.contains("codec.decodeFile(file.absolutePath)\n"))
+        assertTrue(tool.contains("} catch (e: Exception) {") && tool.contains("} catch (e: OutOfMemoryError) {"))
         val vm = ProductionSources.read("ui/chat/ChatViewModel.kt")
         val resize = vm.substringAfter("private fun resizeJpegToMaxEdge(").substringBefore("\n    }\n")
         assertTrue(resize.contains("BitmapFactory.decodeByteArray(data, 0, data.size)"))
@@ -267,9 +271,10 @@ class ImageReproGateTest {
     }
 
     /** (B) P-a7: tool-side decodes are sampled to the target size. */
-    @Ignore("known gap P-a7: ReadImageTool.decodeFile and resizeJpegToMaxEdge decode at full size")
-    @Test fun `desired - read_image and browser resize decode sampled`() {
-        assertTrue(ProductionSources.read("tools/ReadImageTool.kt").contains("inSampleSize"))
+    @Ignore("known gap P-a7: resizeJpegToMaxEdge decodes at full size (read_image is sampled since FIX-261121-02)")
+    @Test fun `desired - browser resize decodes sampled`() {
+        val vm = ProductionSources.read("ui/chat/ChatViewModel.kt")
+        assertTrue(vm.substringAfter("private fun resizeJpegToMaxEdge(").substringBefore("\n    }\n").contains("inSampleSize"))
     }
 
     @Test fun `fixture sanity - generated images parse as what they claim`() {

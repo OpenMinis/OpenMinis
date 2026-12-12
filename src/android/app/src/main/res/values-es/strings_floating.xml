@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261111-08] Chat floating windows. -->
+<resources>
+    <string name="floating_window">Ventana flotante</string>
+    <string name="floating_open">Abrir</string>
+    <string name="floating_close">Cerrar</string>
+    <string name="floating_icon_label">%1$s, ventana flotante</string>
+    <string name="floating_preview_action">Vista previa</string>
+    <string name="floating_settings_title">Ventanas flotantes</string>
+    <string name="floating_settings_desc">Reduce la vista previa de una página web, imagen, vídeo, audio o documento a un icono redondo sobre su chat. Desactivado: las vistas previas se abren y cierran como antes.</string>
+    <string name="floating_pending_badge">Ventana flotante pendiente</string>
+</resources>

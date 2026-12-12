@@ -13,7 +13,6 @@
 import Foundation
 import SQLite3
 import SwiftAnthropic
-import UIKit
 import os.log
 
 private let iCloudLogger = AppLogger(category: "iCloud")
@@ -281,7 +280,11 @@ extension ChatStore {
                    s.parent_session_id, s.parent_tool_use_id,
                    -- [T-ios-listsessions-perf] Appended LAST, same reason as
                    -- folder_id above: the decode reads by index.
-                   s.preview_text, s.preview_sort_order
+                   s.preview_text, s.preview_sort_order,
+                   -- [FEAT-261104-01] Appended LAST, same reason.
+                   s.folder_source,
+                   -- [FIX-261105-10] Appended LAST, same reason.
+                   s.lineage
             FROM sessions s\(whereClause)
             ORDER BY s.updated_at DESC
             """
@@ -379,6 +382,8 @@ extension ChatStore {
             )
             row.parentSessionId = parentSessionId
             row.parentToolUseId = parentToolUseId
+            row.folderSource = Self.colTextOpt(stmt, 19)
+            row.lineage = Self.colTextOpt(stmt, 20)
             // The sort_order the preview came from, so a later incremental
             // update compares against a real value instead of NULL.
             let winningOrder: Int? = {
@@ -643,7 +648,7 @@ extension ChatStore {
             return s.count > n ? String(s.prefix(n)) + "…" : s
         }
 
-        if let title = str("tool_title") {
+        if let title = str("tool_title") ?? str("title") {
             return cap(title)
         }
         // [T-preview-tool-title] The same title the chat shows for this tool

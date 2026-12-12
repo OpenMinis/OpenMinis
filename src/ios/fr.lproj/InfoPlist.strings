@@ -1,7 +1,7 @@
 /* Info.plist permission strings — Français */
 
-"NSLocationWhenInUseUsageDescription" = "Minis utilise votre position pour enregistrer le lieu de démarrage des sessions de l'agent dans votre historique.";
-"NSLocationAlwaysAndWhenInUseUsageDescription" = "Minis utilise la localisation en arrière-plan pour maintenir les tâches de l'agent en cours d'exécution. Les données de localisation servent uniquement à enregistrer l'historique des connexions.";
+"NSLocationWhenInUseUsageDescription" = "Minis utilise votre position lorsqu'une tâche en a besoin, par exemple pour consulter la météo, trouver des lieux à proximité ou planifier un itinéraire. Votre position est envoyée uniquement au fournisseur d'IA que vous avez choisi pour cette conversation.";
+"NSLocationAlwaysAndWhenInUseUsageDescription" = "Autorisez Minis à utiliser votre position pendant que des tâches s'exécutent en arrière-plan, par exemple des tâches planifiées qui ont besoin de votre position actuelle, comme un rappel météo. Votre position est envoyée uniquement au fournisseur d'IA que vous avez choisi.";
 "NSCalendarsUsageDescription" = "Minis accède au calendrier pour que l'agent AI puisse consulter votre emploi du temps, vérifier vos disponibilités et créer des événements en votre nom.";
 "NSCalendarsFullAccessUsageDescription" = "Minis accède au calendrier pour que l'agent AI puisse consulter votre emploi du temps, vérifier vos disponibilités et créer des événements en votre nom.";
 "NSRemindersUsageDescription" = "Minis accède aux rappels pour que l'agent AI puisse consulter et créer des rappels en votre nom.";

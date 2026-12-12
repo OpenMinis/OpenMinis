@@ -57,8 +57,25 @@ data class FolderEntity(
      * session moving in or out of the group must not touch it.
      */
     @ColumnInfo(name = "updated_at") val updatedAt: Long,
+    /**
+     * [FEAT-261104-02] "Auto-assign": new chats may be filed into this group by
+     * the title model. Nullable with no DEFAULT (MIGRATION_15_16): NULL is a
+     * group written before the column existed and reads as OFF, the same as
+     * an explicit false, so an upgrade turns auto-grouping on for no group.
+     * Wire name `autoAssign`. Toggling it is a record edit and bumps
+     * [updatedAt], so the backup merge carries the change.
+     *
+     * DEPRECATED [FEAT-261108-18]: kept for compatibility only, no longer read.
+     * Auto-grouping is one global switch and every group is a candidate; the
+     * column, the backup / sync wire field and the value stay so older builds
+     * (which still filter on it) and a downgrade keep what was stored.
+     */
+    @ColumnInfo(name = "auto_assign") val autoAssign: Boolean? = null,
 ) {
     val isPinned: Boolean get() = pinnedAt != null
+
+    /** [FEAT-261104-02] NULL (an older row) is OFF. Deprecated, see [autoAssign]. */
+    val isAutoAssign: Boolean get() = autoAssign == true
 
     companion object {
         const val ORIGIN_MANUAL = "manual"

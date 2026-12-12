@@ -119,7 +119,8 @@ class BackupForegroundServiceTest {
         assertTrue(observe.contains("BackupRunController.isRunning"))
         assertTrue("run over → outcome, release, stop", observe.contains("finish()"))
         val finish = svc.substringAfter("private fun finish()").substringBefore("\n    }")
-        assertTrue(finish.contains("postOutcome()") && finish.contains("stopSelf()"))
+        // [FIX-261113-12] With the start id: never under a newer, unanswered start.
+        assertTrue(finish.contains("postOutcome()") && finish.contains("stopSelfResult(lastStartId)"))
     }
 
     @Test

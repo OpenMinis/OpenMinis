@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261111-08] Chat floating windows. -->
+<resources>
+    <string name="floating_window">نافذة عائمة</string>
+    <string name="floating_open">فتح</string>
+    <string name="floating_close">إغلاق</string>
+    <string name="floating_icon_label">%1$s، نافذة عائمة</string>
+    <string name="floating_preview_action">معاينة</string>
+    <string name="floating_settings_title">النوافذ العائمة</string>
+    <string name="floating_settings_desc">تصغير معاينة صفحة ويب أو صورة أو فيديو أو صوت أو مستند إلى أيقونة دائرية فوق المحادثة. عند الإيقاف: تُفتح المعاينات وتُغلق كما في السابق.</string>
+    <string name="floating_pending_badge">نافذة عائمة بانتظارك</string>
+</resources>

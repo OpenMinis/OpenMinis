@@ -175,8 +175,8 @@ check("sidebar rows are still keyed by the session id",
       src.contains("ForEach(group.ids, id: \\.self)"))
 
 // And the August fix this crash family already has must stay put.
-check("the section ForEach is still keyed by group id, not array index",
-      src.contains("ForEach(Array(groups.enumerated()), id: \\.element.id)"))
+check("the section ForEach goes through SidebarSectionSlot (group id on iOS 17+; position only on iOS 16, FIX-261023-02)",
+      src.contains("ForEach(SidebarSectionSlot.slots(groups)) { slot in"))
 check("no section ForEach regressed to \\.offset",
       !src.contains("ForEach(Array(groups.enumerated()), id: \\.offset)"))
 

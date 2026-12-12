@@ -2,6 +2,7 @@ package com.openminis.app.network
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
@@ -43,9 +44,17 @@ class NetworkMonitor {
          * handing the dead h2 tunnel to every retry — requests wrote into it
          * and hung forever waiting for response headers.
          */
+        // [PAR-261028-07] Idle connections live 45 s, not 5 min (iOS
+        // FEAT-261027-16's reuse window): an agent run's steps, seconds
+        // apart, still share a connection, while one idle long enough for a
+        // relay or local proxy to drop it silently (clash / v2ray idle-close
+        // around 3 min) is closed instead of handed to the next request.
+        // In-use connections are never evicted by this.
         val sharedLLMConnectionPool = okhttp3.ConnectionPool(
-            5, 5, java.util.concurrent.TimeUnit.MINUTES,
+            5, IDLE_KEEP_ALIVE_SECONDS, java.util.concurrent.TimeUnit.SECONDS,
         )
+
+        const val IDLE_KEEP_ALIVE_SECONDS = 45L
     }
 
     private val _status = MutableStateFlow(NetworkStatus.DISCONNECTED)
@@ -53,14 +62,19 @@ class NetworkMonitor {
 
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var defaultNetworkCallback: ConnectivityManager.NetworkCallback? = null
     private var okHttpClient: OkHttpClient? = null
     private var appContext: Context? = null
 
     /**
      * Background scope for DNS-refresh side effects. Kept off the callback
      * thread so ConnectivityManager isn't held up by file I/O.
+     *
+     * [FIX-261029-05] One at a time, in callback order: with plain IO two
+     * refreshes could land out of order and leave the older network's servers
+     * in resolv.conf.
      */
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
 
     /**
      * Registers a network callback to observe connectivity changes.
@@ -109,20 +123,16 @@ class NetworkMonitor {
                     Log.d(TAG, "Network transition: DISCONNECTED -> CONNECTED")
                     evictConnectionPool()
                 }
-                // Always refresh sandbox DNS on availability — an interface
-                // swap (Wi-Fi → cellular) can fire onAvailable without a
-                // prior onLost, and the new interface carries new DNS servers.
-                refreshSandboxDns("onAvailable")
+                // [FIX-261029-05] DNS follows the DEFAULT network, below. This
+                // callback sees every network with internet - a cellular one
+                // that stays up behind Wi-Fi included - so it is the wrong
+                // signal for "the servers to use changed".
             }
 
             override fun onLost(network: Network) {
                 _status.value = NetworkStatus.DISCONNECTED
                 Log.d(TAG, "Network transition: CONNECTED -> DISCONNECTED")
                 evictConnectionPool()
-                // Rewrite resolv.conf even when disconnected so it falls back
-                // to 8.8.8.8 / 8.8.4.4 instead of sitting stale with a DNS
-                // server that's no longer reachable.
-                refreshSandboxDns("onLost")
             }
 
             override fun onCapabilitiesChanged(
@@ -137,13 +147,46 @@ class NetworkMonitor {
                     Log.d(TAG, "Network capabilities changed: ${_status.value} -> $newStatus")
                     _status.value = newStatus
                     evictConnectionPool()
-                    refreshSandboxDns("onCapabilitiesChanged")
                 }
             }
         }
 
         networkCallback = callback
         cm.registerNetworkCallback(request, callback)
+
+        // [FIX-261029-05] GH #497: the sandbox's resolv.conf follows the
+        // default network - the one the system itself resolves through - and
+        // its LinkProperties as delivered here.
+        //
+        // The refresh used to hang off the callback above, and only ran when
+        // that callback's CONNECTED/DISCONNECTED flipped or a network came or
+        // went. Leaving Wi-Fi without losing it (it stays associated but stops
+        // validating; or mobile data, kept up behind Wi-Fi, takes over) moves
+        // the default to cellular with none of those: no network is lost, the
+        // cellular one was available long before, and "has internet" never
+        // changes. resolv.conf kept the Wi-Fi's servers (a 192.168.x router)
+        // that cellular cannot reach, and lookups in the shell failed for
+        // hours. When a refresh did run, it read activeNetwork at that moment,
+        // which during a switch can still be the old network. A DNS change on
+        // the same network (DHCP renewal, a VPN coming up) was never seen.
+        val defaultCallback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                refreshSandboxDns("default onAvailable", cm.getLinkProperties(network))
+            }
+
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                refreshSandboxDns("default onLinkPropertiesChanged", linkProperties)
+            }
+
+            override fun onLost(network: Network) {
+                // Lost with no replacement (a replacement arrives as
+                // onAvailable): only the public fallback can answer now.
+                refreshSandboxDns("default onLost", noNetwork = true)
+            }
+        }
+        defaultNetworkCallback = defaultCallback
+        runCatching { cm.registerDefaultNetworkCallback(defaultCallback) }
+            .onFailure { Log.w(TAG, "[DNS] default network callback not registered: ${it.message}") }
         Log.d(TAG, "Network monitoring started")
     }
 
@@ -151,7 +194,7 @@ class NetworkMonitor {
      * Unregisters the network callback. Should be called during cleanup.
      */
     fun stop() {
-        networkCallback?.let { callback ->
+        for (callback in listOfNotNull(networkCallback, defaultNetworkCallback)) {
             try {
                 connectivityManager?.unregisterNetworkCallback(callback)
                 Log.d(TAG, "Network monitoring stopped")
@@ -160,6 +203,7 @@ class NetworkMonitor {
             }
         }
         networkCallback = null
+        defaultNetworkCallback = null
         connectivityManager = null
         okHttpClient = null
         appContext = null
@@ -188,11 +232,15 @@ class NetworkMonitor {
      * next time they resolve a hostname (musl's getaddrinfo re-reads
      * resolv.conf on each lookup — no cache to invalidate).
      */
-    private fun refreshSandboxDns(reason: String) {
+    private fun refreshSandboxDns(
+        reason: String,
+        linkProperties: LinkProperties? = null,
+        noNetwork: Boolean = false,
+    ) {
         val ctx = appContext ?: return
         scope.launch {
             try {
-                RootfsManager.getInstance(ctx).refreshDns()
+                RootfsManager.getInstance(ctx).refreshDns(linkProperties, noNetwork)
                 Log.d(TAG, "[DNS] sandbox resolv.conf refreshed ($reason)")
             } catch (t: Throwable) {
                 Log.w(TAG, "[DNS] refresh failed ($reason): ${t.message}")

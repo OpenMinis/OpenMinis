@@ -248,7 +248,7 @@ do {
     let inputs: [ToolFoldPlanner.Input] = [.thinking, .tool(.succeeded), .text(isEmpty: false), .tool(.failed),
                                            .text(isEmpty: false), .tool(.succeeded), .text(isEmpty: false)]
     let marked = ToolFoldPlanner.markingNotes(inputs) { $0 == 2 }  // only the remark is one line
-    let groups = ToolFoldPlanner.plan(marked, enabled: true)
+    let groups = ToolFoldPlanner.plan(marked, enabled: true, turnEnded: true)
     let folds = groups.map { g in
         ChatShareFold(memberIds: Array(ids[g.range]), toolCount: g.toolCount, failedCount: g.failedCount,
                       cancelledCount: g.cancelledCount, duration: 9)
@@ -423,9 +423,12 @@ check("keys earlier builds stored for share options are purged when the preview 
 check("debug render accepts hideHeader", renderer.contains("options.hideHeader = params[\"hideHeader\"] as? Bool ?? false"))
 let plannerFile = source("Agent/MessageList/ToolFoldPlanner.swift")
 check("ONE fold rule: the chat list and the share export both use ToolFoldPlanner.foldedRuns",
-      list.contains("let folded = ToolFoldPlanner.foldedRuns(in: Array(message.blocks.prefix(horizon)))")
-      && renderer.contains("let runs = ToolFoldPlanner.foldedRuns(in: Array(m.blocks.prefix(horizon)))")
-      && plannerFile.contains("static func foldedRuns(in blocks: [AssistantBlock]) -> [FoldedRun] {\n        plan(inputs(for: blocks), enabled: true)"))
+      // [FEAT-261105-06] Both pass whether the message's turn has ended.
+      list.contains("let folded = ToolFoldPlanner.foldedRuns(in: Array(message.blocks.prefix(horizon)),")
+      && list.contains("turnEnded: !isRunning,")
+      && renderer.contains("let runs = ToolFoldPlanner.foldedRuns(in: Array(m.blocks.prefix(horizon)),")
+      && renderer.contains("turnEnded: m.id != runningMessageId)")
+      && plannerFile.contains("plan(inputs(for: blocks), enabled: true, turnEnded: turnEnded)"))
 check("…with the same fold horizon for a reply still being written",
       list.contains("ToolFoldPlanner.foldHorizon(for: message, runningMessageId: runningId,")
       && renderer.contains("ToolFoldPlanner.foldHorizon(for: m, runningMessageId: runningMessageId,")

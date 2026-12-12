@@ -33,11 +33,17 @@ class ClosureField(
     private val normalizer: ((ConfigValue) -> ConfigValue)? = null,
     /** [FEAT-261021-03] See [ConfigField.validate]. */
     private val validator: ((ConfigValue) -> Unit)? = null,
+    /** [FEAT-261129-01] See [ConfigField.redactForDisplay]. */
+    private val displayRedactor: ((ConfigValue) -> ConfigValue)? = null,
+    /** [FEAT-261129-01] See [ConfigField.auditOldValue]. */
+    private val auditOldCapture: ((ConfigValue) -> ConfigValue)? = null,
 ) : ConfigField {
     override fun normalize(value: ConfigValue): ConfigValue = normalizer?.invoke(value) ?: value
     override fun validate(value: ConfigValue) {
         validator?.invoke(value)
     }
+    override fun redactForDisplay(value: ConfigValue): ConfigValue = displayRedactor?.invoke(value) ?: value
+    override fun auditOldValue(readValue: ConfigValue): ConfigValue = auditOldCapture?.invoke(readValue) ?: readValue
     override fun read(): ConfigValue = reader()
     override fun write(value: ConfigValue) {
         valueSchema.validate(value)

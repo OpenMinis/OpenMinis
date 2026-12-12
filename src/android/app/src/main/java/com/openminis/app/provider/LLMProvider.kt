@@ -129,7 +129,9 @@ interface LLMProvider {
     fun echoesReasoningContent(thinkingLevel: ThinkingLevel): Boolean = false
 
     fun clampThinkingLevel(level: ThinkingLevel): ThinkingLevel {
-        val ceiling = model.catalogMaxThinkingLevel
+        // [FIX-261126-02] The entry's ceiling override rides on the effective
+        // model; clamp to it as the picker and the pre-clamp do (iOS 8cc76bb25).
+        val ceiling = model.requestMaxThinkingLevel
         return if (level.rank > ceiling.rank) ceiling else level
     }
 }

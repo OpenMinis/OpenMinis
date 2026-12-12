@@ -54,6 +54,21 @@ class RestoreReportSeverityTest {
     }
 
     @Test
+    fun `refused paths, failed writes and unread index lines are errors`() {
+        // [PAR-261101-06] All three used to reach no screen at all.
+        val report = BackupImporter.Report(backupId = "b", createdAt = null, sourcePlatform = null)
+        report.indexLinesRejected = 2
+        report.categories += BackupImporter.CategoryReport("skills", rejectedPaths = 3, writeFailures = 1)
+        val issues = restoreIssues(report)
+        assertEquals(
+            listOf(RestoreIssueKind.INDEX_LINES, RestoreIssueKind.REJECTED_PATHS, RestoreIssueKind.WRITE_FAILED),
+            issues.map { it.kind },
+        )
+        assertEquals(listOf(2, 3, 1), issues.map { it.count })
+        assertEquals(setOf(RestoreIssueSeverity.ERROR), issues.map { it.severity }.toSet())
+    }
+
+    @Test
     fun `unreadable records are an error`() {
         val r = report(BackupImporter.CategoryReport("chats", unreadable = 2))
         assertEquals(RestoreIssueSeverity.ERROR, restoreIssues(r).single().severity)

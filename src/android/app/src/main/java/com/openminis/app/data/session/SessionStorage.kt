@@ -245,22 +245,69 @@ class SessionStorage(private val filesDir: File) {
          * That also makes the number honest for [deleteFiles], which reports it
          * as "bytes freed".
          *
-         * Still an apparent-size sum, not `du`'s block count: sparse files read
-         * high and small files read low against a 4 KiB block. That difference
-         * is small and stable, unlike the symlink multiplier.
+         * Each file counts its apparent size, except a sparse one, which
+         * counts the blocks it really has ([countedBytes]). An interrupted
+         * aria2 download left a 20.7 GB `probe.bin` holding 18 MB of data in
+         * a user's rootfs (issue #543), and the apparent-size sum showed
+         * the Shell Container at 25.84 GB against the system's 9.98 GB. Small files keep
+         * their apparent size rather than a rounded-up block count, so the
+         * figures for ordinary data are unchanged.
          */
-        fun directorySize(dir: File): Long {
+        fun directorySize(dir: File): Long = directorySizeOrNull(dir) { false } ?: 0L
+
+        /** How many entries go by between two looks at `isCancelled`. */
+        const val CANCEL_CHECK_INTERVAL = 256
+
+        /**
+         * [PAR-261120-01] [directorySize] that can be told to stop: null when
+         * [isCancelled] said so. A rootfs with packages installed is hundreds
+         * of thousands of files, so a count nobody is waiting for any more
+         * must not run to the end.
+         */
+        fun directorySizeOrNull(dir: File, isCancelled: () -> Boolean): Long? {
             if (!dir.exists()) return 0L
             var total = 0L
+            var seen = 0
             // walkTopDown()'s own traversal follows directory symlinks, so the
             // filter below cannot prevent descending into one — the link has to
             // be pruned via onEnter before the walk steps through it.
-            dir.walkTopDown()
-                .onEnter { !isSymlink(it) }
-                .forEach { f ->
-                    if (!isSymlink(f) && f.isFile) total += f.length()
-                }
-            return total
+            for (f in dir.walkTopDown().onEnter { !isSymlink(it) }) {
+                seen++
+                if (seen % CANCEL_CHECK_INTERVAL == 0 && isCancelled()) return null
+                if (!isSymlink(f) && f.isFile) total += countedBytes(f.length(), allocatedBytes(f))
+            }
+            return if (isCancelled()) null else total
+        }
+
+        /**
+         * [FIX-261106-04] The bytes one regular file contributes: its apparent
+         * [size], or its [allocated] bytes when it is sparse.
+         *
+         * "Sparse" means at least one 4 KiB block short of its length. That
+         * slack keeps small files at their exact size even where the file
+         * system stores them inline in the inode and reports zero blocks
+         * (ext4/f2fs inline data). [allocated] is null when it could not be
+         * read; the apparent size is used then, as before this fix.
+         */
+        internal fun countedBytes(size: Long, allocated: Long?): Long =
+            if (allocated != null && allocated >= 0 && size - allocated >= SPARSE_SLACK) allocated else size
+
+        private const val SPARSE_SLACK = 4096L
+
+        /**
+         * Bytes on disk for [f] (`st_blocks * 512`, what `du` and the system's
+         * storage page count), or null when lstat is unavailable or fails.
+         * lstat does not follow a final symlink, matching [isSymlink]. Off
+         * Android (JVM unit tests) `Os` is a stub and this returns null.
+         */
+        internal var allocatedBytes: (File) -> Long? = { f ->
+            try {
+                android.system.Os.lstat(f.path)?.st_blocks?.times(512)
+            } catch (_: Exception) {
+                null
+            } catch (_: LinkageError) {
+                null
+            }
         }
 
         /**

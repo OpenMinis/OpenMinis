@@ -1,7 +1,7 @@
 /* Info.plist permission strings — Português (Brasil) */
 
-"NSLocationWhenInUseUsageDescription" = "O Minis usa sua localização para registrar no histórico de sessões onde cada sessão do agente foi iniciada.";
-"NSLocationAlwaysAndWhenInUseUsageDescription" = "O Minis usa a localização em segundo plano para que as tarefas do agente continuem com o app fechado. Os dados de localização servem apenas para registrar o histórico de sessões.";
+"NSLocationWhenInUseUsageDescription" = "O Minis usa sua localização quando uma tarefa precisa dela, como consultar a previsão do tempo, encontrar lugares próximos ou planejar uma rota. Sua localização é enviada somente ao provedor de IA que você escolheu para essa conversa.";
+"NSLocationAlwaysAndWhenInUseUsageDescription" = "Permita que o Minis use sua localização enquanto as tarefas são executadas em segundo plano, como tarefas agendadas que precisam da sua localização atual, por exemplo um lembrete do tempo. Sua localização é enviada somente ao provedor de IA que você escolheu.";
 "NSCalendarsUsageDescription" = "O Minis acessa o Calendário para que o agente de IA possa ver sua agenda, verificar sua disponibilidade e criar eventos em seu nome.";
 "NSCalendarsFullAccessUsageDescription" = "O Minis acessa o Calendário para que o agente de IA possa ver sua agenda, verificar sua disponibilidade e criar eventos em seu nome.";
 "NSRemindersUsageDescription" = "O Minis acessa os Lembretes para que o agente de IA possa buscar e criar lembretes em seu nome.";

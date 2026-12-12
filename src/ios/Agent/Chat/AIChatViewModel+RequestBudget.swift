@@ -1,7 +1,6 @@
 import CryptoKit
 import Foundation
 import ImageIO
-import UIKit
 
 private let logger = AppLogger(category: "AIChatVM")
 
@@ -132,7 +131,9 @@ extension AIChatViewModel {
 
     private static func planRequestBudget(
         _ images: [BudgetImage],
-        maxBytes: Int = kRequestImageMaxBytes
+        maxBytes: Int = kRequestImageMaxBytes,
+        // [FIX-261029-04] An image above this is left out; nil = no extra cap.
+        perImageMaxBytes: Int? = nil
     ) -> RequestBudgetPlan {
         guard !images.isEmpty else {
             return RequestBudgetPlan(droppedIds: [], droppedPaths: [:], keptBytes: 0, elidedBytes: 0, droppedCount: 0, totalCount: 0)
@@ -156,7 +157,7 @@ extension AIChatViewModel {
             // what compressedImageDataUnderBudget would produce, since its
             // caller targets the raw equivalent of that same ceiling.
             let effective = min(estimatedBase64Length(img.data.count), kPerImageMaxBytes)
-            if kept + effective <= maxBytes {
+            if kept + effective <= maxBytes, effective <= (perImageMaxBytes ?? Int.max) {
                 kept += effective
             } else {
                 dropped.insert(id)
@@ -167,13 +168,30 @@ extension AIChatViewModel {
         return RequestBudgetPlan(droppedIds: dropped, droppedPaths: droppedPaths, keptBytes: kept, elidedBytes: elided, droppedCount: dropped.count, totalCount: images.count)
     }
 
+    /// [FIX-261029-04] Image caps lowered per session after a provider refused
+    /// a request as too large (`rebudgetAfterTooLarge`). In memory only: Retry
+    /// and the next send reuse them, the history keeps every image, and a
+    /// relaunch starts from the default. nil = 25 MB, no per-image cap.
+    static var requestImageCapsBySession: [String: (total: Int, perImage: Int?)] = [:]
+
     /// Construct the text placeholder a provider emits in place of an
     /// elided image. Same shape as Android's `ImageBudget.elidedImagePlaceholder`.
-    static func elidedImagePlaceholder(linuxPath: String?) -> String {
-        if let p = linuxPath {
-            return "[image elided to fit 25MB request budget. Original at \(p) — re-fetch with `read_image \(p)` if you need to see it.]"
+    static func elidedImagePlaceholder(linuxPath: String?, maxBytes: Int = kRequestImageMaxBytes,
+                                       perImageMaxBytes: Int? = nil) -> String {
+        // [FIX-261029-04] The default wording is unchanged; a lowered budget
+        // names its size, so the model does not re-read an image that will be
+        // left out again.
+        func size(_ b: Int) -> String {
+            b >= 1024 * 1024 ? "\(b / (1024 * 1024))MB" : (b > 0 ? "\(b / 1024)KB" : "0MB")
         }
-        return "[image elided to fit 25MB request budget. Original bytes no longer addressable; ask the user to re-attach if needed.]"
+        let label = size(maxBytes) + (perImageMaxBytes.map { ", \(size($0)) per image" } ?? "")
+        let budget = maxBytes == kRequestImageMaxBytes && perImageMaxBytes == nil
+            ? "25MB request budget"
+            : "the \(label) request budget, lowered after the provider refused a larger request"
+        if let p = linuxPath {
+            return "[image elided to fit \(budget). Original at \(p) — re-fetch with `read_image \(p)` if you need to see it.]"
+        }
+        return "[image elided to fit \(budget). Original bytes no longer addressable; ask the user to re-attach if needed.]"
     }
 
     /// Lazily persist `data` under a session's `attachments/spillover/<sha1>.<ext>`
@@ -226,7 +244,9 @@ extension AIChatViewModel {
     func applyRequestImageBudget(_ messages: [AgentMessage]) -> [AgentMessage] {
         // [T-image-real-seams] Planning and the rewrite live in
         // `budgetedRequestImages(_:sessionId:)`; this adds the log.
-        guard let budgeted = Self.budgetedRequestImages(messages, sessionId: sessionId) else { return messages }
+        let caps = Self.requestImageCapsBySession[sessionId ?? ""]
+        guard let budgeted = Self.budgetedRequestImages(messages, sessionId: sessionId, maxBytes: caps?.total ?? Self.kRequestImageMaxBytes,
+                                                        perImageMaxBytes: caps?.perImage) else { return messages }
         let plan = budgeted.plan
         let mutated = budgeted.messages
 
@@ -256,7 +276,8 @@ extension AIChatViewModel {
     /// ("unknown" when nil).
     static func budgetedRequestImages(_ messages: [AgentMessage], sessionId: String?,
                                       spilloverBase: URL = minisPersistentBase,
-                                      maxBytes: Int = kRequestImageMaxBytes) -> (messages: [AgentMessage], plan: RequestBudgetPlan)? {
+                                      maxBytes: Int = kRequestImageMaxBytes,
+                                      perImageMaxBytes: Int? = nil) -> (messages: [AgentMessage], plan: RequestBudgetPlan)? {
         let gated = Self.gatedRequestImages(messages)
         let messages = gated.messages
         // Collect every image part in chronological order so the planner
@@ -277,7 +298,7 @@ extension AIChatViewModel {
                 }
             }
         }
-        var plan = Self.planRequestBudget(refs.map { $0.image }, maxBytes: maxBytes)
+        var plan = Self.planRequestBudget(refs.map { $0.image }, maxBytes: maxBytes, perImageMaxBytes: perImageMaxBytes)
         plan.gate = gated.report
         guard plan.mutated else { return gated.report.changed ? (messages, plan) : nil }
 
@@ -304,7 +325,8 @@ extension AIChatViewModel {
                 let id = ref.position
                 guard plan.droppedIds.contains(id) else { continue }
                 let path: String? = resolved[id] ?? nil
-                let placeholder = Self.elidedImagePlaceholder(linuxPath: path)
+                let placeholder = Self.elidedImagePlaceholder(
+                    linuxPath: path, maxBytes: maxBytes, perImageMaxBytes: perImageMaxBytes)
                 let original = newParts[ref.partIdx]
                 switch original {
                 case .imageData:
@@ -327,6 +349,73 @@ extension AIChatViewModel {
     }
     // END RequestImageBudget
 
+    // MARK: - [FIX-261029-04] Too-large refusals (OpenMinis#485)
+
+    /// [FIX-261029-04] The end of the ladder: nothing smaller can be sent.
+    static var requestTooLargeFinalMessage: String {
+        AppLocalized("This request is too large for the provider, even with images left out. Remove earlier images from the chat, or start a new chat.")
+    }
+
+    var currentRequestImageLimits: ContextSizeMeter.RequestImageLimits {
+        let caps = Self.requestImageCapsBySession[sessionId ?? ""]
+        return .init(totalBytes: caps?.total ?? Self.kRequestImageMaxBytes, perImageBytes: caps?.perImage)
+    }
+
+    /// The images `messages` carries as bytes, measured as the planner does
+    /// (base64, clamped to the per-image cap). Run on an already budgeted
+    /// request, it is what the provider just refused.
+    static func sentImageStats(_ messages: [AgentMessage]) -> ContextSizeMeter.SentImages {
+        var stats = ContextSizeMeter.SentImages(count: 0, bytes: 0, largestBytes: 0)
+        func add(_ data: Data) {
+            let size = min(estimatedBase64Length(data.count), kPerImageMaxBytes)
+            guard size > 0 else { return }
+            stats.count += 1
+            stats.bytes += size
+            stats.largestBytes = max(stats.largestBytes, size)
+        }
+        for msg in messages {
+            for part in msg.parts {
+                switch part {
+                case .imageData(let data, _, _): add(data)
+                case .toolResult(_, _, _, _, let imgData, _, _, _, _): if let d = imgData { add(d) }
+                default: break
+                }
+            }
+        }
+        return stats
+    }
+
+    /// [FIX-261029-04] A provider refused `messages` for its BYTE size ("[413]
+    /// 请求体过大", an image over its limit). nil when `error` is not such a
+    /// refusal (the caller carries on as before). Otherwise the same request
+    /// with fewer image bytes, for the SAME model - another member behind the
+    /// same relay has the same cap, and resending unchanged is what wedged
+    /// the session. The lowered limits are kept for the session. Throws when
+    /// no image is left to drop.
+    func rebudgetAfterTooLarge(_ error: LLMError, messages: [AgentMessage]) throws -> [AgentMessage]? {
+        guard case .providerError(let text) = error,
+              let kind = ContextSizeMeter.requestTooLargeKind(text) else { return nil }
+        let sent = Self.sentImageStats(messages)
+        let current = currentRequestImageLimits
+        guard let next = ContextSizeMeter.nextImageLimits(current, kind: kind, sent: sent) else {
+            logger.warning("[RequestTooLarge] kind=\(kind) sent=\(sent) limits=\(current) - no image left to drop; surfacing the error")
+            throw LLMError.providerError(message: Self.requestTooLargeFinalMessage + "\n\n" + text)
+        }
+        Self.requestImageCapsBySession[sessionId ?? ""] = (next.totalBytes, next.perImageBytes)
+        logger.warning("[RequestTooLarge] kind=\(kind) sent=\(sent) limits=\(current) -> \(next); resending to the same model. detail=\(String(text.prefix(200)))")
+        let notice: String
+        if next.perImageBytes != current.perImageBytes, let per = next.perImageBytes {
+            let label = ContextSizeMeter.imageBudgetLabel(.init(totalBytes: per, perImageBytes: nil))
+            notice = String(format: AppLocalized("The provider refused an image as too large, so images over %@ are no longer sent to the model. Your chat still has them."), label)
+        } else {
+            notice = String(format: AppLocalized("The provider refused the request as too large, so fewer images are sent to the model from now on (up to %@). Your chat still has every image."), ContextSizeMeter.imageBudgetLabel(next))
+        }
+        appendSystemInfo(notice, icon: "photo.badge.exclamationmark")
+        guard let rebuilt = Self.budgetedRequestImages(messages, sessionId: sessionId, maxBytes: next.totalBytes,
+                                                       perImageMaxBytes: next.perImageBytes) else { return messages }
+        return rebuilt.messages
+    }
+
     // MARK: - [T-ctx-builder] The view model's inputs to RequestContextBuilder
 
     /// Everything RequestContextBuilder reads, taken from this view model.
@@ -338,7 +427,8 @@ extension AIChatViewModel {
             helpers: effectiveHistoryHelpers(),
             sessionId: sessionId,
             spilloverBase: Self.minisPersistentBase,
-            requestImageMaxBytes: Self.kRequestImageMaxBytes
+            requestImageMaxBytes: currentRequestImageLimits.totalBytes,
+            requestImagePerImageMaxBytes: currentRequestImageLimits.perImageBytes
         )
     }
 
@@ -354,7 +444,7 @@ extension AIChatViewModel {
     /// re-encodes (does NOT short-circuit when the input is already small)
     /// so the caller's ladder can compare candidates at consistent settings.
     static func jpegEncode(_ data: Data, maxLongEdge: CGFloat, quality: CGFloat) -> Data? {
-        guard let image = UIImage(data: data), let cgImage = image.cgImage else { return nil }
+        guard let image = PlatformImage(data: data), let cgImage = image.cgImage else { return nil }
         let pixelW = CGFloat(cgImage.width)
         let pixelH = CGFloat(cgImage.height)
         let longest = max(pixelW, pixelH)
@@ -369,10 +459,7 @@ extension AIChatViewModel {
             targetH = pixelH
         }
         let newSize = CGSize(width: targetW, height: targetH)
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1.0
-        let renderer = UIGraphicsImageRenderer(size: newSize, format: format)
-        let resized = renderer.image { _ in image.draw(in: CGRect(origin: .zero, size: newSize)) }
+        let resized = image.redrawn(to: newSize)
         return resized.jpegData(compressionQuality: quality)
     }
 
@@ -381,6 +468,11 @@ extension AIChatViewModel {
     /// 30MB"` — we keep the agent-visible record (`raw`) for diagnosis but
     /// surface a localized hint to the user. T-imgsize-13b7d81c.
     static func friendlyErrorMessage(_ raw: String) -> String {
+        // [FIX-261029-04] The too-large ladder's final error already says what
+        // happened and what to do; the image hint below would replace it with
+        // advice about the compressor (seen on device: "[413] 请求体过大" plus
+        // "images" matched it).
+        if raw.contains(requestTooLargeFinalMessage) { return raw }
         let lower = raw.lowercased()
         if lower.contains("image content cannot exceed")
             || lower.contains("image_too_large")
@@ -419,18 +511,16 @@ extension AIChatViewModel {
     /// FileProvider extension. Keep ONLY user-facing subdirs (shared, skills,
     /// memory) here — anything else leaks into "On My iPhone → Minis".
     nonisolated static var minisAppGroupRoot: URL {
-        FileManager.default.containerURL(
-            forSecurityApplicationGroupIdentifier: SharedContainerStore.appGroupID
-        )!.appendingPathComponent("MinisFileProvider", isDirectory: true)
+        AppDirectories.appGroupContainer(SharedContainerStore.appGroupID)!
+            .appendingPathComponent("MinisFileProvider", isDirectory: true)
     }
 
     /// App Group subdirectory for private metadata that must NOT be exposed
     /// to iOS Files (mounted-folders.json, FileProvider extension logs, etc).
     /// Sibling of `minisAppGroupRoot` inside the same App Group container.
     nonisolated static var minisConfigRoot: URL {
-        let url = FileManager.default.containerURL(
-            forSecurityApplicationGroupIdentifier: SharedContainerStore.appGroupID
-        )!.appendingPathComponent("MinisConfig", isDirectory: true)
+        let url = AppDirectories.appGroupContainer(SharedContainerStore.appGroupID)!
+            .appendingPathComponent("MinisConfig", isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }
@@ -524,7 +614,9 @@ extension AIChatViewModel {
     /// With bind mounts, writing to persistent storage is automatically visible to iSH.
     func offloadToolOutput(_ output: String, toolName: String, toolId: String) -> OffloadResult {
         let fm = FileManager.default
-        let sid = sessionId ?? "unknown"
+        // [FIX-261107-23] The sandbox's owner: a sub agent writes where its
+        // shell and file tools look, its parent's bucket (`fsSessionId`).
+        let sid = fsSessionId ?? sessionId ?? "unknown"
 
         // Write to persistent storage (bind-mounted, so iSH sees it automatically)
         let persistDir = Self.minisOffloadsPersistentDir(for: sid)
@@ -575,6 +667,8 @@ enum RequestContextBuilder {
         var spilloverBase: URL
         /// Request image budget in base64 wire bytes; production: 25 MB.
         var requestImageMaxBytes: Int
+        /// [FIX-261029-04] Per-image cap after an image refusal; nil = none.
+        var requestImagePerImageMaxBytes: Int? = nil
     }
 
     struct Output {
@@ -602,7 +696,8 @@ enum RequestContextBuilder {
     static func budgeted(_ messages: [AgentMessage], _ input: Input) -> (messages: [AgentMessage], plan: AIChatViewModel.RequestBudgetPlan?) {
         guard let budgeted = AIChatViewModel.budgetedRequestImages(messages, sessionId: input.sessionId,
                                                                    spilloverBase: input.spilloverBase,
-                                                                   maxBytes: input.requestImageMaxBytes) else { return (messages, nil) }
+                                                                   maxBytes: input.requestImageMaxBytes,
+                                                                   perImageMaxBytes: input.requestImagePerImageMaxBytes) else { return (messages, nil) }
         let plan = budgeted.plan
         let mutated = budgeted.messages
         guard plan.mutated else { return (mutated, plan) }

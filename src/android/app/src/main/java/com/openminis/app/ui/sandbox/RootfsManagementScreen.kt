@@ -4,21 +4,16 @@ import com.openminis.app.R
 import com.openminis.app.ui.components.MinisTextButton
 
 import android.text.format.Formatter
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Cancel
@@ -28,35 +23,33 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.openminis.app.ui.components.SettingsRowDivider
-import com.openminis.app.ui.components.SettingsSection
+import com.openminis.app.ui.settings.SettingsCardBlock
+import com.openminis.app.ui.settings.SettingsRow
+import com.openminis.app.ui.settings.SettingsScaffold
+import com.openminis.app.ui.settings.SettingsSection
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RootfsManagementScreen(
     onBack: () -> Unit,
@@ -73,247 +66,194 @@ fun RootfsManagementScreen(
     LaunchedEffect(Unit) {
         viewModel.refresh(context)
     }
+    // [PAR-261120-01] Leaving the page stops a count in progress.
+    DisposableEffect(Unit) {
+        onDispose { viewModel.cancelSizeCalculation() }
+    }
 
-    // T168: iOS-style inset-grouped background. surfaceContainerLowest sits
-    // a hair below `surface`, so the rounded section cards (which use
-    // `surface`) read as raised pads against the page bg.
-    val groupedBg = MaterialTheme.colorScheme.surfaceContainerLowest
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.rootfs_management_title)) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back))
-                    }
+    // [UI-261113-17] The standard settings page: SettingsScaffold, grey
+    // section headers, cards a step off the page colour, one divider style
+    // and coloured icon tiles - as Appearance and the Settings root. The page
+    // used its own colours (page and card both near white, so no card edge
+    // showed) and Material ListItems with three different divider styles.
+    val processing = state.isProcessing
+    SettingsScaffold(title = stringResource(R.string.rootfs_management_title), onBack = onBack) {
+        // --- Status ---
+        SettingsSection(header = stringResource(R.string.rootfs_status_section)) {
+            SettingsRow(
+                title = stringResource(R.string.rootfs_installed_label),
+                showDivider = state.isInstalled,
+                trailing = {
+                    Icon(
+                        if (state.isInstalled) Icons.Filled.CheckCircle else Icons.Filled.Cancel,
+                        contentDescription = null,
+                        tint = if (state.isInstalled) ROOTFS_GREEN else MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(22.dp),
+                    )
                 },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = groupedBg),
             )
-        },
-        containerColor = groupedBg,
-    ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .background(groupedBg)
-                .verticalScroll(rememberScrollState()),
-        ) {
-            Spacer(modifier = Modifier.height(8.dp))
-
-            // --- Status section ---
-            SettingsSection(title = stringResource(R.string.rootfs_status_section)) {
-                ListItem(
-                    headlineContent = { Text(stringResource(R.string.rootfs_installed_label)) },
-                    trailingContent = {
-                        Icon(
-                            if (state.isInstalled) Icons.Filled.CheckCircle else Icons.Filled.Cancel,
-                            contentDescription = null,
-                            tint = if (state.isInstalled)
-                                MaterialTheme.colorScheme.primary
-                            else
-                                MaterialTheme.colorScheme.error,
-                        )
-                    },
-                    colors = transparentListItemColors(),
-                )
-                if (state.isInstalled) {
-                    SettingsRowDivider()
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.rootfs_size_label)) },
-                        trailingContent = {
-                            if (state.rootfsSize > 0) {
+            if (state.isInstalled) {
+                SettingsRow(
+                    title = stringResource(R.string.rootfs_size_label),
+                    trailing = {
+                        // [PAR-261120-01] Counted only when asked: the count
+                        // walks every file of the rootfs.
+                        when (state.sizeState) {
+                            RootfsSizeState.UNKNOWN ->
+                                MinisTextButton(onClick = { viewModel.calculateSize(context) }) {
+                                    Text(stringResource(R.string.rootfs_size_calculate))
+                                }
+                            RootfsSizeState.CALCULATING -> Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
-                                    Formatter.formatFileSize(context, state.rootfsSize),
+                                    stringResource(R.string.rootfs_size_calculating),
+                                    style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
-                            } else {
+                                Spacer(Modifier.width(8.dp))
                                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                IconButton(onClick = { viewModel.cancelSizeCalculation() }) {
+                                    Icon(
+                                        Icons.Filled.Cancel,
+                                        contentDescription = stringResource(R.string.cancel),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
                             }
-                        },
-                        colors = transparentListItemColors(),
-                    )
-                    SettingsRowDivider()
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.rootfs_path_label)) },
-                        supportingContent = {
-                            Text(
-                                state.rootfsPath,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                            )
-                        },
-                        colors = transparentListItemColors(),
-                    )
-                }
-            }
-
-            if (state.isInstalled) {
-                // --- Browse section ---
-                SettingsSection(title = stringResource(R.string.rootfs_browse_section)) {
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.rootfs_browse_files_label)) },
-                        leadingContent = {
-                            Icon(
-                                Icons.Filled.Folder,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                            )
-                        },
-                        trailingContent = {
-                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickableListItem(onClick = onBrowseFiles),
-                        colors = transparentListItemColors(),
-                    )
-                }
-
-                // --- Mirrors section ---
-                SettingsSection(title = stringResource(R.string.rootfs_mirrors_section)) {
-                    MirrorsSectionView(onNavigate = onMirrorCategoryClick)
-                }
-            }
-
-            // --- Container Network section ---
-            // [T-container-network-dns] (OpenMinis#396) Shown before install too:
-            // the install itself writes resolv.conf through the same setting.
-            SettingsSection(title = stringResource(R.string.rootfs_network_section)) {
-                ContainerNetworkSection()
-            }
-
-            // --- Actions section ---
-            SettingsSection(title = stringResource(R.string.rootfs_actions_section)) {
-                if (!state.isInstalled) {
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.rootfs_install_label)) },
-                        leadingContent = {
-                            Icon(Icons.Filled.Download, contentDescription = null)
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickableListItem(
-                                enabled = !state.isProcessing,
-                                onClick = { viewModel.install(context) },
-                            ),
-                        colors = transparentListItemColors(),
-                    )
-                } else {
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.rootfs_reset_label)) },
-                        supportingContent = { Text(stringResource(R.string.rootfs_reset_description)) },
-                        leadingContent = {
-                            Icon(Icons.Filled.Refresh, contentDescription = null)
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickableListItem(
-                                enabled = !state.isProcessing,
-                                onClick = { showResetDialog = true },
-                            ),
-                        colors = transparentListItemColors(),
-                    )
-                    SettingsRowDivider()
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.rootfs_reset_backup_label)) },
-                        supportingContent = { Text(stringResource(R.string.rootfs_reset_backup_description)) },
-                        leadingContent = {
-                            Icon(Icons.Filled.Archive, contentDescription = null)
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickableListItem(
-                                enabled = !state.isProcessing,
-                                onClick = { showResetBackupDialog = true },
-                            ),
-                        colors = transparentListItemColors(),
-                    )
-                }
-
-                if (state.hasBackup) {
-                    SettingsRowDivider()
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.rootfs_restore_label)) },
-                        supportingContent = { Text(stringResource(R.string.rootfs_restore_description)) },
-                        leadingContent = {
-                            Icon(Icons.Filled.Restore, contentDescription = null)
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickableListItem(
-                                enabled = !state.isProcessing && state.isInstalled,
-                                onClick = { viewModel.restoreBackup(context) },
-                            ),
-                        colors = transparentListItemColors(),
-                    )
-                }
-            }
-
-            // --- Progress / Result ---
-            if (state.isProcessing) {
-                SettingsSection(title = stringResource(R.string.rootfs_progress_section)) {
-                    ListItem(
-                        headlineContent = { Text(state.statusMessage) },
-                        supportingContent = state.installProgress?.let { p ->
-                            {
-                                LinearProgressIndicator(
-                                    progress = { p },
-                                    modifier = Modifier.fillMaxWidth(),
+                            RootfsSizeState.KNOWN -> Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    Formatter.formatFileSize(context, state.rootfsSize),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
+                                IconButton(onClick = { viewModel.calculateSize(context) }) {
+                                    Icon(
+                                        Icons.Filled.Refresh,
+                                        contentDescription = stringResource(R.string.rootfs_size_calculate),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
                             }
-                        },
-                        leadingContent = {
-                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                        },
-                        colors = transparentListItemColors(),
-                    )
-                }
+                        }
+                    },
+                )
+                SettingsRow(
+                    title = stringResource(R.string.rootfs_path_label),
+                    showDivider = false,
+                    below = {
+                        Text(
+                            state.rootfsPath,
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    },
+                )
+            }
+        }
+
+        if (state.isInstalled) {
+            // --- Browse ---
+            SettingsSection(header = stringResource(R.string.rootfs_browse_section)) {
+                SettingsRow(
+                    title = stringResource(R.string.rootfs_browse_files_label),
+                    icon = Icons.Filled.Folder,
+                    iconColor = ROOTFS_BLUE,
+                    onClick = onBrowseFiles,
+                    showDivider = false,
+                )
             }
 
-            state.resultMessage?.let { msg ->
-                SettingsSection(title = stringResource(R.string.rootfs_result_section)) {
+            // --- Mirrors ---
+            SettingsSection(header = stringResource(R.string.rootfs_mirrors_section)) {
+                MirrorsSectionView(onNavigate = onMirrorCategoryClick)
+            }
+        }
+
+        // --- Container Network ---
+        // [T-container-network-dns] (OpenMinis#396) Shown before install too:
+        // the install itself writes resolv.conf through the same setting.
+        ContainerNetworkSection()
+
+        // --- Actions ---
+        SettingsSection(
+            header = stringResource(R.string.rootfs_actions_section),
+            footer = stringResource(R.string.rootfs_about_description),
+        ) {
+            if (!state.isInstalled) {
+                RootfsActionRow(
+                    title = stringResource(R.string.rootfs_install_label),
+                    subtitle = null,
+                    icon = Icons.Filled.Download,
+                    iconColor = ROOTFS_BLUE,
+                    enabled = !processing,
+                    showDivider = state.hasBackup,
+                    onClick = { viewModel.install(context) },
+                )
+            } else {
+                RootfsActionRow(
+                    title = stringResource(R.string.rootfs_reset_label),
+                    subtitle = stringResource(R.string.rootfs_reset_description),
+                    icon = Icons.Filled.Refresh,
+                    iconColor = ROOTFS_RED,
+                    enabled = !processing,
+                    onClick = { showResetDialog = true },
+                )
+                RootfsActionRow(
+                    title = stringResource(R.string.rootfs_reset_backup_label),
+                    subtitle = stringResource(R.string.rootfs_reset_backup_description),
+                    icon = Icons.Filled.Archive,
+                    iconColor = ROOTFS_ORANGE,
+                    enabled = !processing,
+                    showDivider = state.hasBackup,
+                    onClick = { showResetBackupDialog = true },
+                )
+            }
+            if (state.hasBackup) {
+                RootfsActionRow(
+                    title = stringResource(R.string.rootfs_restore_label),
+                    subtitle = stringResource(R.string.rootfs_restore_description),
+                    icon = Icons.Filled.Restore,
+                    iconColor = ROOTFS_GREEN,
+                    enabled = !processing && state.isInstalled,
+                    showDivider = false,
+                    onClick = { viewModel.restoreBackup(context) },
+                )
+            }
+        }
+
+        // --- Progress / Result ---
+        if (processing) {
+            SettingsSection(header = stringResource(R.string.rootfs_progress_section)) {
+                SettingsRow(
+                    title = state.statusMessage,
+                    showDivider = false,
+                    trailing = { CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp) },
+                    below = state.installProgress?.let { p ->
+                        {
+                            LinearProgressIndicator(
+                                progress = { p },
+                                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                            )
+                        }
+                    },
+                )
+            }
+        }
+
+        state.resultMessage?.let { msg ->
+            SettingsSection(header = stringResource(R.string.rootfs_result_section)) {
+                SettingsCardBlock {
                     Text(
                         text = msg,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = if (state.lastOperationSuccess)
-                            MaterialTheme.colorScheme.primary
-                        else
-                            MaterialTheme.colorScheme.error,
-                        modifier = Modifier.padding(16.dp),
+                        color = if (state.lastOperationSuccess) ROOTFS_GREEN else MaterialTheme.colorScheme.error,
                     )
                 }
             }
-
-            // --- Info section ---
-            SettingsSection(title = stringResource(R.string.rootfs_info_section)) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = stringResource(R.string.rootfs_about_title),
-                        style = MaterialTheme.typography.titleSmall,
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = "The rootfs contains the Alpine Linux filesystem used by " +
-                            "the sandbox. Resetting will delete all data and restore to " +
-                            "factory state.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "Reset: Delete everything\n" +
-                            "Backup: Save /root directory\n" +
-                            "Restore: Recover saved data",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
         }
+
+        Spacer(modifier = Modifier.height(24.dp))
     }
 
     // --- Dialogs ---
@@ -362,24 +302,31 @@ fun RootfsManagementScreen(
     }
 }
 
-/**
- * ListItem default `containerColor` is `colorScheme.surface`. Inside a
- * SettingsSection card we already supply `surface` as the section's
- * Surface bg, so the per-row default doubles up and breaks the rounded
- * card edges where ListItem extends past the curve. Force the ListItem
- * container transparent so the section card alone owns the visible bg.
- */
-@Composable
-private fun transparentListItemColors() =
-    ListItemDefaults.colors(containerColor = Color.Transparent)
+private val ROOTFS_BLUE = Color(0xFF007AFF)
+private val ROOTFS_GREEN = Color(0xFF34C759)
+private val ROOTFS_ORANGE = Color(0xFFFF9500)
+private val ROOTFS_RED = Color(0xFFFF3B30)
 
-private fun Modifier.clickableListItem(
-    enabled: Boolean = true,
+/** An action of the page. Disabled (another one is running) it is dimmed and takes no tap. */
+@Composable
+private fun RootfsActionRow(
+    title: String,
+    subtitle: String?,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    iconColor: Color,
+    enabled: Boolean,
+    showDivider: Boolean = true,
     onClick: () -> Unit,
-): Modifier {
-    return if (enabled) {
-        this.then(Modifier.clickable(onClick = onClick))
-    } else {
-        this
+) {
+    Box(Modifier.alpha(if (enabled) 1f else 0.45f)) {
+        SettingsRow(
+            title = title,
+            subtitle = subtitle,
+            icon = icon,
+            iconColor = iconColor,
+            onClick = if (enabled) onClick else null,
+            showChevron = false,
+            showDivider = showDivider,
+        )
     }
 }

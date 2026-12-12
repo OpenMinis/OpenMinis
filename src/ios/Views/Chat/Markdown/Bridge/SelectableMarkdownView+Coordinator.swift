@@ -233,7 +233,9 @@ extension SelectableMarkdownView {
                 let openAction = UIAction(title: AppLocalized("Open in Safari"), image: UIImage(systemName: "safari")) { _ in
                     UIApplication.shared.open(url)
                 }
-                let menu = UIMenu(children: [copyAction, openAction])
+                // [FEAT-261108-03] A web page, or a minis:// image / video /
+                // audio / HTML file, can open straight into a floating window.
+                let menu = UIMenu(children: [copyAction, openAction] + MessageFloatingMenu.linkActions(for: url))
                 return UITextItem.MenuConfiguration(preview: nil, menu: menu)
             case .textAttachment(let attachment):
                 // [D1 T-ios-table-attachment-tap-preview-ios18] On iOS 18 and
@@ -269,7 +271,8 @@ extension SelectableMarkdownView {
                 let saveAction = UIAction(title: AppLocalized("Save to Camera Roll"), image: UIImage(systemName: "square.and.arrow.down")) { _ in
                     ImageExport.saveToPhotos(source: source, displayed: image) { _ in }
                 }
-                let menu = UIMenu(children: [copyAction, saveAction])
+                let menu = UIMenu(children: [copyAction, saveAction]
+                                  + MessageFloatingMenu.imageActions(image: image, source: source))
                 return UITextItem.MenuConfiguration(preview: nil, menu: menu)
             @unknown default:
                 return nil
@@ -289,6 +292,12 @@ extension SelectableMarkdownView {
                 alert.addAction(UIAlertAction(title: AppLocalized("Open in Safari"), style: .default) { _ in
                     UIApplication.shared.open(URL)
                 })
+                // [FEAT-261108-03] iOS 16's link menu: the same floating entry.
+                if MessageFloatingMenu.canFloat(URL) {
+                    alert.addAction(UIAlertAction(title: AppLocalized("Floating Window"), style: .default) { _ in
+                        MessageFloatingMenu.float(URL)
+                    })
+                }
                 alert.addAction(UIAlertAction(title: AppLocalized("Cancel"), style: .cancel))
                 if let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
                    let root = scene.windows.first?.rootViewController {

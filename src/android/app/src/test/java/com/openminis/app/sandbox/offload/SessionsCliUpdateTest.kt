@@ -32,26 +32,44 @@ class SessionsCliUpdateTest {
     private lateinit var cli: SessionsOffloadHandler
     private var regenWorks = true
     private var regenCalls = 0
+    private var modelCalls = 0
+    private var modelAnswer: () -> String? = { "bug" }
 
     @Before
     fun setUp() {
         db = Room.inMemoryDatabaseBuilder(org.robolectric.RuntimeEnvironment.getApplication(), AppDatabase::class.java)
             .allowMainThreadQueries().build()
         repo = ChatRepository(db.chatDao())
-        cli = SessionsOffloadHandler(repo, isRunning = { false }, hasLiveJob = { false }, titleRegenerator = { id ->
-            regenCalls++
-            if (regenWorks) repo.updateSessionTitleAndCategory(id, "Auto title", "chat")
-            regenWorks
-        })
+        cli = SessionsOffloadHandler(
+            repo, isRunning = { false }, hasLiveJob = { false },
+            titleRegenerator = { id ->
+                regenCalls++
+                if (regenWorks) repo.updateSessionTitleAndCategory(id, "Auto title", "chat")
+                regenWorks
+            },
+            // [FEAT-261113-06] --icon-auto: the real gate and write, a canned model answer.
+            iconReclassifier = { id ->
+                com.openminis.app.ui.sessions.SessionIconReclassifier(repo) {
+                    modelCalls++
+                    modelAnswer()
+                }.run(id)
+            },
+        )
     }
 
     @After
     fun tearDown() = db.close()
 
-    private fun run(vararg argv: String): Pair<Int, String> {
-        val r = cli.handle(NativeOffloadRequest(pid = 1, argv = listOf("minis-sessions-cli") + argv, env = emptyMap(), cwd = "/"))
+    private fun run(vararg argv: String): Pair<Int, String> = runIn(null, *argv)
+
+    /** Run as the agent shell of chat [sid] does (MINIS_CHAT_SESSION_ID); null = no chat (terminal). */
+    private fun runIn(sid: String?, vararg argv: String): Pair<Int, String> {
+        val r = cli.handle(NativeOffloadRequest(pid = 1, argv = listOf("minis-sessions-cli") + argv, env = emptyMap(), cwd = "/", sessionId = sid))
         return r.exitCode to r.output
     }
+
+    /** The error code of a list / status / messages failure: {ok:false, data:{error, message}}. */
+    private fun readErr(out: String) = json(out).also { assertFalse(it.getBoolean("ok")) }.getJSONObject("data")
 
     /** The JSON envelope at the start of the output (help text may follow on errors). */
     private fun json(out: String): JSONObject {
@@ -147,7 +165,7 @@ class SessionsCliUpdateTest {
             assertEquals(bad, 2, code)
             assertEquals(bad, "invalid_icon", errCode(out))
             assertTrue(json(out).getJSONObject("error").getString("message").contains("productivity"))
-            assertEquals(16, json(out).getJSONObject("error").getJSONArray("valid_icons").length())
+            assertEquals(21, json(out).getJSONObject("error").getJSONArray("valid_icons").length())
         }
         // Argument errors come before the lookup (shared case 22).
         assertEquals("invalid_icon", errCode(run("update", "--id", "no-such-id", "--icon", "rocket").second))
@@ -242,10 +260,10 @@ class SessionsCliUpdateTest {
 
     @Test
     fun `icon names are the session list's categories`() {
+        // [FEAT-261113-06] One catalog behind the CLI list and the edit sheet's tiles.
+        assertEquals(com.openminis.app.data.SessionCategoryCatalog.keys, SessionsUpdateRules.ICON_NAMES)
         val ui = java.io.File("src/main/java/com/openminis/app/ui/sessions/SessionListScreen.kt").readText()
-        val grid = ui.substringAfter("private val allCategories = listOf(").substringBefore(")")
-        val names = Regex("\"([A-Za-z]+)\"").findAll(grid).map { it.groupValues[1].lowercase() }.toList()
-        assertEquals(SessionsUpdateRules.ICON_NAMES, names)
+        assertTrue(ui.contains("SessionCategoryCatalog.entries"))
     }
 
     @Test
@@ -347,5 +365,189 @@ class SessionsCliUpdateTest {
         val (code, out) = run("frobnicate")
         assertEquals(2, code)
         assertTrue(out.contains("update") && out.contains("groups"))
+    }
+
+    // [PAR-261111-04] shared spec sessions-update.md §5 (default session), cases D1-D12.
+
+    @Test
+    fun `D1 update without --id renames the calling chat only`() {
+        val a = session(title = "A")
+        val b = session(title = "B")
+        val (code, out) = runIn(a, "update", "--title", "A x")
+        assertEquals(0, code)
+        val d = data(out)
+        assertEquals(a, d.getString("id"))
+        assertEquals("current_session", d.getString("id_source"))
+        assertEquals("A x", runBlocking { repo.getSession(a) }!!.title)
+        assertEquals("B", runBlocking { repo.getSession(b) }!!.title)
+    }
+
+    @Test
+    fun `D2 status and D3 messages default to the calling chat, D4 an explicit id wins`() {
+        val a = session(title = "A")
+        val b = session(title = "B")
+        val st = data(runIn(a, "status").second)
+        assertEquals(a, st.getString("session_id"))
+        assertEquals("current_session", st.getString("id_source"))
+        val msgs = data(runIn(a, "messages", "--limit", "2").second)
+        assertEquals(a, msgs.getString("session_id"))
+        assertEquals("current_session", msgs.getString("id_source"))
+        val other = data(runIn(a, "status", "--id", b).second)
+        assertEquals(b, other.getString("session_id"))
+        assertEquals("explicit", other.getString("id_source"))
+        assertEquals("explicit", data(runIn(a, "status", b).second).getString("id_source"))
+        assertEquals("explicit", data(run("update", "--id", b, "--title", "B2").second).getString("id_source"))
+    }
+
+    @Test
+    fun `D7 D8 D9 no calling chat - the old error code, exit 2, No current session`() {
+        val id = session()
+        for (sid in listOf(null, "", "not-a-chat")) {
+            val (code, out) = runIn(sid, "update", "--title", "x")
+            assertEquals(2, code)
+            assertEquals("invalid_arguments", errCode(out))
+            assertTrue(out, json(out).getJSONObject("error").getString("message").startsWith("No current session"))
+            for (sub in listOf("status", "messages")) {
+                val (c2, o2) = runIn(sid, sub)
+                assertEquals("$sub from $sid", 2, c2)
+                assertEquals("INVALID_ARGS", readErr(o2).getString("error"))
+                assertTrue(o2, readErr(o2).getString("message").startsWith("No current session"))
+            }
+        }
+        assertEquals("Old title", runBlocking { repo.getSession(id) }!!.title)
+    }
+
+    @Test
+    fun `D12 an id option without a value is the old error, never a default`() {
+        val a = session(title = "A")
+        for (argv in listOf(arrayOf("update", "--id", "--title", "x"), arrayOf("update", "--id", "", "--title", "x"))) {
+            val (code, out) = runIn(a, *argv)
+            assertEquals(argv.joinToString(" "), 2, code)
+            assertEquals("invalid_arguments", errCode(out))
+            assertFalse(out, json(out).getJSONObject("error").getString("message").startsWith("No current session"))
+        }
+        for (sub in listOf("status", "messages")) {
+            val (code, out) = runIn(a, sub, "--id", "")
+            assertEquals(2, code)
+            assertFalse(out, readErr(out).getString("message").startsWith("No current session"))
+        }
+        assertEquals("A", runBlocking { repo.getSession(a) }!!.title)
+    }
+
+    @Test
+    fun `a sub agent chat defaulting to itself gets not_allowed`() {
+        val parent = session(title = "P")
+        val child = session(title = "C", parent = parent)
+        val (code, out) = runIn(child, "update", "--title", "x")
+        assertEquals("not_allowed", errCode(out))
+        assertEquals(1, code)
+        assertEquals("C", runBlocking { repo.getSession(child) }!!.title)
+    }
+
+    // ── [FEAT-261113-06] --icon-auto ────────────────────────────────────
+
+    @Test
+    fun `I1 icon-auto changes the icon alone - the title and the group stay`() {
+        val id = session(title = "Keep")
+        val (code, out) = run("update", "--id", id, "--icon-auto")
+        assertEquals(0, code)
+        val d = data(out)
+        assertEquals("changed", d.getString("icon_auto"))
+        assertEquals("bug", d.getString("icon"))
+        assertEquals("Keep", d.getString("title"))
+        assertEquals(listOf("icon"), changed(d))
+        assertEquals(0, regenCalls)
+        val s = runBlocking { repo.getSession(id) }!!
+        assertEquals("auto", s.categorySource)
+        // The same answer again: nothing changes.
+        val again = data(run("update", "--id", id, "--icon-auto").second)
+        assertEquals("unchanged", again.getString("icon_auto"))
+        assertEquals(emptyList<String>(), changed(again))
+    }
+
+    @Test
+    fun `I2 an icon the user picked is kept - kept_manual, no model call, exit 0`() {
+        val id = session(title = "Keep")
+        run("update", "--id", id, "--icon", "review")
+        assertEquals("manual", runBlocking { repo.getSession(id) }!!.categorySource)
+        val (code, out) = run("update", "--id", id, "--icon-auto")
+        assertEquals(0, code)
+        val d = data(out)
+        assertEquals("kept_manual", d.getString("icon_auto"))
+        assertEquals("review", d.getString("icon"))
+        assertEquals("Keep", d.getString("title"))
+        assertEquals(emptyList<String>(), changed(d))
+        assertEquals(0, modelCalls)
+        // Back to the default icon hands the session back to automatic.
+        run("update", "--id", id, "--icon", "")
+        assertNull(runBlocking { repo.getSession(id) }!!.categorySource)
+        assertEquals("changed", data(run("update", "--id", id, "--icon-auto").second).getString("icon_auto"))
+        assertEquals(1, modelCalls)
+    }
+
+    @Test
+    fun `I3 a title change alone does not make the icon manual`() {
+        val id = session()
+        run("update", "--id", id, "--icon-auto")
+        run("update", "--id", id, "--title", "Renamed")
+        assertEquals("auto", runBlocking { repo.getSession(id) }!!.categorySource)
+        // Title and the same icon in one call: still not a choice of icon.
+        run("update", "--id", id, "--title", "Again", "--icon", "bug")
+        assertEquals("auto", runBlocking { repo.getSession(id) }!!.categorySource)
+    }
+
+    @Test
+    fun `I4 icon with icon-auto is refused, and icon-auto alone is enough`() {
+        val id = session()
+        val (code, out) = run("update", "--id", id, "--icon", "code", "--icon-auto")
+        assertEquals(2, code)
+        assertEquals("invalid_arguments", errCode(out))
+        assertEquals("--icon and --icon-auto cannot be used together.", json(out).getJSONObject("error").getString("message"))
+        assertNull(runBlocking { repo.getSession(id) }!!.category)
+        assertEquals(0, modelCalls)
+        val none = json(run("update", "--id", id).second).getJSONObject("error").getString("message")
+        assertEquals("update needs at least one of --title, --title-auto, --group, --icon, --icon-auto.", none)
+    }
+
+    @Test
+    fun `I5 no usable answer is no_answer, a failing model is icon_auto_failed`() {
+        val id = session()
+        modelAnswer = { "coding" }
+        val d = data(run("update", "--id", id, "--icon-auto").second)
+        assertEquals("no_answer", d.getString("icon_auto"))
+        assertEquals("", d.getString("icon"))
+        modelAnswer = { error("provider down") }
+        val (code, out) = run("update", "--id", id, "--icon-auto", "--group", "Work")
+        assertEquals(1, code)
+        assertEquals("icon_auto_failed", errCode(out))
+        assertTrue(json(out).getJSONObject("error").getString("message").contains("provider down"))
+    }
+
+    @Test
+    fun `I6 icon-auto runs after the group move, and the help names it`() {
+        val id = session()
+        var groupSeen: String? = null
+        modelAnswer = {
+            groupSeen = runBlocking { repo.getSession(id)?.folderId?.let { repo.getFolder(it)?.name } }
+            "devops"
+        }
+        val d = data(run("update", "--id", id, "--group", "Servers", "--icon-auto").second)
+        assertEquals("Servers", groupSeen)
+        assertEquals(listOf("group", "icon"), changed(d))
+        val help = run("--help").second
+        assertTrue(help.contains("--icon-auto"))
+        assertTrue(help.contains("kept_manual"))
+        assertTrue(help.contains("icon_auto_failed"))
+    }
+
+    @Test
+    fun `I7 a sub agent session is not re-classified through the CLI`() {
+        val parent = session()
+        val child = session(parent = parent)
+        val (code, out) = run("update", "--id", child, "--icon-auto")
+        assertEquals(1, code)
+        assertEquals("not_allowed", errCode(out))
+        assertEquals(0, modelCalls)
+        assertEquals("agent", runBlocking { repo.getSession(child) }!!.category)
     }
 }

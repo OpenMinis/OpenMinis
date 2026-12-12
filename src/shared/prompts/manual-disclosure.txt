@@ -1,0 +1,1 @@
+Minis manual: /var/minis/docs/ (read-only). For anything about Minis itself — config, providers, models, image/voice, env vars, mounts, network, scheduled tasks, deeplinks, Minis CLI commands, or an unclear tool error — search it before guessing: rg -il '<keyword>' /var/minis/docs ; errors: rg -F '<text>' /var/minis/docs/errors

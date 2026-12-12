@@ -19,7 +19,6 @@ import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.sqrt
 
@@ -354,7 +353,7 @@ class ProviderSpeechRecognitionEngine(private val appContext: Context) : SpeechR
                 }
 
                 override fun onLevel(level: Float) {
-                    // Map the detector's perceptual [0,1] back onto the [0,12]
+                    // Map the detector's [0,1] loudness back onto the [0,12]
                     // dB-ish scale SpeechRecognitionManager normalizes from, so
                     // both engines drive the waveform identically.
                     listener.onRmsDb(level * 12f)
@@ -862,9 +861,9 @@ class ProviderSpeechRecognitionEngine(private val appContext: Context) : SpeechR
         }
         if (count == 0) return 0f
         val rms = sqrt(sum / count)
-        if (rms <= 1.0) return 0f
-        // Map amplitude RMS onto the [0, 12]-ish scale the System engine's
-        // onRmsChanged reports, so the shared normalizer behaves identically.
-        return (20 * log10(rms / 32768.0) + 50).toFloat().coerceIn(0f, 12f)
+        // [UI-261106-04] Same loudness scale as the VAD tap (WaveformLevel),
+        // put on the [0, 12] scale SpeechRecognitionManager normalizes from.
+        // The old `dBFS + 50` mapping was full at -38 dBFS, i.e. quiet speech.
+        return WaveformLevel.fromRms((rms / 32768.0).toFloat()) * 12f
     }
 }

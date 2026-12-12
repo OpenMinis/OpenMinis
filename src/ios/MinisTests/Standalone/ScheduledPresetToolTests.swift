@@ -264,7 +264,8 @@ check("parseDuration rejects inf / nan", jobRunner.contains("guard let n = Doubl
 check("parseDuration rejects overflowing units and > 10 years",
       jobRunner.contains("guard seconds.isFinite, seconds <= maxDurationSeconds else { return nil }"))
 check("new file is in the app target (build file, file ref, group, Sources phase)",
-      pbx.split(separator: "\n").filter { $0.contains("ScheduledPresetToolCall.swift") }.count == 4
+      // >= 4: MinisMac compiles the file too (its build file + sources entry).
+      pbx.split(separator: "\n").filter { $0.contains("ScheduledPresetToolCall.swift") }.count >= 4
       && pbx.contains("E5SPT0001 /* ScheduledPresetToolCall.swift in Sources */,"))
 
 print(failures == 0 ? "\nALL PASSED" : "\n\(failures) FAILED")

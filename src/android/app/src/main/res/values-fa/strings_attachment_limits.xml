@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="attachment_too_large">پیوست‌هایی که به‌دلیل حجم زیاد ارسال نشدند: %1$d. حداکثر حجم تصویر %2$d مگابایت و سایر فایل‌ها %3$d مگابایت است.</string>
+    <string name="attachment_image_as_file">تصاویری که به‌صورت تصویر خوانده نشدند و به‌صورت فایل پیوست شدند: %1$d.</string>
+</resources>

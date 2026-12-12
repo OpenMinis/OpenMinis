@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="model_picker_recent_section">最近使用</string>
+    <string name="model_picker_recent_show_more">再显示 %d 个</string>
+    <string name="model_picker_recent_show_less">收起</string>
+</resources>

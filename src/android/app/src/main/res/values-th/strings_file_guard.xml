@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261121-06] Delete confirmation for protected folders: the dialog,
+     its notification, and the switches in Settings. -->
+<resources>
+    <string name="file_guard_title_delete">Minis ต้องการลบไฟล์</string>
+    <string name="file_guard_title_replace">Minis ต้องการแทนที่ไฟล์</string>
+    <string name="file_guard_row_folder">โฟลเดอร์</string>
+    <string name="file_guard_row_files">ไฟล์</string>
+    <string name="file_guard_row_asked_by">ร้องขอโดย</string>
+    <string name="file_guard_asker_terminal">เทอร์มินัล</string>
+    <string name="file_guard_asker_untitled_chat">แชทไม่มีชื่อ</string>
+    <string name="file_guard_more_waiting">และรออยู่อีก %1$d รายการ</string>
+    <string name="file_guard_consequence_delete">หากคุณอนุญาต ไฟล์จะถูกลบถาวรและกู้คืนไม่ได้ คำสั่งจะรอจนกว่าคุณจะตอบ</string>
+    <string name="file_guard_consequence_replace">หากคุณอนุญาต ไฟล์ที่มีอยู่จะถูกแทนที่และกู้คืนเนื้อหาปัจจุบันไม่ได้ คำสั่งจะรอจนกว่าคุณจะตอบ</string>
+    <string name="file_guard_other_requests">มีคำขอรออยู่อีก %1$d รายการ</string>
+    <string name="file_guard_allow_once">อนุญาตครั้งเดียว</string>
+    <string name="file_guard_allow_session">อนุญาตโฟลเดอร์นี้สำหรับแชทนี้</string>
+    <string name="file_guard_allow_terminal">อนุญาตสำหรับโฟลเดอร์นี้จนกว่าจะรีสตาร์ท</string>
+    <string name="file_guard_deny">ไม่อนุญาต</string>
+    <string name="file_guard_stop_command">หยุดคำสั่งนี้</string>
+    <string name="file_guard_notif_channel">คำขอลบไฟล์</string>
+    <string name="file_guard_notif_title">Minis กำลังรอคำตอบของคุณ</string>
+    <string name="file_guard_notif_body_delete">มีคำสั่งต้องการลบไฟล์ใน %1$s เปิด Minis เพื่ออนุญาตหรือปฏิเสธ</string>
+    <string name="file_guard_notif_body_replace">มีคำสั่งต้องการแทนที่ไฟล์ใน %1$s เปิด Minis เพื่ออนุญาตหรือปฏิเสธ</string>
+    <string name="file_guard_settings_header">การป้องกันการลบ</string>
+    <string name="file_guard_settings_footer">Minis จะถามก่อนที่คำสั่งเชลล์ของผู้ช่วยจะลบหรือแทนที่ไฟล์ในโฟลเดอร์เหล่านี้ ไม่รวม: ไฟล์ที่ถูกเขียนทับในที่เดิม เครื่องมือเขียนไฟล์ของผู้ช่วย และไฟล์ที่คุณลบเองในแอป โฟลเดอร์ภายนอกมีสวิตช์ของตัวเองในหน้าของแต่ละโฟลเดอร์</string>
+    <string name="file_guard_settings_shared">โฟลเดอร์ที่แชร์</string>
+    <string name="file_guard_settings_memory">หน่วยความจำ</string>
+    <string name="file_guard_settings_skills">ทักษะ</string>
+    <string name="file_guard_settings_mcp_servers">เซิร์ฟเวอร์ MCP</string>
+    <string name="file_guard_settings_workspace">พื้นที่ทำงานของแชท</string>
+    <string name="file_guard_settings_workspace_desc">ปิดไว้ตามค่าเริ่มต้น: คำสั่งสร้างและลบไฟล์จำนวนมากที่นั่น</string>
+    <string name="file_guard_mount_confirm">ถามก่อนลบ</string>
+    <string name="file_guard_mount_confirm_desc">ถามก่อนที่คำสั่งเชลล์ของผู้ช่วยจะลบหรือแทนที่ไฟล์ในโฟลเดอร์นี้</string>
+</resources>

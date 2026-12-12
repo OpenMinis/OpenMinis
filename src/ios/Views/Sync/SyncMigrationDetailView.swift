@@ -272,6 +272,11 @@ struct SyncMigrationDetailView: View {
                             Text("Last attempt failed")
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(.red)
+                            if CloudSessionCount.isCountFailure(err) {
+                                Text("iCloud could not count the conversations already uploaded, so the old iCloud data was not deleted. Retrying will not help until this error is fixed.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
                             Text(err)
                                 .font(.caption.monospaced())
                                 .foregroundStyle(.secondary)
@@ -316,9 +321,19 @@ struct SyncMigrationDetailView: View {
                         HStack(alignment: .top, spacing: 8) {
                             Image(systemName: "pause.circle.fill")
                                 .foregroundStyle(.orange)
-                            Text("Paused — no progress for 30 minutes. Minis continues automatically when you come back to the app.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                            // [#475] Only Phase 3 suspends after a 30-minute
+                            // window; a v1ZoneDelete suspension is iCloud not
+                            // confirming the upload right now.
+                            Group {
+                                switch CloudSessionCount.suspendKind(reason: m.suspendedReason) {
+                                case .noProgress:
+                                    Text("Paused — no progress for 30 minutes. Minis continues automatically when you come back to the app.")
+                                case .cloudCountUnconfirmed:
+                                    Text("Paused — iCloud is temporarily unavailable, so Minis could not confirm your conversations were uploaded. The old iCloud data is kept. Minis tries again when you come back to the app.")
+                                }
+                            }
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                         }
                         Button {
                             Task { await MigrationEngine.shared.resumeIfSuspended(trigger: "continueButton", force: true) }

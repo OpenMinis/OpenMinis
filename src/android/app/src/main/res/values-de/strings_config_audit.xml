@@ -5,4 +5,22 @@
 <resources>
     <string name="config_audit_detail_status">Status</string>
     <string name="config_audit_detail_reverted">Rückgängig gemacht</string>
+    <string name="config_audit_summary_header">Zusammenfassung genehmigter Änderungen</string>
+    <string name="config_audit_detail_title">Änderungsdetails</string>
+    <string name="config_audit_detail_changed_by">Geändert von</string>
+    <string name="config_audit_detail_requested">Angefordert</string>
+    <string name="config_audit_detail_resolved">Aufgelöst</string>
+    <string name="config_audit_detail_note">Hinweis des Assistenten</string>
+    <string name="config_audit_detail_what_changed">Was sich geändert hat</string>
+    <string name="config_audit_detail_predates">Dieser Eintrag stammt aus der Zeit vor lesbaren Beschreibungen, daher wird nur die rohe Änderung angezeigt.</string>
+    <string name="config_audit_detail_raw">Rohe Änderung</string>
+    <string name="config_audit_detail_setting">Einstellung</string>
+    <string name="config_audit_detail_before">Vorher</string>
+    <string name="config_audit_detail_after">Nachher</string>
+    <string name="config_audit_detail_revert">Diese Änderung rückgängig machen</string>
+    <string name="config_audit_revert_undoes">Dies macht rückgängig:</string>
+    <string name="config_audit_actor_assistant">Assistent</string>
+    <string name="config_audit_actor_you">Du</string>
+    <string name="config_audit_actor_assistant_revert">Assistent (Rücknahme)</string>
+    <string name="config_audit_actor_you_revert">Du (Rücknahme)</string>
 </resources>

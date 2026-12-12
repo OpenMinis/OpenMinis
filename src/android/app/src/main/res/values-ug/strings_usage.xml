@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ئۇيغۇرچە (ug). Machine translation from the English base, awaiting native-speaker review (FEAT-261111-10, OpenMinis/OpenMinis#479). Keep keys in base order. -->
+<resources>
+    <string name="usage_range_today">بۈگۈن</string>
+    <string name="usage_range_7d">7 كۈن</string>
+    <string name="usage_range_30d">30 كۈن</string>
+    <string name="usage_range_all">ھەممىسى</string>
+    <string name="usage_range_caption_fmt">%1$s · يەرلىك ۋاقىت</string>
+    <string name="usage_total_tokens">ئومۇمىي توكەن (غەملەكنى ئۆز ئىچىگە ئالىدۇ)</string>
+    <string name="usage_non_cached_fmt">غەملەك ئوقۇشنى ھېسابلىمىغاندا %1$s</string>
+    <string name="usage_daily_avg_fmt">كۈنلۈك ئوتتۇرىچە %1$s</string>
+    <string name="usage_active_days_fmt">ئاكتىپ %1$d/%2$d كۈن</string>
+    <string name="usage_seg_input">كىرگۈزۈش</string>
+    <string name="usage_seg_cache_write">غەملەك يېزىش</string>
+    <string name="usage_seg_cache_read">غەملەك ئوقۇش</string>
+    <string name="usage_seg_output">چىقىرىلما</string>
+    <string name="usage_cache_hit">غەملەك ئۇرۇش نىسبىتى</string>
+    <string name="usage_cache_basis_fmt">%1$s كىرگۈزۈشكە ئاساسلانغان</string>
+    <string name="usage_trend">يۈزلىنىش</string>
+    <string name="usage_trend_peak_fmt">چوققا %1$s</string>
+    <string name="usage_today_short">بۈگۈن</string>
+    <string name="usage_a11y_chart_fmt">ئىشلىتىش ئەھۋالى دىئاگراممىسى. جەمئىي %1$s توكەن، ئەڭ يۇقىرىسى %3$s دا %2$s</string>
+    <string name="usage_dim_provider">تەمىنلىگۈچىلەر</string>
+    <string name="usage_dim_model">مودېللار</string>
+    <string name="usage_merge_models">ئوخشاش مودېلنى بىرلەشتۈرۈش</string>
+    <plurals name="usage_n_models">
+        <item quantity="one">%1$d مودېل</item>
+        <item quantity="other">%1$d مودېل</item>
+    </plurals>
+    <plurals name="usage_n_providers">
+        <item quantity="one">%1$d تەمىنلىگۈچى</item>
+        <item quantity="other">%1$d تەمىنلىگۈچى</item>
+    </plurals>
+    <string name="usage_other_fmt">باشقا (%1$d)</string>
+    <string name="usage_removed_instances">چىقىرىۋېتىلگەن مىساللار</string>
+    <string name="usage_instance_unknown">مىسال خاتىرىلەنمىگەن</string>
+    <string name="usage_unknown_provider">نامەلۇم</string>
+    <string name="usage_unknown_model">نامەلۇم مودېل</string>
+    <string name="usage_raw_ids_fmt">ئەسلى ID لار: %1$s</string>
+    <string name="usage_detail_fresh_input">يېڭى كىرگۈزۈش</string>
+    <string name="usage_empty_all">تېخى ئىشلىتىش ئەھۋالى سانلىق مەلۇماتى يوق. سۆھبەتلەشكەندىن كېيىن توكەن ئىشلىتىش ئەھۋالى بۇ يەردە كۆرۈنىدۇ.</string>
+    <string name="usage_empty_range">بۇ مەزگىلدە ئىشلىتىش يوق</string>
+    <string name="usage_show_all">بارلىق ۋاقىتنى كۆرسىتىش</string>
+    <string name="usage_error">ئىشلىتىش ئەھۋالىنى ئوقۇيالمىدى</string>
+    <string name="usage_retry">قايتا سىناش</string>
+    <string name="usage_note_retained">ھازىر بار سۆھبەتلەرگە ئاساسلانغان؛ ئۆچۈرۈلگەن سۆھبەتلەر ھېسابلانمايدۇ.</string>
+    <string name="usage_note_background">ماۋزۇ ھاسىل قىلىش ۋە كونتېكىست ئىخچاملاش قاتارلىق ئارقا سۇپا چاقىرىقلىرى ھېسابلانمايدۇ.</string>
+    <string name="usage_counting_header">ھېسابلاش</string>
+    <string name="usage_counting_footer">ئىشلىتىش ئەھۋالى بۇ بەت ھەر قېتىم ئېچىلغاندا سۆھبەتلىرىڭىزدىن ھېسابلىنىدۇ. بۇ تاللاشلار پەقەت بۇ ئۈسكۈنىدە نېمىنىڭ ھېسابلىنىدىغانلىقىنىلا ئۆزگەرتىدۇ؛ ھېچقانداق سۆھبەت ياكى سان ئۆچۈرۈلمەيدۇ.</string>
+    <string name="usage_new_period">يېڭى مەزگىل باشلاش</string>
+    <string name="usage_new_period_hint">ھازىردىن باشلاپ ھېسابلاش، مەسىلەن ھېسابات دەۋرى باشلانغاندا.</string>
+    <string name="usage_counting_since_fmt">%1$s دىن باشلاپ ھېسابلىنىۋاتىدۇ. ھازىردىن قايتا باشلاش ئۈچۈن چېكىڭ.</string>
+    <string name="usage_count_all_again">بارلىق ئىشلىتىشنى قايتا ھېسابلاش</string>
+    <string name="usage_hide_removed">ئۆچۈرۈلگەن تەمىنلىگۈچىلەرنى يوشۇرۇش</string>
+    <string name="usage_hide_removed_hint">تەڭشەكلەر → تەمىنلىگۈچىلەر دە ئۆچۈرگەن تەمىنلىگۈچىلەرنىڭ ئىشلىتىش ئەھۋالىنى چىقىرىۋېتىش.</string>
+    <string name="usage_new_period_confirm_title">يېڭى مەزگىل باشلامسىز؟</string>
+    <string name="usage_new_period_confirm_body">ھازىرغىچە بولغان ئىشلىتىش ئەھۋالى بۇ بەتتە ئەمدى ھېسابلانمايدۇ. ھېچنېمە ئۆچۈرۈلمەيدۇ: “بارلىق ئىشلىتىشنى قايتا ھېسابلاش” ئۇنى قايتۇرىدۇ.</string>
+    <string name="usage_new_period_confirm">باشلاش</string>
+</resources>

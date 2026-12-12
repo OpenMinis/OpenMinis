@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="model_picker_recent_section">최근 사용</string>
+    <string name="model_picker_recent_show_more">%d개 더 보기</string>
+    <string name="model_picker_recent_show_less">간략히 보기</string>
+</resources>

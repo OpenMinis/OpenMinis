@@ -324,7 +324,7 @@ object ContextSizeMeter {
                 when (part) {
                     is AgentContentPart.Text -> append("|t").append(part.text.length)
                     // [T-ctx-trim-ladder] Serialized length too: shrinking an argument keeps its key count.
-                    is AgentContentPart.ToolUse -> append("|u").append(part.input.length()).append(':').append(part.input.toString().length)
+                    is AgentContentPart.ToolUse -> append("|u").append(part.input.length()).append(':').append(serializedLength(part.input))
                         .append(if (part.isOffloadedArgument) "o" else "")
                     is AgentContentPart.ToolResult -> append("|r").append(part.content.length).append('/').append(part.imageData?.size ?: 0)
                     is AgentContentPart.ImageData -> append("|i").append(part.data.size)
@@ -341,6 +341,25 @@ object ContextSizeMeter {
     private val messageEstimateCache = object : LinkedHashMap<String, Int>(1024, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Int>?) = size > 20_000
     }
+
+    /**
+     * [PERF-261122-01] Serialized length of a tool call's arguments, once per
+     * argument object. The key above needs it for every ToolUse on every
+     * measurement - several full-history passes per send - and `toString()`
+     * re-serialized each call's whole argument JSON (a written file's content,
+     * a long command) every time. Tool arguments are not edited in place: a
+     * shortened argument is a new object (ContextTrimPlanner.shortenArgs), so
+     * it gets its own entry. JSONObject keeps identity equality, so this is an
+     * identity map, and weak, so dropped history frees its entries.
+     */
+    private fun serializedLength(input: org.json.JSONObject): Int {
+        synchronized(serializedLengthCache) { serializedLengthCache[input]?.let { return it } }
+        val length = input.toString().length
+        synchronized(serializedLengthCache) { serializedLengthCache[input] = length }
+        return length
+    }
+
+    private val serializedLengthCache = java.util.WeakHashMap<org.json.JSONObject, Int>()
 
     /** System prompt plus tool schemas — the part the history-only estimate omitted. */
     fun estimateFixedTokens(systemPrompt: String?, tools: List<AgentToolDefinition>): Int {

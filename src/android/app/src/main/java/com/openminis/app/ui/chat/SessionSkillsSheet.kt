@@ -54,6 +54,8 @@ import com.openminis.app.ui.settings.SettingsSection
 import com.openminis.app.ui.settings.SkillRowItem
 import com.openminis.app.ui.settings.SkillSourceUrl
 import com.openminis.app.ui.components.MinisTextButton
+import com.openminis.app.ui.components.MenuSymbols
+import com.openminis.app.ui.components.MenuItemIcon
 
 /**
  * Bottom sheet showing all skills with per-session enable/disable toggles.
@@ -133,6 +135,7 @@ fun SessionSkillsSheet(
             is SessionSkillsPage.File -> currentPage.relativePath.substringAfterLast('/')
         },
         onDismiss = onDismiss,
+        grouped = true,
         // System back pops one page; on the list it closes the sheet.
         onBack = {
             if (page == SessionSkillsPage.List) false else {
@@ -246,8 +249,11 @@ fun SessionSkillsSheet(
                             .padding(horizontal = 32.dp, vertical = 24.dp),
                     )
                 } else {
+                    // [UI-261113-20] Right under its header row: the default
+                    // gap left an empty band between the label and the card.
                     SettingsSection(
                         footer = stringResource(R.string.session_skills_footer),
+                        topGap = 0.dp,
                     ) {
                         filteredSkills.forEachIndexed { index, skill ->
                             // Long-press offers "Copy Source URL" only for a
@@ -280,7 +286,7 @@ fun SessionSkillsSheet(
                                     ) {
                                         DropdownMenuItem(
                                             text = { Text(stringResource(R.string.skill_copy_source_url)) },
-                                            leadingIcon = { Icon(Icons.Filled.ContentCopy, contentDescription = null) },
+                                            leadingIcon = { MenuItemIcon(MenuSymbols.ContentCopy) },
                                             onClick = {
                                                 menuExpanded = false
                                                 SkillSourceUrl.copy(context, sourceUrl)

@@ -8,6 +8,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import java.io.File
+import kotlin.concurrent.withLock
 
 /**
  * User-configured rclone remotes (SMB / WebDAV / S3 / …) usable as backup
@@ -303,7 +304,7 @@ class RcloneRemoteStore internal constructor(
         if (nextSecret.isNullOrEmpty()) edit.remove(updated.name) else edit.putString(updated.name, nextSecret)
         edit.apply()
         remotes = all.toMutableList().also { it[i] = updated }
-        if (targetName != null) synchronized(syncLock) { syncedFingerprints.remove(name) }
+        if (targetName != null) syncLock.withLock { syncedFingerprints.remove(name) }
         AppLogger.info(TAG, "[Rclone] remote updated: $name -> ${updated.name}:/${updated.path}")
         return updated
     }
@@ -357,7 +358,50 @@ class RcloneRemoteStore internal constructor(
      * last successful create is not recreated at all: once synced, repeated
      * calls never touch a section another thread may be using.
      */
-    fun syncToRclone() = synchronized(syncLock) {
+    fun syncToRclone() = syncToRclone(SYNC_TIMEOUT_MS)
+
+    /**
+     * [FIX-261030-61] Same sync, with a bounded wait for the process-wide lock.
+     *
+     * `synchronized` waits FOREVER. Creating and deleting share this one lock,
+     * and the work inside it is blocking rclone RPC — so one sync that never
+     * returned (a Go call that ignores its own timeouts, a server that accepted
+     * the connection and stopped talking) left every later create AND delete
+     * queued behind it: the reported "backup hangs, then delete does nothing".
+     * A timeout turns that into a readable failure the UI can show, without
+     * changing anything on the normal path.
+     */
+    fun syncToRclone(lockTimeoutMs: Long) {
+        val waitedFrom = System.currentTimeMillis()
+        val locked = try {
+            syncLock.tryLock(lockTimeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+        if (!locked) {
+            AppLogger.error(
+                TAG,
+                "[Rclone] config sync gave up after ${lockTimeoutMs}ms waiting for the lock",
+            )
+            throw StoreException(
+                "The backup destinations are still busy after " +
+                    "${lockTimeoutMs / 1000}s. Another transfer is probably stuck on an " +
+                    "unreachable server - check the connection, then try again.",
+            )
+        }
+        try {
+            val waited = System.currentTimeMillis() - waitedFrom
+            if (waited > LOCK_WAIT_WARN_MS) {
+                AppLogger.warning(TAG, "[Rclone] config sync waited ${waited}ms for the lock")
+            }
+            syncToRcloneLocked()
+        } finally {
+            syncLock.unlock()
+        }
+    }
+
+    private fun syncToRcloneLocked() {
         val configPath = File(context.cacheDir, "rclone-ephemeral.conf").absolutePath
         runCatching { RcloneBridge.rpc("config/setpath", mapOf("path" to configPath)) }
 
@@ -437,11 +481,67 @@ class RcloneRemoteStore internal constructor(
                     "opt" to mapOf("nonInteractive" to true),
                 ),
             )
-            RcloneBrowser.listDirectories(probe, probe.listRoot)
+            try {
+                RcloneBrowser.listDirectories(probe, probe.listRoot)
+            } catch (e: Exception) {
+                // [PAR-261112-01] WebDAV: the folder named in the edited URL
+                // does not exist yet. Create it, as the add flow does - with
+                // no folder browser there is nowhere else to make one. A
+                // wrong address or password still fails here (iOS 5d757f77b).
+                if (!BackupUrlFolderRule.applies(probe.backend) || !BackupUrlFolderRule.isMissingFolder(e.message.orEmpty())) throw e
+                AppLogger.info(TAG, "[Rclone] ${candidate.name}: the URL's folder is missing, creating it")
+                createUrlFolder(candidate, secret)
+                RcloneBrowser.listDirectories(probe, probe.listRoot)
+            }
         } finally {
             dropRcloneSection(probe.name)
             RcloneBridge.setInsecureTLS(remotes.any { it.allowInsecureTLS })
         }
+    }
+
+    /**
+     * [PAR-261112-01] Create the folder a WebDAV [remote]'s URL points at.
+     *
+     * Not `operations/mkdir` on the remote itself: rclone's WebDAV backend
+     * cannot create its own root, and that call returns success having done
+     * nothing (seen on the Pixel 4a against a real server). The folder is
+     * created from a throwaway section whose URL is an address above it -
+     * see [BackupUrlFolderRule.creationPlans]. The section name has a `.`,
+     * like the probe's, so it cannot collide with a destination.
+     *
+     * @throws Exception the last attempt's error when no plan worked.
+     */
+    fun createUrlFolder(remote: Remote, secret: String?) {
+        val plans = BackupUrlFolderRule.creationPlans(remote.params["url"].orEmpty())
+        var last: Exception? = null
+        for ((above, folder) in plans) {
+            val section = "${remote.name}$MKDIR_SUFFIX"
+            try {
+                RcloneBridge.rpc(
+                    "config/create",
+                    mapOf(
+                        "name" to section,
+                        "type" to remote.backend,
+                        "parameters" to buildConfigParams(
+                            backend = remote.backend,
+                            params = remote.params + ("url" to above),
+                            secret = secret,
+                            obscure = ::obscureViaRclone,
+                            allowInsecureTLS = remote.allowInsecureTLS,
+                        ),
+                        "opt" to mapOf("nonInteractive" to true),
+                    ),
+                )
+                RcloneBridge.rpc("operations/mkdir", mapOf("fs" to "$section:", "remote" to folder))
+                AppLogger.info(TAG, "[Rclone] ${remote.name}: created the URL's folder (${folder.count { it == '/' } + 1} level(s))")
+                return
+            } catch (e: Exception) {
+                last = e
+            } finally {
+                dropRcloneSection(section)
+            }
+        }
+        throw last ?: StoreException("The address has no folder to create.")
     }
 
     /**
@@ -452,7 +552,7 @@ class RcloneRemoteStore internal constructor(
      */
     fun dropRcloneSection(name: String) {
         runCatching { RcloneBridge.rpc("config/delete", mapOf("name" to name)) }
-        synchronized(syncLock) { syncedFingerprints.remove(name) }
+        syncLock.withLock { syncedFingerprints.remove(name) }
     }
 
     /** `core/obscure`, or null when the RPC is unavailable/fails. */
@@ -465,7 +565,11 @@ class RcloneRemoteStore internal constructor(
         private const val TAG = "Rclone"
 
         /** [T-restore-list-sync-race] One rclone config writer at a time, process-wide. */
-        private val syncLock = Any()
+        /**
+         * [FIX-261030-61] A ReentrantLock, not an `Any()`: acquiring it must be
+         * able to time out. See [syncToRclone].
+         */
+        private val syncLock = java.util.concurrent.locks.ReentrantLock()
 
         /**
          * [T-restore-list-sync-race] Remote name -> [configFingerprint] of the
@@ -474,6 +578,12 @@ class RcloneRemoteStore internal constructor(
          * creates everything once.
          */
         private val syncedFingerprints = HashMap<String, String>()
+
+        /** How long a caller waits for the rclone config lock before giving up. */
+        internal const val SYNC_TIMEOUT_MS = 60_000L
+
+        /** A wait longer than this is worth a log line (a hint that syncs are piling up). */
+        private const val LOCK_WAIT_WARN_MS = 2_000L
 
         /**
          * Identity of everything a remote's rclone section is built from, taken
@@ -549,6 +659,7 @@ class RcloneRemoteStore internal constructor(
         }
         /** See [probeConnection]: `.` is outside the destination-name alphabet. */
         internal const val PROBE_SUFFIX = ".edit-probe"
+        internal const val MKDIR_SUFFIX = ".mkdir"
         private const val PREFS_NAME = "backup_rclone_remotes"
         private const val SECRETS_PREFS_NAME = "backup_rclone_secrets"
         private const val KEY_REMOTES = "remotes"

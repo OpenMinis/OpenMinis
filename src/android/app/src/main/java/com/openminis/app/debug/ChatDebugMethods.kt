@@ -51,9 +51,12 @@ internal object ChatDebugMethods {
                 put("modelId", session.modelId)
                 put("modelName", modelDisplay)
                 put("source", session.source ?: JSONObject.NULL)
-                // [T-scheduled-active-session-android] Processing (own loop, sub
-                // agents or own scheduled task due); isStreaming = the loop alone.
-                put("isRunning", SessionActivityTracker.isProcessing(session.id))
+                // [FIX-261124-06] isRunning = working now (own loop, sub agents or
+                // a scheduled fire being run), the list spinner's set; a chat only
+                // waiting for its scheduled task reports awaitingSchedule instead.
+                // isStreaming = the loop alone.
+                put("isRunning", SessionActivityTracker.isSpinning(session.id))
+                put("awaitingSchedule", SessionActivityTracker.isAwaitingSchedule(session.id))
                 put("isStreaming", SessionActivityTracker.isActive(session.id))
                 put("memoryEnabled", session.memoryEnabled == 1)
                 put("category", session.category ?: JSONObject.NULL)
@@ -85,7 +88,8 @@ internal object ChatDebugMethods {
             put("modelId", session.modelId)
             put("modelName", resolveModelDisplay(provRepo, session.modelId))
             put("source", session.source ?: JSONObject.NULL)
-            put("isRunning", SessionActivityTracker.isProcessing(session.id))
+            put("isRunning", SessionActivityTracker.isSpinning(session.id))
+            put("awaitingSchedule", SessionActivityTracker.isAwaitingSchedule(session.id))
             put("isStreaming", SessionActivityTracker.isActive(session.id))
             put("memoryEnabled", session.memoryEnabled == 1)
             put("category", session.category ?: JSONObject.NULL)

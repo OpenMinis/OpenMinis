@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [PAR-261112-02] Add Custom Voice: Test Voice (iOS d330dba8e). -->
+<resources>
+    <string name="custom_voice_test">Hang tesztelése</string>
+    <string name="custom_voice_test_footer">Felolvas egy rövid mintát ezzel a hanggal. A hang akkor is mentésre kerül, ha a teszt sikertelen.</string>
+</resources>

@@ -9,7 +9,6 @@
 #import <Foundation/Foundation.h>
 #import <MapKit/MapKit.h>
 #import <CoreLocation/CoreLocation.h>
-#import <UIKit/UIKit.h>
 #import "NativeOffloadUtils.h"
 #import "CoordinateUtils.h"
 #include "kernel/native_offload.h"
@@ -36,7 +35,7 @@ static NSString *const HELP_TEXT =
      "SEARCH OPTIONS:\n"
      "  --query <text>       Search query (required)\n"
      "  --lat <degrees>      Center latitude (required)\n"
-     "  --lon <degrees>      Center longitude (required)\n"
+     "  --lon <degrees>      Center longitude (required; also --lng)\n"
      "  --radius <m>         Search radius in meters (default 1000)\n"
      "  --limit <N>          Maximum results (default 10)\n"
      "\n"
@@ -126,7 +125,9 @@ static int cmd_search(int argc, char **argv, int stdout_fd, int stderr_fd, BOOL 
     }
 
     NSString *latStr = noff_find_arg(argc, argv, "--lat") ?: noff_find_arg(argc, argv, "--latitude");
-    NSString *lonStr = noff_find_arg(argc, argv, "--lon") ?: noff_find_arg(argc, argv, "--longitude");
+    // [FEAT-261030-05] --lng: the spelling the CLI spec and apple-location use.
+    NSString *lonStr = noff_find_arg(argc, argv, "--lon") ?: noff_find_arg(argc, argv, "--longitude")
+        ?: noff_find_arg(argc, argv, "--lng");
     NSString *radiusStr = noff_find_arg(argc, argv, "--radius");
     NSString *limitStr = noff_find_arg(argc, argv, "--limit");
 
@@ -412,6 +413,18 @@ static int cmd_eta(int argc, char **argv, int stdout_fd, int stderr_fd, BOOL com
 
 // ── Main handler ──
 
+// BEGIN KnownOptions
+/// [FEAT-261030-05] Every option this tool reads, from its noff_find_arg /
+/// noff_has_flag call sites (helper wrappers and option tables included); "="
+/// marks one that takes a value. The handler rejects anything else
+/// (noff_reject_unknown_options): add an option here when the tool starts
+/// reading one.
+static NSArray<NSString *> *known_options(void) {
+    return @[@"--from=", @"--lat=", @"--latitude=", @"--limit=", @"--lng=", @"--lon=",
+        @"--longitude=", @"--mode=", @"--query=", @"--radius=", @"--to="];
+}
+// END KnownOptions
+
 static int maps_handler(int argc, char **argv,
                          int stdin_fd, int stdout_fd, int stderr_fd) {
     if (noff_has_flag(argc, argv, "--help") || noff_has_flag(argc, argv, "-h")) {
@@ -421,6 +434,12 @@ static int maps_handler(int argc, char **argv,
 
     BOOL compact = noff_has_flag(argc, argv, "--compact");
     BOOL quiet = noff_has_flag(argc, argv, "-q") || noff_has_flag(argc, argv, "--quiet");
+    // [FEAT-261030-05] An option this tool does not read is an error, not ignored.
+    {
+        int bad = noff_reject_unknown_options(argc, argv, TOOL_NAME, noff_get_subcommand(argc, argv) ?: @"unknown",
+                                              known_options(), stdout_fd, compact, quiet);
+        if (bad >= 0) return bad;
+    }
 
     NSString *subcmd = noff_get_subcommand(argc, argv);
     if (!subcmd) {

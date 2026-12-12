@@ -22,7 +22,9 @@ import org.json.JSONObject
  *        K (2 -> 1 -> 0). DeepSeek accepts the empty field.
  *  - L2  large tool results moved to disk, replaced by the offload stub.
  *  - L3  large tool arguments (file_write bodies ...) replaced by the
- *        placeholder notice the write tools refuse to reuse.
+ *        neutral value `[omitted]`, with a note in front of the call's
+ *        result (FIX-261125-37); the newest call of each writing tool stays
+ *        whole as an example.
  *  - SK  "skeleton": older iterations keep the call and a one-line result.
  *  - L4  oldest iterations collapsed into an index line each (only when the
  *        caller allows it - after a model summary had its chance).
@@ -152,6 +154,13 @@ internal object ContextTrimPlanner {
         val shrinkBefore: String? = null,
         val skeletonBefore: String? = null,
         val collapseBefore: String? = null,
+        /**
+         * [FIX-261125-37] Tool-use ids whose arguments L2L3 / SK leave whole:
+         * the newest call of each [INTACT_EXAMPLE_TOOLS] name, chosen when the
+         * plan is made ([intactExamples]) and frozen with it, so the request
+         * stays byte-identical between re-plans (prompt cache).
+         */
+        val keepIntact: Set<String> = emptySet(),
     ) {
         val isEmpty: Boolean
             get() = reasoningBefore == null && shrinkBefore == null && skeletonBefore == null && collapseBefore == null
@@ -256,6 +265,8 @@ internal object ContextTrimPlanner {
         its.forEachIndexed { n, it -> iterOf[it.assistantIdx] = n; it.carrierIdx.forEach { c -> iterOf[c] = n } }
 
         val collapsed = mutableListOf<Iteration>()
+        // [FIX-261125-37] A call's shortened arguments, named in front of its result.
+        val notesById = HashMap<String, List<ArgumentNote>>()
         val out = ArrayList<LLMMessage>(messages.size)
         var indexHostAt = -1
         for ((idx, m) in messages.withIndex()) {
@@ -271,7 +282,7 @@ internal object ContextTrimPlanner {
                 if (idx == it.assistantIdx) collapsed += it
                 continue
             }
-            out += transform(m, n, rB, shB, skB, offloader)
+            out += transform(m, n, rB, shB, skB, state.keepIntact, notesById, offloader)
         }
         if (collapsed.isEmpty()) return out
         val index = indexText(collapsed.map { messages[it.assistantIdx] to it.carrierIdx.map { c -> messages[c] } })
@@ -287,7 +298,16 @@ internal object ContextTrimPlanner {
         }
     }
 
-    private fun transform(m: LLMMessage, n: Int, rB: Int, shB: Int, skB: Int, offloader: Offloader): LLMMessage {
+    private fun transform(
+        m: LLMMessage,
+        n: Int,
+        rB: Int,
+        shB: Int,
+        skB: Int,
+        keepIntact: Set<String>,
+        notesById: MutableMap<String, List<ArgumentNote>>,
+        offloader: Offloader,
+    ): LLMMessage {
         val skeleton = n < skB
         val shrink = n < shB
         var msg = m
@@ -297,15 +317,37 @@ internal object ContextTrimPlanner {
         if (!skeleton && !shrink) return msg
         // Levels stack: a skeleton is built on top of the shrunk part, so it is
         // never larger than what shrink alone produced.
+        // [PERF-261122-01] Memoized per part: a send re-applies the frozen plan
+        // to the whole history several times, and a re-plan does it 10-40
+        // times; each pass re-serialized every old call's arguments and
+        // re-counted every old result. The same part always yields the same
+        // object now, which also lets the estimate cache hit.
         val parts = msg.contentParts.map { part ->
             when (part) {
                 is AgentContentPart.ToolUse -> {
-                    val shrunk = if (shrink) shortenArgs(part, SHRINK_CHARS, offloader) else part
-                    if (skeleton) shortenArgs(shrunk, SKELETON_CHARS, offloader) else shrunk
+                    // [FIX-261125-37] The frozen example of its kind stays whole.
+                    if (part.id in keepIntact) return@map part
+                    val notes = mutableListOf<ArgumentNote>()
+                    var out = part
+                    if (shrink) {
+                        val (p, ns) = memos(offloader).shrinkArgs.get(out) { shortenArgs(it, SHRINK_CHARS, offloader) }
+                        out = p; notes += ns
+                    }
+                    if (skeleton) {
+                        val (p, ns) = memos(offloader).skeletonArgs.get(out) { shortenArgs(it, SKELETON_CHARS, offloader) }
+                        out = p; notes += ns
+                    }
+                    if (notes.isNotEmpty()) notesById[part.id] = notes
+                    out
                 }
                 is AgentContentPart.ToolResult -> {
-                    val shrunk = if (shrink) shrinkResult(part, offloader) else part
-                    if (skeleton) skeletonResult(shrunk, offloader) else shrunk
+                    val shrunk = if (shrink) memos(offloader).shrinkResult.get(part) { shrinkResult(it, offloader) } else part
+                    val shortened = if (skeleton) memos(offloader).skeletonResult.get(shrunk) { skeletonResult(it, offloader) } else shrunk
+                    // [FIX-261125-37] Its call's shortened arguments are named
+                    // here, after the result's own trimming, so the note is never cut.
+                    val notes = notesById[part.id]
+                    if (notes == null) shortened
+                    else memos(offloader).noted.get(shortened, argumentNoteLine(notes))
                 }
                 else -> part
             }
@@ -313,12 +355,107 @@ internal object ContextTrimPlanner {
         return if (parts == msg.contentParts) msg else msg.copy(contentParts = parts)
     }
 
+    /**
+     * [PERF-261122-01] Result of one transform per input part. Weak keys, so a
+     * dropped history frees its entries; a part the transform leaves as it is
+     * is stored as [UNCHANGED], never as itself (a value holding its own key
+     * would keep the entry alive for ever). Tool parts are data classes whose
+     * JSONObject / ByteArray fields compare by identity, and the transforms
+     * depend only on the part and the offloader (see [memos]), so an equal
+     * part may share an entry. Planned from the main thread and from the agent
+     * loop, hence the lock.
+     */
+    private class PartMemo<P : AgentContentPart> {
+        private val map = java.util.WeakHashMap<P, Any>()
+        fun get(part: P, transform: (P) -> P): P {
+            synchronized(map) { map[part] }?.let { hit ->
+                @Suppress("UNCHECKED_CAST")
+                return if (hit === UNCHANGED) part else hit as P
+            }
+            val result = transform(part)
+            synchronized(map) { map[part] = if (result === part || result == part) UNCHANGED else result }
+            return result
+        }
+    }
+
+    private val UNCHANGED = Any()
+
+    /**
+     * [FIX-261125-37] [PartMemo] for argument shortening, which also yields the
+     * notes for the call's result. An unchanged part (no notes) is stored as
+     * [UNCHANGED], for the same reason as there.
+     */
+    private class ArgsMemo {
+        private val map = java.util.WeakHashMap<AgentContentPart.ToolUse, Any>()
+        fun get(
+            part: AgentContentPart.ToolUse,
+            transform: (AgentContentPart.ToolUse) -> Pair<AgentContentPart.ToolUse, List<ArgumentNote>>,
+        ): Pair<AgentContentPart.ToolUse, List<ArgumentNote>> {
+            synchronized(map) { map[part] }?.let { hit ->
+                @Suppress("UNCHECKED_CAST")
+                return if (hit === UNCHANGED) part to emptyList() else hit as Pair<AgentContentPart.ToolUse, List<ArgumentNote>>
+            }
+            val result = transform(part)
+            synchronized(map) { map[part] = if (result.second.isEmpty()) UNCHANGED else result }
+            return result
+        }
+    }
+
+    /** [FIX-261125-37] A result with its argument note in front, the same object for the same note. */
+    private class NotedMemo {
+        private val map = java.util.WeakHashMap<AgentContentPart.ToolResult, Pair<String, AgentContentPart.ToolResult>>()
+        fun get(part: AgentContentPart.ToolResult, note: String): AgentContentPart.ToolResult {
+            synchronized(map) { map[part] }?.takeIf { it.first == note }?.let { return it.second }
+            // A note path 1 already wrote into the stored result names other
+            // keys (the planner skips a value that is already [omitted]): both stay.
+            val noted = if (part.content.startsWith(note)) part else part.copy(content = note + "\n" + part.content)
+            synchronized(map) { map[part] = note to noted }
+            return noted
+        }
+    }
+
+    private class Memos {
+        val shrinkArgs = ArgsMemo()
+        val skeletonArgs = ArgsMemo()
+        val noted = NotedMemo()
+        val shrinkResult = PartMemo<AgentContentPart.ToolResult>()
+        val skeletonResult = PartMemo<AgentContentPart.ToolResult>()
+    }
+
+    /**
+     * One set per offloader: a transform's output carries the path its
+     * offloader returned, so two offloaders (two chats, two tests) never share
+     * results. A chat keeps one offloader for its lifetime (ChatViewModel's
+     * `trimOffloader`); weak, so a closed chat frees its set.
+     */
+    private val memosByOffloader = java.util.WeakHashMap<Offloader, Memos>()
+    private fun memos(offloader: Offloader): Memos = synchronized(memosByOffloader) {
+        memosByOffloader.getOrPut(offloader) { Memos() }
+    }
+
     private fun isStub(text: String) =
         text.trimStart().startsWith(ContextOffload.OFFLOADED_PREFIX) || ContextOffload.isOffloadPlaceholder(text)
 
     private fun approxTokens(text: String) = com.openminis.app.data.ContextSizeMeter.estimateTokens(text)
 
-    private fun shrinkResult(part: AgentContentPart.ToolResult, offloader: Offloader): AgentContentPart.ToolResult {
+    /**
+     * [FIX-261125-37] Trims a result's body and keeps an argument note that
+     * path 1 put in front of it: the result is that note's only place.
+     */
+    private inline fun keepingNote(
+        part: AgentContentPart.ToolResult,
+        trim: (AgentContentPart.ToolResult) -> AgentContentPart.ToolResult,
+    ): AgentContentPart.ToolResult {
+        val note = ContextOffload.leadingArgumentNote(part.content) ?: return trim(part)
+        val body = part.copy(content = ContextOffload.withoutArgumentNote(part.content))
+        val trimmed = trim(body)
+        return if (trimmed === body) part else trimmed.copy(content = note + "\n" + trimmed.content)
+    }
+
+    private fun shrinkResult(part: AgentContentPart.ToolResult, offloader: Offloader): AgentContentPart.ToolResult =
+        keepingNote(part) { shrinkResultBody(it, offloader) }
+
+    private fun shrinkResultBody(part: AgentContentPart.ToolResult, offloader: Offloader): AgentContentPart.ToolResult {
         if (part.content.length <= SHRINK_CHARS || isStub(part.content)) return part
         val bytes = part.content.toByteArray().size
         val path = offloader.offload(part.content, part.id, part.name)
@@ -327,7 +464,10 @@ internal object ContextTrimPlanner {
         return part.copy(content = text)
     }
 
-    private fun skeletonResult(part: AgentContentPart.ToolResult, offloader: Offloader): AgentContentPart.ToolResult {
+    private fun skeletonResult(part: AgentContentPart.ToolResult, offloader: Offloader): AgentContentPart.ToolResult =
+        keepingNote(part) { skeletonResultBody(it, offloader) }
+
+    private fun skeletonResultBody(part: AgentContentPart.ToolResult, offloader: Offloader): AgentContentPart.ToolResult {
         val noImage = part.copy(imageData = null, imageMimeType = null)
         if (part.content.length <= SKELETON_CHARS + 100 && part.imageData == null) return part
         // An offload stub is already as small as a skeleton; rewriting it would only grow it.
@@ -346,26 +486,99 @@ internal object ContextTrimPlanner {
         return noImage.copy(content = text)
     }
 
-    private fun shortenArgs(part: AgentContentPart.ToolUse, limit: Int, offloader: Offloader): AgentContentPart.ToolUse {
+    // -- Trimmed arguments (FIX-261125-37) --
+
+    /**
+     * [FIX-261125-37] (iOS 4c91c8ab3) What a shortened argument's VALUE becomes:
+     * a short neutral token, key kept (a replayed call may be checked against
+     * the tool schema by some endpoints - not verified, so the key stays). It
+     * used to be a `<system-reminder>` notice with "Starts with: <its opening>" in
+     * argument position, and in long sessions the model wrote new calls in
+     * that shape (INV-261125-OFFLOADARG). What happened to the value is said
+     * once, in front of the call's tool_result ([argumentNoteLine]). The
+     * dispatch gate refuses a call that carries this token as an argument.
+     */
+    const val TRIMMED_ARGUMENT_VALUE = ContextOffload.TRIMMED_ARGUMENT_VALUE
+
+    /**
+     * [FIX-261125-37] The newest call of each of these keeps its arguments
+     * whole under L2L3 / SK, so the history always shows one normal call of
+     * the kind the model must write in full.
+     */
+    val INTACT_EXAMPLE_TOOLS: Set<String> = setOf("file_write", "file_edit", "shell_execute", "memory_write", "subagent_task")
+
+    /** A call whose string arguments add up to more than this is not kept as the example. [Untested value.] */
+    const val INTACT_EXAMPLE_MAX_CHARS = 3_000
+
+    data class ArgumentNote(val key: String, val chars: Int, val path: String?)
+
+    /**
+     * The line put in front of a tool_result whose call had arguments
+     * shortened. Plain, observational, no envelope, no copyable value; same
+     * text as iOS `argumentNoteLine`.
+     */
+    fun argumentNoteLine(notes: List<ArgumentNote>): String {
+        val parts = notes.joinToString("; ") { n -> "`${n.key}` (${n.chars} chars)" + (n.path?.let { ", original saved at $it" } ?: "") }
+        return "${ContextOffload.CONTEXT_NOTE_PREFIX}this call's $parts - left out of the context to save space; " +
+            "the call itself ran as shown below.]"
+    }
+
+    /** The path an older notice names ("offloaded to: ..." / "saved to: ..."), if any. */
+    private fun stubPath(stub: String): String? =
+        Regex("""(?:offloaded to|saved to): (\S+)""").find(stub)?.groupValues?.get(1)
+
+    /**
+     * [FIX-261125-37] Shortens [part]'s string arguments over [limit] to
+     * [TRIMMED_ARGUMENT_VALUE] and returns the notes for its tool_result. A
+     * value that is already a notice (older history, a peer on an older build,
+     * a call the model wrote with one) gets the same neutral value, whatever
+     * its size, so no notice text is replayed in argument position.
+     */
+    private fun shortenArgs(part: AgentContentPart.ToolUse, limit: Int, offloader: Offloader): Pair<AgentContentPart.ToolUse, List<ArgumentNote>> {
         val input = part.input
-        var changed = false
+        val notes = mutableListOf<ArgumentNote>()
         val copy = JSONObject(input.toString())
         for (k in input.keys()) {
             val v = input.opt(k) as? String ?: continue
-            if (v.length <= limit || ContextOffload.isOffloadPlaceholder(v)) continue
-            val notice = "${ContextOffload.SYSTEM_REMINDER_OPEN}\n${ContextOffload.SYSTEM_NOTICE_TAG} Argument shortened for context " +
-                "(${v.length} chars). NOT the real value - never reuse it. Starts with: «${v.take(120)}»\n</system-reminder>"
-            // The notice is ~330 chars: on a short value it would GROW the
-            // request (field 2026-10-07: 25 of 71 shortened shell commands).
-            if (notice.length >= v.length) continue
+            if (v == TRIMMED_ARGUMENT_VALUE) continue
+            if (isStub(v)) {
+                copy.put(k, TRIMMED_ARGUMENT_VALUE)
+                notes += ArgumentNote(k, v.length, stubPath(v))
+                continue
+            }
+            if (v.length <= limit) continue
+            // A note costs ~120 chars in the result: a value that is not
+            // clearly longer would GROW the request (field 2026-10-07: 25 of 71
+            // shortened shell commands under the old notice).
+            if (argumentNoteLine(listOf(ArgumentNote(k, v.length, null))).length + TRIMMED_ARGUMENT_VALUE.length >= v.length) continue
             val path = if (limit >= SHRINK_CHARS) offloader.offload(v, part.id, "args-${part.name}") else null
-            copy.put(
-                k,
-                if (!path.isNullOrEmpty()) ContextOffload.prunedArgumentNotice(approxTokens(v), v.toByteArray().size, path) else notice,
-            )
-            changed = true
+            copy.put(k, TRIMMED_ARGUMENT_VALUE)
+            notes += ArgumentNote(k, v.length, path?.takeIf { it.isNotEmpty() })
         }
-        return if (changed) part.copy(input = copy, isOffloadedArgument = true) else part
+        return if (notes.isEmpty()) part to emptyList() else part.copy(input = copy, isOffloadedArgument = true) to notes
+    }
+
+    /**
+     * [FIX-261125-37] The calls kept whole as examples: per name in
+     * [INTACT_EXAMPLE_TOOLS], the newest call whose arguments are real (no
+     * notice, not the neutral value) - or none for that name when the newest
+     * one is over [INTACT_EXAMPLE_MAX_CHARS]. Chosen at plan time and frozen
+     * in [State.keepIntact].
+     */
+    fun intactExamples(messages: List<LLMMessage>): Set<String> {
+        val decided = HashSet<String>()
+        val keep = HashSet<String>()
+        for (m in messages.asReversed()) {
+            if (m.role != LLMMessage.Role.ASSISTANT) continue
+            for (part in m.contentParts.asReversed()) {
+                if (part !is AgentContentPart.ToolUse || part.name !in INTACT_EXAMPLE_TOOLS || part.name in decided) continue
+                val values = part.input.keys().asSequence().mapNotNull { part.input.opt(it) as? String }.toList()
+                if (values.any { isStub(it) || it == TRIMMED_ARGUMENT_VALUE }) continue
+                decided += part.name
+                if (values.sumOf { it.length } <= INTACT_EXAMPLE_MAX_CHARS) keep += part.id
+            }
+        }
+        return keep
     }
 
     /** Index of collapsed iterations, newest [INDEX_MAX_LINES] listed, the rest counted. */
@@ -438,7 +651,9 @@ internal object ContextTrimPlanner {
             Level("L4", if (options.allowCollapse) older else 0) { s, k -> s.copy(collapseBefore = k) },
         )
         val extent = IntArray(levels.size)
-        fun stateOf(ext: IntArray) = levels.indices.fold(State()) { s, i -> levels[i].set(s, keyFor(ext[i], its)) }
+        // [FIX-261125-37] Chosen once per plan, frozen in the State.
+        val keepIntact = intactExamples(messages)
+        fun stateOf(ext: IntArray) = levels.indices.fold(State(keepIntact = keepIntact)) { s, i -> levels[i].set(s, keyFor(ext[i], its)) }
         val memo = HashMap<List<Int>, Pair<List<LLMMessage>, Int>>()
         fun eval(ext: IntArray): Pair<List<LLMMessage>, Int> = memo.getOrPut(ext.toList()) {
             val applied = apply(messages, stateOf(ext), offloader) ?: messages

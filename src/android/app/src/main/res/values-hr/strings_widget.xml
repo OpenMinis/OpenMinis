@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-WIDGET-V1-ANDROID] Home-screen widgets. -->
+<resources>
+    <string name="widget_chats_name">Razgovori</string>
+    <string name="widget_chats_desc">Nedavni razgovori na jedan dodir</string>
+    <string name="widget_quick_name">Brze radnje</string>
+    <string name="widget_empty">Još nema razgovora. Dodirnite + za početak.</string>
+    <string name="widget_updated_ago">Ažurirano %1$s</string>
+    <string name="widget_voice">Glas</string>
+    <string name="widget_camera">Kamera</string>
+    <string name="widget_hide_content_title">Sakrij sadržaj razgovora u widgetima</string>
+    <string name="widget_hide_content_footer">Widgeti na početnom zaslonu prikazuju samo naslove razgovora, bez pregleda poruka.</string>
+    <!-- [FEAT-WIDGET-V1.5-ANDROID] Usage & Balance widget. -->
+    <string name="widget_usage_name">Potrošnja i stanje</string>
+    <string name="widget_usage_desc">Potrošnja tokena ili stanje kod pružatelja</string>
+    <string name="widget_usage_all_providers">Svi pružatelji</string>
+    <string name="widget_usage_no_balance">Još nema podataka o stanju</string>
+    <string name="widget_usage_no_balance_hint">Mogu se odabrati samo pružatelji čije je stanje Minis već učitao. Otvorite pružatelja u Minisu da se učita njegovo stanje. Widget se nikad sam ne spaja na internet.</string>
+    <string name="widget_usage_items">Stavke za prikaz</string>
+    <!-- [FEAT-WIDGET-V2-ANDROID] Chats widget: content types and scope. -->
+    <string name="widget_unfinished">Nedovršeno</string>
+    <string name="widget_all_chats">Svi razgovori</string>
+    <string name="widget_unfinished_empty">Ništa vas ne čeka</string>
+    <string name="widget_pinned_empty">Nema prikvačenih razgovora</string>
+    <!-- [FEAT-WIDGET-USAGE-POLISH-ANDROID] After the change figure on the usage widget. -->
+    <string name="widget_usage_vs_previous">u odnosu na prethodno razdoblje</string>
+</resources>

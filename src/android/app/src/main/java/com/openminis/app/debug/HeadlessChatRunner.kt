@@ -29,6 +29,11 @@ import kotlinx.coroutines.withTimeoutOrNull
  * on the same session can collect the same `isStreaming` Flow.
  */
 internal object HeadlessChatRunner {
+    /** [FIX-261130-04] How long a headless retry waits for a cold chat to load. */
+    internal const val SESSION_LOAD_TIMEOUT_MS = 10_000L
+
+    /** [FIX-261130-04] The chat could not take the retry now (iOS retry_not_started). */
+    internal const val RETRY_NOT_STARTED = "retry_not_started"
 
     /**
      * A cached provider together with the store it was built on, so the cache
@@ -302,8 +307,12 @@ internal object HeadlessChatRunner {
                 return@withContext PromptResult(status = status, responseText = null, timedOut = false)
             }
 
+            // [FIX-261127-SUBAGENT-QUEUE-ANDROID] A prompt sent during an idle
+            // compaction is queued now (it used to be refused); the compaction's
+            // end drains it, so wait the same way as for Compacting.
+            val queuedBehindCompaction = outcome is ChatViewModel.SubmitOutcome.Queued && vm.isCompacting.value
             val finished = withTimeoutOrNull(timeoutMs) {
-                if (outcome is ChatViewModel.SubmitOutcome.Compacting) {
+                if (outcome is ChatViewModel.SubmitOutcome.Compacting || queuedBehindCompaction) {
                     // Compaction first, then the funnel re-enters send. Wait for it
                     // to finish, then give the follow-on send a moment to claim the
                     // stream before we look for its end.
@@ -342,6 +351,19 @@ internal object HeadlessChatRunner {
         withContext(Dispatchers.Main) {
             val app = app(context)
             val vm = viewModel(context, sessionId)
+            // [FIX-261130-04] The view model may be brand new (a chat not open
+            // recently, or after process death): retryFromMessage looks the id
+            // up in the loaded messages, so before loadSession filled them it
+            // found nothing and returned without retrying, while this reported
+            // "Retrying" / "Completed". sendMessage waits the same way
+            // ([T-android-send-before-load]); a loaded chat does not wait.
+            if (!vm.awaitSessionLoaded(SESSION_LOAD_TIMEOUT_MS)) {
+                return@withContext PromptResult(
+                    status = "Error",
+                    responseText = RETRY_NOT_STARTED,
+                    timedOut = false,
+                )
+            }
             val targetMsgId = messageId ?: run {
                 val msgs = app.chatRepository.dao.loadMessages(sessionId)
                 msgs.lastOrNull { it.role == "user" }?.id
@@ -370,7 +392,27 @@ internal object HeadlessChatRunner {
                     retriedMessageId = targetMsgId,
                 )
             }
-            vm.retryFromMessage(targetMsgId)
+            // [FIX-261130-04] Re-running from a message behind the compaction
+            // marker would rebuild a history that does not match the summary
+            // (iOS message_compacted). Only this outside path refuses it; the
+            // bubble's own Retry is unchanged.
+            if (vm.messages.value.firstOrNull { it.id == targetMsgId }?.isCompactedHistory == true) {
+                return@withContext PromptResult(
+                    status = "Error",
+                    responseText = ChatViewModel.RETRY_COMPACTED,
+                    timedOut = false,
+                    retriedMessageId = targetMsgId,
+                )
+            }
+            val refused = vm.startRetryFromMessage(targetMsgId)
+            if (refused != null) {
+                return@withContext PromptResult(
+                    status = "Error",
+                    responseText = refused,
+                    timedOut = false,
+                    retriedMessageId = targetMsgId,
+                )
+            }
             if (!wait) {
                 return@withContext PromptResult(
                     status = "Retrying",
@@ -634,8 +676,8 @@ internal object HeadlessChatRunner {
      * the loop then goes back to the task it was running, so the LAST
      * assistant text is that task's ending, not the answer to the fire (and
      * would land in the completion notification and the run record). For a
-     * `<scheduled_task>` prompt, the reply is the first assistant text after
-     * that task's own envelope row. Only rows from [fromIndex] on are
+     * `<scheduled_task>` prompt, the reply is found after that task's own
+     * envelope row by [fireReplyAfter]. Only rows from [fromIndex] on are
      * searched, so a fire that has not been delivered yet cannot pick up the
      * reply to an earlier fire of the same task. [rows] are (role, partsJson)
      * in transcript order.
@@ -649,10 +691,36 @@ internal object HeadlessChatRunner {
             rows[i].first == "user" &&
                 extractText(rows[i].second)?.let { com.openminis.app.scheduled.ScheduledTaskMarker.parse(it)?.taskId } == marker.taskId
         } ?: return null
-        return (envelopeIdx + 1 until rows.size).asSequence()
+        return fireReplyAfter(rows, envelopeIdx)
+    }
+
+    /**
+     * [FIX-261111-07] The answer to the fire whose envelope is
+     * rows[[envelopeIdx]] (ref OpenMinis/OpenMinis#514).
+     *
+     * A fire that started its own turn: the LAST non-empty assistant text of
+     * that turn, which runs until the next user row that is not a tool result.
+     * A model that says "let me check", calls tools and then concludes is
+     * reported by its conclusion; the first text used to be taken, so the
+     * preview and the on-completion `{{result}}` were the opener.
+     *
+     * An inserted fire (`inserted="1"`, slipped into a running loop between
+     * tool calls): still the FIRST text after it. That loop goes back to the
+     * interrupted task afterwards, so its later texts belong to that task
+     * and nothing in the transcript marks where the fire's part ends.
+     */
+    internal fun fireReplyAfter(rows: List<Pair<String, String>>, envelopeIdx: Int): String? {
+        if (envelopeIdx !in rows.indices) return null
+        val inserted = extractText(rows[envelopeIdx].second)
+            ?.let { com.openminis.app.scheduled.ScheduledTaskMarker.parse(it)?.insertedMidTask } == true
+        val turnEnd = (envelopeIdx + 1 until rows.size).firstOrNull { i ->
+            rows[i].first == "user" &&
+                com.openminis.app.data.repository.ChatRepository.isTurnStartingUserParts(rows[i].second)
+        } ?: rows.size
+        val texts = (envelopeIdx + 1 until turnEnd).asSequence()
             .filter { rows[it].first == "assistant" }
             .mapNotNull { extractText(rows[it].second)?.takeIf { t -> t.isNotBlank() } }
-            .firstOrNull()
+        return if (inserted) texts.firstOrNull() else texts.lastOrNull()
     }
 
     internal fun extractText(partsJson: String): String? {

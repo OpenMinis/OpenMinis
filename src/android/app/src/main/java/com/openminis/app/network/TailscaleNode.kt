@@ -32,7 +32,14 @@ object TailscaleNode {
      */
     private val loginLink = Regex("""(login\.tailscale\.com/a/)[A-Za-z0-9]+""")
 
-    fun redact(line: String): String = loginLink.replace(line, "$1<redacted>")
+    /**
+     * [FEAT-261108-01] A self-hosted control server's login link is just as
+     * claimable: Headscale's is https://<server>/register/<id>.
+     */
+    private val registerLink = Regex("""(https://[^\s/]+(?:/[^\s]*)?/register/)[^\s"']+""")
+
+    fun redact(line: String): String =
+        registerLink.replace(loginLink.replace(line, "$1<redacted>"), "$1<redacted>")
 
     internal fun isVerbose(line: String): Boolean =
         line.contains("[v1]") || line.contains("[v2]") || line.contains("JSON]")
@@ -92,7 +99,12 @@ object TailscaleNode {
      * Starts the node. `authKey` null/empty = interactive login (the status
      * then carries `authURL`). The key is never logged.
      */
-    fun start(context: Context, authKey: String?, hostname: String) {
+    fun start(
+        context: Context,
+        authKey: String?,
+        hostname: String,
+        controlURL: String = NetworkSettingsStore.load(context).controlURL,
+    ) {
         installLogger()
         val dir = stateDirectory(context)
         if (!dir.isDirectory && !dir.mkdirs()) throw NodeException("cannot create the Tailscale state directory")
@@ -101,6 +113,12 @@ object TailscaleNode {
         AppLogger.info(TAG, "[Net][TS] start hostname=$hostname authKey=${if (authKey.isNullOrEmpty()) "none" else "provided"} dir=noBackupFiles/tailscale")
         val t0 = System.nanoTime()
         try {
+            // [FEAT-261108-01] The coordination server for this start: "" (the
+            // default) = Tailscale's own, exactly as before the setting. Set
+            // before every start; a running node keeps the one it started
+            // with (NetworkHub.setControlServer restarts it on a change).
+            call(Gomobile.tsSetControlURL(controlURL))
+            if (controlURL.isNotEmpty()) AppLogger.info(TAG, "[Net][TS] control server = $controlURL")
             call(Gomobile.tsStart(authKey.orEmpty(), hostname, dir.absolutePath))
             AppLogger.info(TAG, "[Net][TS] start ok in ${"%.2f".format((System.nanoTime() - t0) / 1e9)}s")
         } catch (e: NodeException) {

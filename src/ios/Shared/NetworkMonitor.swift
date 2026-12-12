@@ -185,6 +185,18 @@ final class NetworkMonitor {
         if typesChanged {
             LLMSessionRegistry.shared.evictAllConnections(
                 reason: satisfied ? "interface-change" : "connectivity-lost")
+            // [FEAT-261107-08] Same moment for the pooled Anthropic sessions:
+            // none is reused after an interface change (VPN on / off included,
+            // it adds / drops "other"); idle ones retire through LLMCancelGate,
+            // busy ones when their request ends.
+            AnthropicSessionPool.shared.markAllDirty(reason: satisfied ? "interface-change" : "connectivity-lost")
+        }
+        // [FEAT-261031-01] Record only: which streams were in flight, in which
+        // phase, when the interfaces changed.
+        if typesChanged {
+            let kind = !satisfied ? "none" : path.usesInterfaceType(.wifi) ? "wifi"
+                : path.usesInterfaceType(.cellular) ? "cell" : path.usesInterfaceType(.wiredEthernet) ? "wired" : "other"
+            StreamTraceRegistry.shared.notePathChange(kind)
         }
     }
 

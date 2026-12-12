@@ -128,7 +128,7 @@ check("missing-title reminders are unaffected", ok("titleReminderUnaffected"))
 
 print("▶️  wiring: every way a scheduled fire starts a turn")
 check("idle session: submitProgrammaticPrompt exempts a scheduled callback before send()",
-      prog.contains("if Self.scheduledCallback(inQueuedText: text) != nil {\n            toolLoopDetector.exemptNextCallForScheduledFire()\n        }\n        if bypassContextPrompt { skipCompactCheck = true }\n        send(overrideText: text)"))
+      prog.contains("if Self.scheduledCallback(inQueuedText: text) != nil {\n            toolLoopDetector.exemptNextCallForScheduledFire()\n        }\n        if bypassContextPrompt { skipCompactCheck = true }\n        send(overrideText: text, overrideAttachments: readyAttachments)"))
 check("idle drain of a queued fire", vm.contains("if take.scheduledJobId != nil { self.toolLoopDetector.exemptNextCallForScheduledFire() }"))
 check("fire injected into a running loop (tool gap / turn end)",
       vm.contains("if take.scheduledJobId != nil { toolLoopDetector.exemptNextCallForScheduledFire() }\n        return take.scheduledJobId != nil ? .scheduledFire : .prompts"))

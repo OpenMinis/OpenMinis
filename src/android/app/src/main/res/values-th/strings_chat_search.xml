@@ -4,4 +4,11 @@
     <string name="chat_search_no_results">ไม่พบผลลัพธ์</string>
     <string name="chat_search_clear">ล้าง</string>
     <string name="chat_search_done">เสร็จสิ้น</string>
+    <string name="chat_search_in_chat">ค้นหาในแชท</string>
+    <string name="chat_search_placeholder">ค้นหาในแชทนี้</string>
+    <string name="chat_search_wrapped_first">วนกลับไปผลลัพธ์แรก</string>
+    <string name="chat_search_wrapped_last">วนกลับไปผลลัพธ์สุดท้าย</string>
+    <string name="chat_search_previous">ผลลัพธ์ก่อนหน้า</string>
+    <string name="chat_search_next">ผลลัพธ์ถัดไป</string>
+    <string name="chat_search_result_of">ผลลัพธ์ %1$d จาก %2$d</string>
 </resources>

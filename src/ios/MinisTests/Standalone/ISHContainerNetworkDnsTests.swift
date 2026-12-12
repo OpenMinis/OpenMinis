@@ -236,6 +236,7 @@ print("\n5. Wiring in the shipping code")
 let kernel = source("iSH/ISHKernel.m")
 let bridge = source("NativeOffloads/ConfigOffloadBridge.swift")
 let view = source("Views/Rootfs/RootfsManagementView.swift")
+let dnsView = source("Views/Rootfs/ContainerDnsSettingsView.swift")
 check("configureDns asks for the custom config first and returns without reading system DNS",
       kernel.contains("NSString *custom = [MinisContainerDns customResolvConfForKernel];\n    if (custom) {")
       && kernel.contains("[self writeResolvConf:custom];\n        return;"))
@@ -248,7 +249,7 @@ check("registered at launch", builtins.contains("registerNetwork(into: r)"))
 check("bridge: bare CLI values + normalize/validate before the confirmation sheet",
       bridge.contains("ConfigValue.decode(cliValue: valueJSON, for: cliSchema)")
       && bridge.contains("newValue = try field.normalizeForWrite(parsedValue)\n                    try field.validateForWrite(newValue)"))
-check("Rootfs page has the Container Network section", view.contains("ContainerNetworkSection()") && view.contains("Text(\"Container Network\")"))
+check("Rootfs page has the Container Network section", view.contains("ContainerNetworkSection()") && dnsView.contains("Text(\"Container Network\")"))
 
 print(failures == 0 ? "\n✅ ALL PASSED" : "\n❌ \(failures) FAILED")
 exit(failures == 0 ? 0 : 1)

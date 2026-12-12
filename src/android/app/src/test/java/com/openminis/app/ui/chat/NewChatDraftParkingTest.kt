@@ -66,6 +66,15 @@ class NewChatDraftParkingTest {
         return id
     }
 
+    // [PAR-261101-19] Dropped files must not land in text the user left there.
+    @Test
+    fun `a chat opened for a file drop is fresh and leaves the parked draft in place`() {
+        val parked = typedAndLeft(folderId = "f")
+        val fresh = ChatViewModelStore.newChatDraftId(folderId = "f", resume = false).also { created += it }
+        assertNotEquals(parked, fresh)
+        assertEquals(parked, newChat(folderId = "f"))
+    }
+
     @Test
     fun `a new chat left with unsent text comes back on the next New Chat`() {
         val a = typedAndLeft()

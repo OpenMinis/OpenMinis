@@ -83,25 +83,51 @@ class ScheduledActiveSessionTest {
         assertEquals(listOf("ChatScreen.kt"), callers)
         val composer = screen.substringAfter("val showStop = sessionBusy && !hasContent").substringBefore("} else {\n                            // Streaming with content")
         assertTrue(composer.contains("viewModel.stopByUser()") && composer.contains("viewModel.stopSummary()"))
-        assertTrue("the notification's Stop", service.contains("SessionActivityTracker.stopAllByUser()\n            stopSelf()"))
+        assertTrue("the notification's Stop", service.contains("SessionActivityTracker.stopAllByUser()\n            answerStart(startId, stop = true)"))
         assertTrue(tracker.substringAfter("fun stopAllByUser()").contains("disableAllCreatedBy(sid, \"user stopped from the notification\")"))
     }
 
-    @Test fun `readers of processing`() {
-        assertTrue(screen.contains("viewModel.currentSessionId in processingSessions"))
+    /**
+     * [FIX-261124-06] The UI moved from processing to the spinner's set (a chat
+     * only waiting for its scheduled task shows a clock badge, Windows
+     * 00664843a); keep-alive still reads its own sets.
+     */
+    @Test fun `readers of processing and of the spinner set`() {
+        assertTrue("composer Stop", screen.contains("viewModel.currentSessionId in spinningSessions"))
         val list = ProductionSources.read("ui/sessions/SessionListScreen.kt")
-        assertEquals(2, list.split("SessionActivityTracker.processingSessions.collectAsState()").size - 1)
+        assertEquals("row + folders", 2, list.split("SessionActivityTracker.spinningSessions.collectAsState()").size - 1)
+        assertEquals(0, list.split("SessionActivityTracker.processingSessions.collectAsState()").size - 1)
         assertTrue("swipe-away keep-alive", service.contains("SessionActivityTracker.scheduledSessions.value.isEmpty()\n        ) {"))
-        assertTrue(ProductionSources.read("debug/ChatDebugMethods.kt").contains("put(\"isRunning\", SessionActivityTracker.isProcessing(session.id))"))
+        val debug = ProductionSources.read("debug/ChatDebugMethods.kt")
+        assertTrue(debug.contains("put(\"isRunning\", SessionActivityTracker.isSpinning(session.id))"))
+        assertTrue(debug.contains("put(\"awaitingSchedule\", SessionActivityTracker.isAwaitingSchedule(session.id))"))
+        assertTrue("widget", ProductionSources.read("widget/WidgetChatsData.kt").contains("running = SessionActivityTracker.spinningSessions.value,"))
+        assertTrue("widget refresh", ProductionSources.read("MinisApp.kt").contains("com.openminis.app.service.SessionActivityTracker.spinningSessions,"))
+        // Still counting a waiting chat: storage cleanup and the CPU guard.
+        assertTrue(ProductionSources.read("ui/settings/StorageUsageViewModel.kt").contains("t.processingSessions.value"))
+        assertTrue(ProductionSources.read("diagnostics/CpuGuard.kt").contains("activity.processingSessions.value.isNotEmpty()"))
+    }
+
+    @Test fun `spinning is work only, processing still holds the wait`() {
+        SessionActivityTracker.setScheduledSessions(setOf("S"))
+        assertTrue(SessionActivityTracker.isProcessing("S"))
+        assertFalse("the keep-alive set does not spin the row", SessionActivityTracker.isSpinning("S"))
+        SessionActivityTracker.setActive("S")
+        assertTrue(SessionActivityTracker.isSpinning("S"))
     }
 
     @Test fun `the hold is fed, held through each fire, and released on delete`() {
         assertTrue(ProductionSources.read("MinisApp.kt").contains("ScheduledSessionHold.observe(this@MinisApp).collect { held ->"))
         val receiver = ProductionSources.read("scheduled/ScheduledTaskAlarmReceiver.kt")
-        assertTrue(receiver.indexOf("ScheduledSessionHold.beginRun(taskId)") in 0 until receiver.indexOf("manager.rescheduleNext(taskId)"))
+        // [FIX-261130-04] FIX-261025-19 added the slot argument; the order
+        // (hold first, then the next alarm) is what is pinned.
+        assertTrue(receiver.indexOf("ScheduledSessionHold.beginRun(taskId)") in 0 until receiver.indexOf("manager.rescheduleNext(taskId, slot)"))
         assertTrue(receiver.contains("ScheduledSessionHold.endRun(taskId)"))
         val runner = ProductionSources.read("scheduled/ScheduledAgentRunner.kt")
-        assertEquals(2, runner.split("ScheduledSessionHold.endRun(task.id)").size - 1)
+        // [FEAT-261111-05] Both paths (wait / fire-and-forget) end through
+        // runAndRecord, which releases the hold in its finally.
+        assertEquals(1, runner.split("ScheduledSessionHold.endRun(task.id)").size - 1)
+        assertEquals(2, runner.split("runAndRecord(app, task, sessionId, firedAt, scheduledFire)").size - 1)
         assertTrue(ProductionSources.read("data/session/SessionDeleter.kt").contains(".disableAllCreatedBy(id, \"session-deleted:\$reason\")"))
         assertTrue(ProductionSources.read("sandbox/offload/ScheduledTaskOffloadHandler.kt").contains("creatorSessionId = callerSessionId,"))
     }

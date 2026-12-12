@@ -74,6 +74,8 @@ extension CollectionViewMessageListV3.Coordinator {
             // only when a not-yet-folded run is met while browsing (never on
             // the common paths: not browsing, or every run already folded).
             var shownRows: Set<MessageListItem>?
+            // [FIX-261030-11 F4] Fold keys are numbered across the conversation.
+            var keyOccurrences: [String: Int] = [:]
             func isShownUnfolded(_ messageId: UUID, _ blockId: UUID) -> Bool {
                 if shownRows == nil { shownRows = Set(previousSnapshotIds) }
                 return shownRows?.contains(.assistantBlock(messageId, blockId)) ?? false
@@ -81,10 +83,15 @@ extension CollectionViewMessageListV3.Coordinator {
             for message in messages where message.role == .assistant {
                 let isRunning = message.id == runningId
                 let horizon = ToolFoldPlanner.foldHorizon(for: message, runningMessageId: runningId,
-                                                          separators: vm.toolFoldSeparators)
+                                                          separators: vm.toolFoldSeparators,
+                                                          resumedFloor: vm.toolFoldResumedFloor)
                 guard horizon > 0 else { continue }
                 // [T-share-fold-tools] The same runs the share export folds.
-                let folded = ToolFoldPlanner.foldedRuns(in: Array(message.blocks.prefix(horizon)))
+                // [FEAT-261105-06] A message other than the running one has
+                // finished its turn: every run of finished tools folds.
+                let folded = ToolFoldPlanner.foldedRuns(in: Array(message.blocks.prefix(horizon)),
+                                                        turnEnded: !isRunning,
+                                                        occurrences: &keyOccurrences)
                 guard !folded.isEmpty else { continue }
                 var runs: [ToolFoldRun] = []
                 for run in folded {

@@ -741,6 +741,9 @@ enum ThinkingRuleResolver {
     ///               at any level. Checked FIRST: these ids also match a family pattern
     ///               (`gemini-3.1-flash-tts-preview` contains "gemini-3"), so anything
     ///               later in the chain would shadow it (OpenMinis#226).
+    ///   • 3+      — [OpenMinis#470] any id whose FIRST `gemini-<major>` is >= 3
+    ///               (Gemini 4 rejects every thinkingBudget with 400). Rules and
+    ///               the version parse live in GeminiThinkingFamily, below.
     ///   • 3.x     — `thinkingLevel` string, not a numeric budget. Pro cannot disable
     ///               (floor "low"); Flash's "minimal" effectively disables — EXCEPT
     ///               3.7+ Flash, which rejects "minimal" with 400 INVALID_ARGUMENT
@@ -752,97 +755,22 @@ enum ThinkingRuleResolver {
     ///   • 2.5 Flash Lite — no thinking.
     ///   • unknown — conservative table with a 128 floor when enabled, so a new model id
     ///               never gets the invalid 0 (the df8a823d fallback).
-    static func geminiThinkingConfig(modelId: String, level: ThinkingLevel) -> [String: Any] {
-        let id = modelId.lowercased()
-
-        // [T-gemini-tts-thinking-400 / OpenMinis#226] Specialized modalities take
-        // precedence over EVERY family rule and over the requested level.
-        //
-        // This test used to sit at the bottom of the thinking-off branch, where it was
-        // unreachable for the ids that need it most: `gemini-3.1-flash-tts-preview`
-        // matches `contains("gemini-3")` first and returned `thinkingLevel: "minimal"`,
-        // so Gemini answered 400 "Thinking level is not supported for this model." for
-        // every TTS call. Being below the family branches also meant `gemini-2.5-pro-
-        // preview-tts` got `thinkingBudget: 128`.
-        //
-        // It is hoisted ABOVE `level.isEnabled` as well, not just above the family
-        // branches: these models reject the parameter outright, so a user explicitly
-        // choosing a thinking level must not be able to reintroduce the 400 either.
-        // "No thinking support" is a property of the model, not of the request.
-        let noThinkingSuffixes = ["-tts", "-image", "-embedding", "-vision"]
-        if noThinkingSuffixes.contains(where: { id.hasSuffix($0) || id.contains("\($0)-") }) {
-            return [:]
-        }
-
-        if level.isEnabled {
-            if id.contains("gemini-3") {
-                let geminiLevel: String = switch level {
-                case .off: "minimal"
-                case .low: "low"
-                case .medium: "medium"
-                case .high, .xhigh, .max, .ultra: "high"
-                }
-                return ["thinkingLevel": geminiLevel, "includeThoughts": true]
-            }
-            if id.contains("2.5-pro") {
-                let budget: Int = switch level {
-                case .off: 128
-                case .low: 2048
-                case .medium: 8192
-                case .high: 16384
-                case .xhigh, .max, .ultra: 32768
-                }
-                return ["thinkingBudget": budget, "includeThoughts": true]
-            }
-            if id.contains("2.5-flash") && !id.contains("lite") {
-                let budget: Int = switch level {
-                case .off: 0
-                case .low: 1024
-                case .medium: 4096
-                case .high: 8192
-                case .xhigh, .max, .ultra: 16384
-                }
-                return ["thinkingBudget": budget, "includeThoughts": true]
-            }
-            // Unknown model with thinking enabled — conservative budgets. 0 is invalid on
-            // models that require thinking (2.5 Pro variants with non-standard ids), so
-            // the floor is 128 rather than 0.
-            let budget: Int = switch level {
-            case .off: 128
-            case .low: 1024
-            case .medium: 4096
-            case .high: 8192
-            case .xhigh, .max, .ultra: 16384
-            }
-            return ["thinkingBudget": budget, "includeThoughts": true]
-        }
-
-        // Thinking off.
-        if id.contains("gemini-3") {
-            // [T-gemini37-flash-minimal-400] "minimal" only for Flash variants that
-            // still accept it. gemini-3.7-flash rejects it with 400 INVALID_ARGUMENT
-            // (verified via minis-model-use run), so 3.7+ Flash floors at "low" like
-            // Pro. Unversioned ids ("gemini-3-flash-preview") and 3.0–3.6 keep
-            // "minimal" — that behaviour is byte-pinned by the Gemini/Anthropic
-            // golden snapshot. Version-threshold rule rather than an exact-id
-            // special case so future 3.8/3.9 Flash ids don't regress to the 400.
-            let flashAcceptsMinimal = id.contains("flash")
-                && (Self.geminiDottedMinorVersion(of: id).map { $0 < 7 } ?? true)
-            return flashAcceptsMinimal ? ["thinkingLevel": "minimal"] : ["thinkingLevel": "low"]
-        }
-        if id.contains("2.5-pro") { return ["thinkingBudget": 128] }
-        if id.contains("2.5-flash-lite") { return [:] }
-        // (the -tts/-image/-embedding/-vision test now runs at the top of this function)
-        return ["thinkingBudget": 0]
+    static func geminiThinkingConfig(modelId: String, level: ThinkingLevel,
+                                     preferred: GeminiThinkingFormat? = nil) -> [String: Any] {
+        GeminiThinkingFamily.config(modelId: modelId, level: level, preferred: preferred)
     }
 
-    /// The `<minor>` of the FIRST `gemini-<major>.<minor>` occurrence in a
-    /// lowercased model id, or nil when the id carries no dotted version
-    /// (e.g. "gemini-3-flash-preview"). [T-gemini37-flash-minimal-400]
-    private static func geminiDottedMinorVersion(of id: String) -> Int? {
-        guard let range = id.range(of: #"gemini-\d+\.\d+"#, options: .regularExpression),
-              let dot = id[range].lastIndex(of: ".") else { return nil }
-        return Int(id[id.index(after: dot)..<range.upperBound])
+    /// [FIX-261031-07, GH #311] MiniMax M3 and later take `{"type":"adaptive"}`
+    /// as their thinking switch (MiniMax Anthropic API docs). M2.x always thinks
+    /// and keeps the old request shape, as does an id whose version cannot be
+    /// read. Same rule as Android `AnthropicProvider.miniMaxUsesAdaptiveSwitch`.
+    static func miniMaxUsesAdaptiveSwitch(_ modelId: String) -> Bool {
+        let lower = modelId.lowercased()
+        guard let range = lower.range(of: #"minimax[-_/ .]?m[0-9]+"#, options: .regularExpression) else {
+            return false
+        }
+        let digits = lower[range].reversed().prefix(while: \.isNumber).reversed()
+        return (Int(String(digits)) ?? 0) >= 3
     }
 
     /// The abstract thinking shape for an Anthropic request, as a small dictionary the
@@ -866,9 +794,18 @@ enum ThinkingRuleResolver {
         maxTokens: Int
     ) -> [String: Any] {
         let adaptive = AnthropicProvider.modelUsesAdaptiveThinking(modelId)
+        // [FIX-261031-07, GH #311] MiniMax M3+ has one on/off switch. Any enable
+        // intent works: RequestBodyPatcher turns it into `{"type":"adaptive"}`.
+        // A custom Anthropic-compatible endpoint usually leaves the capability
+        // unknown (nil), which the Claude branch below treats as "no thinking";
+        // the user turned thinking on, so only an explicit `false` blocks it.
+        if level.isEnabled, supportsReasoning != false,
+           miniMaxUsesAdaptiveSwitch(modelId) {
+            return ["effort": "medium"]
+        }
         if level.isEnabled, supportsReasoning ?? false {
             if adaptive {
-                return ["effort": AnthropicAgentProvider.thinkingEffort(for: level)]
+                return ["effort": AnthropicAgentProvider.thinkingEffort(for: level, modelId: modelId)]
             }
             let budget = AnthropicAgentProvider.thinkingBudget(
                 for: LLMModel(id: modelId, displayName: modelId, provider: "resolver",
@@ -995,7 +932,8 @@ enum ThinkingRuleResolver {
             usesUnifiedReasoningEffort: base.contains("volces") || base.contains("ark.")
                 || base.contains("api.venice.ai"),
             isMistral: base.contains("mistral.ai"),
-            isDashScope: base.contains("dashscope"),
+            // [FEAT-261104-08] The template endpoint's flag, else the URL rule.
+            isDashScope: ProviderEndpointTraits.isDashScope(baseURL: base),
             // [T-ios-cerebras-reasoning-400] Same host test the request path
             // uses, so a Cerebras provider's settings page lists the rule that
             // actually governs it.
@@ -1020,3 +958,195 @@ enum ThinkingRuleResolver {
     }
 
 }
+
+// BEGIN GeminiThinkingFamily
+/// [OpenMinis#470] Which thinkingConfig shape a Gemini request carries.
+/// `level` / `levelNoMinimal` force thinkingLevel (the latter never "minimal");
+/// `budget` forces thinkingBudget. Nil lets the model id decide.
+enum GeminiThinkingFormat: String, Equatable {
+    case level, levelNoMinimal, budget
+}
+
+/// [OpenMinis#470] Gemini thinking rules, keyed on the model's MAJOR version.
+///
+/// The family test used to be `contains("gemini-3")`, so `gemini-4-argon` fell
+/// into the unknown-model branch and got `thinkingBudget` - which Gemini 4
+/// rejects with 400 INVALID_ARGUMENT on every request, 0 included. Google's
+/// rule is by generation: 3 and later take `thinkingLevel`, 2.5 and earlier
+/// `thinkingBudget`, never both. Gemini 4 also rejects MINIMAL and cannot turn
+/// thinking off, so Off floors at "low" there.
+enum GeminiThinkingFamily {
+
+    /// `(major, minor)` of the FIRST `gemini-<major>[.-<minor>]` in the id,
+    /// lowercased. Handles routing prefixes (`google/`, `models/`) and dashed
+    /// versions (`gemini-3-8-flash`). Nil when the id carries no version
+    /// (`gemini-flash-latest`, `gemini-exp-1206`).
+    static func version(of modelId: String) -> (major: Int, minor: Int?)? {
+        let id = modelId.lowercased()
+        guard let re = try? NSRegularExpression(pattern: #"gemini-(\d+)(?:[.-](\d+))?"#),
+              let m = re.firstMatch(in: id, range: NSRange(id.startIndex..., in: id)),
+              let majorRange = Range(m.range(at: 1), in: id),
+              let major = Int(id[majorRange]) else { return nil }
+        let minor = Range(m.range(at: 2), in: id).flatMap { Int(id[$0]) }
+        return (major, minor)
+    }
+
+    /// Gemini 3 and later: `thinkingLevel`. Unversioned ids keep the old rules.
+    static func usesThinkingLevel(_ modelId: String) -> Bool {
+        (version(of: modelId)?.major ?? 0) >= 3
+    }
+
+    /// "minimal" is accepted only by 3.0-3.6 Flash. 3.7+ Flash rejects it
+    /// [T-gemini37-flash-minimal-400], Pro never had it, and Gemini 4 rejects it.
+    static func acceptsMinimal(_ modelId: String) -> Bool {
+        guard let v = version(of: modelId), v.major == 3 else { return false }
+        return modelId.lowercased().contains("flash") && (v.minor.map { $0 < 7 } ?? true)
+    }
+
+    /// `gemini-3-pro(-preview)` offers only low and high, so Medium goes to high.
+    static func offersOnlyLowAndHigh(_ modelId: String) -> Bool {
+        guard let v = version(of: modelId), v.major == 3, v.minor == nil else { return false }
+        return modelId.lowercased().contains("pro")
+    }
+
+    /// Models with no thinking parameter at all (OpenMinis#226), checked
+    /// before any family rule and any requested level.
+    static func rejectsThinking(_ modelId: String) -> Bool {
+        let id = modelId.lowercased()
+        let noThinkingSuffixes = ["-tts", "-image", "-embedding", "-vision"]
+        return noThinkingSuffixes.contains(where: { id.hasSuffix($0) || id.contains("\($0)-") })
+    }
+
+    static func config(modelId: String, level: ThinkingLevel,
+                       preferred: GeminiThinkingFormat? = nil) -> [String: Any] {
+        if rejectsThinking(modelId) { return [:] }
+        switch preferred ?? (usesThinkingLevel(modelId) ? .level : .budget) {
+        case .level: return levelConfig(modelId: modelId, level: level, allowMinimal: true)
+        case .levelNoMinimal: return levelConfig(modelId: modelId, level: level, allowMinimal: false)
+        case .budget: return budgetConfig(modelId: modelId, level: level)
+        }
+    }
+
+    /// thinkingLevel shape. Off sends the lowest level the model accepts and no
+    /// includeThoughts: Gemini 3+ cannot fully disable thinking ("minimal" is
+    /// the near-off level on the Flash models that have it).
+    static func levelConfig(modelId: String, level: ThinkingLevel, allowMinimal: Bool) -> [String: Any] {
+        guard level.isEnabled else {
+            return ["thinkingLevel": allowMinimal && acceptsMinimal(modelId) ? "minimal" : "low"]
+        }
+        var geminiLevel: String = switch level {
+        case .off, .low: "low"
+        case .medium: "medium"
+        case .high, .xhigh, .max, .ultra: "high"
+        }
+        if geminiLevel == "medium" && offersOnlyLowAndHigh(modelId) { geminiLevel = "high" }
+        return ["thinkingLevel": geminiLevel, "includeThoughts": true]
+    }
+
+    /// thinkingBudget shape: the 2.5 / unknown-model rules, unchanged.
+    ///   • 2.5 Pro — cannot disable, minimum 128 (`thinkingBudget: 0` is a 400, df8a823d).
+    ///   • 2.5 Flash — `thinkingBudget: 0` disables.
+    ///   • 2.5 Flash Lite — no thinking when off.
+    ///   • unknown — 128 floor when enabled, so a new id never gets the invalid 0.
+    static func budgetConfig(modelId: String, level: ThinkingLevel) -> [String: Any] {
+        let id = modelId.lowercased()
+        if level.isEnabled {
+            if id.contains("2.5-pro") {
+                let budget: Int = switch level {
+                case .off: 128
+                case .low: 2048
+                case .medium: 8192
+                case .high: 16384
+                case .xhigh, .max, .ultra: 32768
+                }
+                return ["thinkingBudget": budget, "includeThoughts": true]
+            }
+            if id.contains("2.5-flash") && !id.contains("lite") {
+                let budget: Int = switch level {
+                case .off: 0
+                case .low: 1024
+                case .medium: 4096
+                case .high: 8192
+                case .xhigh, .max, .ultra: 16384
+                }
+                return ["thinkingBudget": budget, "includeThoughts": true]
+            }
+            let budget: Int = switch level {
+            case .off: 128
+            case .low: 1024
+            case .medium: 4096
+            case .high: 8192
+            case .xhigh, .max, .ultra: 16384
+            }
+            return ["thinkingBudget": budget, "includeThoughts": true]
+        }
+        if id.contains("2.5-pro") { return ["thinkingBudget": 128] }
+        if id.contains("2.5-flash-lite") { return [:] }
+        return ["thinkingBudget": 0]
+    }
+
+    /// [OpenMinis#470] The user's level, recovered from a sent config (level or
+    /// budget), so a retry asks for the same intensity in the other format.
+    /// No includeThoughts means thinking was off.
+    static func level(fromSent sent: [String: Any]) -> ThinkingLevel {
+        guard sent["includeThoughts"] != nil else { return .off }
+        if let l = sent["thinkingLevel"] as? String {
+            switch l {
+            case "medium": return .medium
+            case "high": return .high
+            default: return .low
+            }
+        }
+        let budget = (sent["thinkingBudget"] as? Int) ?? 0
+        if budget >= 16384 { return .xhigh }
+        if budget >= 8192 { return .high }
+        if budget >= 4096 { return .medium }
+        return .low
+    }
+
+    /// [OpenMinis#470] The format to retry with after an HTTP 400 that names
+    /// the thinking parameter, or nil when the 400 is about something else (or
+    /// the sent config does not carry the field the error is about). The
+    /// caller retries at most once.
+    static func retryFormat(status: Int, errorText: String, sentConfig: [String: Any]) -> GeminiThinkingFormat? {
+        guard status == 400 else { return nil }
+        let t = errorText.lowercased().replacingOccurrences(of: "_", with: " ")
+        let sentLevel = sentConfig["thinkingLevel"] as? String
+        let sentBudget = sentConfig["thinkingBudget"] != nil
+        if sentLevel == "minimal",
+           t.contains("thinking level minimal") || t.contains("minimal is not supported") {
+            return .levelNoMinimal
+        }
+        if sentBudget, t.contains("thinking budget"),
+           t.contains("not supported") || t.contains("use thinking level") || t.contains("deprecated") {
+            return .levelNoMinimal
+        }
+        if sentLevel != nil, t.contains("thinking level"),
+           t.contains("not supported") || t.contains("unsupported") {
+            return .budget
+        }
+        return nil
+    }
+}
+
+/// [OpenMinis#470] The format that worked after a retry, per (provider
+/// instance, model), for the rest of this process. Not persisted: a model
+/// that changes its rules is re-learned after a relaunch.
+final class GeminiThinkingFormatCache {
+    static let shared = GeminiThinkingFormatCache()
+    private let lock = NSLock()
+    private var formats: [String: GeminiThinkingFormat] = [:]
+
+    private func key(_ scope: String, _ modelId: String) -> String { "\(scope)|\(modelId.lowercased())" }
+
+    func format(scope: String, modelId: String) -> GeminiThinkingFormat? {
+        lock.lock(); defer { lock.unlock() }
+        return formats[key(scope, modelId)]
+    }
+
+    func remember(_ format: GeminiThinkingFormat, scope: String, modelId: String) {
+        lock.lock(); defer { lock.unlock() }
+        formats[key(scope, modelId)] = format
+    }
+}
+// END GeminiThinkingFamily

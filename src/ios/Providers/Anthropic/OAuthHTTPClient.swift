@@ -30,19 +30,20 @@ private let logger = AppLogger(category: "AnthropicStreamTransport")
 /// negotiation header (it names message-API betas), meaningless on a token
 /// request and a gratuitous difference from what the real CLI sends there.
 ///
-/// On bumping: `User-Agent` tracks the CLI release. The `X-Stainless-*` values
-/// do NOT move with it — `X-Stainless-Package-Version` tracks the Anthropic
-/// TypeScript SDK and `X-Stainless-Runtime-Version` the Node runtime, both on
-/// cadences independent of the CLI.
+/// On bumping: `User-Agent` tracks the CLI release. `X-Stainless-Package-Version`
+/// tracks the Anthropic TypeScript SDK and `X-Stainless-Runtime-Version` the
+/// Node runtime the CLI ships with; take them from the same measured release as
+/// the User-Agent (2.1.321: SDK 0.128.0, Node v26.12.1, per CLIProxyAPI
+/// b4e7dbd2), never mix versions from different releases.
 enum ClaudeCLIMimicry {
     static let headers: [String: String] = [
-        "User-Agent": "claude-cli/2.1.280 (external, cli)",
+        "User-Agent": "claude-cli/2.1.321 (external, cli)",
         "X-Stainless-Lang": "js",
-        "X-Stainless-Package-Version": "0.106.0",
+        "X-Stainless-Package-Version": "0.128.0",
         "X-Stainless-OS": "Linux",
         "X-Stainless-Arch": "arm64",
         "X-Stainless-Runtime": "node",
-        "X-Stainless-Runtime-Version": "v24.18.0",
+        "X-Stainless-Runtime-Version": "v26.12.1",
         "X-Stainless-Retry-Count": "0",
         "X-Stainless-Timeout": "600",
         "X-App": "cli",
@@ -72,7 +73,7 @@ final class OAuthHTTPClient: HTTPClient {
     private let underlying: URLSessionHTTPClientAdapter
     private let registryId: String
 
-    init(tokenProvider: @escaping @Sendable () async throws -> String, quotaInstanceId: String? = nil) {
+    init(tokenProvider: @escaping @Sendable () async throws -> String, quotaInstanceId: String? = nil, networkTag: String = "default") {
         let box = TokenBox()
         box.set(tokenProvider)
         box.quotaInstanceId = quotaInstanceId
@@ -84,13 +85,22 @@ final class OAuthHTTPClient: HTTPClient {
         config.timeoutIntervalForRequest = anthropicRequestIdleTimeout
         config.protocolClasses = [OAuthURLProtocol.self]
         config.httpAdditionalHeaders = (config.httpAdditionalHeaders ?? [:]).merging(
-            ["X-Minis-OAuth-UUID": rid]) { _, new in new }
+            ["X-Minis-OAuth-UUID": rid, NetworkSessionFactory.tagHeader: networkTag]) { _, new in new }
         let session = URLSession(configuration: config)
+        self.outerSession = session
         self.underlying = URLSessionHTTPClientAdapter(urlSession: session)
     }
 
+    /// [FEAT-261107-08] This client's own outer session: it carries the
+    /// client's token box id in its headers, so it cannot be shared like the
+    /// API-key ones. It only routes to OAuthURLProtocol (no socket, no
+    /// delegate), and is let go with the client instead of leaking - one per
+    /// provider build (every turn, fallback and warm-up) used to stay forever.
+    private let outerSession: URLSession
+
     deinit {
         TokenBoxRegistry.shared.deregister(id: registryId)
+        outerSession.finishTasksAndInvalidate()
     }
 
     func data(for request: HTTPRequest) async throws -> (Data, HTTPResponse) {
@@ -190,7 +200,16 @@ struct CapturedUsage {
 final class CapturedAPIRequest {
     let provider: String   // e.g. "Anthropic", "Gemini"
     let timestamp: Date
-    let requestBody: String
+    /// [FIX-261031-15] The body is kept whole, as either text or the on-wire
+    /// bytes. Bytes share the request's own buffer, so a multi-MB body is not
+    /// copied into a String until debug.llmRequests actually reads it.
+    private let bodyText: String?
+    private let bodyData: Data?
+    let requestBodyBytes: Int
+    var requestBody: String {
+        if let bodyText { return bodyText }
+        return String(decoding: bodyData ?? Data(), as: UTF8.self)
+    }
     var requestHeaders: [String: String]?
     var requestURL: String?
     var requestMethod: String?
@@ -208,7 +227,17 @@ final class CapturedAPIRequest {
     init(provider: String, timestamp: Date, requestBody: String) {
         self.provider = provider
         self.timestamp = timestamp
-        self.requestBody = requestBody
+        self.bodyText = requestBody
+        self.bodyData = nil
+        self.requestBodyBytes = requestBody.utf8.count
+    }
+
+    init(provider: String, timestamp: Date, requestBodyData: Data) {
+        self.provider = provider
+        self.timestamp = timestamp
+        self.bodyText = nil
+        self.bodyData = requestBodyData
+        self.requestBodyBytes = requestBodyData.count
     }
 
     /// Append a chunk of response data (SSE events arrive incrementally).
@@ -351,26 +380,34 @@ final class LastAPIRequestBody: @unchecked Sendable {
         return _paused
     }
 
-    /// Append a new request. Keeps only the most recent `maxEntries`.
-    /// Pass `tag` to also pin a copy in the per-tag sticky slot.
-    /// [T-ios-llmcapture-giant-body] Bodies are truncated to `maxStoredBodySize`
-    /// HERE (single choke point) so none of the ~10 provider call sites can pin
-    /// a multi-MB request body in the ring — image-bearing agent histories
-    /// reached 27MB per body and dominated the heap.
-    private static let maxStoredBodySize = 512 * 1024
+    /// [FIX-261031-15] Bodies are stored whole: a per-body cap (512KB here,
+    /// 256KB / 8MB at call sites) cut off the trailing `tools` array of every
+    /// long agent request, so the schema the model actually received could not
+    /// be checked. Memory is bounded across the ring instead
+    /// ([T-ios-llmcapture-giant-body]: image-bearing histories reached 27MB per
+    /// body): the oldest entries go first once the ring holds more than this,
+    /// and the newest entry is always kept whatever its size.
+    private static let maxRingBodyBytes = 64 * 1024 * 1024
     /// Append a new request and RETURN the created entry as a token. Callers
     /// (per-request URLProtocol instances) hold this token and pass it to the
     /// `on:` variants below so a request's response/usage always lands on ITS
     /// OWN entry — not `_entries.last`, which another concurrent request (e.g. a
     /// cache keep-alive warmup) may have shifted in the interim.
+    /// Pass `tag` to also pin the entry in the per-tag sticky slot.
     /// [T-ios-llmcapture-entry-crosstalk]
     @discardableResult
     func set(_ body: String?, provider: String = "Anthropic", tag: String? = nil) -> CapturedAPIRequest? {
-        guard var body else { return nil }
-        if body.utf8.count > Self.maxStoredBodySize {
-            body = String(body.prefix(Self.maxStoredBodySize))
-                + "\n... [truncated: \(body.utf8.count) bytes total]"
-        }
+        guard let body else { return nil }
+        return insert(CapturedAPIRequest(provider: provider, timestamp: Date(), requestBody: body), tag: tag)
+    }
+
+    /// Same as `set(_:)` for on-wire bytes: no String copy of a large body.
+    @discardableResult
+    func set(data: Data, provider: String = "Anthropic", tag: String? = nil) -> CapturedAPIRequest? {
+        insert(CapturedAPIRequest(provider: provider, timestamp: Date(), requestBodyData: data), tag: tag)
+    }
+
+    private func insert(_ entry: CapturedAPIRequest, tag: String?) -> CapturedAPIRequest? {
         lock.lock()
         // [T-debug-trace-pause-clear] Checked INSIDE the lock so a concurrent
         // setPaused can't be straddled by an in-flight capture.
@@ -378,11 +415,14 @@ final class LastAPIRequestBody: @unchecked Sendable {
             lock.unlock()
             return nil
         }
-        let entry = CapturedAPIRequest(provider: provider, timestamp: Date(), requestBody: body)
         entry.tag = tag
         _entries.append(entry)
         if _entries.count > maxEntries {
             _entries.removeFirst(_entries.count - maxEntries)
+        }
+        var ringBytes = _entries.reduce(0) { $0 + $1.requestBodyBytes }
+        while ringBytes > Self.maxRingBodyBytes, _entries.count > 1 {
+            ringBytes -= _entries.removeFirst().requestBodyBytes
         }
         if let tag {
             _sticky[tag] = entry
@@ -610,10 +650,16 @@ let anthropicRequestIdleTimeout: TimeInterval = 600
 /// server later answered 200 (the Ark reasoning-model report). Reproduced
 /// off-device with the same outer-600 / inner-.default pair: failed at 61 s
 /// against a server delaying 75 s; with this configuration it returned 200.
-func makeInnerProtocolSession(delegate: URLSessionDataDelegate) -> URLSession {
+func makeInnerProtocolSession(delegate: URLSessionDelegate, tag: String) -> URLSession {
     let config = URLSessionConfiguration.default
     config.timeoutIntervalForRequest = anthropicRequestIdleTimeout
-    return URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+    // [T-net-ios-phase3] The inner session does the real network I/O, so it is
+    // the one that follows Settings > Network. The tag rides on the outer
+    // request (X-Minis-Net-Tag, set by the HTTP client) and is stripped in
+    // startLoading before the request leaves; no tag = default route.
+    // [FEAT-261107-08] Made by AnthropicSessionPool, once per pooled route
+    // (or per request with reuse off); its delegate is the pool's task router.
+    return NetworkSessionFactory.makeSession(tag: tag, config: config, delegate: delegate)
 }
 
 /// Intercepts outgoing requests that contain `x-api-key`, removes it,
@@ -621,9 +667,16 @@ func makeInnerProtocolSession(delegate: URLSessionDataDelegate) -> URLSession {
 /// Streams response data incrementally so both `data(for:)` and
 /// `bytes(for:)` on URLSession work correctly.
 private final class OAuthURLProtocol: URLProtocol, URLSessionDataDelegate {
+    /// [FIX-261018-12] Records a refusal's stop_details for this stream.
+    private var refusalSniffer = AnthropicRefusalSniffer()
+    /// [FEAT-261031-01] Record only: this request's timestamps and counts
+    /// (StreamTrace). Made first thing in startLoading.
+    private lazy var wire = StreamWireTrace(kind: "oauth",
+                                            rawTag: request.value(forHTTPHeaderField: NetworkSessionFactory.tagHeader) ?? "default")
 
-    private lazy var innerSession: URLSession = makeInnerProtocolSession(delegate: self)
-    private var innerTask: URLSessionDataTask?
+    /// [FEAT-261107-08] The inner request on a pooled (or, reuse off, one-off) session.
+    private lazy var transport = AnthropicSessionPool.transport(kind: .oauth, request: request,
+                                                                source: "anthropic.oauth.stopLoading")
     /// [T-quota-claude-subscription] Instance this request belongs to (from its TokenBox).
     private var quotaInstanceId: String?
     #if DEBUG
@@ -634,11 +687,9 @@ private final class OAuthURLProtocol: URLProtocol, URLSessionDataDelegate {
     private var isStopped = false
     private let stateLock = NSLock()
 
-    // Do NOT invalidate innerSession in deinit.
-    // URLSession holds a strong ref to its delegate (self). Calling
-    // invalidateAndCancel during dealloc triggers an async delegate release
-    // that accesses freed memory → EXC_BAD_ACCESS.
-    // Cleanup is done in stopLoading() instead.
+    // [FEAT-261107-08] The inner session belongs to AnthropicSessionPool
+    // (its delegate is the pool's task router, not this object), so nothing
+    // here invalidates it; stopLoading() ends this request's lease.
 
     // MARK: - URLProtocol overrides
 
@@ -652,7 +703,9 @@ private final class OAuthURLProtocol: URLProtocol, URLSessionDataDelegate {
     }
 
     override func startLoading() {
+        _ = wire   // [FEAT-261031-01] record only: the request's start
         let mutable = (request as NSURLRequest).mutableCopy() as! NSMutableURLRequest
+        mutable.setValue(nil, forHTTPHeaderField: NetworkSessionFactory.tagHeader)  // [T-net-ios-phase3] never sent
         URLProtocol.setProperty(true, forKey: "OAuthHandled", in: mutable)
 
         logger.info("[URLProtocol] Intercepted: \(mutable.httpMethod ?? "?") \(mutable.url?.absoluteString ?? "?")")
@@ -691,14 +744,24 @@ private final class OAuthURLProtocol: URLProtocol, URLSessionDataDelegate {
         // API sessions get redacted thinking by default unless
         // showThinkingSummaries: true). Dropping it = always the
         // showThinkingSummaries:true behavior, so thinking text is visible. The
-        // other 7 OAuth betas are unchanged.
+        // other OAuth betas are unchanged.
+        //
+        // [FIX-261110-02] Order and set follow Claude Code 2.1.321 (CLIProxyAPI
+        // b4e7dbd2, measured native captures): context-management precedes
+        // prompt-caching-scope, thinking-token-count is sent on every request
+        // except the max_tokens=1 quota probe (Minis sends none of those) and
+        // sits ahead of effort, and extended-cache-ttl stays last. The
+        // feature-gated betas (per-turn-control, timing, message-threads,
+        // mid-conversation-*, advisor-tool, …) are not added: Minis never sends
+        // the body fields that make the real CLI send them.
         let mimicryBetas = [
             "claude-code-20250219",
             "oauth-2025-04-20",
             "interleaved-thinking-2025-05-14",
-            "prompt-caching-scope-2026-01-05",
-            "effort-2025-11-24",
             "context-management-2025-06-27",
+            "prompt-caching-scope-2026-01-05",
+            "thinking-token-count-2026-05-13",
+            "effort-2025-11-24",
             "extended-cache-ttl-2025-04-11",
         ]
         var flags = existing.isEmpty ? [] : existing.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
@@ -721,19 +784,19 @@ private final class OAuthURLProtocol: URLProtocol, URLSessionDataDelegate {
         // 2.1.251 (Fable 5.1 and everything older) still clears it — a version
         // gate is a floor, not an exact match.
         //
-        // The chosen value is the *minimum* that clears the gate, deliberately
-        // over the newest release. The rest of this
-        // fingerprint — the beta-header set and ordering above, the Stainless
-        // values below — was measured against older CLI wire behavior, so
-        // claiming a version whose real wire shape we have not measured widens
-        // the gap between what we advertise and what we actually send. The
-        // smallest sufficient bump keeps that gap minimal.
+        // [FIX-261110-02] 2.1.280 → 2.1.321 for Claude Fable 5.2, which needs
+        // 2.1.290 or newer ("Claude Code 2.1.280 does not support this model").
+        // 2.1.321 rather than the 2.1.290 floor because it is the release whose
+        // wire shape was actually measured (CLIProxyAPI b4e7dbd2): the beta set
+        // above and the Stainless values come from the same captures.
         //
-        // The X-Stainless-* values are NOT bumped alongside this:
-        // `X-Stainless-Package-Version` tracks the Anthropic TypeScript SDK and
-        // `X-Stainless-Runtime-Version` the Node runtime, both on cadences
-        // independent of the CLI. Upstream references confirm this — two
-        // projects pinning the same SDK 0.94.0 while differing on OS/Node.
+        // Rule for the next bump: claim only a release whose wire shape has
+        // been measured, and move the beta set and the Stainless SDK / Node
+        // versions to that same release's captures. Advertising one version
+        // while sending another release's headers widens the gap between what
+        // we claim and what we send. (Up to 2.1.280 the Stainless values were
+        // left behind on purpose; 2.1.321 is the first bump made from one
+        // complete capture, so they moved together.)
         // [issue #360] Single source of truth, shared with the token path. The
         // values used to be spelled out here; a second copy in
         // ClaudeOAuthManager would be free to drift, and a drift IS the bug.
@@ -801,28 +864,18 @@ private final class OAuthURLProtocol: URLProtocol, URLSessionDataDelegate {
                 // EVERY body (CPU per agent-loop round) and stored the full
                 // pretty string in the ring — a memgraph showed 8 strings of
                 // 24-27MB each (~200MB) all allocated here. Bodies over the cap
-                // skip pretty-printing entirely and store a truncated prefix;
-                // debug.llmRequests still shows the request head + true size.
+                // skip pretty-printing and are stored as the raw on-wire bytes,
+                // whole [FIX-261031-15]; the ring bounds the total.
                 let prettyCap = 256 * 1024
-                let formatted: String
                 if capturedBody.count > prettyCap {
-                    // The cut may land mid-way through a UTF-8 multi-byte
-                    // character; back off a few bytes until decoding succeeds.
-                    var head: String?
-                    for backoff in 0..<4 {
-                        head = String(data: capturedBody.prefix(prettyCap - backoff), encoding: .utf8)
-                        if head != nil { break }
-                    }
-                    formatted = (head ?? "(binary \(capturedBody.count) bytes)")
-                        + "\n... [truncated: \(capturedBody.count) bytes total]"
+                    captureToken = LastAPIRequestBody.shared.set(data: capturedBody)
                 } else if let json = try? JSONSerialization.jsonObject(with: capturedBody),
                    let pretty = try? JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys]),
                    let prettyStr = String(data: pretty, encoding: .utf8) {
-                    formatted = prettyStr
+                    captureToken = LastAPIRequestBody.shared.set(prettyStr)
                 } else {
-                    formatted = String(data: capturedBody, encoding: .utf8) ?? "(binary \(capturedBody.count) bytes)"
+                    captureToken = LastAPIRequestBody.shared.set(data: capturedBody)
                 }
-                captureToken = LastAPIRequestBody.shared.set(formatted)
                 LastAPIRequestBody.shared.setRequestMeta(
                     url: mutable.url?.absoluteString,
                     method: mutable.httpMethod,
@@ -839,32 +892,38 @@ private final class OAuthURLProtocol: URLProtocol, URLSessionDataDelegate {
             logger.info("[URLProtocol] Headers: \(headers.keys.sorted().joined(separator: ", "))")
             #endif
 
-            // Atomically check isStopped and create the upload task under the same lock.
-            // stopLoading() can fire on another thread between the token callback and here,
-            // invalidating innerSession. Creating a task on an invalidated session is a fatal NSException.
+            // stopLoading() can fire on another thread between the token callback and here.
+            // [FEAT-261107-08] The transport makes the task under its own lock and
+            // does nothing once stopped.
             self.stateLock.lock()
-            guard !self.isStopped else {
-                self.stateLock.unlock()
-                return
-            }
+            let stoppedBeforeSend = self.isStopped
+            self.stateLock.unlock()
+            guard !stoppedBeforeSend else { return }
             #if DEBUG
             AgentRequestTrace.shared.step("urlprotocol.sendUploadTask", detail: "bodyBytes=\(capturedBody.count)")
             #endif
-            let task = self.innerSession.uploadTask(with: mutable as URLRequest, from: capturedBody)
-            self.innerTask = task
-            self.stateLock.unlock()
-            task.resume()
+            self.transport.start(mutable as URLRequest, body: capturedBody, handler: self)
         }
     }
 
     override func stopLoading() {
+        wire.stopped()   // [FEAT-261031-01] record only
         stateLock.lock()
         isStopped = true
-        let task = innerTask
-        innerTask = nil
         stateLock.unlock()
-        task?.cancel()
-        innerSession.invalidateAndCancel()
+        // [FEAT-261107-08] Ends the lease. A request that already completed
+        // tears nothing down (the pooled session stays for the next one); one
+        // stopped mid-way has its task cancelled through LLMCancelGate's
+        // handshake hold as before (FIX-261103-11, FIX-261106-02), and its
+        // session is not reused. Reuse off: the old cancel + invalidate.
+        transport.stop()
+    }
+
+    /// [FIX-261103-11] Set by stopLoading; the delegate callbacks check it,
+    /// because the inner task's cancel waits in LLMCancelGate.
+    private var stoppedNow: Bool {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return isStopped
     }
 
     // MARK: - URLSessionDataDelegate (stream data incrementally)
@@ -872,6 +931,10 @@ private final class OAuthURLProtocol: URLProtocol, URLSessionDataDelegate {
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
                     didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        // [FIX-261103-11] Stopped: the inner task is cancelled later by
+        // LLMCancelGate; nothing more goes to the client meanwhile.
+        if stoppedNow { completionHandler(.allow); return }
+        wire.didReceiveResponse(response)   // [FEAT-261031-01] record only
         if let http = response as? HTTPURLResponse {
             logger.info("[URLProtocol] Response status: \(http.statusCode)")
             #if DEBUG
@@ -890,6 +953,10 @@ private final class OAuthURLProtocol: URLProtocol, URLSessionDataDelegate {
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        // [FIX-261018-12] Before the bytes reach the SDK, which drops stop_details.
+        refusalSniffer.observe(data)
+        if stoppedNow { return }   // [FIX-261103-11]
+        wire.didReceiveData(data.count)   // [FEAT-261031-01] record only
         if let http = dataTask.response as? HTTPURLResponse {
             if http.statusCode >= 400 {
                 // Log and capture error response bodies for UI display
@@ -933,17 +1000,21 @@ private final class OAuthURLProtocol: URLProtocol, URLSessionDataDelegate {
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if stoppedNow { return }   // [FIX-261103-11]
         if let error {
             logger.error("[URLProtocol] Completed with error: \(error.localizedDescription)")
             client?.urlProtocol(self, didFailWithError: error)
         } else {
             client?.urlProtocolDidFinishLoading(self)
         }
-        // Don't call finishTasksAndInvalidate() here — the session holds a strong
-        // reference to its delegate (self), and invalidation releases it asynchronously.
-        // If the URLProtocol is deallocated before the invalidation callback fires,
-        // the session's delegate wrapper accesses freed memory (EXC_BAD_ACCESS).
-        // deinit already calls invalidateAndCancel() to clean up the session.
+        wire.didComplete(error: error)   // [FEAT-261031-01] record only
+        // [FEAT-261107-08] The pool ends the lease after this returns.
+    }
+
+    /// [FEAT-261031-01] Record only: when the request body was all written.
+    func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
+                    totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
+        wire.didSendBody(sent: totalBytesSent, expected: totalBytesExpectedToSend)
     }
 }
 
@@ -1489,6 +1560,21 @@ enum RequestBodyPatcher {
             // through to the adaptive branch below at the lowest effort.
         }
 
+        // [FIX-261031-07, GH #311] MiniMax M3+ on its Anthropic-compatible
+        // endpoint: `{"type":"adaptive"}` is MiniMax's "thinking on" (an
+        // absent field is off). The Claude shapes below are not that switch -
+        // the legacy `enabled` + budget_tokens one left M3 mostly not
+        // thinking - and the Claude beta tokens do not apply. An OFF intent
+        // already returned above (offThinking is .omit for non-Claude ids).
+        if (budget > 0 || effort != nil), ThinkingRuleResolver.miniMaxUsesAdaptiveSwitch(modelId) {
+            json["thinking"] = ["type": "adaptive"]
+            json.removeValue(forKey: "output_config")
+            if let newBody = try? JSONSerialization.data(withJSONObject: json, options: [.sortedKeys]) {
+                request.httpBody = newBody
+            }
+            return
+        }
+
         // Beta headers: each protocol needs its own beta token. Append without
         // disturbing any tokens the SDK / OAuth path already set.
         var betas: [String] = []
@@ -1600,16 +1686,25 @@ enum RequestBodyPatcher {
 /// Lightweight URLProtocol that only patches the request body to add
 /// `eager_input_streaming` — no auth changes. Used for API key mode.
 private final class EagerStreamingURLProtocol: URLProtocol, URLSessionDataDelegate {
+    /// [FIX-261018-12] Records a refusal's stop_details for this stream.
+    private var refusalSniffer = AnthropicRefusalSniffer()
+    /// [FEAT-261031-01] Record only: this request's timestamps and counts
+    /// (StreamTrace) - the API key path had no transport log at all.
+    private lazy var wire = StreamWireTrace(kind: "apikey",
+                                            rawTag: request.value(forHTTPHeaderField: NetworkSessionFactory.tagHeader) ?? "default")
 
-    private lazy var innerSession: URLSession = makeInnerProtocolSession(delegate: self)
-    private var innerTask: URLSessionDataTask?
+    /// [FEAT-261107-08] See OAuthURLProtocol.
+    private lazy var transport = AnthropicSessionPool.transport(kind: .apikey, request: request,
+                                                                source: "anthropic.apikey.stopLoading")
+    private var isStopped = false
+    private let stateLock = NSLock()
     #if DEBUG
     /// [T-ios-llmcapture-entry-crosstalk] This request instance's capture
     /// entry, so response/usage updates target it and not `_entries.last`.
     private var captureToken: CapturedAPIRequest?
     #endif
 
-    // Do NOT invalidate innerSession in deinit — same reason as OAuthURLProtocol.
+    // [FEAT-261107-08] The inner session belongs to AnthropicSessionPool.
 
     override class func canInit(with request: URLRequest) -> Bool {
         // Intercept ALL requests from this session (custom base URLs need patching too)
@@ -1619,7 +1714,9 @@ private final class EagerStreamingURLProtocol: URLProtocol, URLSessionDataDelega
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
+        _ = wire   // [FEAT-261031-01] record only: the request's start
         let mutable = (request as NSURLRequest).mutableCopy() as! NSMutableURLRequest
+        mutable.setValue(nil, forHTTPHeaderField: NetworkSessionFactory.tagHeader)  // [T-net-ios-phase3] never sent
         URLProtocol.setProperty(true, forKey: "EagerHandled", in: mutable)
         RequestBodyPatcher.materializeBodyStream(mutable)
         RequestBodyPatcher.applyKeyAuthBodyPatches(to: mutable)
@@ -1648,20 +1745,31 @@ private final class EagerStreamingURLProtocol: URLProtocol, URLSessionDataDelega
         // Use uploadTask to guarantee the body is sent — dataTask can lose httpBody
         let bodyData = mutable.httpBody ?? Data()
         mutable.httpBody = nil
-        let task = innerSession.uploadTask(with: mutable as URLRequest, from: bodyData)
-        innerTask = task
-        task.resume()
+        transport.start(mutable as URLRequest, body: bodyData, handler: self)   // [FEAT-261107-08]
     }
 
     override func stopLoading() {
-        innerTask?.cancel()
-        innerTask = nil
-        innerSession.invalidateAndCancel()
+        wire.stopped()   // [FEAT-261031-01] record only
+        stateLock.lock()
+        isStopped = true
+        stateLock.unlock()
+        transport.stop()   // [FEAT-261107-08] see OAuthURLProtocol.stopLoading
+    }
+
+    /// [FIX-261103-11] Set by stopLoading; the delegate callbacks check it,
+    /// because the inner task's cancel waits in LLMCancelGate.
+    private var stoppedNow: Bool {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return isStopped
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
                     didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        // [FIX-261103-11] Stopped: the inner task is cancelled later by
+        // LLMCancelGate; nothing more goes to the client meanwhile.
+        if stoppedNow { completionHandler(.allow); return }
+        wire.didReceiveResponse(response)   // [FEAT-261031-01] record only
         #if DEBUG
         if let http = response as? HTTPURLResponse {
             let respHeaders = (http.allHeaderFields as? [String: String])
@@ -1674,6 +1782,10 @@ private final class EagerStreamingURLProtocol: URLProtocol, URLSessionDataDelega
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        // [FIX-261018-12] Before the bytes reach the SDK, which drops stop_details.
+        refusalSniffer.observe(data)
+        if stoppedNow { return }   // [FIX-261103-11]
+        wire.didReceiveData(data.count)   // [FEAT-261031-01] record only
         if let http = dataTask.response as? HTTPURLResponse, http.statusCode >= 400 {
             if let body = String(data: data, encoding: .utf8) {
                 LastAPIErrorBody.shared.set(body, statusCode: http.statusCode)
@@ -1704,12 +1816,19 @@ private final class EagerStreamingURLProtocol: URLProtocol, URLSessionDataDelega
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if stoppedNow { return }   // [FIX-261103-11]
         if let error {
             client?.urlProtocol(self, didFailWithError: error)
         } else {
             client?.urlProtocolDidFinishLoading(self)
         }
-        // Don't invalidate here — deinit handles it. See OAuthURLProtocol for details.
+        wire.didComplete(error: error)   // [FEAT-261031-01] record only
+    }
+
+    /// [FEAT-261031-01] Record only: when the request body was all written.
+    func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
+                    totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
+        wire.didSendBody(sent: totalBytesSent, expected: totalBytesExpectedToSend)
     }
 }
 
@@ -1723,15 +1842,10 @@ final class EagerStreamingHTTPClient: HTTPClient {
     /// - Parameter customUserAgent: when non-nil, overrides the default URLSession
     ///   `User-Agent` on every request through `httpAdditionalHeaders` (proxies that
     ///   gate on client UA). The SDK never sets User-Agent itself, so this takes effect.
-    init(customUserAgent: String? = nil) {
-        let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = anthropicRequestIdleTimeout
-        config.protocolClasses = [EagerStreamingURLProtocol.self]
-        if let ua = customUserAgent {
-            config.httpAdditionalHeaders = (config.httpAdditionalHeaders ?? [:]).merging(
-                ["User-Agent": ua]) { _, new in new }
-        }
-        let session = URLSession(configuration: config)
+    init(customUserAgent: String? = nil, networkTag: String = "default") {
+        // [FEAT-261107-08] One outer session per (tag, User-Agent), shared.
+        let session = AnthOuterSessions.session(protocolClass: EagerStreamingURLProtocol.self, tag: networkTag,
+                                                userAgent: customUserAgent)
         self.underlying = URLSessionHTTPClientAdapter(urlSession: session)
     }
 
@@ -1750,15 +1864,10 @@ final class DualAuthHTTPClient: HTTPClient {
     private let underlying: URLSessionHTTPClientAdapter
 
     /// - Parameter customUserAgent: see `EagerStreamingHTTPClient.init`.
-    init(customUserAgent: String? = nil) {
-        let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = anthropicRequestIdleTimeout
-        config.protocolClasses = [DualAuthURLProtocol.self]
-        if let ua = customUserAgent {
-            config.httpAdditionalHeaders = (config.httpAdditionalHeaders ?? [:]).merging(
-                ["User-Agent": ua]) { _, new in new }
-        }
-        let session = URLSession(configuration: config)
+    init(customUserAgent: String? = nil, networkTag: String = "default") {
+        // [FEAT-261107-08] One outer session per (tag, User-Agent), shared.
+        let session = AnthOuterSessions.session(protocolClass: DualAuthURLProtocol.self, tag: networkTag,
+                                                userAgent: customUserAgent)
         self.underlying = URLSessionHTTPClientAdapter(urlSession: session)
     }
 
@@ -1776,9 +1885,14 @@ final class DualAuthHTTPClient: HTTPClient {
 /// URLProtocol that keeps `x-api-key` AND adds `Authorization: Bearer` from the same value.
 /// Applies all the same request body patching as EagerStreamingURLProtocol.
 private final class DualAuthURLProtocol: URLProtocol, URLSessionDataDelegate {
+    /// [FIX-261018-12] Records a refusal's stop_details for this stream.
+    private var refusalSniffer = AnthropicRefusalSniffer()
 
-    private lazy var innerSession: URLSession = makeInnerProtocolSession(delegate: self)
-    private var innerTask: URLSessionDataTask?
+    /// [FEAT-261107-08] See OAuthURLProtocol.
+    private lazy var transport = AnthropicSessionPool.transport(kind: .dualauth, request: request,
+                                                                source: "anthropic.dualauth.stopLoading")
+    private var isStopped = false
+    private let stateLock = NSLock()
     #if DEBUG
     /// [T-ios-llmcapture-entry-crosstalk] This request instance's capture
     /// entry, so response/usage updates target it and not `_entries.last`.
@@ -1793,6 +1907,7 @@ private final class DualAuthURLProtocol: URLProtocol, URLSessionDataDelegate {
 
     override func startLoading() {
         let mutable = (request as NSURLRequest).mutableCopy() as! NSMutableURLRequest
+        mutable.setValue(nil, forHTTPHeaderField: NetworkSessionFactory.tagHeader)  // [T-net-ios-phase3] never sent
         URLProtocol.setProperty(true, forKey: "DualAuthHandled", in: mutable)
 
         // Send both x-api-key AND Authorization: Bearer for maximum proxy compatibility.
@@ -1827,20 +1942,29 @@ private final class DualAuthURLProtocol: URLProtocol, URLSessionDataDelegate {
 
         let bodyData = mutable.httpBody ?? Data()
         mutable.httpBody = nil
-        let task = innerSession.uploadTask(with: mutable as URLRequest, from: bodyData)
-        innerTask = task
-        task.resume()
+        transport.start(mutable as URLRequest, body: bodyData, handler: self)   // [FEAT-261107-08]
     }
 
     override func stopLoading() {
-        innerTask?.cancel()
-        innerTask = nil
-        innerSession.invalidateAndCancel()
+        stateLock.lock()
+        isStopped = true
+        stateLock.unlock()
+        transport.stop()   // [FEAT-261107-08] see OAuthURLProtocol.stopLoading
+    }
+
+    /// [FIX-261103-11] Set by stopLoading; the delegate callbacks check it,
+    /// because the inner task's cancel waits in LLMCancelGate.
+    private var stoppedNow: Bool {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return isStopped
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
                     didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        // [FIX-261103-11] Stopped: the inner task is cancelled later by
+        // LLMCancelGate; nothing more goes to the client meanwhile.
+        if stoppedNow { completionHandler(.allow); return }
         #if DEBUG
         if let http = response as? HTTPURLResponse {
             let respHeaders = (http.allHeaderFields as? [String: String])
@@ -1853,6 +1977,9 @@ private final class DualAuthURLProtocol: URLProtocol, URLSessionDataDelegate {
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        // [FIX-261018-12] Before the bytes reach the SDK, which drops stop_details.
+        refusalSniffer.observe(data)
+        if stoppedNow { return }   // [FIX-261103-11]
         if let http = dataTask.response as? HTTPURLResponse, http.statusCode >= 400 {
             if let body = String(data: data, encoding: .utf8) {
                 LastAPIErrorBody.shared.set(body, statusCode: http.statusCode)
@@ -1879,6 +2006,7 @@ private final class DualAuthURLProtocol: URLProtocol, URLSessionDataDelegate {
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if stoppedNow { return }   // [FIX-261103-11]
         if let error {
             client?.urlProtocol(self, didFailWithError: error)
         } else {
@@ -1934,3 +2062,92 @@ extension RequestBodyPatcher {
     }
 }
 // END AnthropicBodyPatchChains
+
+// MARK: - Refusal details  [FIX-261018-12]
+
+// BEGIN anthropic-refusal-sniffer
+/// Why the Anthropic API refused a request. The SSE `message_delta` of a
+/// refusal carries `stop_details: {type, category, explanation}` (e.g.
+/// category "cyber"), but SwiftAnthropic's `Delta` decodes only `stop_reason`,
+/// so the transport reads it from the raw stream.
+struct AnthropicRefusalDetails: Equatable, Sendable {
+    let category: String?
+    let explanation: String?
+}
+
+/// Per-stream scanner over the raw SSE bytes. Remembers the stream's message
+/// id (from `message_start`) and reports a refusal's details when its
+/// `message_delta` line completes. Keeps only the trailing partial line
+/// between chunks, so an event split across chunks is still seen whole.
+struct AnthropicRefusalSniffer {
+    private(set) var messageId: String?
+    private var pending = ""
+    /// A line longer than this without a newline is not an SSE event we
+    /// care about; drop it rather than buffer without bound.
+    static let maxPending = 256 * 1024
+
+    /// Scans `text`; returns the details when it completed a refusal event.
+    mutating func observe(text: String) -> AnthropicRefusalDetails? {
+        pending += text
+        var found: AnthropicRefusalDetails?
+        // `isNewline`, not `== "\n"`: in a Swift String "\r\n" is ONE
+        // Character, which `firstIndex(of: "\n")` never matches.
+        while let nl = pending.firstIndex(where: { $0.isNewline }) {
+            let line = pending[..<nl]
+            if let d = scan(line) { found = d }
+            pending.removeSubrange(...nl)
+        }
+        if pending.count > Self.maxPending { pending = "" }
+        return found
+    }
+
+    private mutating func scan(_ line: Substring) -> AnthropicRefusalDetails? {
+        guard line.hasPrefix("data:") else { return nil }
+        let isStart = line.contains("\"message_start\"")
+        let isRefusal = line.contains("\"stop_reason\"") && line.contains("\"refusal\"")
+        guard isStart || isRefusal,
+              let data = line.dropFirst(5).trimmingCharacters(in: .whitespaces).data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        if isStart, let message = json["message"] as? [String: Any], let id = message["id"] as? String {
+            messageId = id
+        }
+        guard let delta = json["delta"] as? [String: Any], delta["stop_reason"] as? String == "refusal" else { return nil }
+        let details = delta["stop_details"] as? [String: Any]
+        return AnthropicRefusalDetails(category: details?["category"] as? String,
+                                       explanation: details?["explanation"] as? String)
+    }
+}
+// END anthropic-refusal-sniffer
+
+extension AnthropicRefusalSniffer {
+    /// Transport hook: scan a chunk and file any refusal under the stream's
+    /// message id for `AnthropicAgentProvider` to pick up.
+    mutating func observe(_ data: Data) {
+        guard let text = String(data: data, encoding: .utf8),
+              let details = observe(text: text) else { return }
+        AnthropicRefusalStore.shared.record(details, messageId: messageId)
+    }
+}
+
+/// Refusal details from the transport, keyed by Anthropic message id, until
+/// the provider maps the same stream's `stop_reason: refusal`. The transport
+/// files them before forwarding the bytes to the SDK, so they are present by
+/// the time the provider sees the event.
+final class AnthropicRefusalStore: @unchecked Sendable {
+    static let shared = AnthropicRefusalStore()
+    private let lock = NSLock()
+    private var entries: [String: (details: AnthropicRefusalDetails, at: Date)] = [:]
+
+    func record(_ details: AnthropicRefusalDetails, messageId: String?) {
+        lock.lock(); defer { lock.unlock() }
+        let cutoff = Date().addingTimeInterval(-600)
+        entries = entries.filter { $0.value.at > cutoff }
+        entries[messageId ?? ""] = (details, Date())
+        logger.warning("[Refusal] stop_details category=\(details.category ?? "nil") msg=\(messageId ?? "nil")")
+    }
+
+    func take(messageId: String?) -> AnthropicRefusalDetails? {
+        lock.lock(); defer { lock.unlock() }
+        return entries.removeValue(forKey: messageId ?? "")?.details
+    }
+}

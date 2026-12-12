@@ -26,3 +26,19 @@
 # NOTE FOR VERIFICATION: debug builds don't minify, so this bug is invisible
 # there. Any change here must be checked against an assembleRelease APK.
 -keep class io.codeconcept.realtimecutvadlibrary.** { *; }
+
+# [FEAT-261120-03] The CPU guard (diagnostics/CpuGuardRules) reads stack
+# frames at run time and tells them apart by class name: coroutine and
+# standard-library frames are plumbing, the logger's frames are logging, the
+# I/O libraries' frames are data being read or written. R8 renames all of
+# these (kotlinx.coroutines.DispatchedTask became i5.I), and the guard then
+# takes the coroutine machinery for the app's own code: a worker that runs
+# one task after another looks "stuck in one function" and real I/O is not
+# recognised. Names only - these classes are still shrunk and optimised.
+-keepnames class kotlinx.coroutines.**
+-keepnames class kotlin.**
+-keepnames class com.openminis.app.logging.**
+-keepnames class okio.**
+-keepnames class okhttp3.**
+-keepnames class androidx.room.**
+-keepnames class androidx.sqlite.**

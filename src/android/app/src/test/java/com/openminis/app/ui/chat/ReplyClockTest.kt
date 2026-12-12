@@ -10,7 +10,10 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
-/** [UI-261025-11] The time under a reply gains its date on any other day. */
+/**
+ * [UI-261025-11] The time under a reply carries its date; [UI-261108-06] today
+ * included (month and day, in the locale's order).
+ */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class ReplyClockTest {
@@ -21,9 +24,10 @@ class ReplyClockTest {
         ZonedDateTime.of(y, mo, d, h, mi, 0, 0, zone).toInstant().toEpochMilli()
 
     @Test
-    fun todayIsTheTimeAlone() {
-        assertEquals("09:05", formatReplyClock(ms(2026, 10, 25, 9, 5), now, Locale.US, zone))
-        assertEquals("00:00", formatReplyClock(ms(2026, 10, 25, 0, 0), now, Locale.US, zone))
+    fun todayHasMonthAndDayToo() {
+        assertEquals("Oct 25 09:05", formatReplyClock(ms(2026, 10, 25, 9, 5), now, Locale.US, zone))
+        assertEquals("Oct 25 00:00", formatReplyClock(ms(2026, 10, 25, 0, 0), now, Locale.US, zone))
+        assertEquals("10月25日 09:05", formatReplyClock(ms(2026, 10, 25, 9, 5), now, Locale.SIMPLIFIED_CHINESE, zone))
     }
 
     @Test
@@ -41,7 +45,7 @@ class ReplyClockTest {
 
     @Test
     fun theTimeStaysTwentyFourHourInEveryLocale() {
-        assertEquals("18:30", formatReplyClock(ms(2026, 10, 25, 18, 30), now, Locale.US, zone))
+        assertEquals("Oct 25 18:30", formatReplyClock(ms(2026, 10, 25, 18, 30), now, Locale.US, zone))
         assertTrue(formatReplyClock(ms(2026, 3, 1, 18, 30), now, Locale("ar"), zone).endsWith(" 18:30"))
     }
 }

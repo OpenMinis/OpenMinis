@@ -21,4 +21,22 @@
     <exclude domain="sharedpref" path="backup_rclone_secrets_plain_fallback.xml" />
     <exclude domain="sharedpref" path="minis_network_secrets.xml" />
     <exclude domain="sharedpref" path="minis_network_secrets_plain_fallback.xml" />
+    <!-- [FIX-261031-12] proot_compat.xml (ProotCompatMode): whether THIS
+         device's kernel needs proot's compatibility mode. A decision about
+         one kernel, wrong on another device after a restore or a transfer. -->
+    <exclude domain="sharedpref" path="proot_compat.xml" />
+    <!-- [FIX-261102-02] a11y_recovery.xml: whether the service was ever enabled
+         on THIS device, and what happened to it here. Restored elsewhere it
+         would report a loss that never happened. -->
+    <exclude domain="sharedpref" path="a11y_recovery.xml" />
+    <!-- [FEAT-261103-02] The Minis manual (/var/minis/docs) ships with the
+         app and is reinstalled from its assets; it is not user data. -->
+    <exclude domain="file" path="minis-global/docs/" />
+    <!-- [FEAT-261121-07] The file Trash: what the assistant deleted and the
+         user has not asked back. It is of this device only, can be
+         gigabytes, and a restored copy would list files under folders that
+         are not there. -->
+    <exclude domain="file" path="minis-trash/" />
+    <!-- [FEAT-261125-40] Recent model picks: local to this device, not synced. -->
+    <exclude domain="sharedpref" path="recent_models.xml" />
 </full-backup-content>

@@ -146,6 +146,11 @@ enum BackupCrypto {
         }
     }
 
+    /// [FEAT-261105-15] The key set of a handoff package whose KEK is a random
+    /// bundle key (`handoff-ecies/1`, `handoff-wrapped`) rather than a
+    /// passphrase. Same HKDF info strings, so members decrypt the same way.
+    static func keys(bundleKey: SymmetricKey) -> Keys { Keys(kek: bundleKey) }
+
     /// The KDF descriptor to write into a new package.
     static func currentKDF(salt: Data) -> BackupManifest.Encryption.KDF {
         BackupManifest.Encryption.KDF(

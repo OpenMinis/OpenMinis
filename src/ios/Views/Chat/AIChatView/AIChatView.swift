@@ -75,7 +75,6 @@
 import AVFoundation
 import AVKit
 import Combine
-import GameController
 import PhotosUI
 import QuickLook
 import QuickLook
@@ -94,6 +93,10 @@ final class CachedViewModel: ObservableObject {
     let vm: AIChatViewModel
     /// True if this ViewModel was freshly created (not found in cache).
     let isNew: Bool
+    /// [FIX-261104-14] The session, when this page opened on a cached view
+    /// model that already holds its messages and is not loading: a reopen,
+    /// whose loading dots wait (see `SessionLoadingDots`). nil otherwise.
+    private(set) var openedWithMessagesSid: String?
     /// Forwards the VM's objectWillChange to this wrapper so SwiftUI
     /// observes all @Published changes through the @StateObject.
     private var cancellable: AnyCancellable?
@@ -128,6 +131,7 @@ final class CachedViewModel: ObservableObject {
             self.isNew = true
             minisLogger.info("🔑DRAFT CachedViewModel.init DRAFT vm=\(draft.vmInstanceId)")
         }
+        openedWithMessagesSid = !isNew && !vm.messages.isEmpty && !vm.isLoadingSession ? vm.sessionId : nil
         // Forward VM's objectWillChange → this wrapper's objectWillChange
         // so that SwiftUI re-renders when any @Published property on `vm` changes.
         cancellable = vm.objectWillChange
@@ -160,6 +164,13 @@ struct AIChatView: View {
     /// [T-ios-crash-objectdestroy-composer-uaf] Relay for the composer's key
     /// callbacks. See `ComposerActionChannel`.
     @State var composerActions = ComposerActionChannel()
+    /// [FIX-261025-25] The page's visible area, measured below; caps the
+    /// voice panel. Not observed here.
+    @State var composerRoom = ComposerRoom()
+    /// [FIX-261025-25] The voice panel's transcript scroll position, which
+    /// decides when an upward drag in the panel turns into swipe-to-send.
+    /// Read at gesture time, not observed here.
+    @State var voiceTranscriptScroll = TranscriptScrollState()
     /// [T-send-longpress-return-mode] Observed so that switching the Return
     /// mode from the send button's long-press menu re-renders the composer:
     /// PastableTextView re-reads the preference in updateUIView and reloads
@@ -177,10 +188,25 @@ struct AIChatView: View {
     private var isReadOnly: Bool { remoteDeviceId != nil }
 
     /// Binding to vm.inputText, routed through the stable @StateObject.
+    /// [FIX-261020-13] The closures capture the view model, not `self`: a
+    /// `self` capture puts a whole AIChatView copy in the binding's location,
+    /// and destroying that copy during graph teardown is the iOS 16 UAF of
+    /// `ios_objectdestroy_bigview_closure_uaf`.
     var inputTextBinding: Binding<String> {
+        let vm = cached.vm
+        return Binding(
+            get: { vm.inputText },
+            set: { vm.inputText = $0 }
+        )
+    }
+
+    /// [FIX-261020-13] `isPresented` for an alert driven by an optional
+    /// @State: true while it holds a value, false clears it. Built from the
+    /// state's projected Binding so it captures no AIChatView copy.
+    static func presence<T>(_ item: Binding<T?>) -> Binding<Bool> {
         Binding(
-            get: { cached.vm.inputText },
-            set: { cached.vm.inputText = $0 }
+            get: { item.wrappedValue != nil },
+            set: { if !$0 { item.wrappedValue = nil } }
         )
     }
 
@@ -189,6 +215,8 @@ struct AIChatView: View {
         self.draftId = draftId
         self.remoteDeviceId = remoteDeviceId
         self.initialGroupId = initialGroupId
+        // [UI-261102-07] The title is right from the first frame of the push.
+        _titlePillSession = State(initialValue: sessionId.flatMap { ViewModelCache.sessionSeeds[$0] })
         // [T-ios-aichatview-eager-cachedvm] Build the CachedViewModel INSIDE the
         // StateObject autoclosure so SwiftUI only constructs it the first time
         // this view's StateObject is created — NOT on every struct re-init.
@@ -230,6 +258,14 @@ struct AIChatView: View {
     /// split / undocked keyboard). The composer then keeps its own position
     /// instead of rising by the keyboard's height (see `.ignoresSafeArea`).
     @State private var keyboardUndocked: Bool = false
+    /// [FIX-261027-32] A send in the vertical bar has put the keyboard away:
+    /// the page stops avoiding it now instead of when the system reports it
+    /// gone (see `releaseKeyboardRoomForSend`). Animated on, ended without
+    /// animation once nothing is left to avoid.
+    @State var sendReleasedKeyboardRoom: Bool = false
+    /// [FIX-261027-32] Pairs a release with its timeout, so an older timeout
+    /// never ends a newer release.
+    @State var sendKeyboardReleaseToken: Int = 0
     @State var inputHasSelection: Bool = false
     @State var inputIsScrollable: Bool = false
     /// [T-ios-composer-swipe-send-at-bottom] True when the composer's text is
@@ -274,6 +310,9 @@ struct AIChatView: View {
     /// frames) go through the 300ms trailing debounce that fixes the stuck
     /// stale-height voice-panel-blank bug.
     @State var didSeedInputBarHeight = false
+    /// [FIX-261030-10] Set when a fresh chat page appears; the composer takes
+    /// VoiceOver focus once its messages have loaded.
+    @State var composerVoiceOverFocusPending = false
     /// Swipe-up-to-send drag progress in 0...1. Drives the floating send-arrow
     /// hint opacity / scale and acts as the threshold check on gesture end.
     /// Only updated while the input field has non-empty text.
@@ -319,7 +358,34 @@ struct AIChatView: View {
         !inputIsScrollable || inputAtScrollBottom
     }
 
+    /// [FIX-261025-25] Whether a drag at `location` (input-bar space) may
+    /// drive swipe-to-send in voice mode.
+    ///
+    /// Before, only once the finger had left the input bar (`location.y < 0`)
+    /// - with a long transcript filling the expanded panel that meant
+    /// dragging from the text all the way up past the panel's top before a
+    /// send even began, and the transcript's bounce absorbed most of the way.
+    /// In the expanded panel an upward drag has no other job (expanding is
+    /// already done), so it now sends the way the text composer does: at once
+    /// when the transcript does not scroll, and once it is scrolled to its end
+    /// otherwise - the scrolling before that is not counted (`sendSwipeAnchor`).
+    /// Not while the transcript is being edited, and the compact panel keeps
+    /// the old rule: its upward drag expands it.
+    func voiceSwipeMayEngage(at location: CGPoint) -> Bool {
+        if location.y < 0 { return true }
+        guard VoiceModePreference.shared.expanded, !voiceVM.isEditingTranscript else { return false }
+        return !voiceTranscriptScroll.isScrollable || voiceTranscriptScroll.atBottom
+    }
+
     @State var floatingBarHeight: CGFloat = 0
+    /// [FIX-261027-04] `ComposerRoom.toolPreviewYielded`, mirrored (the room
+    /// is held, not observed).
+    @State var toolPreviewYielded = false
+    /// [FEAT-261025-03] The tool preview thumbnail on the trailing side
+    /// (global space; nil otherwise), and the message list's global x, which
+    /// together place it in the list's space for the preview tuck.
+    @State var toolPreviewDock: ToolPreviewDock?
+    @State var messageListGlobalMinX: CGFloat = 0
     // [T-p2-agent-in-toolbar] Agent blocks now live in the floating tool bar
     // like every other tool; this sheet target only serves the notification-
     // tap / debug-RPC `openHelperSheet` route.
@@ -340,6 +406,9 @@ struct AIChatView: View {
     @State var totalSessionCount: Int? = nil
     @State var showBrowserSheet = false
     @State var showTerminal = false
+    /// [FIX-261107-16] Bumped when the terminal cover closes; part of
+    /// ChatToolbarKey so the toolbar registers again (see overlayCloseEpoch).
+    @State var toolbarOverlayCloseEpoch = 0
     @State private var terminalInitCommand: String?
     @State var showAttachmentMenu = false
     @State private var isDropTargeted = false
@@ -352,6 +421,9 @@ struct AIChatView: View {
     /// menu while the current session is still streaming: stopping the task is
     /// destructive enough to warrant an explicit confirm.
     @State var showNewChatStopConfirm = false
+    /// [T-stop-scope] Sub agents or scheduled tasks were running when that
+    /// confirmation opened: it then offers stopping only the turn as well.
+    @State var newChatStopHasBackground = false
     @State var showForcePullConfirm = false
     // [inline-voice] Inline voice input mode: the composer's text area becomes a
     // VAD waveform + live transcript when active. Backed by a shared in-memory
@@ -366,6 +438,18 @@ struct AIChatView: View {
     /// Global read-replies state — observed so the voice-mode "Read replies" toggle
     /// reflects enabled/muted in lockstep with the global voice-output capsule.
     @ObservedObject var voiceOutput = VoiceOutputState.shared
+    /// [UI-261025-03] The system shows this page's bars in its vertical bar
+    /// (iPhone Duo's outer screen, its inner screen in landscape): the scroll
+    /// jumps and read replies are bar items then (ChatVerticalBarItems).
+    @State var chatUsesVerticalBar = false
+    /// [FIX-261030-15] True while the bar-item installer has not got its "..."
+    /// onto the navigation item: the toolbar's SwiftUI "..." is shown instead.
+    @State var navMenuFallbackShown = false
+    /// [UI-261025-04] How far the composer moves down in the vertical bar so
+    /// its button row's centre meets the bar's bottom item's. Measured on the
+    /// iPhone Duo screenshots: 24pt on the outer screen, 21pt on the inner
+    /// one; the system does not expose the item's frame.
+    static let verticalBarComposerDrop: CGFloat = 22
     @AppStorage("cloudSync.v2.enabled") var iCloudSyncEnabled: Bool = false
     /// [T-codex-fast-mode] Codex Fast Mode toggle ("..." menu, OpenAI OAuth
     /// only). Same key OpenAIProvider reads at request-build time; @AppStorage
@@ -432,6 +516,9 @@ struct AIChatView: View {
     /// frame of the common (wide) case.
     @State var inputBottomRowWidth: CGFloat = 0
     @Environment(\.scenePhase) private var scenePhase
+    /// [UI-261029-01] Whether the list is a drawer open over this chat (split
+    /// view's detail column only; nil elsewhere). Read, never changed here.
+    @Environment(\.listDrawerPresence) var listDrawerPresence
 
     // MARK: - [T-ipad-composer-resize] Draggable composer height (iPad only)
 
@@ -440,19 +527,70 @@ struct AIChatView: View {
     /// height. Stored as a fraction rather than points so the preference
     /// survives rotation, Split View resizes and a move to another iPad.
     @AppStorage("chat.composer.heightFraction") var composerHeightFraction: Double = 0
-    /// Live delta while a drag is in flight, in POINTS. Kept separate from the
-    /// persisted fraction so an in-progress drag never writes to defaults and a
-    /// cancelled gesture leaves no trace.
-    @State var composerDragOffset: CGFloat = 0
+    /// Live drag, in POINTS: where the text view's height started and how far
+    /// the finger has moved up. Kept separate from the persisted fraction so an
+    /// in-progress drag never writes to defaults; as @GestureState it resets
+    /// by itself, so a cancelled gesture leaves no trace.
+    @GestureState var composerDrag: ComposerDrag? = nil
+    /// [FIX-261105-18] The text view's measured height (written by layout, read when a
+    /// drag starts). A reference, so measuring never re-renders this view.
+    @State var composerFieldProbe = ComposerFieldProbe()
+    /// [FIX-261026-01] The visible area's height (`ComposerRoom`), mirrored
+    /// so the cap re-renders this view, and the rows measured for
+    /// `composerChromeHeight`.
+    @State var composerVisibleHeight: CGFloat = 0
+    @State var composerBottomRowHeight: CGFloat = 0
+    @State var composerPastedRowHeight: CGFloat = 0
 
-    /// The drag handle is iPad-only: on iPhone the composer is already close to
-    /// the keyboard and a 50%-height composer would leave no readable
-    /// transcript, so the affordance is not offered there.
-    var composerResizeEnabled: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+    /// The drag handle is offered only in a regular-width window (iPad,
+    /// iPhone Duo's inner screen): in a compact one the composer is already
+    /// close to the keyboard and a 50%-height composer would leave no readable
+    /// transcript. [UI-261024-01] The size class, not the device idiom, so a
+    /// folded iPhone Duo or an iPad in Slide Over follows the window it is in.
+    var composerResizeEnabled: Bool { hSizeClass == .regular }
 
-    /// Upper bound for the composer: half the screen. Beyond this the chat
-    /// transcript stops being usable, which is the point of the feature's cap.
-    var composerMaxHeight: CGFloat { UIScreen.main.bounds.height * 0.5 }
+    /// Upper bound for the composer's text field.
+    ///
+    /// [FIX-261026-01] The whole composer box (attachments, text, button row)
+    /// may take at most `ComposerRoom.composerShare` (85%) of the chat page's
+    /// visible area - below the bars, above the home indicator and the
+    /// keyboard - the rule that also caps the voice panel; and with the tool
+    /// preview above it the whole stack stays on the page. It was half the
+    /// SCENE, which ignored the keyboard: with it up, a composer dragged to
+    /// the cap filled the page from the bar to the keyboard and no message
+    /// could be seen. The cap follows the visible area (animated, see
+    /// `composerVisibleHeight`); a composer taller than a new, smaller cap
+    /// glides down to it, and the height the user chose
+    /// (`composerHeightFraction`) is kept, so it comes back when the room
+    /// does. Half the scene stands in until the visible area has been
+    /// measured; never below the default height.
+    var composerMaxHeight: CGFloat {
+        let visible = composerVisibleHeight
+        guard visible > 0 else { return max(SceneMetrics.bounds.height * 0.5, Self.composerDefaultHeight) }
+        let chrome = composerChromeHeight
+        let share = ComposerRoom.maxHeight(visibleHeight: visible, chrome: chrome)
+        // The tool preview above and the input bar's 16pt of padding too.
+        let onPage = ComposerRoom.maxHeight(visibleHeight: visible, chrome: chrome + floatingBarHeight + 16, share: 1)
+        return max(min(share, onPage), Self.composerDefaultHeight)
+    }
+
+    /// [FIX-261026-01] Height of the composer box less its text field: the
+    /// rows and padding around it, summed from parts that do not change as
+    /// the field grows. Measuring it as "box minus field" fed back - once the
+    /// page is full the box stops growing while the field still does, so
+    /// each reading moved the cap and the cap the next reading (seen: the
+    /// cap alternating 797 / 892 every frame) - and a field's bottom edge
+    /// is no fixed point either, so neither is used.
+    var composerChromeHeight: CGFloat {
+        let hasAttachments = !vm.attachments.isEmpty || vm.loadingVideoCount > 0
+        // inputFieldOrWaveform's top padding, composerBody's bottom padding,
+        // the button row with its own bottom padding.
+        var height: CGFloat = (hasAttachments ? 11 : 16) + 10 + composerBottomRowHeight
+        var rows: CGFloat = 2
+        if hasAttachments { height += min(attachmentGridHeight, 160) + 8; rows += 1 }
+        if !vm.pastedTexts.isEmpty { height += composerPastedRowHeight; rows += 1 }
+        return height + (rows - 1) * 5   // the box's VStack spacing
+    }
 
     /// The resolved text-view height, or nil to let the composer size itself.
     ///
@@ -460,16 +598,20 @@ struct AIChatView: View {
     /// the built-in ~120pt cap, exactly as before this feature. Once the user
     /// drags, the stored fraction becomes a FLOOR that the text view is pinned
     /// to, clamped to [default, 50% of screen].
+    ///
+    /// [FIX-261105-18] While a drag is in flight the height is the drag's origin (the
+    /// height the text view really had) plus the finger's travel, so the
+    /// handle stays under the finger from the first point.
     var composerTextHeight: CGFloat? {
         guard composerResizeEnabled else { return nil }
-        let base = composerHeightFraction > 0
-            ? UIScreen.main.bounds.height * composerHeightFraction
-            : 0
-        // A drag in flight applies even before anything is persisted, so the
-        // very first drag has something to move away from.
-        guard base > 0 || composerDragOffset != 0 else { return nil }
-        let start = base > 0 ? base : Self.composerDefaultHeight
-        return min(max(start + composerDragOffset, Self.composerDefaultHeight), composerMaxHeight)
+        if let drag = composerDrag {
+            return ComposerResizeMath.dragHeight(
+                origin: drag.origin, dragUp: drag.up,
+                defaultHeight: Self.composerDefaultHeight, maxHeight: composerMaxHeight)
+        }
+        guard composerHeightFraction > 0 else { return nil }
+        return min(max(SceneMetrics.bounds.height * composerHeightFraction,
+                       Self.composerDefaultHeight), composerMaxHeight)
     }
 
     /// The composer's natural cap when it has never been resized. Also the
@@ -487,12 +629,18 @@ struct AIChatView: View {
     /// Snapshot of the current session's title + category, refreshed when the
     /// session updates (e.g. auto-generated title arrives). Nil until first load.
     @State var titlePillSession: ChatSession?
+    /// [PERF-261103-01] Session whose messages the list has put on screen
+    /// (CollectionViewMessageListV3.onFirstFill). Until it matches, a session
+    /// that has messages still shows the loading dots.
+    @State var listFilledSessionId: String?
+    /// [FIX-261104-14] Reopened session whose list has been filling for a
+    /// while (or is reloading) without rows yet: its dots may show now.
+    @State var reopenDotsDueSessionId: String?
     /// Session being edited via the title-pill tap. Drives the SessionEditSheet.
     @State var titlePillEditSession: ChatSession?
     /// Default chat title for sessions without a generated title. Sourced
     /// from SOUL.md (`name`), falls back to "Minis". Refreshed on .soulMdChanged.
-    @State var soulName: String = SoulStore.cachedMetadata.name.isEmpty
-        ? "Minis" : SoulStore.cachedMetadata.name
+    @State var soulName: String = SoulDiag.nameForUI("AIChatView.init")
 
     /// True when any sheet or fullScreenCover is presented (suppress auto-focus to avoid keyboard bugs).
     var hasOverlayPresented: Bool {
@@ -519,11 +667,9 @@ struct AIChatView: View {
     @State var previewTextFile: URL?
     @State var previewMarkdownFile: URL?
     @State var previewHTMLFile: URL?
-    @State var previewDocumentFile: URL?
     @State var shareFile: URL?
     @State var safariURL: URL?
     @State var fullBrowserURL: URL?
-    @State private var fullBrowserIsLocal = false
     /// Filename to show in the "file missing" alert. Set by `handleMinisURLTap`
     /// when `resolveMinisFileURL` returns nil for a tapped `minis://` link
     /// (file was deleted, the session was pruned, or iCloud hasn't synced yet).
@@ -545,6 +691,8 @@ struct AIChatView: View {
         // never changes, so AnyView keeps a stable identity and the subtree's
         // state is preserved.
         AnyView(ZStack {
+            // [INV-261110-02] A (minimal): main-thread stack headroom here, new lows only.
+            let _ = MainStackHeadroom.note("chat-body")
             // Messages — floating tool preview overlaid at bottom
             // [T-error-banner-under-navbar] The error banner and transient
             // notice used to sit in a top inset HERE, inside the content that
@@ -552,6 +700,13 @@ struct AIChatView: View {
             // y = 0, under the status bar's clock and battery. They now live in
             // `topBanners`, below the bar, with the scheduled-task banner.
             messagesArea
+                // [INV-261110-02] iOS 16 PropertyList probe on the chat page (nothing on 17+).
+                .modifier(PlistProbeModifier(site: .chat))
+                // [FIX-261025-25] The visible area the composer is laid out
+                // in (below the bars, above the home indicator and, while the
+                // composer rides it, the keyboard). Re-measured on every
+                // change of window, screen, rotation or keyboard.
+                .overlay { ComposerVisibleAreaProbe.measuring(room: composerRoom) }
                 .overlay(alignment: .bottom) {
                     // Tool preview + input bar stacked at the bottom.
                     // Both overlay on top of the message list for immersive scrolling.
@@ -621,6 +776,13 @@ struct AIChatView: View {
                             floatingToolPreview
                                 // [T-in-chat-search] Leaves with the composer while searching.
                                 .modifier(ChatSearchComposerHider(hidden: isChatSearchActive))
+                                // [FIX-261027-04] Leaves the page while the voice
+                                // transcript editor needs its room.
+                                .modifier(ComposerYieldCollapse(collapsed: toolPreviewYielded))
+                                .onReceive(composerRoom.$toolPreviewYielded) { yielded in
+                                    guard yielded != toolPreviewYielded else { return }
+                                    toolPreviewYielded = yielded
+                                }
                                 .shadow(color: Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0, alpha: 0.25) : UIColor(white: 0, alpha: 0) }), radius: 6, x: 0, y: 4)
                             #if DEBUG
                             if isReadOnly {
@@ -628,15 +790,41 @@ struct AIChatView: View {
                             } else {
                                 inputBar
                                     .modifier(ChatSearchComposerHider(hidden: isChatSearchActive))
+                                    // [FIX-261030-14] Its own container, so the text
+                                    // field and the landing strip can be ordered
+                                    // ahead of the row's buttons.
+                                    .accessibilityElement(children: .contain)
+                                    // [FIX-261030-10] Text field before the tool preview.
+                                    .accessibilitySortPriority(1)
                             }
                             #else
                             inputBar
                                 .modifier(ChatSearchComposerHider(hidden: isChatSearchActive))
+                                .accessibilityElement(children: .contain)
+                                .accessibilitySortPriority(1)
                             #endif
                         }
+                        // [FIX-261030-10] The composer is its own accessibility
+                        // container, sorted ahead of the message list it floats
+                        // over: VoiceOver's swipe order used to reach the text
+                        // field only after every message in the chat.
+                        .accessibilityElement(children: .contain)
+                        .accessibilitySortPriority(1)
                         // Register the composer (tool preview + input bar) as a
                         // region the global speech capsule must not cover.
                         .capsuleProtectedFrame("inputBar")
+                        // [FIX-261025-25] Parts of the composer measure how far
+                        // below the stack's top they sit, for their caps.
+                        .coordinateSpace(name: ComposerRoom.stackSpace)
+                        // [UI-261025-04] In the vertical bar its bottom item
+                        // (read replies) is the system's, pinned near the
+                        // window's bottom edge, and the composer's button row
+                        // sat a line above it. With the keyboard down the
+                        // composer moves down so the two rows share a centre;
+                        // with it up the composer rides the keyboard as before.
+                        // [UI-261025-06] verticalBarComposerOffset: also in voice mode.
+                        .offset(y: verticalBarComposerOffset)
+                        .animation(.easeInOut(duration: 0.2), value: verticalBarComposerOffset)
                         // [T-p1-delegate-task] Hosted on the stable VStack, not on
                         // the capsule itself: the capsule unmounts the moment the
                         // helper finishes, which would yank an open sheet away.
@@ -681,9 +869,14 @@ struct AIChatView: View {
                             helperSheetTarget = HelperSheetTarget(id: childId, title: title)
                         }
                         inputPopupOverlay
-                            .padding(.bottom, inputBarHeight)
+                            // [FIX-261025-06] Minus the composer's vertical-bar
+                            // drop, so the popup still sits on its top edge.
+                            .padding(.bottom, max(0, inputBarHeight - verticalBarComposerOffset))
                     }
                 }
+                // [FIX-261030-10] One container for the list and its composer
+                // overlay: sort priorities only order siblings of a container.
+                .accessibilityElement(children: .contain)
                 // Collapse the expanded speech player on a tap anywhere in the chat
                 // area. Attached as a SIMULTANEOUS TapGesture directly on the content
                 // (no full-screen hit-test overlay, which blocked scrolling) so a tap
@@ -720,7 +913,25 @@ struct AIChatView: View {
                         let enteringUnloaded = sessionId != nil
                             && vm.messages.isEmpty
                             && !vm.hasCompletedInitialLoad
-                        if (vm.isLoadingSession || enteringUnloaded) && vm.messages.isEmpty {
+                        // [PERF-261103-01] Messages loaded is not messages
+                        // shown. The first fill waits for the push to end
+                        // (FIX-261102-19) and then measures the list, so the
+                        // dots used to go as soon as `vm.messages` filled and
+                        // left a blank page for that time: on every reopen of
+                        // a cached chat (~1.1 s on the iPhone VM, a 463-
+                        // message window) and on a cold open whose load beat
+                        // the push. They stay until the list reports rows.
+                        // [FIX-261104-14] A reopen (messages cached) shows
+                        // them only once its fill has run 300 ms without rows:
+                        // waiting out the push is not a reload.
+                        let awaitingList = sessionId != nil
+                            && !vm.messages.isEmpty
+                            && listFilledSessionId != (vm.sessionId ?? "nil-session")
+                            && SessionLoadingDots.reopenMayShow(
+                                sid: vm.sessionId ?? "nil-session",
+                                openedWithMessagesSid: cached.openedWithMessagesSid,
+                                dueSid: reopenDotsDueSessionId)
+                        if ((vm.isLoadingSession || enteringUnloaded) && vm.messages.isEmpty) || awaitingList {
                             // Entering: nothing rendered yet — show the dots.
                             // In-place reloads with content on screen (iCloud
                             // sync fetch → reloadMessagesFromDB → loadSession
@@ -736,11 +947,23 @@ struct AIChatView: View {
                     }
                     .animation(.easeOut(duration: 0.28), value: vm.isLoadingSession)
                     .allowsHitTesting(false)
+                    .onAppear { armListFillFallback() }
+                    .onChange(of: vm.messages.isEmpty) { _ in armListFillFallback() }
+                    .onChange(of: vm.isLoadingSession) { loading in
+                        if loading { armReopenDots(vm.sessionId ?? "nil-session") }
+                    }
                 }
                 .overlay {
                     SessionLockGateOverlay(sessionId: vm.sessionId)
                 }
                 .onChange(of: vm.isLoadingSession) { newValue in
+                    // [FIX-261030-10] Entered chat loaded: VoiceOver to the
+                    // composer. `hasCompletedInitialLoad` is not published;
+                    // it flips together with this one.
+                    if !newValue, vm.hasCompletedInitialLoad, composerVoiceOverFocusPending {
+                        composerVoiceOverFocusPending = false
+                        ComposerVoiceOverFocus.request(sessionId: vm.sessionId)
+                    }
                     // [SpinnerTrace] Every transition of the
                     // session-loading overlay logged, so we can confirm
                     // whether a center-spinner report corresponds to
@@ -778,11 +1001,31 @@ struct AIChatView: View {
         // view, so this body re-renders only when its height changes.
         .safeAreaInset(edge: .top, spacing: 0) {
             topBanners
+                // [FEAT-261030-09] Full width even when empty (height stays
+                // 0), so the overlay below gets the chat's width to place
+                // its button in the scroll buttons' column.
+                .frame(maxWidth: .infinity)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
                     if abs(height - topBannersHeight) > 0.5 { topBannersHeight = height }
                 }
+                // [FEAT-261030-09] "Questions waiting", right of the
+                // scheduled-task capsule in the scroll buttons' column. In
+                // the vertical bar it is a bar item instead.
+                .overlay(alignment: .top) {
+                    if !chatUsesVerticalBar {
+                        PendingAskJumpSlot(sessionId: vm.sessionId, bannersHeight: topBannersHeight,
+                                           maxContentWidth: maxContentWidth)
+                    }
+                }
         }
         .navigationBarTitleDisplayMode(.inline)
+        // [FIX-261107-16] Say the bar is visible instead of leaving it to
+        // SwiftUI's automatic choice. In the iPad / wide layout this page is
+        // the ROOT of the detail column, and a root whose toolbar resolves to
+        // nothing gets its bar hidden on a presentation event and never shown
+        // again - the trap HelperSheet's transcript page pins the same way
+        // (T-agent-transcript-navbar-lost). A pushed chat shows it anyway.
+        .toolbar(.visible, for: .navigationBar)
         // [T-ios-navbar-toolbar-host] The ENTIRE toolbar now lives inside an
         // equatable-gated host child. Root cause of the mid-streaming "..."
         // menu refresh (4th attempt, this one from instrumentation): with
@@ -803,7 +1046,8 @@ struct AIChatView: View {
         // .background position — the gate silently never engaged. EquatableView
         // wrapping is the only guaranteed path to ==.
         .background(
-            ChatToolbarHost(key: chatToolbarKey, showsTrailing: !ChatNavMenuBarItem.isEnabled, title: {
+            ChatToolbarHost(key: chatToolbarKey,
+                            trailingCollapsed: ChatNavMenuBarItem.isEnabled && !navMenuFallbackShown, title: {
                 chatNavPrincipalContent
             }, trailing: {
                 trailingMenu
@@ -813,6 +1057,16 @@ struct AIChatView: View {
         // [T-ios-navbar-menu-baritem] Outside the equatable host on purpose:
         // its update pass is what refreshes the menu's action closures.
         .background(navBarMenuInstaller)
+        // [UI-261025-03] iPhone Duo's vertical bar: the scroll jumps and read
+        // replies as the column's bottom group (nothing outside it).
+        .background(chatVerticalBarItems)
+        .background(VerticalBarProbe(usesVerticalBar: $chatUsesVerticalBar))
+        // [FEAT-261108-03 G5] The minimized floating bubble's slot in the bar.
+        .background(FloatingVerticalBarReporter(key: chatVerticalBarKey, visible: isChatViewVisible))
+        .onChange(of: chatUsesVerticalBar) { owns in
+            SpeechCapsulePlacement.shared.setBarOwnsControls(owns, owner: "chat")
+        }
+        .onDisappear { SpeechCapsulePlacement.shared.setBarOwnsControls(false, owner: "chat") }
         .sheet(item: $titlePillEditSession) { session in
             SessionEditSheet(session: session) { newTitle, newCategory in
                 Task {
@@ -879,44 +1133,50 @@ struct AIChatView: View {
             }
         }
         .alert("Enhanced Cache", isPresented: $showEnhancedCacheAlert) {
-            Button("Enable") {
+            Button("Enable") { [vm] in
                 UserDefaults.standard.set(true, forKey: "enhancedCacheConfirmed")
-                cached.vm.enhancedCacheEnabled = true
+                vm.enhancedCacheEnabled = true
             }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Enhanced cache extends the cache TTL from 5 minutes to 1 hour. Cache writes cost more (2x vs 1.25x base price), but cache reads remain cheap (0.1x). Recommended for long coding sessions where request gaps may exceed 5 minutes.")
         }
-        .alert(AppLocalized("Context Near Capacity"), isPresented: Binding(get: { vm.showCompactBeforeSendPrompt }, set: { vm.showCompactBeforeSendPrompt = $0 })) {
-            Button(AppLocalized("Compact & Send")) {
+        // [FIX-261020-13] The alerts below keep their bindings and actions in
+        // the AlertModifier that this body stores; every closure there
+        // captures `[vm]` (or a projected Binding), never `self`. The 1.16(5)
+        // crash on iOS 16.0.1 faulted inside `destroy for AlertModifier` of
+        // "Context Full", right after releasing its `isPresented` location,
+        // whose get / set closures held AIChatView copies.
+        .alert(AppLocalized("Context Near Capacity"), isPresented: Binding(get: { [vm] in vm.showCompactBeforeSendPrompt }, set: { [vm] in vm.showCompactBeforeSendPrompt = $0 })) {
+            Button(AppLocalized("Compact & Send")) { [vm] in
                 vm.compactAndSend()
             }
             // [T-chat-auto-compact-opt-in] One-tap opt-in: compact now AND
             // remember (globally, UserDefaults "autoCompactOnThreshold") to
             // auto-compact without prompting whenever the threshold fires in
             // future conversations.
-            Button(AppLocalized("Compact & Enable Auto-Compact")) {
+            Button(AppLocalized("Compact & Enable Auto-Compact")) { [vm] in
                 vm.autoCompactEnabled = true
                 vm.compactAndSend()
             }
-            Button(AppLocalized("Cancel"), role: .cancel) {
+            Button(AppLocalized("Cancel"), role: .cancel) { [vm] in
                 vm.cancelCompactBeforeSend()
             }
         } message: {
             Text(AppLocalized("Conversation context is nearly full. Compact the history to free up space before sending. Enabling auto-compact will do this automatically from now on."))
         }
-        .alert(AppLocalized("Context Full"), isPresented: Binding(get: { vm.showContextExhaustedPrompt }, set: { vm.showContextExhaustedPrompt = $0 })) {
-            Button(AppLocalized("New Session")) {
+        .alert(AppLocalized("Context Full"), isPresented: Binding(get: { [vm] in vm.showContextExhaustedPrompt }, set: { [vm] in vm.showContextExhaustedPrompt = $0 })) {
+            Button(AppLocalized("New Session")) { [vm] in
                 vm.showContextExhaustedPrompt = false
                 vm.cancelCompactBeforeSend()
                 NotificationCenter.default.post(name: .newChatRequested, object: nil)
             }
-            Button(AppLocalized("Clear Chat"), role: .destructive) {
+            Button(AppLocalized("Clear Chat"), role: .destructive) { [vm] in
                 vm.showContextExhaustedPrompt = false
                 vm.cancelCompactBeforeSend()
                 vm.clearChat()
             }
-            Button(AppLocalized("Cancel"), role: .cancel) {
+            Button(AppLocalized("Cancel"), role: .cancel) { [vm] in
                 vm.cancelCompactBeforeSend()
             }
         } message: {
@@ -924,17 +1184,28 @@ struct AIChatView: View {
         }
         // [T-new-chat-menu-entry] Streaming guard for the "…" menu's New Chat:
         // confirm → stop the running task, then create; cancel → stay put.
+        // [T-stop-scope] With sub agents or scheduled tasks running too, the
+        // same choice as the composer's Stop: what keeps running reports
+        // back to this chat, not the new one.
         .alert(AppLocalized("Task Running"), isPresented: $showNewChatStopConfirm) {
-            Button(AppLocalized("Stop & New Chat"), role: .destructive) {
+            if newChatStopHasBackground {
+                Button(AppLocalized("Stop Current Turn & New Chat")) { [vm] in
+                    vm.stopByUser(scope: .currentTurn)
+                    NotificationCenter.default.post(name: .newChatRequested, object: nil)
+                }
+            }
+            Button(newChatStopHasBackground ? AppLocalized("Stop Everything & New Chat") : AppLocalized("Stop & New Chat"), role: .destructive) { [vm] in
                 vm.stopByUser()
                 NotificationCenter.default.post(name: .newChatRequested, object: nil)
             }
             Button(AppLocalized("Cancel"), role: .cancel) {}
         } message: {
-            Text(AppLocalized("A task is running in this chat. Starting a new chat will stop it."))
+            Text(newChatStopHasBackground
+                 ? AppLocalized("A task is running in this chat, and so are sub agents or scheduled tasks. Choose what to stop. Anything left running reports back to this chat.")
+                 : AppLocalized("A task is running in this chat. Starting a new chat will stop it."))
         }
         .alert(AppLocalized("Clear Chat"), isPresented: $showClearChatConfirm) {
-            Button(AppLocalized("Clear"), role: .destructive) { vm.clearChat() }
+            Button(AppLocalized("Clear"), role: .destructive) { [vm] in vm.clearChat() }
             Button(AppLocalized("Cancel"), role: .cancel) {}
         } message: {
             Text(AppLocalized("All messages in this session will be permanently deleted."))
@@ -948,11 +1219,8 @@ struct AIChatView: View {
                 vm.clearChatConfirmRequested = false
             }
         }
-        .alert(AppLocalized("Compact Above"), isPresented: Binding(
-            get: { compactConfirmMessageId != nil },
-            set: { if !$0 { compactConfirmMessageId = nil } }
-        )) {
-            Button(AppLocalized("Compact"), role: .destructive) {
+        .alert(AppLocalized("Compact Above"), isPresented: Self.presence($compactConfirmMessageId)) {
+            Button(AppLocalized("Compact"), role: .destructive) { [vm, compactConfirmMessageId] in
                 if let id = compactConfirmMessageId {
                     // [T-ios-compact-task-binding] Must go through
                     // startCompactTask, not a bare Task: an unretained task is
@@ -966,7 +1234,7 @@ struct AIChatView: View {
             }
             Button(AppLocalized("Cancel"), role: .cancel) {}
         } message: {
-            Text(AppLocalized("Messages above this point will be compacted into a summary. This cannot be undone."))
+            Text(AppLocalized("Messages above this point will be compacted into a summary. To undo it later, tap the info button on the divider and choose Revert Compact."))
         }
         .offloadPermissionDialog()
         .environment(\.openMinisURL, OpenMinisURLAction { url in
@@ -980,13 +1248,10 @@ struct AIChatView: View {
         }
         .alert(
             AppLocalized("File Not Found"),
-            isPresented: Binding(
-                get: { missingMinisFileName != nil },
-                set: { if !$0 { missingMinisFileName = nil } }
-            ),
+            isPresented: Self.presence($missingMinisFileName),
             presenting: missingMinisFileName
         ) { _ in
-            Button(AppLocalized("OK"), role: .cancel) { missingMinisFileName = nil }
+            Button(AppLocalized("OK"), role: .cancel) { [missing = $missingMinisFileName] in missing.wrappedValue = nil }
         } message: { name in
             Text(AppLocalized("\(name) is unavailable. It may have been deleted or not yet synced from iCloud."))
         }
@@ -1019,23 +1284,19 @@ struct AIChatView: View {
             MinisTextPreviewView(fileURL: fileURL)
         }
         .sheet(item: $previewMarkdownFile) { fileURL in
-            MinisMarkdownPreviewView(fileURL: fileURL)
+            MinisMarkdownPreviewView(fileURL: fileURL, sessionId: vm.sessionId)
         }
-        // [T-ios-office-preview-toolbar] Present documents (pdf/docx/xlsx/…)
-        // with SwiftUI's native QuickLook presentation instead of embedding a
-        // bare QLPreviewController in a .sheet. Inside a sheet QL is a child
-        // of the hosting controller, not "the presented controller", so it
-        // installs none of its system chrome — users got a page indicator and
-        // no Share/Done at all. .quickLookPreview presents the controller
-        // itself full-screen, which brings the standard toolbar (Done, share
-        // sheet, markup where supported) exactly as in Files.app.
-        .quickLookPreview($previewDocumentFile)
+        // [T-ios-office-preview-toolbar] Documents (pdf/docx/xlsx/…) present
+        // QuickLook itself, full screen - never a QLPreviewController inside a
+        // .sheet, which installs none of its system chrome (Done, share,
+        // markup). [FEAT-261108-03 G12] FloatingQuickLookController, presented
+        // by presentDocumentPreview, adds the Floating Window button that the
+        // .quickLookPreview modifier used before could not take.
         .sheet(item: $shareFile) { fileURL in
             MinisShareSheet(url: fileURL)
         }
         .sheet(item: $safariURL) { url in
             MinisLinkPreviewView(url: url, browserPool: vm.browserTabPool, onExpand: { _ in
-                fullBrowserIsLocal = false
                 let targetURL = url
                 safariURL = nil
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
@@ -1058,24 +1319,32 @@ struct AIChatView: View {
         // `.dropFirst()` skips the current value that `@Published` delivers
         // to new subscribers on first attach — without it, a chat view
         // created after a previous OSC capture would re-present a stale URL.
+        //
+        // [FEAT-261108-03] The broker only publishes URLs of the chat on
+        // screen (or of the terminal, which has no chat); a URL from another
+        // chat waits for that chat (presentDeferredMinisOpenURLs on appear).
         .onReceive(MinisOpenURLBroker.shared.$pendingURL.dropFirst().compactMap { $0 }) { url in
+            let broker = MinisOpenURLBroker.shared
             if MinisOpenURLBroker.isWebScheme(url.scheme) {
                 // Skip when a topmost host wants to present the web preview
                 // itself: ToolLiveSheet (`toolSheetVisible`) or the
                 // full-screen iSH terminal (`terminalVisible`). Otherwise
                 // our sheet fights their presentation and the terminal's
                 // fullScreenCover gets dismissed mid-animation.
-                guard !MinisOpenURLBroker.shared.toolSheetVisible,
-                      !MinisOpenURLBroker.shared.terminalVisible else { return }
-                withAnimation { safariURL = url }
-            } else {
-                _ = handleMinisURLTap(url)
+                guard !broker.toolSheetVisible, !broker.terminalVisible else { return }
             }
-            MinisOpenURLBroker.shared.consume()
+            let owner = broker.pendingOwnerSessionId
+            let float = broker.pendingFloat
+            broker.consume()
+            if let owner, owner != vm.sessionId {
+                // The chat on screen changed under the URL: keep it for its own.
+                broker.offer(url, ownerSessionId: owner, float: float, activeSessionId: nil)
+                return
+            }
+            presentMinisOpenURL(url, float: float)
         }
         .sheet(item: $previewHTMLFile) { fileURL in
             MinisHTMLPreviewView(fileURL: fileURL, onExpand: { _ in
-                fullBrowserIsLocal = true
                 let targetURL = fileURL
                 previewHTMLFile = nil
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
@@ -1084,7 +1353,12 @@ struct AIChatView: View {
             })
         }
         .fullScreenCover(item: $fullBrowserURL) { url in
-            let wasLocal = fullBrowserIsLocal
+            // [FIX-261102-06] From the URL, not from a @State set just before
+            // the cover: only this closure read it, so body never depended on
+            // it and the first presentation got the stale false. A local page
+            // then lost its file access settings, and ES modules, blocked
+            // from file://, never ran: the page stood on its static HTML.
+            let wasLocal = url.isFileURL
             MinisSafariView(url: url, localFile: wasLocal, onCollapse: {
                 fullBrowserURL = nil
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
@@ -1102,16 +1376,29 @@ struct AIChatView: View {
                 FileBrowserView(rootPath: base, initialPath: base.appendingPathComponent("var/minis"), rootLabel: "/")
             }
         }
-        .sheet(isPresented: $showBrowserSheet) {
-            BrowserSheetView(pool: vm.browserTabPool, isAgentBusy: vm.browserTabPool.isAgentBrowsing, onTakeover: {
-                vm.browserTakeoverActive = true
-            })
+        .sheet(isPresented: $showBrowserSheet, onDismiss: {
+            // [UI-261020-03] Closing the browser after a takeover hands control
+            // back. Nothing resumed the paused agent loop on this path before,
+            // so a takeover from here left the run parked until Stop.
+            if vm.browserTakeoverActive { vm.resumeFromBrowserTakeover() }
+        }) {
+            BrowserSheetView(pool: vm.browserTabPool,
+                             isTakeoverActive: vm.browserTakeoverActive,
+                             onTakeover: { vm.browserTakeoverActive = true },
+                             onHandBack: {
+                                 vm.resumeFromBrowserTakeover()
+                                 showBrowserSheet = false
+                             })
         }
         .sheet(isPresented: $showModelPicker) {
             NavigationStack {
-                SessionModelPicker(sessionId: vm.sessionId) {
-                    await vm.ensureSessionReturningId()
-                }
+                // [INV-261108-02 round 3] Never creates a session: on a chat
+                // without one the pick is kept on the draft (or bound to the
+                // session a send is creating right now).
+                SessionModelPicker(sessionId: vm.sessionId,
+                                   existingSessionId: { await vm.existingOrPendingSessionId() },
+                                   onDraftChoice: { vm.chooseModelForDraft($0) },
+                                   draftGroupId: vm.initialGroupId, draftEntryId: vm.draftEntryId)
             }
             .presentationDetents([.large])
         }
@@ -1135,12 +1422,12 @@ struct AIChatView: View {
             // the chat will actually persist under, instead of the "" phantom
             // key (T-ios-session-skill-override-init-timing).
             SessionSkillsView(sessionId: vm.sessionId) {
-                await vm.ensureSessionReturningId()
+                await vm.ensureSessionReturningId(reason: .skillToggle)
             }
         }
         .sheet(isPresented: $showSessionMCPs) {
             SessionMCPsView(sessionId: vm.sessionId) {
-                await vm.ensureSessionReturningId()
+                await vm.ensureSessionReturningId(reason: .mcpToggle)
             }
         }
         .sheet(isPresented: $showSessionMemory) {
@@ -1210,6 +1497,11 @@ struct AIChatView: View {
         }
         .fullScreenCover(isPresented: $showTerminal) {
             terminalInitCommand = nil
+            // [FIX-261107-16] Closing the terminal could leave the chat with no
+            // title and no top buttons (TestFlight report: open the terminal,
+            // tap anything in it, close it). Run the toolbar builder once more
+            // now the cover is gone, so a dropped registration is restored.
+            toolbarOverlayCloseEpoch &+= 1
         } content: {
             NavigationStack {
                 ISHTerminalView(sessionId: vm.sessionId, showCloseButton: true, initCommand: terminalInitCommand)
@@ -1318,7 +1610,8 @@ struct AIChatView: View {
             isPresented: $showDocumentPicker,
             allowedContentTypes: [.image, .pdf, .plainText, .json, .sourceCode, .presentation, .spreadsheet, .data],
             allowsMultipleSelection: true
-        ) { result in
+        ) { [vm] result in
+            // [INV-261022-05] `[vm]`, not `self`: see the .onReceive pair below.
             switch result {
             case .success(let urls):
                 for url in urls {
@@ -1333,18 +1626,38 @@ struct AIChatView: View {
         // adopt it as the frontmost one here — this view being mounted IS the
         // "user is looking at it" signal that ensureSessionReturningId (also
         // reachable from RPC/share/intents) can no longer provide.
-        .onReceive(AlwaysOnController.shared.$visibleEffective.removeDuplicates()) { keepAwakeThisChat = $0 }
-        .onReceive(AlwaysOnController.shared.$visibleScreenSaverNow.removeDuplicates()) { screenSaverNowThisChat = $0 }
+        // [INV-261022-05] These write through the projected Bindings and the
+        // importer above captures `[vm]`, so none of them holds an AIChatView
+        // copy. 1.16(8) on iOS 16.6 crashed twice on the main thread in SwiftUI
+        // `destroy for SubscriptionView` -> `destroy for ModifiedContent` ->
+        // a closure context holding an AIChatView copy, faulting on the
+        // released `keepAwakeThisChat` box - the iOS 16 stale-copy UAF of
+        // FIX-261020-13.
+        .onReceive(AlwaysOnController.shared.$visibleEffective.removeDuplicates()) { [keepAwake = $keepAwakeThisChat] in
+            keepAwake.wrappedValue = $0
+        }
+        .onReceive(AlwaysOnController.shared.$visibleScreenSaverNow.removeDuplicates()) { [screenSaverNow = $screenSaverNowThisChat] in
+            screenSaverNow.wrappedValue = $0
+        }
         .onChange(of: vm.sessionId) { newId in
             if let newId { AIChatViewModel.activeSessionId = newId }
             // [T-always-on] Draft → real id on the first send: keep the chat's
             // Always On override and its place as the chat on screen.
             if let newId, isChatViewVisible {
                 AlwaysOnController.shared.chatKeyChanged(from: vm.draftId, to: newId)
+                // [FEAT-261108-03] The draft's floating windows move to the real id.
+                if !isReadOnly { FloatingWindowStore.shared.chatKeyChanged(from: vm.draftId, to: newId) }
             }
         }
         .onAppear {
             wireComposerActions()
+            // [T-unread-dot-while-viewing] This chat is on screen: its finish
+            // must not raise the list's red dot, and a dot raised while a page
+            // was pushed over it is read now that the user is back.
+            vm.chatOnScreenCount += 1
+            if let sid = vm.sessionId {
+                SessionBadgeStore.shared.remove(.unread, for: sid)
+            }
             // [OpenMinis#433] Back on screen with a page popped off it: this
             // new chat is in use again, so no other new chat may take it.
             ViewModelCache.shared.unparkNewChat(vm)
@@ -1370,6 +1683,10 @@ struct AIChatView: View {
             vm.draftId = draftId
             vm.remoteDeviceId = remoteDeviceId
             vm.initialGroupId = initialGroupId
+            // [FEAT-261108-03] Floating windows show only for the chat on
+            // screen; a remote chat has none (its previews stay sheets).
+            FloatingWindowStore.shared.chatAppeared(key: isReadOnly ? nil : (vm.sessionId ?? vm.draftId))
+            if !isReadOnly, let sessionId { presentDeferredMinisOpenURLs(for: sessionId) }
             // Snapshot total session count once so the New-Chat onboarding
             // grid only appears for first-time users (no prior sessions).
             // [T-ios-session-coldload-listsessions-block] Use the bare
@@ -1393,6 +1710,19 @@ struct AIChatView: View {
             // and steal resolution out from under the visible session.
             if let sessionId { AIChatViewModel.activeSessionId = sessionId }
             vm.ensureKernelBooted()
+            // [FIX-261030-10] A chat just entered (fresh view model) or a new
+            // chat: hand VoiceOver to the composer - a new chat at once, an
+            // existing one when its messages have loaded. Not when a page
+            // pushed over this chat pops back, which keeps the cached model.
+            if sessionId == nil {
+                if cached.isNew { ComposerVoiceOverFocus.request(sessionId: nil) }
+            } else if cached.isNew {
+                if vm.hasCompletedInitialLoad {
+                    ComposerVoiceOverFocus.request(sessionId: sessionId)
+                } else {
+                    composerVoiceOverFocusPending = true
+                }
+            }
             if let sessionId {
                 if cached.isNew || (vm.messages.isEmpty && !vm.isLoadingSession) {
                     // Load session if: (a) VM is freshly created, or (b) cache hit but messages
@@ -1483,6 +1813,10 @@ struct AIChatView: View {
         .onChange(of: vm.sessionId) { _ in
             refreshTitlePillSession()
         }
+        // [FEAT-261108-03] Floating windows stay clear of the composer.
+        .onChange(of: inputBarHeight) { height in
+            if isChatViewVisible { FloatingWindowStore.shared.setComposerHeight(height) }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .sessionDidUpdate)) { note in
             guard let sid = vm.sessionId,
                   let updatedId = note.object as? String,
@@ -1527,9 +1861,11 @@ struct AIChatView: View {
         }))
         .onDisappear {
             isChatViewVisible = false
+            vm.chatOnScreenCount = max(0, vm.chatOnScreenCount - 1)   // [T-unread-dot-while-viewing]
             CrashBreadcrumbs.record("page.hide",
                                     detail: "chat:" + CrashBreadcrumbs.hash8(vm.sessionId ?? vm.draftId ?? "draft"))
             AlwaysOnController.shared.chatDisappeared(key: vm.sessionId ?? vm.draftId)
+            FloatingWindowStore.shared.chatDisappeared(key: isReadOnly ? nil : (vm.sessionId ?? vm.draftId))
             // [T-voice-inputbar-collapse-selfheal] The health probe must not
             // outlive the view — its report would describe a composer that no
             // longer exists.
@@ -1595,13 +1931,25 @@ struct AIChatView: View {
         // [T-ipad-floating-keyboard] Same opt-out while the iPad keyboard
         // floats: SwiftUI's avoidance still lifted the composer by a docked
         // keyboard's height, leaving an empty band under it with the keyboard
-        // somewhere else on screen. One modifier for both conditions — a
+        // somewhere else on screen. One modifier for all the conditions — a
         // second, outer `.ignoresSafeArea` could not undo an inner one that
         // respects the keyboard.
+        //
+        // [FIX-261027-32] And for a moment after a send in the vertical bar
+        // that put the keyboard away (`sendReleasedKeyboardRoom`).
         .ignoresSafeArea(
             .keyboard,
-            edges: ((voiceInputActive && !voiceVM.isEditingTranscript) || keyboardUndocked) ? .bottom : []
+            edges: ((voiceInputActive && !voiceVM.isEditingTranscript) || keyboardUndocked
+                    || sendReleasedKeyboardRoom) ? .bottom : []
         )
+        // [FIX-261027-32] The composer focused again: its keyboard is coming
+        // back and must be avoided, whatever the send released.
+        .onChange(of: inputFocused) { focused in
+            if sendReleasedKeyboardRoom,
+               ComposerKeyboardRules.endKeyboardRoomRelease(inputFocused: focused, elapsed: 0) {
+                sendReleasedKeyboardRoom = false
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
             guard UIDevice.current.userInterfaceIdiom == .pad,
                   let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
@@ -1736,6 +2084,16 @@ struct AIChatView: View {
                     AppLogger(category: "InputBarLayout").info("[voice-bgfg] scene \(phase == .inactive ? "inactive" : "background") — forced keyboard-dismiss completion (hadResponder=\(hadResponder)) voice=\(voiceInputActive) editing=\(voiceVM.isEditingTranscript)")
                 }
             }
+            // [UI-261029-01] Leaving the foreground over an open list drawer:
+            // let the composer's focus go now, or UIKit brings its keyboard
+            // back over the drawer on return.
+            if phase != .active,
+               ComposerKeyboardRules.releasesFocusLeavingForeground(
+                   listDrawerOpen: listDrawerPresence?.isOpen ?? false, composerFocused: inputFocused) {
+                inputFocused = false
+                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                AppLogger(category: "InputBarLayout").info("scene \(phase == .inactive ? "inactive" : "background") — released the composer's focus (list drawer open over the chat)")
+            }
             if phase != .active, speechManager.state == .recording {
                 speechManager.stopRecording()
             }
@@ -1804,7 +2162,13 @@ struct AIChatView: View {
                 let wasSilent = vm.turnWasSilentProgrammatic
                 vm.turnWasSilentProgrammatic = false
                 guard !wasSilent else { return }
-                if GCKeyboard.coalesced != nil {
+                // [T-send-keyboard-stale-hardware] "In use", not merely
+                // connected: a stale GCKeyboard (after iPhone Mirroring or a
+                // Bluetooth keyboard that went away) took this branch and
+                // raised the software keyboard the moment every reply ended.
+                // [FIX-261103-06] In use = a hardware key reached the composer.
+                if SoftKeyboardTracker.shared.hardwareKeyboardInUse {
+                    guard listDrawerAllowsAutoFocus("after-reply hardware") else { return }
                     AppLogger(category: "ContextUsageHint").info("[AutoFocus] immediate (hardware keyboard) → inputFocused=true")
                     inputFocused = true
                 } else {

@@ -117,19 +117,6 @@ struct ConfigConfirmSheet: View {
     }
 }
 
-/// [T-config-readable] Hairline between a change's raw values (path, old →
-/// new) and its readable sentence. System separator color: legible in light
-/// and dark mode without competing with the row separators between items.
-struct ConfigReadableDivider: View {
-    var body: some View {
-        Rectangle()
-            .fill(Color(uiColor: .separator))
-            .frame(height: 1 / UIScreen.main.scale)
-            .padding(.vertical, 2)
-            .accessibilityHidden(true)
-    }
-}
-
 private struct ConfigConfirmRow: View {
     @Binding var item: PendingConfigChangeItem
 

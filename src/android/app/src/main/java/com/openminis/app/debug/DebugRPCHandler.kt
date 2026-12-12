@@ -3,6 +3,7 @@ package com.openminis.app.debug
 import android.app.Activity
 import android.content.Context
 import android.graphics.Bitmap
+import android.annotation.SuppressLint
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -14,6 +15,7 @@ import com.openminis.app.logging.AppLogger
 import com.openminis.app.sandbox.ExecutionCoordinator
 import com.openminis.app.sandbox.PRootKernel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -33,6 +35,8 @@ import kotlin.coroutines.resume
 class DebugRPCHandler(private val context: Context) {
 
     companion object {
+        private const val MAX_TAP_HOLD_MS = 5_000L
+
         /** Set this from MainActivity to enable screenshot capture. */
         var currentActivity: WeakReference<Activity>? = null
 
@@ -79,6 +83,7 @@ class DebugRPCHandler(private val context: Context) {
             "debug.limits.set" -> LoadTestDebugMethods.limitsSet(params)
             "debug.loadtest.snapshot" -> LoadTestDebugMethods.snapshot(context)
             "debug.loadtest.seedSession" -> LoadTestDebugMethods.seedSession(context, params)
+            "debug.loadtest.parseStress" -> LoadTestDebugMethods.parseStress(params)
             "debug.screenshot" -> handleScreenshot(params)
             "debug.ls" -> handleLS(params)
             "debug.rawLs" -> handleRawLS(params)
@@ -177,6 +182,37 @@ class DebugRPCHandler(private val context: Context) {
             "chat.uiPrompt" -> ChatMutationMethods.uiPrompt(context, params)
             // [T-port-composer-hint-debug] Composer usage line with chosen figures.
             "debug.chat.usageHint" -> UsageHintDebugMethods.show(context, params)
+            // [PAR-261028-09] Unread section: mark, short retention, foreground check.
+            "debug.unread" -> UnreadDebugMethods.unread(params)
+            // [FEAT-261120-01] A thread for the CPU guard to find, and one to leave alone.
+            "debug.cpuGuard" -> {
+                if (!com.openminis.app.BuildConfig.DEV_TOOLS) throw RPCException(-32601, "debug.cpuGuard is only available in debug builds")
+                CpuGuardDebugMethods.run(context, params)
+            }
+            // [PERF-261108-01] Spinner animation A/B.
+            "debug.anim" -> {
+                if (!com.openminis.app.BuildConfig.DEV_TOOLS) throw RPCException(-32601, "debug.anim is only available in debug builds")
+                val ui = com.openminis.app.ui.components.DecorativeAnimMode
+                val clock = com.openminis.app.ui.components.DecorativeClock
+                when (params.optString("mode")) {
+                    "clock" -> ui.mode = com.openminis.app.ui.components.DecorativeAnimMode.Mode.CLOCK
+                    "renderThread" -> ui.mode = com.openminis.app.ui.components.DecorativeAnimMode.Mode.RENDER_THREAD
+                }
+                if (params.has("clockFps")) {
+                    val fps = params.optDouble("clockFps", 30.0).coerceIn(1.0, 240.0)
+                    clock.intervalNs = (1_000_000_000L / fps).toLong()
+                }
+                JSONObject().put("mode", ui.mode.name).put("clockFps", 1_000_000_000.0 / clock.intervalNs).put("clockRunning", clock.isRunning)
+            }
+            // [UI-261102-08] What the glass setting resolves to here.
+            "debug.glass" -> GlassDebugMethods.state(context)
+            // [FIX-261104-31] Groups (iOS names); [FEAT-261108-18] the one global
+            // auto-grouping switch - the per-group setAutoAssign is gone.
+            // [FEAT-261121-06] The delete guard, for device tests.
+            "debug.fileGuard" -> FileGuardDebugMethods.exec(params)
+            "debug.folders.list" -> FolderDebugMethods.list(context)
+            "debug.folders.create" -> FolderDebugMethods.create(context, params)
+            "debug.folders.setAutoGrouping" -> FolderDebugMethods.setAutoGrouping(context, params)
             "chat.retry" -> ChatMutationMethods.retry(context, params)
             "chat.rerunFromToolBlock" -> ChatMutationMethods.rerunFromToolBlock(context, params)
             "chat.session.status" -> ChatMutationMethods.status(context, params)
@@ -611,26 +647,51 @@ class DebugRPCHandler(private val context: Context) {
         val y = params.optDouble("y", -1.0).toFloat()
         if (x < 0 || y < 0) throw RPCException(-32602, "Invalid params: 'x' and 'y' are required")
 
+        // [UI-261102-02] How long the finger stays down: a long press is timed on
+        // the real clock, so the hold has to really pass between DOWN and UP.
+        val holdMs = params.optLong("holdMs", 0L)
+        if (holdMs !in 0L..MAX_TAP_HOLD_MS) throw RPCException(-32602, "Invalid params: 'holdMs' must be 0..$MAX_TAP_HOLD_MS")
+
         val activity = currentActivity?.get()
             ?: throw RPCException(-32000, "No active Activity")
+        val toPopup = params.optBoolean("popup", false)
 
         withContext(Dispatchers.Main) {
-            val downTime = SystemClock.uptimeMillis()
-            val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0)
-            down.source = InputDevice.SOURCE_TOUCHSCREEN
-            activity.dispatchTouchEvent(down)
-            down.recycle()
+            // [UI-261102-02] A Compose Popup is its own window: the Activity never
+            // sees a touch meant for it.
+            val popup = if (toPopup) topWindowRoot() else null
+            val offset = IntArray(2)
+            popup?.getLocationOnScreen(offset)
+            val eventX = x - offset[0]
+            val eventY = y - offset[1]
+            fun send(event: MotionEvent) {
+                event.source = InputDevice.SOURCE_TOUCHSCREEN
+                if (popup != null) popup.dispatchTouchEvent(event) else activity.dispatchTouchEvent(event)
+                event.recycle()
+            }
 
-            val up = MotionEvent.obtain(downTime, downTime + 50, MotionEvent.ACTION_UP, x, y, 0)
-            up.source = InputDevice.SOURCE_TOUCHSCREEN
-            activity.dispatchTouchEvent(up)
-            up.recycle()
+            val downTime = SystemClock.uptimeMillis()
+            send(MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, eventX, eventY, 0))
+
+            if (holdMs > 0) delay(holdMs)
+            val upTime = if (holdMs > 0) SystemClock.uptimeMillis() else downTime + 50
+            send(MotionEvent.obtain(downTime, upTime, MotionEvent.ACTION_UP, eventX, eventY, 0))
         }
 
         return JSONObject().apply {
             put("ok", true)
             put("point", JSONObject().put("x", x).put("y", y))
         }
+    }
+
+    /** The newest window of this process. There is no public way to reach it. */
+    @SuppressLint("PrivateApi", "DiscouragedPrivateApi")
+    private fun topWindowRoot(): android.view.View {
+        val global = Class.forName("android.view.WindowManagerGlobal")
+        val instance = global.getMethod("getInstance").invoke(null)
+        val names = global.getMethod("getViewRootNames").invoke(instance) as Array<*>
+        val root = global.getMethod("getRootView", String::class.java).invoke(instance, names.last())
+        return root as? android.view.View ?: throw RPCException(-32000, "No top window")
     }
 
     private suspend fun handleScroll(params: JSONObject): JSONObject {
@@ -1004,14 +1065,14 @@ class DebugRPCHandler(private val context: Context) {
         // hand captured URLs to the broker so test harnesses driving
         // `minis-open` via this RPC trigger the same in-app preview flow as
         // real chat shell output.
-        val capturedUrls = mutableListOf<String>()
+        val capturedUrls = mutableListOf<com.openminis.app.terminal.MinisUrlMarker.Capture>()
         val result = try {
             ExecutionCoordinator.execute(
                 sessionId = session,
                 command = command,
                 timeout = timeoutSec * 1000L,
                 lineCallback = { rawLine ->
-                    val (_, urls) = com.openminis.app.terminal.MinisUrlMarker.extract(rawLine)
+                    val (_, urls) = com.openminis.app.terminal.MinisUrlMarker.extractCaptures(rawLine)
                     capturedUrls.addAll(urls)
                 },
             )
@@ -1021,8 +1082,12 @@ class DebugRPCHandler(private val context: Context) {
             // Always put the global strategy back, success or failure.
             ExecutionCoordinator.executionStrategy = previousStrategy
         }
-        for (raw in capturedUrls) {
-            com.openminis.app.terminal.MinisOpenUrlBroker.offer(raw)
+        // [FEAT-261111-08] A real chat session id owns its URLs, as an agent in
+        // that chat would; the default "debug-rpc" shell has no chat, so the
+        // chat on screen takes them (like the terminal).
+        val owner = session.takeIf { it != "debug-rpc" }
+        for (c in capturedUrls) {
+            com.openminis.app.terminal.MinisOpenUrlBroker.offer(c.url, owner, c.float)
         }
         return JSONObject()
             .put("output", result.output)
@@ -1323,6 +1388,14 @@ class DebugRPCHandler(private val context: Context) {
         // so the handler reads it via readLinuxPath() exactly like a real shell
         // invocation would. We resolve the host path via PRootKernel to honour
         // the same rootfs layout the offload server uses.
+        // [FIX-261105-16] Paths (--input, --output) resolve against the rootfs,
+        // which PRootKernel only knows after it has booted. A harness calling
+        // this before any shell ran in the app got "cannot resolve
+        // /tmp/.debug-modeluse-input-*.json under rootfs"; boot it first, as
+        // opening a terminal would (a no-op when already booted).
+        if (!com.openminis.app.sandbox.PRootKernel.isBooted) {
+            kotlinx.coroutines.runBlocking { com.openminis.app.sandbox.PRootKernel.boot(context) }
+        }
         val finalArgv: List<String> = if (params.has("input")) {
             val inputBlob = params.optString("input", "")
             val linuxPath = "/tmp/.debug-modeluse-input-${System.currentTimeMillis()}.json"
@@ -1504,7 +1577,7 @@ class DebugRPCHandler(private val context: Context) {
 
         AppLogger.info("DebugRPC", "debug.sessions.exec argv=${argvTail.joinToString(" ")}")
         val app = context.applicationContext as com.openminis.app.MinisApp
-        val handler = com.openminis.app.sandbox.offload.SessionsOffloadHandler(app.chatRepository)
+        val handler = com.openminis.app.sandbox.offload.SessionsOffloadHandler(app.chatRepository, filesDir = app.filesDir)
         val request = com.openminis.app.sandbox.NativeOffloadRequest(
             pid = -1,
             argv = listOf("minis-sessions-cli") + argvTail,

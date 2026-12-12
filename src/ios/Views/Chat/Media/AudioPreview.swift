@@ -103,6 +103,24 @@ struct MinisAudioPreviewView: View {
 
             Spacer()
 
+            // [FEAT-261108-03] The track goes on in a floating audio bar.
+            if FloatingWindowStore.shared.canFloatInActiveChat {
+                Button {
+                    if FloatingWindowStore.shared.openInActiveChat(FloatingAudioContent(fileURL: fileURL), after: 0.3) {
+                        dismiss()
+                    }
+                } label: {
+                    Image(systemName: "pip.enter")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(ChatColors.primaryText)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Circle())
+                        .background(.ultraThinMaterial, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(AppLocalized("Floating Window"))
+            }
+
             Button {
                 showSavePicker = true
             } label: {

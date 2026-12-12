@@ -1,0 +1,219 @@
+{
+  "agentLoopGroupIds" : [
+    "B01X-GRP-0002"
+  ],
+  "agentLoopModelEntryIds" : [
+    "B01X-ENT-0001"
+  ],
+  "defaultPrimaryGroupId" : "B01X-GRP-0001",
+  "defaultSubGroupId" : "B01X-GRP-0002",
+  "deletedInstances" : [
+    {
+      "deletedAt" : "2026-10-01T00:00:00Z",
+      "id" : "B01X-INST-GONE"
+    }
+  ],
+  "deletedModelEntries" : [
+    {
+      "deletedAt" : "2026-10-02T00:00:00Z",
+      "id" : "B01X-ENT-GONE"
+    }
+  ],
+  "deletedModelGroups" : [
+    {
+      "deletedAt" : "2026-10-03T00:00:00Z",
+      "id" : "B01X-GRP-GONE"
+    }
+  ],
+  "instances" : [
+    {
+      "appendV1Suffix" : true,
+      "createdAt" : "2026-10-16T04:23:43Z",
+      "credentialType" : "apiKey",
+      "customBaseURL" : "https:\/\/b01x.invalid",
+      "id" : "B01X-INST-0001",
+      "imageEndpointMode" : "auto",
+      "isEnabled" : true,
+      "label" : "B01X-P1",
+      "providerType" : "openAI"
+    },
+    {
+      "appendV1Suffix" : false,
+      "azureMode" : true,
+      "createdAt" : "2026-10-16T04:24:00Z",
+      "credentialType" : "oauth",
+      "customBaseURL" : "https:\/\/b01x-2.invalid\/v2",
+      "customUserAgent" : "b01x-agent\/1.0",
+      "id" : "B01X-INST-0002",
+      "imageEndpointMode" : "images_generations",
+      "imageEndpointResolved" : "chat_completions",
+      "isEnabled" : false,
+      "label" : "B01X-P2",
+      "providerType" : "anthropic"
+    }
+  ],
+  "modelEntries" : [
+    {
+      "isCustom" : true,
+      "isHidden" : true,
+      "model" : {
+        "contextWindow" : 200000,
+        "displayName" : "B01X M1",
+        "id" : "b01x-m1",
+        "modalityOverride" : 15,
+        "provider" : "OpenAI"
+      },
+      "overrides" : {
+        "contextWindow" : 150000,
+        "customHeaders" : {
+          "X-B01X" : "1"
+        },
+        "displayName" : "Y",
+        "extraBodyParams" : {
+          "b01x" : "true"
+        },
+        "maxOutputTokens" : 4096,
+        "maxThinkingLevel" : "high",
+        "modalityOverride" : 7,
+        "supportsReasoning" : true,
+        "temperature" : 0.5,
+        "topP" : 0.9
+      },
+      "providerInstanceId" : "B01X-INST-0001",
+      "userModifiedAt" : "2026-10-16T04:23:57Z",
+      "uuid" : "B01X-ENT-0001"
+    },
+    {
+      "absentSince" : "2026-10-10T00:00:00Z",
+      "isCustom" : false,
+      "isHidden" : false,
+      "model" : {
+        "contextWindow" : 1050000,
+        "displayName" : "B01X M2",
+        "effortDeclarationIsAuthoritative" : true,
+        "id" : "b01x-m2",
+        "maxOutputTokens" : 128000,
+        "modalityOverride" : 15,
+        "provider" : "OpenAI",
+        "reasoningEffortValues" : [
+          "none",
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ],
+        "supportsReasoning" : true
+      },
+      "providerInstanceId" : "B01X-INST-0001",
+      "uuid" : "B01X-ENT-0002"
+    },
+    {
+      "isCustom" : false,
+      "isHidden" : false,
+      "model" : {
+        "contextWindow" : 128000,
+        "declaresNoEffortTiers" : true,
+        "displayName" : "B01X M3",
+        "id" : "b01x-m3",
+        "interleavedReasoningField" : "reasoning_content",
+        "limitsReportedByEndpoint" : true,
+        "maxOutputTokens" : 8192,
+        "modalityOverride" : 3,
+        "provider" : "Anthropic",
+        "supportsReasoning" : true,
+        "voiceRole" : "none"
+      },
+      "providerInstanceId" : "B01X-INST-0002",
+      "uuid" : "B01X-ENT-0003"
+    }
+  ],
+  "modelGroups" : [
+    {
+      "addedMembers" : {
+        "B01X-ENT-0001" : "2026-10-16T04:25:00Z"
+      },
+      "defaultThinkingLevel" : "high",
+      "fallbackStrategy" : "limited",
+      "id" : "B01X-GRP-0001",
+      "memberEntryIds" : [
+        "B01X-ENT-0001",
+        "B01X-ENT-0002"
+      ],
+      "name" : "B01X-G-CODEX",
+      "removedMembers" : {
+        "B01X-ENT-0003" : "2026-10-16T04:26:00Z"
+      },
+      "strategy" : "fallback"
+    },
+    {
+      "addedMembers" : {
+
+      },
+      "contextLimitTokens" : 64000,
+      "defaultThinkingLevel" : "medium",
+      "fallbackStrategy" : "always",
+      "id" : "B01X-GRP-0002",
+      "lastContextLimitTokens" : 96000,
+      "memberEntryIds" : [
+        "B01X-ENT-0003"
+      ],
+      "name" : "B01X-G-SAME",
+      "removedMembers" : {
+
+      },
+      "strategy" : "loadBalance"
+    },
+    {
+      "addedMembers" : {
+
+      },
+      "fallbackStrategy" : "limited",
+      "id" : "B01X-GRP-0003",
+      "memberEntryIds" : [
+
+      ],
+      "name" : "B01X-G-EMPTY",
+      "removedMembers" : {
+
+      },
+      "strategy" : "fallback"
+    }
+  ],
+  "sessionBindings" : {
+    "B01X-SESSION-1" : {
+      "primarySource" : {
+        "group" : {
+          "groupId" : "B01X-GRP-0001",
+          "resolvedEntryId" : "B01X-ENT-0002"
+        }
+      },
+      "sessionId" : "B01X-SESSION-1"
+    },
+    "B01X-SESSION-2" : {
+      "primarySource" : {
+        "directEntry" : {
+          "compositeKey" : "B01X-INST-0002\/b01x-m3",
+          "modelEntryId" : "B01X-ENT-0003"
+        }
+      },
+      "sessionId" : "B01X-SESSION-2",
+      "subModelSource" : {
+        "group" : {
+          "groupId" : "B01X-GRP-0002",
+          "resolvedEntryId" : "B01X-ENT-0003"
+        }
+      }
+    }
+  },
+  "sessionInferenceConfigs" : {
+    "B01X-SESSION-1" : {
+      "thinkingLevel" : "medium"
+    },
+    "B01X-SESSION-2" : {
+      "thinkingLevel" : "off"
+    }
+  },
+  "visionGroupId" : "B01X-GRP-0002",
+  "voiceInputGroupId" : "B01X-GRP-0001",
+  "voiceOutputGroupId" : "B01X-GRP-0003"
+}

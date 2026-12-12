@@ -56,6 +56,94 @@ enum SkillImportSource: Codable, Equatable {
 }
 // END SkillImportSource
 
+// BEGIN SkillPromptText
+/// [FEAT-261107-01] (OpenMinis#531) How a skill's description and trigger
+/// words reach the model in the `<available_skills>` list. Pure, so the
+/// standalone tests compile this block.
+///
+/// The description used to be cut at 200 characters with a hard `prefix`, and
+/// authors often put the trigger words in its second half, so the skill never
+/// fired. Now: 300 characters for the description, plus an optional
+/// `triggers:` frontmatter field (≤ 50 characters) shown next to it. Both are
+/// cut at a separator (、，,；;。！？: or ". ") where one is close enough to the
+/// limit, else hard; a cut text ends in "…".
+enum SkillPromptText {
+    static let descriptionLimit = 300
+    static let triggersLimit = 50
+
+    private static let separators: Set<Character> = ["、", "，", ",", "；", ";", "。", "！", "!", "？", "?", "：", ":", "\n"]
+
+    /// `text` within `limit` characters (Swift Characters), cut at the last
+    /// separator in the second half of the allowed length when there is one.
+    static func truncate(_ text: String, limit: Int) -> String {
+        guard text.count > limit, limit > 0 else { return text }
+        let chars = Array(text)
+        var cut = limit
+        var i = limit - 1
+        while i >= limit / 2 {
+            let c = chars[i]
+            // ". " ends an English sentence; a bare "." may be a version or a decimal.
+            let isSentenceDot = c == "." && i + 1 < chars.count && chars[i + 1].isWhitespace
+            if separators.contains(c) || isSentenceDot {
+                cut = i
+                break
+            }
+            i -= 1
+        }
+        let kept = String(chars[0..<cut]).trimmingCharacters(in: .whitespaces)
+        return kept + "…"
+    }
+
+    /// The trigger words of a `triggers:` value: a string separated by
+    /// , ， 、 ; ； or newlines, a flow list `[a, b]`, or the items of a YAML
+    /// block list. Quotes are stripped; empty and repeated items dropped.
+    static func parseTriggers(_ raw: String) -> [String] {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.hasPrefix("["), text.hasSuffix("]") { text = String(text.dropFirst().dropLast()) }
+        let parts = text.split(whereSeparator: { ",，、;；\n".contains($0) })
+        return clean(parts.map(String.init))
+    }
+
+    /// Items of a YAML block list (the text after each "- ").
+    static func parseTriggerItems(_ items: [String]) -> [String] {
+        clean(items.flatMap { parseTriggers($0) })
+    }
+
+    private static func clean(_ items: [String]) -> [String] {
+        var seen = Set<String>()
+        var out: [String] = []
+        for item in items {
+            let t = item.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"'“”‘’")))
+            guard !t.isEmpty, seen.insert(t).inserted else { continue }
+            out.append(t)
+        }
+        return out
+    }
+
+    /// The triggers as the model sees them: whole items joined with ", "
+    /// while they fit in `limit`; a dropped tail ends in "…". A first item
+    /// longer than the limit is cut like a description. "" when there are none.
+    static func triggersText(_ items: [String], limit: Int = triggersLimit) -> String {
+        guard !items.isEmpty else { return "" }
+        let full = items.joined(separator: ", ")
+        if full.count <= limit { return full }
+        var kept: [String] = []
+        for item in items {
+            let next = (kept + [item]).joined(separator: ", ")
+            if next.count > limit { break }
+            kept.append(item)
+        }
+        if kept.isEmpty { return truncate(items[0], limit: limit) }
+        return kept.joined(separator: ", ") + "…"
+    }
+
+    /// Length the settings page compares with `triggersLimit`.
+    static func triggersLength(_ items: [String]) -> Int {
+        items.joined(separator: ", ").count
+    }
+}
+// END SkillPromptText
+
 struct Skill: Identifiable {
     let id: String
     var name: String
@@ -71,6 +159,11 @@ struct Skill: Identifiable {
 
     /// Normalized usage count (0–100 range after normalization, raw count before).
     var useCount: Double = 0
+
+    /// [FEAT-261107-01] `triggers:` from SKILL.md. Read from the file on every
+    /// load and rescan, like `body`, never stored in skills.db, so an edit to
+    /// it can never be hidden by a stale database row (compare GH#215).
+    var triggers: [String] = []
 
     var sourceURL: String? {
         if case .url(let u) = importSource { return u }
@@ -98,12 +191,12 @@ final class SkillStore: ObservableObject {
     }
 
     private var dbPath: String {
-        let library = fm.urls(for: .libraryDirectory, in: .userDomainMask)[0]
+        let library = AppDirectories.library
         return library.appendingPathComponent("MinisChat/skills.db").path
     }
 
     private var rootfsSkillsDir: URL {
-        let documents = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let documents = AppDirectories.documents
         return documents.appendingPathComponent("alpine-rootfs/data/var/minis/skills")
     }
 
@@ -117,6 +210,12 @@ final class SkillStore: ObservableObject {
 
     deinit {
         sqlite3_close(db)
+    }
+
+    /// [FIX-261019-19] A read that found no file (not one it could not read).
+    nonisolated static func isMissing<T>(_ read: ProtectedRead<T>) -> Bool {
+        if case .missing = read { return true }
+        return false
     }
 
     // MARK: - Reload / Close (for backup & restore)
@@ -298,11 +397,11 @@ final class SkillStore: ObservableObject {
 
     // MARK: - Bundled Skills
 
-    private static let skillCreatorVersion = "2.1.0"
+    private static let skillCreatorVersion = "2.2.0"   // [FEAT-261107-01] triggers + limits
     private static let skillCreatorContent = """
 ---
 name: skill-creator
-version: 2.1.0
+version: 2.2.0
 description: Guide for creating effective skills. This skill should be used when users want to create a new skill (or update an existing skill) that extends the agent's capabilities with specialized knowledge, workflows, or tool integrations.
 ---
 
@@ -349,7 +448,7 @@ Every skill consists of a required SKILL.md file and optional bundled resources:
 ```
 skill-name/
 ├── SKILL.md (required)
-│   ├── YAML frontmatter (name + description required)
+│   ├── YAML frontmatter (name + description required, triggers optional)
 │   └── Markdown instructions
 └── Bundled Resources (optional)
     ├── scripts/       - Executable code
@@ -360,7 +459,16 @@ skill-name/
 #### SKILL.md Frontmatter
 
 - `name` (required): The skill name
-- `description` (required): What the skill does and when to trigger it. Be comprehensive—this is the primary triggering mechanism.
+- `description` (required): What the skill does and when to trigger it. Be comprehensive—this is the primary triggering mechanism. Only the first **300 characters** reach the model's skill list (cut at a punctuation mark where possible), so put the most important "when to use" words first.
+- `triggers` (optional): Short trigger words or scenarios shown to the model next to the description, at most **50 characters** in total (extra items are dropped). Write it as a comma-separated string or a YAML list:
+
+```yaml
+triggers: invoice, receipt, 发票, 报销
+# or
+triggers:
+  - invoice
+  - 发票
+```
 
 #### SKILL.md Body
 
@@ -384,7 +492,7 @@ Skills use three loading levels:
 ### Writing the SKILL.md
 
 - Use imperative/infinitive form
-- `description` field should include all "when to use" triggers (body is loaded after triggering)
+- `description` field should include all "when to use" triggers (body is loaded after triggering); keep it within 300 characters and move short keywords into `triggers` (≤ 50 characters)
 - Only add context the agent doesn't already have
 - Prefer concise examples over verbose explanations
 - Keep essential workflow in SKILL.md; move detailed reference material to separate files
@@ -395,6 +503,15 @@ Do not create extraneous files: README.md, INSTALLATION_GUIDE.md, CHANGELOG.md, 
 """
 
     private func installBundledSkills() {
+        // [FIX-261019-19] The list is unread before the first unlock, so the
+        // bundled skill would look absent and be imported over the user's.
+        guard ProtectedDataGate.isAvailable else {
+            ProtectedDataGate.whenAvailable("bundled skills") { [weak self] in
+                self?.loadSkills()
+                self?.installBundledSkills()
+            }
+            return
+        }
         let bundledId = "skill-creator"
         if let existing = skills.first(where: { $0.id == bundledId }) {
             // Upgrade if the bundled version is newer
@@ -410,6 +527,16 @@ Do not create extraneous files: README.md, INSTALLATION_GUIDE.md, CHANGELOG.md, 
     /// Without this, skills synced by the old code (SKILL.md only) would never re-sync.
     private func migrateMarkBundledSkillsDirty() {
         let key = "skillStore.didMigrateBundleSync"
+        // [FIX-261019-19] Before the first unlock the flag reads unset and the
+        // skill list is unread: running now would spend the one-time
+        // migration on nothing. Run it when protected data opens.
+        guard ProtectedDataGate.isAvailable else {
+            ProtectedDataGate.whenAvailable("skills bundle-sync migration") { [weak self] in
+                self?.loadSkills()
+                self?.migrateMarkBundledSkillsDirty()
+            }
+            return
+        }
         guard !UserDefaults.standard.bool(forKey: key) else { return }
         UserDefaults.standard.set(true, forKey: key)
 
@@ -437,6 +564,8 @@ Do not create extraneous files: README.md, INSTALLATION_GUIDE.md, CHANGELOG.md, 
         var description: String = ""
         var version: String = "1.0.0"
         var body: String = ""
+        /// [FEAT-261107-01] `triggers:` (string, flow list or block list).
+        var triggers: [String] = []
     }
 
     static func parse(skillMD rawContent: String) -> ParsedSkillMD {
@@ -519,6 +648,29 @@ Do not create extraneous files: README.md, INSTALLATION_GUIDE.md, CHANGELOG.md, 
             let key = line[line.startIndex..<colonIdx].trimmingCharacters(in: .whitespaces).lowercased()
             let value = line[line.index(after: colonIdx)...].trimmingCharacters(in: .whitespaces)
 
+            // [FEAT-261107-01] `triggers:` written as a YAML block list:
+            //   triggers:
+            //     - 发票
+            //     - invoice
+            // The other keys never take a list, so only this one reads it.
+            if key == "triggers", value.isEmpty {
+                var items: [String] = []
+                var j = i + 1
+                while j < endIdx {
+                    let next = lines[j]
+                    let t = next.trimmingCharacters(in: .whitespaces)
+                    if t.isEmpty { j += 1; continue }
+                    guard t.hasPrefix("-") else { break }
+                    items.append(String(t.dropFirst()))
+                    j += 1
+                }
+                if !items.isEmpty {
+                    result.triggers = SkillPromptText.parseTriggerItems(items)
+                    i = j
+                    continue
+                }
+            }
+
             // Handle YAML block scalars. Indicator is a leading `|` or `>`,
             // optionally followed by a chomping suffix (`-` strip, `+` keep)
             // and/or a 1-9 indentation digit, e.g. `|`, `|-`, `>-`, `>2`,
@@ -563,6 +715,7 @@ Do not create extraneous files: README.md, INSTALLATION_GUIDE.md, CHANGELOG.md, 
             case "name": result.name = resolvedValue
             case "description": result.description = resolvedValue
             case "version": result.version = resolvedValue
+            case "triggers": result.triggers = SkillPromptText.parseTriggers(resolvedValue)
             default: break
             }
         }
@@ -601,7 +754,8 @@ Do not create extraneous files: README.md, INSTALLATION_GUIDE.md, CHANGELOG.md, 
             isEnabled: existingEnabled,
             installedAt: skills.first(where: { $0.id == id })?.installedAt ?? now,
             updatedAt: now,
-            body: parsed.body
+            body: parsed.body,
+            triggers: parsed.triggers
         )
 
         // Write SKILL.md to disk only if content changed
@@ -721,7 +875,8 @@ Do not create extraneous files: README.md, INSTALLATION_GUIDE.md, CHANGELOG.md, 
             isEnabled: existingEnabled,
             installedAt: skills.first(where: { $0.id == skillId })?.installedAt ?? installedAt,
             updatedAt: updatedAt,
-            body: parsed.body
+            body: parsed.body,
+            triggers: parsed.triggers
         )
 
         // Write SKILL.md to disk
@@ -752,7 +907,7 @@ Do not create extraneous files: README.md, INSTALLATION_GUIDE.md, CHANGELOG.md, 
     /// Download and parse SKILL.md without importing. Returns (name, id, content) for preflight checks.
     func preflightGitHubImport(urlString: String) async throws -> (name: String, id: String, content: String) {
         let rawURL = try Self.githubToRawURL(urlString)
-        let (data, response) = try await URLSession.shared.data(from: rawURL)
+        let (data, response) = try await NetworkSessionFactory.plain().data(from: rawURL)
 
         if let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode != 200 {
             throw SkillError.downloadFailed(statusCode: httpResponse.statusCode)
@@ -932,6 +1087,7 @@ Do not create extraneous files: README.md, INSTALLATION_GUIDE.md, CHANGELOG.md, 
         skills[idx].description = parsed.description
         skills[idx].version = parsed.version
         skills[idx].body = parsed.body
+        skills[idx].triggers = parsed.triggers   // [FEAT-261107-01]
         skills[idx].updatedAt = now
 
         let skillFile = skillsDir.appendingPathComponent(skillId).appendingPathComponent("SKILL.md")
@@ -994,12 +1150,15 @@ Do not create extraneous files: README.md, INSTALLATION_GUIDE.md, CHANGELOG.md, 
         let resolvedDescription = parseFailed ? old.description : parsed.description
         let resolvedVersion = parseFailed ? old.version : parsed.version
 
+        // [FEAT-261107-01] triggers live in the body's file; a triggers-only
+        // edit is a body change too, so `old.body != parsed.body` covers it.
         let changed = old.name != resolvedName || old.description != resolvedDescription
                    || old.version != resolvedVersion || old.body != parsed.body
         skills[idx].name = resolvedName
         skills[idx].description = resolvedDescription
         skills[idx].version = resolvedVersion
         skills[idx].body = parsed.body
+        skills[idx].triggers = parsed.triggers   // [FEAT-261107-01]
         if changed {
             let now = Date()
             skills[idx].updatedAt = now
@@ -1058,7 +1217,8 @@ Do not create extraneous files: README.md, INSTALLATION_GUIDE.md, CHANGELOG.md, 
             isEnabled: true,
             installedAt: now,
             updatedAt: now,
-            body: parsed.body
+            body: parsed.body,
+            triggers: parsed.triggers
         )
         dbInsertSkill(id: id, name: parsed.name, description: parsed.description,
                       version: parsed.version, importSource: .session,
@@ -1205,6 +1365,13 @@ Do not create extraneous files: README.md, INSTALLATION_GUIDE.md, CHANGELOG.md, 
     }
 
     // MARK: - Session Overrides
+
+    /// [FEAT-261105-15] The session's own on/off choice for a skill, nil when
+    /// it follows the skill's global switch. Handoff's dependency scan ticks
+    /// skills a chat switched on for itself.
+    func explicitSessionOverride(_ skillId: String, sessionId: String) -> Bool? {
+        dbSessionOverride(sessionId: sessionId, skillId: skillId)
+    }
 
     func isEnabledForSession(_ skillId: String, sessionId: String) -> Bool {
         if let override = dbSessionOverride(sessionId: sessionId, skillId: skillId) {
@@ -1384,26 +1551,28 @@ Do not create extraneous files: README.md, INSTALLATION_GUIDE.md, CHANGELOG.md, 
         #endif
 
         // Cap each description to avoid bloating the system prompt.
-        let maxDescLength = 200
-
+        // [FEAT-261107-01] (OpenMinis#531) 300 characters (was 200, a hard
+        // cut), cut at a separator; plus the skill's `triggers:` (≤ 50) when
+        // it has any. SkillPromptText holds the rules.
         var xml = "<available_skills>\n"
         for skill in selected {
             let escapedName = skill.name.xmlEscaped
-            var desc = skill.description
-            if desc.count > maxDescLength {
-                desc = String(desc.prefix(maxDescLength)) + "…"
-            }
+            let desc = SkillPromptText.truncate(skill.description, limit: SkillPromptText.descriptionLimit)
             let escapedDesc = desc.xmlEscaped
             xml += "  <skill>\n"
             xml += "    <name>\(escapedName)</name>\n"
             xml += "    <description>\(escapedDesc)</description>\n"
+            let triggers = SkillPromptText.triggersText(skill.triggers)
+            if !triggers.isEmpty {
+                xml += "    <triggers>\(triggers.xmlEscaped)</triggers>\n"
+            }
             xml += "    <path>/var/minis/skills/\(skill.id)/SKILL.md</path>\n"
             xml += "  </skill>\n"
         }
         xml += "</available_skills>"
 
         var fragment = "Skills:\n"
-        fragment += "Reusable instruction sets stored at /var/minis/skills/<name>/SKILL.md. Read the SKILL.md file to load full instructions before using a skill.\n\n"
+        fragment += "Reusable instruction sets stored at /var/minis/skills/<name>/SKILL.md. Read the SKILL.md file to load full instructions before using a skill. If no installed skill fits the task, try finding an official skill in the GitHub repo https://github.com/OpenMinis/MinisSkills.\n\n"
         fragment += xml
 
         if hasMore {
@@ -1550,9 +1719,11 @@ Do not create extraneous files: README.md, INSTALLATION_GUIDE.md, CHANGELOG.md, 
                 var resolvedName = name
                 var resolvedDesc = description
                 var body: String = ""
+                var triggers: [String] = []   // [FEAT-261107-01] always from the file
                 if let content = try? String(contentsOf: skillFile, encoding: .utf8) {
                     let parsed = Self.parse(skillMD: content)
                     body = parsed.body
+                    triggers = parsed.triggers
                     // Re-resolve name/description from disk when DB has stale values
                     let nameStale = (name == Self.defaultSkillName && parsed.name != Self.defaultSkillName)
                     // [T-ios-skill-empty-description-never-refreshes] GH#215.
@@ -1597,6 +1768,17 @@ Do not create extraneous files: README.md, INSTALLATION_GUIDE.md, CHANGELOG.md, 
                     if let rootfsContent = try? String(contentsOf: rootfsFile, encoding: .utf8) {
                         let parsed = Self.parse(skillMD: rootfsContent)
                         body = parsed.body
+                        triggers = parsed.triggers
+                    } else if !ProtectedDataGate.isAvailable
+                                || !Self.isMissing(ProtectedFile.read(skillFile))
+                                || !Self.isMissing(ProtectedFile.read(rootfsFile)) {
+                        // [FIX-261019-19] Not readable is not missing: before the
+                        // first unlock after a reboot SKILL.md exists but cannot
+                        // be read, and the breaker below (which counts with
+                        // fileExists, true for a locked file) would not trip -
+                        // the skill was deleted from the DB. Keep it; the next
+                        // load (every foreground) reads the body.
+                        AppLogger(category: "SkillStore").warning("SKILL.md for \(id) exists but is not readable yet - kept, not deleted")
                     } else {
                         // [T-ios-skill-circuit-breaker] Circuit Breaker:
                         // Guard against mass pruning when container or rootfs mount is unready on cold start/crash.
@@ -1639,7 +1821,8 @@ Do not create extraneous files: README.md, INSTALLATION_GUIDE.md, CHANGELOG.md, 
                     installedAt: installedAt,
                     updatedAt: updatedAt,
                     body: body,
-                    useCount: useCount
+                    useCount: useCount,
+                    triggers: triggers
                 )
                 skills.append(skill)
                 knownIds.insert(id)
@@ -1690,7 +1873,7 @@ Do not create extraneous files: README.md, INSTALLATION_GUIDE.md, CHANGELOG.md, 
     private static let SQLITE_TRANSIENT_PTR = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
     private var fakefsMetaDBPath: String {
-        let documents = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let documents = AppDirectories.documents
         return documents.appendingPathComponent("alpine-rootfs/meta.db").path
     }
 
@@ -1974,7 +2157,7 @@ Do not create extraneous files: README.md, INSTALLATION_GUIDE.md, CHANGELOG.md, 
             var request = URLRequest(url: url)
             request.setValue("application/vnd.github.v3+json", forHTTPHeaderField: "Accept")
             do {
-                let (data, response) = try await URLSession.shared.data(for: request)
+                let (data, response) = try await NetworkSessionFactory.plain().data(for: request)
                 guard let httpResp = response as? HTTPURLResponse else {
                     lastReason = "GitHub contents API non-HTTP response for \(apiURL)"
                     continue
@@ -2009,7 +2192,7 @@ Do not create extraneous files: README.md, INSTALLATION_GUIDE.md, CHANGELOG.md, 
         guard let url = URL(string: downloadURL) else { return nil }
         for attempt in 0..<2 {
             do {
-                let (data, response) = try await URLSession.shared.data(from: url)
+                let (data, response) = try await NetworkSessionFactory.plain().data(from: url)
                 if let http = response as? HTTPURLResponse {
                     if (200..<300).contains(http.statusCode) { return data }
                     let isTransient = http.statusCode == 403 || http.statusCode == 429 || (500..<600).contains(http.statusCode)

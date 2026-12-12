@@ -77,14 +77,14 @@ class FgsStartGuardTest {
     @Test
     fun `the tracker records a refusal and retries on foreground`() {
         val tracker = ProductionSources.read("service/SessionActivityTracker.kt")
-        assertEquals(
-            "both start paths dispatch through dispatchStart",
-            2, Regex("serviceWanted = true\\s+dispatchStart\\(context\\)").findAll(tracker).count(),
-        )
-        assertFalse(tracker.contains("AgentForegroundService.startService(\n                context,\n                sessionCountForNotification(),\n                statusForNotification(),\n            )\n        }\n    }\n\n    private fun updateService"))
-        val dispatch = tracker.substringAfter("private fun dispatchStart(context: Context) {").substringBefore("\n    }\n")
-        assertTrue(dispatch.contains("startRefused = !started"))
-        assertTrue(dispatch.contains("if (!started) serviceWanted = false"))
+        // [FIX-261113-12] Both start paths go through the gate and record its answer.
+        val start = tracker.substringAfter("private fun startServiceIfNeeded() {").substringBefore("\n    }\n")
+        assertTrue(start.contains("serviceGate.start(::shouldRunService)") && start.contains("noteStartOutcome(outcome)"))
+        val update = tracker.substringAfter("private fun updateService() {").substringBefore("\n    }\n")
+        assertTrue(update.contains("serviceGate.update(::shouldRunService)") && update.contains("noteStartOutcome(outcome)"))
+        val note = tracker.substringAfter("private fun noteStartOutcome(outcome: FgsStartGate.Outcome) {").substringBefore("\n    }\n")
+        assertTrue(note.contains("FgsStartGate.Outcome.REFUSED -> startRefused = true"))
+        assertTrue(note.contains("FgsStartGate.Outcome.STARTED, FgsStartGate.Outcome.REFRESHED -> startRefused = false"))
         val retry = tracker.substringAfter("fun onAppForegrounded() {").substringBefore("\n    }\n")
         assertTrue(retry.contains("if (shouldRunService() && !AgentForegroundService.isAlive)"))
         assertTrue(retry.contains("startServiceIfNeeded()"))

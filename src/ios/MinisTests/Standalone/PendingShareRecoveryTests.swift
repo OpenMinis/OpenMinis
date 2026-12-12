@@ -423,7 +423,7 @@ func source(_ rel: String) -> String {
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     return (try? String(contentsOf: root.appendingPathComponent(rel), encoding: .utf8)) ?? ""
 }
-let coord = source("Shared/ShareCoordinator.swift")
+let coord = source("Shared/ShareCoordinator.swift") + source("Shared/ShareFeedbackToast.swift")
 let app = source("MinisApp.swift")
 let cv = contentViewSource()
 let chat = chatViewSource()

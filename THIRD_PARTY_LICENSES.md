@@ -44,6 +44,8 @@ Transitive packages (pinned in `Package.resolved`), all **Apache-2.0**, maintain
 | Coil (coil-compose) | 2.7.0 | **Apache-2.0** |
 | multiplatform-markdown-renderer (+ m3) — mikepenz | 0.33.0 | **Apache-2.0** |
 | Reorderable (sh.calvin.reorderable) | 2.4.0 | **Apache-2.0** |
+| [AndroidLiquidGlass](https://github.com/Kyant0/AndroidLiquidGlass) (backdrop), Kyant | AGSL shaders at `65ab177`, ported and modified in `ui/chat/ChatGlassShaders.kt`; not a Gradle dependency | **Apache-2.0** |
+| [Material Symbols](https://github.com/google/material-design-icons) (Rounded, weight 300), Google | Path data of the menu glyphs, copied into `ui/components/MenuSymbols.kt`; not a Gradle dependency | **Apache-2.0** |
 | ACRA (acra-core) | 5.12.0 | **Apache-2.0** |
 | Shizuku API + provider (dev.rikka.shizuku) | 13.1.5 | **MIT** |
 | RealTimeCutVADLibraryForAndroid (helloooideeeeea) | 1.0.5 | **MIT** — bundles ONNX Runtime (**MIT**) and WebRTC audio processing (**BSD-3-Clause**) |

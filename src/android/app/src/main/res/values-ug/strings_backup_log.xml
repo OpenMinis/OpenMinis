@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ئۇيغۇرچە (ug). Machine translation from the English base, awaiting native-speaker review (FEAT-261111-10, OpenMinis/OpenMinis#479). Keep keys in base order. -->
+<resources>
+    <string name="backup_history_log_omitted">ئالدىنقى قۇرلار ئاتلاپ ئۆتۈلدى: %1$d</string>
+    <string name="backup_history_log_show_all">ھەممىنى كۆرسىتىش (%1$d قۇر)</string>
+</resources>

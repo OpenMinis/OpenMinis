@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261111-08] Chat floating windows. -->
+<resources>
+    <string name="floating_window">Finestra mobile</string>
+    <string name="floating_open">Apri</string>
+    <string name="floating_close">Chiudi</string>
+    <string name="floating_icon_label">%1$s, finestra mobile</string>
+    <string name="floating_preview_action">Anteprima</string>
+    <string name="floating_settings_title">Finestre mobili</string>
+    <string name="floating_settings_desc">Riduci l\'anteprima di una pagina web, immagine, video, audio o documento a un\'icona rotonda sopra la sua chat. Disattivato: le anteprime si aprono e chiudono come prima.</string>
+    <string name="floating_pending_badge">Finestra mobile in attesa</string>
+</resources>

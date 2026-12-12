@@ -105,7 +105,7 @@ struct BrowserManagementView: View {
         }
         .contextMenu {
             Button {
-                UIPasteboard.general.string = displayUA(for: profile)
+                Pasteboard.string = displayUA(for: profile)
             } label: {
                 Label("Copy User Agent", systemImage: "doc.on.doc")
             }
@@ -146,7 +146,7 @@ struct BrowserManagementView: View {
         .contextMenu {
             if !customUA.isEmpty {
                 Button {
-                    UIPasteboard.general.string = customUA
+                    Pasteboard.string = customUA
                 } label: {
                     Label("Copy User Agent", systemImage: "doc.on.doc")
                 }

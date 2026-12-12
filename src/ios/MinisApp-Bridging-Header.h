@@ -27,6 +27,7 @@
 
 // Native Offloads (native offload handlers for iSH commands)
 #import "FFmpegOffload.h"
+#import "MinisAppDirectories.h"
 #import "NativeOffloadUtils.h"
 #import "CalendarOffload.h"
 #import "LocationOffload.h"

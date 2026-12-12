@@ -8,8 +8,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -51,6 +54,23 @@ object UserAskCenter {
 
     /** Wall clock; replaceable in tests. */
     @Volatile internal var clock: () -> Long = { System.currentTimeMillis() }
+
+    /**
+     * [PAR-261028-04] Sessions with a card waiting for an answer: pending and
+     * not past its deadline. Derived live from [asks] (every answer, timeout
+     * tick, dismissal or replacement publishes it) and only emitted when the
+     * set changes, so keystrokes in a card do not recompose the session list.
+     * Port of iOS UserAskPendingIndex (FEAT-261026-20).
+     */
+    val awaitingSessionIds: StateFlow<Set<String>> = _asks
+        .map { awaitingIds(it, clock()) }
+        .stateIn(scope, SharingStarted.Eagerly, emptySet())
+
+    internal fun awaitingIds(asks: Map<String, PendingAsk>, nowMs: Long): Set<String> =
+        asks.values.asSequence()
+            .filter { it.state == UserAskState.PENDING && (it.expiresAtMs == null || it.expiresAtMs > nowMs) }
+            .map { it.sessionId }
+            .toSet()
 
     /**
      * Called after every change to an ask (and once when one begins), so the
@@ -231,9 +251,16 @@ object UserAskCenter {
      * question [index]: an option button, the "Other…" text reply, or Allow /
      * Cancel. Checked and applied under the same lock as every card action, and
      * resolved through the same first-wins path, so it races safely with the
-     * card, the timeout and Stop. [text] is never logged.
+     * card, the timeout and Stop. [text] is never logged. The in-app banner
+     * answers through here too, as [UserAskAnswerSource.APP].
      */
-    fun answerFromNotification(requestId: String, index: Int, actionId: String, text: String?): UserAskNotificationPlan.Outcome {
+    fun answerFromNotification(
+        requestId: String,
+        index: Int,
+        actionId: String,
+        text: String?,
+        source: UserAskAnswerSource = UserAskAnswerSource.NOTIFICATION,
+    ): UserAskNotificationPlan.Outcome {
         var outcome = UserAskNotificationPlan.Outcome.NOT_FOUND
         val changed: PendingAsk? = synchronized(lock) {
             val cur = _asks.value[requestId] ?: return@synchronized null
@@ -250,7 +277,7 @@ object UserAskCenter {
                 "outcome=$outcome textLen=${text?.length ?: 0}",
         )
         if (outcome == UserAskNotificationPlan.Outcome.COMPLETE) {
-            resolve(requestId, "ANSWERED") { it.resolveAnswered(UserAskAnswerSource.NOTIFICATION) }
+            resolve(requestId, "ANSWERED") { it.resolveAnswered(source) }
         }
         return outcome
     }

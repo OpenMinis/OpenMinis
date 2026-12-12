@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="attachment_too_large">بەك چوڭ بولغانلىقتىن يوللانمىغان قوشۇمچىلار: %1$d. رەسىم ئەڭ چوڭ %2$d MB، باشقا ھۆججەتلەر ئەڭ چوڭ %3$d MB.</string>
+    <string name="attachment_image_as_file">رەسىم سۈپىتىدە ئوقۇغىلى بولمىغان رەسىملەر ھۆججەت قىلىپ قوشۇلدى: %1$d.</string>
+</resources>

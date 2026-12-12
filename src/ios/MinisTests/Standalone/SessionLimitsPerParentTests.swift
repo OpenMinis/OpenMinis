@@ -65,6 +65,12 @@ struct AppLogger {
     func error(_ s: @autoclosure () -> String) {}
 }
 let logger = AppLogger(category: "test")
+/// Stub of the Shared/Platform lifecycle shim: the notification names only.
+enum AppLifecycle {
+    static let didEnterBackground = UIApplication.didEnterBackgroundNotification
+    static let willEnterForeground = UIApplication.willEnterForegroundNotification
+    static let didReceiveMemoryWarning = UIApplication.didReceiveMemoryWarningNotification
+}
 
 /// Stub of the chat view model: only what ViewModelCache and the drain touch.
 @MainActor final class AIChatViewModel {
@@ -96,7 +102,7 @@ let logger = AppLogger(category: "test")
 }
 enum SelectableMarkdownView { static func dropAllRenderers() -> Int { 0 } }
 struct InputAttachment { var cacheURL = URL(fileURLWithPath: "/dev/null") }
-struct ChatSession { var isChild = false }
+struct ChatSession { var id = ""; var isChild = false }
 extension Notification.Name { static let sessionDidUpdate = Notification.Name("sessionDidUpdate") }
 actor ChatStore {
     static let shared = ChatStore()

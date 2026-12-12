@@ -27,6 +27,69 @@ class QuotaSubscriptionTest {
     private val cu = ClaudeSubscriptionQuotaAdapter.parseUsage(claudeJSON.toByteArray(), csub, now = now)
     private val cMain = cu.pools.first { it.id.rawValue.endsWith(":subscription") }
 
+    private fun pool(s: UpstreamQuotaSnapshot, family: String) = s.pools.firstOrNull { it.id.rawValue.endsWith(":$family") }
+
+    // [FIX-261101-02] The reply shapes of Claude Code 2.1.316 (limits[], 7d_oi, Ultra without 5h).
+    private val limitsJSON = """{"five_hour":{"utilization":6.5,"resets_at":"2026-11-01T16:00:00+00:00"},"seven_day":{"utilization":35.5,"resets_at":"2026-11-05T04:00:00+00:00"},"seven_day_opus":null,"seven_day_cowork":{"utilization":9,"resets_at":null},"cinder_cove":{"utilization":1,"resets_at":null},"extra_usage":{"is_enabled":true,"utilization":2},"limits":[{"kind":"session","group":"session","percent":7,"resets_at":null,"scope":null},{"kind":"weekly_all","group":"weekly","percent":36,"resets_at":null,"scope":null},{"kind":"weekly_scoped","group":"weekly","percent":12,"resets_at":null,"scope":{"model":{"display_name":"Fable 5"},"surface":null}},{"kind":"weekly_scoped","group":"weekly","percent":40,"resets_at":"2026-11-05T04:00:00+00:00","scope":{"model":{"display_name":"Fable 5.1"},"surface":null}},{"kind":"weekly_scoped","group":"weekly","percent":22,"resets_at":null,"scope":{"model":null,"surface":{"display_name":"Claude Design"}}},{"kind":"brand_new_meter","group":"monthly","percent":3,"resets_at":null},{"kind":"no_percent","group":"weekly"},"junk"]}"""
+
+    @Test fun `limits rows add scoped meters and old fields keep winning`() {
+        val s = ClaudeSubscriptionQuotaAdapter.parseUsage(limitsJSON.toByteArray(), csub, now = now)
+        val main = pool(s, "subscription")!!
+        assertEquals(2, main.windows.size)
+        assertTrue(same(main.windows.first { it.id == "5h" }.reportedUsedFraction, "0.065"))
+        assertTrue(same(main.windows.first { it.id == "7d" }.reportedUsedFraction, "0.355"))
+        val fable = pool(s, "model:fable")!!
+        assertEquals("Fable", fable.vendorLabel)
+        assertTrue(same(fable.windows.single().reportedUsedFraction, "0.4"))
+        assertTrue(fable.windows.single().resetsAt != null)
+        assertTrue(s.bindings.any { it.poolKey == fable.id && it.target == QuotaPoolBinding.Target.ModelFamily("claude-fable*") })
+        assertEquals("Claude Design", pool(s, "product:claude_design")?.vendorLabel)
+        assertEquals("monthly", pool(s, "product:brand_new_meter")?.windows?.single()?.id)
+        assertEquals("7d", pool(s, "product:cowork")?.windows?.single()?.id)
+        assertEquals(5, s.pools.size)
+        val rowsOnly = """{"five_hour":null,"limits":[{"kind":"weekly_all","group":"weekly","percent":18,"resets_at":null}]}"""
+        assertEquals(listOf("7d"), pool(ClaudeSubscriptionQuotaAdapter.parseUsage(rowsOnly.toByteArray(), csub, now = now), "subscription")?.windows?.map { it.id })
+    }
+
+    @Test fun `7d_oi is Fable and credit headers are no windows`() {
+        val p = "anthropic-ratelimit-unified-"
+        val s = ClaudeSubscriptionQuotaAdapter.parseHeaders(mapOf(
+            "${p}status" to "rejected", "${p}representative-claim" to "seven_day_overage_included",
+            "${p}5h-utilization" to "0.2", "${p}7d-utilization" to "0.3",
+            "${p}7d_oi-utilization" to "1", "${p}7d_oi-reset" to "1800500000",
+            "${p}overage-utilization" to "0.9", "${p}overage-period-monthly-utilization" to "0.5",
+            "${p}overage-period-channel-utilization" to "0.5", "${p}slow-budget-utilization" to "0.5",
+            "${p}grace-5h-utilization" to "0.99", "${p}grace-7d-utilization" to "0.99",
+        ), csub, now = now)!!
+        val main = pool(s, "subscription")!!
+        assertEquals(setOf("5h", "7d"), main.windows.map { it.id }.toSet())
+        assertTrue(same(main.windows.first { it.id == "7d" }.reportedUsedFraction, "0.3"))
+        assertEquals(2, s.pools.size)
+        assertEquals(QuotaPool.Verdict.rejected, pool(s, "model:fable")?.verdict)
+        assertNull(main.verdict)
+        val credits = ClaudeSubscriptionQuotaAdapter.parseHeaders(mapOf(
+            "${p}status" to "rejected", "${p}representative-claim" to "overage", "${p}7d-utilization" to "1",
+        ), csub, now = now)!!
+        assertEquals(QuotaPool.Verdict.rejected, credits.pools.single().verdict)
+    }
+
+    @Test fun `a complete query retires a window the plan no longer has`() {
+        val pools = mutableMapOf<QuotaPoolKey, QuotaPool>()
+        val binds = mutableListOf<QuotaPoolBinding>()
+        QuotaMerge.ingest(cu, authoritative = true, pools = pools, bindings = binds)
+        val ultra = ClaudeSubscriptionQuotaAdapter.parseUsage(
+            """{"five_hour":null,"seven_day":{"utilization":5,"resets_at":null}}""".toByteArray(), csub, now = now + 300_000,
+        )
+        val hdr = ClaudeSubscriptionQuotaAdapter.parseHeaders(
+            mapOf("anthropic-ratelimit-unified-7d-utilization" to "0.06"), csub, now = now + 600_000,
+        )!!
+        val before = pools.toMutableMap()
+        QuotaMerge.ingest(hdr, authoritative = false, pools = before, bindings = binds.toMutableList())
+        assertEquals(setOf("5h", "7d"), before[cMain.id]?.windows?.map { it.id }?.toSet())
+        QuotaMerge.ingest(ultra, authoritative = true, pools = pools, bindings = binds)
+        assertEquals(listOf("7d"), pools[cMain.id]?.windows?.map { it.id })
+    }
+
     @Test fun `Claude usage API`() {
         assertEquals(setOf("5h", "7d"), cMain.windows.map { it.id }.toSet())
         assertTrue("percent stored as a fraction", same(cMain.windows.first { it.id == "5h" }.reportedUsedFraction, "0.06"))

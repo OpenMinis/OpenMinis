@@ -310,6 +310,7 @@ static int cmd_transcribe(int argc, char **argv, int stdout_fd, BOOL compact, BO
     } else {
         // Set up audio engine and recognition request (mic source)
         dispatch_async(dispatch_get_main_queue(), ^{
+#if TARGET_OS_IOS  // macOS has no audio session to configure
             AVAudioSession *audioSession = [AVAudioSession sharedInstance];
             NSError *sessionError = nil;
             [audioSession setCategory:AVAudioSessionCategoryRecord
@@ -318,6 +319,7 @@ static int cmd_transcribe(int argc, char **argv, int stdout_fd, BOOL compact, BO
                                 error:&sessionError];
             [audioSession setActive:YES withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation
                               error:&sessionError];
+#endif
 
             AVAudioEngine *audioEngine = [[AVAudioEngine alloc] init];
             SFSpeechAudioBufferRecognitionRequest *request = [[SFSpeechAudioBufferRecognitionRequest alloc] init];
@@ -457,6 +459,17 @@ static int cmd_transcribe(int argc, char **argv, int stdout_fd, BOOL compact, BO
     return NOFF_EXIT_SUCCESS;
 }
 
+// BEGIN KnownOptions
+/// [FEAT-261030-05] Every option this tool reads, from its noff_find_arg /
+/// noff_has_flag call sites (helper wrappers and option tables included); "="
+/// marks one that takes a value. The handler rejects anything else
+/// (noff_reject_unknown_options): add an option here when the tool starts
+/// reading one.
+static NSArray<NSString *> *known_options(void) {
+    return @[@"--duration=", @"--language=", @"--source=", @"--on-device"];
+}
+// END KnownOptions
+
 static int speech_handler(int argc, char **argv,
                            int stdin_fd, int stdout_fd, int stderr_fd) {
     if (noff_has_flag(argc, argv, "--help") || noff_has_flag(argc, argv, "-h")) {
@@ -466,6 +479,12 @@ static int speech_handler(int argc, char **argv,
 
     BOOL compact = noff_has_flag(argc, argv, "--compact");
     BOOL quiet = noff_has_flag(argc, argv, "-q") || noff_has_flag(argc, argv, "--quiet");
+    // [FEAT-261030-05] An option this tool does not read is an error, not ignored.
+    {
+        int bad = noff_reject_unknown_options(argc, argv, TOOL_NAME, noff_get_subcommand(argc, argv) ?: @"unknown",
+                                              known_options(), stdout_fd, compact, quiet);
+        if (bad >= 0) return bad;
+    }
 
     NSString *subcmd = noff_get_subcommand(argc, argv);
     if (!subcmd) {

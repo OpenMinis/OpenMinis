@@ -61,4 +61,14 @@ data class MessageEntity(
     @ColumnInfo(name = "provider_type") val providerType: String? = null,
     /** Diagnostics / disambiguation only — the UI never resolves through it. */
     @ColumnInfo(name = "provider_instance_id") val providerInstanceId: String? = null,
+    // [FIX-261029-09] When a user prompt was sent, as the model is told it:
+    // "2026-10-29 10:42 +08:00" (UserMessageTime.stamp). Requests append
+    // "[Current time: ...]" to the prompt from this stored value, so a re-sent
+    // history is byte for byte what was sent the first time (GH #503: the
+    // date in the system prompt invalidated the whole cached prefix whenever
+    // it changed). Never shown or searched (those read parts_json). Nullable,
+    // no default: NULL is "no time was sent" - assistant rows, tool results,
+    // sub agents, system-written prompts, every row written before it. iOS:
+    // messages.sent_time / RawMessage.sentTime; backup key "sentTime".
+    @ColumnInfo(name = "sent_time") val sentTime: String? = null,
 )

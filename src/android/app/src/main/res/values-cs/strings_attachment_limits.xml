@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="attachment_too_large">Přílohy neodeslané kvůli příliš velké velikosti: %1$d. Obrázky mohou mít až %2$d MB, ostatní soubory až %3$d MB.</string>
+    <string name="attachment_image_as_file">Obrázky, které nešlo načíst jako obrázky, byly přiloženy jako soubory: %1$d.</string>
+</resources>

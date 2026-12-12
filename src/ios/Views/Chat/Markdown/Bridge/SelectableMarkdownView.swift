@@ -109,6 +109,9 @@ struct SelectableMarkdownView: UIViewRepresentable {
     var onReadAloud: (() -> Void)?
     /// [T-selection-menu-minis-tts] "Read Selection" (selected text) via Minis TTS.
     var onSpeakText: ((String) -> Void)?
+    /// [FIX-261029-12] The owning message's blocks, read when "Copy Full
+    /// Reply" is picked (nil outside a chat reply).
+    var fullReplyBlocks: (() -> [FullReplyCopy.Block])? = nil
     @Environment(\.openURL) private var openURL
     /// [T-in-chat-search] Search highlights of the chat this block belongs to
     /// (nil outside the message list) and whether the row is dimmed.
@@ -229,6 +232,8 @@ struct SelectableMarkdownView: UIViewRepresentable {
         textView.onShareMessages = onShareMessages
         textView.onReadAloud = onReadAloud
         textView.onSpeakText = onSpeakText
+        textView.copyBlockId = blockId
+        textView.fullReplyBlocks = fullReplyBlocks
         // [T-in-chat-search] "Search in Chat" in the selection menu, offered
         // only where the chat page has a search bar to open.
         textView.onSearchInChat = searchHighlights?.openSearch
@@ -273,6 +278,8 @@ struct SelectableMarkdownView: UIViewRepresentable {
         textView.onShareMessages = onShareMessages
         textView.onReadAloud = onReadAloud
         textView.onSpeakText = onSpeakText
+        textView.copyBlockId = blockId
+        textView.fullReplyBlocks = fullReplyBlocks
         // [T-in-chat-search] "Search in Chat" in the selection menu, offered
         // only where the chat page has a search bar to open.
         textView.onSearchInChat = searchHighlights?.openSearch
@@ -926,7 +933,7 @@ struct SelectableMarkdownView: UIViewRepresentable {
                 switch inline {
                 case .image(let src, _):
                     results.append(src)
-                case .emphasis(let ch), .strong(let ch), .strikethrough(let ch), .link(_, let ch):
+                case .emphasis(let ch), .strong(let ch), .strikethrough(let ch), .link(_, let ch), .htmlStyle(_, let ch):
                     walkInlines(ch)
                 default: break
                 }

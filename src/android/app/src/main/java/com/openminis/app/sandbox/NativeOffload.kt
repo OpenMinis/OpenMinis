@@ -3,6 +3,7 @@ package com.openminis.app.sandbox
 import android.net.LocalServerSocket
 import android.net.LocalSocket
 import android.util.Log
+import com.openminis.app.sandbox.offload.OffloadKnownOptions
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
@@ -438,6 +439,9 @@ object NativeOffloadServer {
     /** [GH #453] `command:count(oldest Ns)` for the calls in flight, for logs. */
     fun inFlightSummary(): String = inFlight.summary()
 
+    /** [FEAT-261120-01] Device commands a sandbox process is waiting on right now. */
+    fun inFlightCount(): Int = inFlight.count
+
     /** [T-native-offload-peer-uid] First accepted peer uid, logged once. */
     @Volatile
     private var loggedPeerUid = false
@@ -482,7 +486,7 @@ object NativeOffloadServer {
                 NativeOffloadResult(exitCode = 127, output = "native_offload: no handler for '$name'\n")
             } else {
                 try {
-                    handler.handle(NativeOffloadRequest(
+                    OffloadKnownOptions.rejection(name, argv.drop(1)) ?: handler.handle(NativeOffloadRequest(
                         pid = pid,
                         argv = argv,
                         env = env,

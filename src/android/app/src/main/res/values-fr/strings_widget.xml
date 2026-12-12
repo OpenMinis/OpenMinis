@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-WIDGET-V1-ANDROID] Home-screen widgets. -->
+<resources>
+    <string name="widget_chats_name">Chats</string>
+    <string name="widget_chats_desc">Vos conversations récentes, à portée de main</string>
+    <string name="widget_quick_name">Actions rapides</string>
+    <string name="widget_empty">Aucune conversation. Touchez + pour commencer.</string>
+    <string name="widget_updated_ago">Mis à jour %1$s</string>
+    <string name="widget_voice">Voix</string>
+    <string name="widget_camera">Caméra</string>
+    <string name="widget_hide_content_title">Masquer le contenu des conversations dans les widgets</string>
+    <string name="widget_hide_content_footer">Les widgets de l’écran d’accueil affichent uniquement les titres des conversations, sans aperçu des messages.</string>
+    <!-- [FEAT-WIDGET-V1.5-ANDROID] Usage & Balance widget. -->
+    <string name="widget_usage_name">Utilisation et solde</string>
+    <string name="widget_usage_desc">Utilisation des tokens ou solde d’un fournisseur</string>
+    <string name="widget_usage_all_providers">Tous les fournisseurs</string>
+    <string name="widget_usage_no_balance">Pas encore de données de solde</string>
+    <string name="widget_usage_no_balance_hint">Seuls les fournisseurs dont Minis a déjà chargé le solde peuvent être choisis. Ouvrez un fournisseur dans Minis pour charger son solde. Le widget ne se connecte jamais de lui-même.</string>
+    <string name="widget_usage_items">Éléments à afficher</string>
+    <!-- [FEAT-WIDGET-V2-ANDROID] Chats widget: content types and scope. -->
+    <string name="widget_unfinished">En attente</string>
+    <string name="widget_all_chats">Toutes les conversations</string>
+    <string name="widget_unfinished_empty">Rien ne vous attend</string>
+    <string name="widget_pinned_empty">Aucune conversation épinglée</string>
+    <!-- [FEAT-WIDGET-USAGE-POLISH-ANDROID] After the change figure on the usage widget. -->
+    <string name="widget_usage_vs_previous">vs période précédente</string>
+</resources>

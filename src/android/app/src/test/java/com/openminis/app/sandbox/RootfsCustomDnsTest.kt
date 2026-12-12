@@ -132,14 +132,16 @@ class RootfsCustomDnsTest {
     @Test
     fun `refreshDns takes the custom branch before reading the system, and auto is unchanged`() {
         val src = ProductionSources.read("sandbox/RootfsManager.kt")
-        val body = src.substringAfter("fun refreshDns() {").substringBefore("\n    private fun writeResolvConf(")
+        // [FIX-261029-05] refreshDns now takes the default network's LinkProperties.
+        val body = src.substringAfter("fun refreshDns(").substringBefore("\n    private fun writeResolvConf(")
         val planAt = body.indexOf("val plan = ContainerDns.plan(context)")
         val systemAt = body.indexOf("cm?.activeNetwork")
         assertTrue(planAt in 0 until systemAt)
         assertTrue(body.contains("writeResolvConf(ContainerDns.customResolvConf(plan.servers))"))
         // The auto path still reads LinkProperties and keeps its public fallback.
         assertTrue(body.contains("linkProps.dnsServers"))
-        assertTrue(body.contains("nameserver 8.8.8.8"))
+        assertTrue(body.contains("writeResolvConf(autoResolvConf(domains, servers))"))
+        assertTrue(src.substringAfter("internal fun autoResolvConf(").contains("nameserver 8.8.8.8"))
         // Every write goes through the one helper.
         assertEquals(1, Regex("""File\(rootfsDir, "etc/resolv\.conf"\)""").findAll(src).count())
     }
@@ -148,6 +150,6 @@ class RootfsCustomDnsTest {
     fun `install, boot and network changes all go through refreshDns`() {
         assertTrue(ProductionSources.read("sandbox/RootfsManager.kt").contains("            refreshDns()"))
         assertTrue(ProductionSources.read("sandbox/PRootKernel.kt").contains("rootfsManager.refreshDns()"))
-        assertTrue(ProductionSources.read("network/NetworkMonitor.kt").contains("RootfsManager.getInstance(ctx).refreshDns()"))
+        assertTrue(ProductionSources.read("network/NetworkMonitor.kt").contains("RootfsManager.getInstance(ctx).refreshDns(linkProperties, noNetwork)"))
     }
 }

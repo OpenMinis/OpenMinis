@@ -1,6 +1,4 @@
 import Foundation
-import UIKit
-import SafariServices
 import CryptoKit
 import os.log
 
@@ -25,7 +23,7 @@ final class OpenRouterOAuthManager: NSObject, ObservableObject {
     // MARK: - Private
 
     private var callbackServer: OAuthCallbackServer?
-    private weak var safariVC: SFSafariViewController?
+    private let authBrowser = AuthBrowser()
 
     private override init() {
         super.init()
@@ -51,8 +49,7 @@ final class OpenRouterOAuthManager: NSObject, ObservableObject {
             isAuthenticating = false
             callbackServer?.stop()
             callbackServer = nil
-            safariVC?.dismiss(animated: true)
-            safariVC = nil
+            authBrowser.dismiss()
         }
 
         let (verifier, challenge) = generatePKCE()
@@ -75,7 +72,7 @@ final class OpenRouterOAuthManager: NSObject, ObservableObject {
         logger.info("Authorization URL: \(authorizationURL.absoluteString)")
 
         // 3. Open in-app Safari
-        presentSafariViewController(url: authorizationURL)
+        authBrowser.present(authorizationURL)
         logger.info("Opened in-app Safari for OpenRouter authorization")
 
         // 4. Wait for callback (5 min timeout)
@@ -136,7 +133,7 @@ final class OpenRouterOAuthManager: NSObject, ObservableObject {
 
         logger.info("POST \(self.keysURL)")
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await NetworkSessionFactory.plain().data(for: request)
         let http = response as? HTTPURLResponse
         let statusCode = http?.statusCode ?? -1
         let responseBody = String(data: data, encoding: .utf8) ?? "<binary>"
@@ -163,19 +160,6 @@ final class OpenRouterOAuthManager: NSObject, ObservableObject {
         }
 
         return key
-    }
-
-    // MARK: - In-App Safari
-
-    private func presentSafariViewController(url: URL) {
-        guard let scene = UIApplication.shared.connectedScenes
-            .compactMap({ $0 as? UIWindowScene }).first,
-              let root = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController else { return }
-        var topVC = root
-        while let presented = topVC.presentedViewController { topVC = presented }
-        let vc = SFSafariViewController(url: url)
-        topVC.present(vc, animated: true)
-        self.safariVC = vc
     }
 }
 

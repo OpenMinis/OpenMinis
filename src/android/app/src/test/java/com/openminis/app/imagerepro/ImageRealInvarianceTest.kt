@@ -42,7 +42,8 @@ class ImageRealInvarianceTest {
         "userParts.bodyParts" to "97df1b458b61e8c234d0174e813dff02e0153ee172d87835228dfed3ebc5816b",
         "mediaRef.full" to "3533e218804b06b3332f2712fa22ead816b804e077ccb590ba2355535e30a736",
         "mediaRef.bare" to "e1bc984b81ed0dd8af85bb1cd3adf328613501b7552765f17a6bd139f7e15d50",
-        "uniqueName" to "9dea85fce8df778798f014c5989e7ad2978f08142ebe57c8e659e476d4458f21",
+        // [FIX-261203-02] OpenMinis#634: "我的 图.png" keeps its name (was "____.png").
+        "uniqueName" to "28264df634b5932d0abcc1bfa97bf524378edda3df1552a89764acf84d4d5abc",
         "toLLMMessage.u1" to "33a365377f8f2acc0992a1a4ff833e3fead3de87d0fb97a0c89426d2d8e346d7",
         "toLLMMessage.u2" to "10905e47c82c08a3676d970cda57d2d048b8de607ae1821c5c5bb8411e5d9e8d",
         "toLLMMessage.u3" to "317ef7f2d2ea36485dbb823d3cc52d41bc13c723e0d1e7a318740e705d56062b",

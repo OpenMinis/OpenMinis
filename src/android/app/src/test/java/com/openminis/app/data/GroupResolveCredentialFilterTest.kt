@@ -283,21 +283,35 @@ class GroupResolveCredentialFilterTest {
     private fun src(path: String) = com.openminis.app.ProductionSources.read(path)
 
     @Test
-    fun `both filters exist and the routing one checks all three conditions`() {
+    fun `both filters exist and the routing one checks every condition`() {
         val repoSrc = src("data/repository/ProviderRepository.kt")
         assertTrue(repoSrc.contains("fun enabledMemberEntries(group: ModelGroup)"))
         assertTrue(repoSrc.contains("fun availableMemberEntries(group: ModelGroup)"))
 
-        val routing = repoSrc.substringAfter("fun availableMemberEntries(group: ModelGroup)")
-            .substringBefore("fun resolveTitleSubEntry()")
+        // [FIX-261030-12] The conditions moved into a pure helper so the absence
+        // rule could be shared, and `availableMemberEntries` is now a one-line
+        // delegation to it — so the window has to be the helper's own body, not
+        // the text between `availableMemberEntries` and `resolveTitleSubEntry`
+        // (which holds nothing but that delegation).
+        val routing = repoSrc.substringAfter("internal fun routableMembers(")
+            .substringBefore("internal fun lastUsedDefaultEntry(")
         assertTrue("must drop hidden entries", routing.contains("entry.isHidden"))
         assertTrue("must drop disabled providers", routing.contains("!instance.isEnabled"))
-        assertTrue("must drop uncredentialed providers", routing.contains("!hasAnyCredential(instance)"))
+        // The predicate is a parameter now (the catalog callers pass a different
+        // one), hence `hasCredential`, not `hasAnyCredential`.
+        assertTrue("must drop uncredentialed providers", routing.contains("hasCredential(instance)"))
         // Order preserved — the filter removes candidates, it never reorders, or
         // "primary = first member" stops holding.
         assertTrue(
             "must walk memberEntryIds in declaration order",
             routing.contains("group.memberEntryIds.mapNotNull"),
+        )
+        // And the routing filter must actually BE that helper, with the
+        // credential-aware predicate: otherwise the assertions above pin a
+        // function no routing site calls.
+        assertTrue(
+            "availableMemberEntries must delegate to routableMembers with ::hasAnyCredential",
+            repoSrc.contains("routableMembers(_config.value, group, ::hasAnyCredential)"),
         )
     }
 

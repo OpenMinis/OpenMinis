@@ -103,10 +103,16 @@ object OffloadPermissionManager {
 
     /** Session-scoped grants for ASK_ONCE tools. Populated by the
      *  "Allow in this session" dialog response. Cleared when the
-     *  hosting session ends (or process death — see
+     *  session is deleted (SessionDeleter), when the tool's level changes
+     *  ([setLevel] / [resetAll]), or at process death — see
      *  OFFLOAD_GLOBAL_SESSION_ID for offload-CLI-backed tools, which
-     *  share one process-lifetime slot). */
-    private val sessionGrants = mutableMapOf<String, MutableSet<String>>() // sessionId -> set of toolNames
+     *  share one process-lifetime slot.
+     *
+     *  [FIX-261111-02] Concurrent: offload worker threads (several at once)
+     *  read and write it, and the Settings screen clears it. A session gets
+     *  an entry only when something is recorded for it, and loses the entry
+     *  when its last tool is removed. */
+    private val sessionGrants = java.util.concurrent.ConcurrentHashMap<String, MutableSet<String>>() // sessionId -> set of toolNames
 
     /** T338: session-scoped denials. Populated by the "Deny in this
      *  session" dialog response. Once a tool is in here for a given
@@ -114,7 +120,23 @@ object OffloadPermissionManager {
      *  — prevents the agent from spamming the user with the same
      *  request after they already said no. Cleared with
      *  [clearSessionGrants]. */
-    private val sessionDenials = mutableMapOf<String, MutableSet<String>>() // sessionId -> set of toolNames
+    private val sessionDenials = java.util.concurrent.ConcurrentHashMap<String, MutableSet<String>>() // sessionId -> set of toolNames
+
+    /** [FIX-261111-02] Whether [map] holds [toolName] for [sessionId], without creating an entry. */
+    private fun has(map: java.util.concurrent.ConcurrentHashMap<String, MutableSet<String>>, sessionId: String, toolName: String) =
+        map[sessionId]?.contains(toolName) == true
+
+    /** [FIX-261111-02] Record [toolName] for [sessionId], atomically with [forget]. */
+    private fun record(map: java.util.concurrent.ConcurrentHashMap<String, MutableSet<String>>, sessionId: String, toolName: String) {
+        map.compute(sessionId) { _, set -> (set ?: java.util.concurrent.ConcurrentHashMap.newKeySet()).apply { add(toolName) } }
+    }
+
+    /** [FIX-261111-02] Drop [toolName] from every session in [map]; an emptied session's entry goes too. */
+    private fun forget(map: java.util.concurrent.ConcurrentHashMap<String, MutableSet<String>>, toolName: String) {
+        for (sid in map.keys) {
+            map.computeIfPresent(sid) { _, set -> set.remove(toolName); if (set.isEmpty()) null else set }
+        }
+    }
 
     /** Active permission request waiting for user response. */
     private val _pendingRequest = MutableStateFlow<PermissionRequest?>(null)
@@ -336,15 +358,28 @@ object OffloadPermissionManager {
     }
 
     /**
+     * [PAR-261102-03] How long a missing notification permission is waited for
+     * after asking, and how often it is looked at. Long enough for a trip to
+     * the system's settings page, which reports nothing back to the app.
+     */
+    const val NOTIF_PERMISSION_WAIT_MS: Long = 60_000L
+    const val NOTIF_PERMISSION_POLL_MS: Long = 2_000L
+
+    /** Only the grant propagation race: see [pollForGrantRace]. */
+    const val GRANT_RACE_WAIT_MS: Long = 5_000L
+    const val GRANT_RACE_POLL_MS: Long = 500L
+
+    /**
      * Poll [check] every [intervalMs] for up to [timeoutMs] after a DENIED
      * result from [requestAndroidPermission]. Catches the "grant propagation
      * race" — the system dialog returned before the PackageManager fully
-     * committed the grant, or the user was still mid-tap when DENIED fired.
+     * committed the grant, or the user was still mid-tap when DENIED fired —
+     * and, at the default length, a grant made in system settings.
      */
     suspend fun pollForPermissionGrant(
         check: () -> Boolean,
-        timeoutMs: Long = 5_000L,
-        intervalMs: Long = 500L,
+        timeoutMs: Long = NOTIF_PERMISSION_WAIT_MS,
+        intervalMs: Long = NOTIF_PERMISSION_POLL_MS,
     ): Boolean {
         val granted = withTimeoutOrNull(timeoutMs) {
             while (true) {
@@ -355,6 +390,15 @@ object OffloadPermissionManager {
         }
         return granted == true
     }
+
+    /**
+     * The short poll, for a caller holding a person's action open: a microphone
+     * tap or a tool call for contacts, location, photos or calendar. After a
+     * real refusal they go straight to the settings gate, and the long wait
+     * would show that person 60 s of nothing first.
+     */
+    suspend fun pollForGrantRace(check: () -> Boolean): Boolean =
+        pollForPermissionGrant(check, GRANT_RACE_WAIT_MS, GRANT_RACE_POLL_MS)
 
     /**
      * Called from UI after the in-app "go to settings" dialog for [request]
@@ -388,6 +432,13 @@ object OffloadPermissionManager {
         return p.getBoolean(permission, false)
     }
 
+    /**
+     * [PAR-261102-03] `shouldShowRequestPermissionRationale`, which needs an
+     * Activity. MainActivity sets it; false with none, as the system answers
+     * when there is nothing to explain.
+     */
+    @Volatile var rationaleProbe: ((String) -> Boolean)? = null
+
     fun markPermissionAsked(context: Context, permission: String) {
         context.getSharedPreferences("offload_permissions_asked", Context.MODE_PRIVATE)
             .edit().putBoolean(permission, true).apply()
@@ -409,16 +460,28 @@ object OffloadPermissionManager {
         }
     }
 
+    /**
+     * [FIX-261111-02] A level change also drops the tool's session grants and
+     * denials in every session (ref OpenMinis/OpenMinis#540): the choice the
+     * user just made in Settings applies at once, instead of a stale "allowed
+     * in this session" outliving a downgrade, or a stale "denied in this
+     * session" outliving a reset.
+     */
     fun setLevel(toolName: String, level: PermissionLevel) {
         prefs.edit().putString("level_$toolName", level.name).apply()
+        forget(sessionGrants, toolName)
+        forget(sessionDenials, toolName)
     }
 
+    /** Reset every tool to its default level, and drop every session grant and denial. */
     fun resetAll() {
         val editor = prefs.edit()
         for (tool in toolRegistry) {
             editor.remove("level_${tool.toolName}")
         }
         editor.apply()
+        sessionGrants.clear()
+        sessionDenials.clear()
     }
 
     /**
@@ -432,42 +495,111 @@ object OffloadPermissionManager {
      *                    prompts for this tool until session ends.
      *   ALLOW_ONCE     — grant just this call; next call re-prompts.
      *   DENY_SESSION   — deny + remember the deny so the agent can't
-     *                    keep nagging. Cleared with the session.
+     *                    keep nagging. Cleared with the session. Only the
+     *                    explicit "Deny in this session" button sends it.
+     *   DENY_ONCE      — [FIX-261111-02, #540] deny just this call and
+     *                    remember nothing; the next call asks again. What a
+     *                    dismissed dialog (tap outside, Back) answers: a
+     *                    dismissal is not a decision about the session.
      */
-    enum class Response { ALLOW_SESSION, ALLOW_ONCE, DENY_SESSION }
+    enum class Response { ALLOW_SESSION, ALLOW_ONCE, DENY_SESSION, DENY_ONCE }
+
+    /**
+     * [FEAT-261111-01] Why a call was refused, as carried in the
+     * PERMISSION_DENIED reply's additive `error.reason` field
+     * (ref OpenMinis/OpenMinis#515). [wire] is the JSON value.
+     */
+    enum class DenyReason(val wire: String) {
+        /** Settings → Permissions has the tool at Not Allowed. */
+        LEVEL_NOT_ALLOWED("level_not_allowed"),
+        /** An earlier "Deny in this session" for this session. */
+        DENIED_BY_SESSION_CACHE("denied_by_session_cache"),
+        /** The user refused in the dialog just shown. */
+        DIALOG_DENIED("dialog_denied"),
+        /** The dialog was shown but not answered within [DECISION_TIMEOUT_MS]. */
+        TIMEOUT("timeout"),
+        /** Another dialog held the screen for all of [DECISION_TIMEOUT_MS]. */
+        NO_TURN("no_turn"),
+    }
+
+    /**
+     * [FEAT-261111-01] The outcome of [checkPermissionDetailed]. [source]
+     * names what decided, for the log (`bypass`, `level_not_allowed`,
+     * `session_grant`, `denied_by_session_cache`, `dialog:<Response>`,
+     * `timeout`, `no_turn`); [reason] is set exactly when [allowed] is false.
+     */
+    data class Decision(val allowed: Boolean, val source: String, val reason: DenyReason? = null) {
+        companion object {
+            fun allow(source: String) = Decision(true, source)
+            fun deny(reason: DenyReason, source: String = reason.wire) = Decision(false, source, reason)
+        }
+    }
 
     /**
      * Check permission for a tool in the given session.
      * For ASK_ONCE, suspends until user responds via the dialog.
-     * Returns true if allowed.
+     * Returns true if allowed. See [checkPermissionDetailed] for the reason.
      */
-    suspend fun checkPermission(toolName: String, toolTitle: String, sessionId: String): Boolean {
+    suspend fun checkPermission(toolName: String, toolTitle: String, sessionId: String): Boolean =
+        checkPermissionDetailed(toolName, toolTitle, sessionId).allowed
+
+    /**
+     * [FEAT-261111-01] [checkPermission] with the reason, and the one place
+     * every gate decision is logged: one INFO line per call, except BYPASS,
+     * which is every call of an unrestricted tool and would only add noise.
+     */
+    suspend fun checkPermissionDetailed(toolName: String, toolTitle: String, sessionId: String): Decision {
         val level = getLevel(toolName)
+        if (level == PermissionLevel.BYPASS) return Decision.allow("bypass")
+        val decision = decide(toolName, toolTitle, sessionId, level)
+        runCatching {
+            com.openminis.app.logging.AppLogger.info(
+                TAG,
+                "decision tool=$toolName sid=${sessionId.take(8)} level=$level " +
+                    "allowed=${decision.allowed} source=${decision.source}",
+            )
+        }
+        return decision
+    }
+
+    /** Only for tests: sessions with any grant or denial entry (no empty-entry leak). */
+    internal fun sessionEntryCountForTest(): Int = sessionGrants.size + sessionDenials.size
+
+    /** Only for tests: record a grant (or a denial) as the dialog would. */
+    internal fun recordForTest(sessionId: String, toolName: String, deny: Boolean = false) =
+        record(if (deny) sessionDenials else sessionGrants, sessionId, toolName)
+
+    /** Only for tests: lets a test hold the dialog turn to reach [DenyReason.NO_TURN]. */
+    internal val permissionDialogTurnForTest: Mutex get() = permissionDialogTurn
+
+    private suspend fun decide(
+        toolName: String,
+        toolTitle: String,
+        sessionId: String,
+        level: PermissionLevel,
+    ): Decision {
         return when (level) {
-            PermissionLevel.BYPASS -> true
-            PermissionLevel.NOT_ALLOWED -> false
+            PermissionLevel.BYPASS -> Decision.allow("bypass")
+            PermissionLevel.NOT_ALLOWED -> Decision.deny(DenyReason.LEVEL_NOT_ALLOWED)
             PermissionLevel.ASK_ONCE -> {
                 // T338: a prior "Deny in this session" short-circuits
                 // before any grants check or dialog so the agent can't
                 // spam the user.
-                val denials = sessionDenials.getOrPut(sessionId) { mutableSetOf() }
-                if (toolName in denials) return false
-
-                val grants = sessionGrants.getOrPut(sessionId) { mutableSetOf() }
-                if (toolName in grants) return true
+                if (has(sessionDenials, sessionId, toolName)) return Decision.deny(DenyReason.DENIED_BY_SESSION_CACHE)
+                if (has(sessionGrants, sessionId, toolName)) return Decision.allow("session_grant")
 
                 // Show dialog and wait for response.
                 val info = toolRegistry.find { it.toolName == toolName }
                 if (!lockWithin(permissionDialogTurn)) {
                     timedOut("permission dialog for '$toolName': no turn")
-                    return false
+                    return Decision.deny(DenyReason.NO_TURN)
                 }
                 // The answer is recorded before the turn is released, so a queued
                 // call for the same tool sees it instead of showing a second dialog.
                 try {
                     // A dialog answered while this call queued may already have decided for it.
-                    if (toolName in denials) return false
-                    if (toolName in grants) return true
+                    if (has(sessionDenials, sessionId, toolName)) return Decision.deny(DenyReason.DENIED_BY_SESSION_CACHE)
+                    if (has(sessionGrants, sessionId, toolName)) return Decision.allow("session_grant")
                     val response = withTimeoutOrNull(DECISION_TIMEOUT_MS) {
                         suspendCancellableCoroutine<Response> { cont ->
                             pendingContinuation = cont
@@ -486,17 +618,20 @@ object OffloadPermissionManager {
                     when (response) {
                         null -> {
                             timedOut("permission dialog for '$toolName': not answered")
-                            false
+                            Decision.deny(DenyReason.TIMEOUT)
                         }
                         Response.ALLOW_SESSION -> {
-                            grants.add(toolName)
-                            true
+                            record(sessionGrants, sessionId, toolName)
+                            Decision.allow("dialog:$response")
                         }
-                        Response.ALLOW_ONCE -> true  // no caching; next call re-prompts
+                        // no caching; next call re-prompts
+                        Response.ALLOW_ONCE -> Decision.allow("dialog:$response")
                         Response.DENY_SESSION -> {
-                            denials.add(toolName)
-                            false
+                            record(sessionDenials, sessionId, toolName)
+                            Decision.deny(DenyReason.DIALOG_DENIED, "dialog:$response")
                         }
+                        // Nothing recorded: the next call shows the dialog again.
+                        Response.DENY_ONCE -> Decision.deny(DenyReason.DIALOG_DENIED, "dialog:$response")
                     }
                 } finally {
                     permissionDialogTurn.unlock()
@@ -512,7 +647,11 @@ object OffloadPermissionManager {
         pendingContinuation = null
     }
 
-    /** Clear session grants AND denials (call when a session ends). */
+    /**
+     * Clear session grants AND denials. [FIX-261111-02] Called by
+     * SessionDeleter.deleteTree for every deleted session. Not on view-model
+     * release: that is not the end of the session.
+     */
     fun clearSessionGrants(sessionId: String) {
         sessionGrants.remove(sessionId)
         sessionDenials.remove(sessionId)

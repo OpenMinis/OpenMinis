@@ -1,5 +1,6 @@
 package com.openminis.app.ui.chat
 
+import com.openminis.app.ui.util.expandToggleClickable
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -44,6 +45,8 @@ import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.PriorityHigh
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.HourglassTop
+import androidx.compose.material.icons.filled.PauseCircle
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.outlined.StopCircle
@@ -421,6 +424,10 @@ internal fun helperControlSummaryText(block: AssistantBlock, string: (id: Int, c
             else string(R.string.agent_control_resumed, null)
         HelperRunner.SubAgentCall.STEER -> string(R.string.agent_control_steered, null)
         HelperRunner.SubAgentCall.CANCEL -> string(R.string.agent_control_stopped, null)
+        // [FEAT-261028-04] The added minutes when it went through.
+        HelperRunner.SubAgentCall.EXTEND ->
+            if (count != null) string(R.string.agent_control_extended_n, count)
+            else string(R.string.agent_control_extend_asked, null)
         else -> string(R.string.agent_control_generic, null)
     }
 }
@@ -1092,6 +1099,8 @@ internal fun HelperDetailContent(block: AssistantBlock) {
                 val label = when (kind) {
                     "progress" -> stringResource(R.string.agent_detail_interaction_progress)
                     "finished" -> stringResource(R.string.agent_detail_interaction_final)
+                    "expiring" -> stringResource(R.string.agent_detail_interaction_expiring)
+                    "interrupted" -> stringResource(R.string.agent_detail_interaction_interrupted)
                     else -> kind
                 }
                 add(Triple(stringResource(R.string.agent_detail_interaction), label, false))
@@ -1195,10 +1204,14 @@ internal fun HelperDetailContent(block: AssistantBlock) {
         latestImagePath?.let { path ->
             val bmp = remember(path) { DisplayBitmapLimits.decodeFileBounded(path) }
             if (bmp != null) {
+                // [FEAT-261114-03] Tap to view the screenshot full size.
+                val zoom = rememberToolImageZoom()
+                val zoomLabel = stringResource(R.string.webpreview_open_fullscreen)
                 AgentDetailCard(title = stringResource(R.string.agent_detail_latest_screenshot), icon = toolIconFor("read_image")) {
                     Image(
                         bitmap = bmp.asImageBitmap(), contentDescription = null, contentScale = ContentScale.FillWidth,
-                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).border(0.5.dp, ChatColors.separator.copy(alpha = 0.5f), RoundedCornerShape(6.dp)),
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).border(0.5.dp, ChatColors.separator.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
+                            .clickable(onClickLabel = zoomLabel) { zoom.open(ToolDetailImageZoom.fileItem(path)) },
                     )
                 }
             }
@@ -1249,7 +1262,8 @@ internal fun HelperDetailContent(block: AssistantBlock) {
  *  the JSON dialect [parseHelperBlock] already reads — so tapping a callback
  *  card opens the very same detail as the agent block. */
 internal fun AgentCallback.syntheticBlock(): AssistantBlock {
-    val finished = kind == AgentCallback.Kind.FINISHED
+    // [FEAT-261028-04] An interrupted run is an ending, not a live report.
+    val finished = !isLiveReport
     // [T-android-no-deliverable] The callback envelope carries the run's own
     // body; an empty one means the agent handed nothing over.
     val status = if (!finished) "running"
@@ -1266,6 +1280,9 @@ internal fun AgentCallback.syntheticBlock(): AssistantBlock {
     tool?.let { o.put("tool", it) }
     activity?.let { o.put("activity", it) }
     summary?.let { o.put("summary", "Summary: $it") }
+    // [FEAT-261028-04] The time warning's own facts, for the sheet.
+    timeLeft?.let { o.put("time_left", it) }
+    maxMinutes?.let { o.put("max_minutes", it) }
     o.put(if (finished) "result" else "last_message", body)
     if (finished) o.put("delivered_as", "new turn in this conversation")
     return AssistantBlock(
@@ -1296,7 +1313,14 @@ internal fun AgentCallback.syntheticBlock(): AssistantBlock {
 /** Compact, left-aligned card for an <agent_callback> message that has no
  *  delegate block in the transcript (a scheduled child-of-current run). */
 @Composable
-internal fun AgentCallbackCard(callback: AgentCallback, onTap: () -> Unit, modifier: Modifier = Modifier) {
+internal fun AgentCallbackCard(
+    callback: AgentCallback,
+    onTap: () -> Unit,
+    modifier: Modifier = Modifier,
+    /** [PAR-261117-01] Non-null on the newest report of a folded run: "N earlier" / "Hide earlier". */
+    fold: ProgressFoldRules.Fold? = null,
+    onToggleFold: () -> Unit = {},
+) {
     // [T-android-subagent-callback-card-metrics] Sized and composed like iOS
     // AgentCallbackCellView (cardHeight 56, rowHeight 64): a 30pt status
     // circle, ONE headline line "<kind> · <title>" at 14 semibold, ONE subline
@@ -1306,21 +1330,28 @@ internal fun AgentCallbackCard(callback: AgentCallback, onTap: () -> Unit, modif
     // read as a taller component with loose line spacing next to the pill
     // above it.
     val helperAccent = helperAccent()
-    val finished = callback.kind == AgentCallback.Kind.FINISHED
+    val finished = !callback.isLiveReport
     val accent = when (callback.status) {
         "running" -> helperAccent
         "done" -> HelperStatusGreen
-        "cancelled", "timeout" -> Color(0xFFFFCC00)
+        "cancelled", "timeout", "interrupted" -> Color(0xFFFFCC00)
         else -> HelperStatusRed
     }
     val icon = when {
+        callback.kind == AgentCallback.Kind.EXPIRING -> Icons.Default.HourglassTop
+        callback.kind == AgentCallback.Kind.INTERRUPTED -> Icons.Default.PauseCircle
         !finished -> Icons.Default.Sync
         callback.status == "done" -> Icons.Default.CheckCircle
         callback.status == "cancelled" -> Icons.Default.Cancel
         callback.status == "timeout" -> Icons.Default.Schedule
         else -> Icons.Default.Warning
     }
-    val kindLabel = stringResource(if (finished) R.string.agent_callback_result else R.string.agent_callback_progress)
+    val kindLabel = stringResource(when (callback.kind) {
+        AgentCallback.Kind.FINISHED -> R.string.agent_callback_result
+        AgentCallback.Kind.PROGRESS -> R.string.agent_callback_progress
+        AgentCallback.Kind.EXPIRING -> R.string.agent_callback_expiring
+        AgentCallback.Kind.INTERRUPTED -> R.string.agent_callback_interrupted
+    })
     val headline = if (callback.title.isEmpty()) kindLabel else "$kindLabel · ${callback.title}"
     val turnLabel = callback.turn?.takeIf { it > 0 }?.let { stringResource(R.string.agent_callback_turn, it) }
     val subline = buildList {
@@ -1360,6 +1391,22 @@ internal fun AgentCallbackCard(callback: AgentCallback, onTap: () -> Unit, modif
             )
             Text(subline, fontSize = 12.sp, lineHeight = 15.sp, color = ChatColors.secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
+        if (fold != null) {
+            // [PAR-261117-01] Inside the card, so its 56dp height stays.
+            val spoken = if (fold.expanded) stringResource(R.string.agent_progress_hide_earlier_spoken)
+            else stringResource(R.string.agent_progress_show_earlier_spoken, fold.earlier)
+            Text(
+                if (fold.expanded) stringResource(R.string.agent_progress_hide_earlier)
+                else stringResource(R.string.agent_progress_n_earlier, fold.earlier),
+                fontSize = 12.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium, color = helperAccent, maxLines = 1,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(helperAccent.copy(alpha = 0.12f))
+                    // An expansion toggle: no ripple, as every fold header in the list.
+                    .expandToggleClickable(onClickLabel = spoken, role = androidx.compose.ui.semantics.Role.Button, pressedShape = CircleShape, onClick = onToggleFold)
+                    .padding(horizontal = 9.dp, vertical = 5.dp),
+            )
+        }
         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = ChatColors.tertiaryText, modifier = Modifier.size(16.dp))
     }
 }
@@ -1374,9 +1421,48 @@ internal fun AgentCallbackCard(callback: AgentCallback, onTap: () -> Unit, modif
  * glyph while the child is processing. Replaces the half-sheet (easy to
  * dismiss by accident, hard to scroll).
  */
+/**
+ * [FIX-261116-B-Android] What a tapped link does on a sub agent's transcript
+ * page. The page set no link handler at all, so a file link the agent wrote
+ * ("saved to [report.md](minis://workspace/report.md)") did nothing here
+ * while the same link worked in the main chat.
+ *
+ * [filesSessionId] is the chat whose folders the sub agent works in - its
+ * PARENT's (see ChatViewModel.fsSessionId) - read at the tap. Files open in
+ * the file preview page and folders in the Files page; the main chat's own
+ * sheets (image gallery, video, immersive HTML) live in ChatScreen and are
+ * not repeated here.
+ */
+internal fun agentTranscriptLinkHandler(
+    context: android.content.Context,
+    filesSessionId: () -> String,
+    onPreviewFile: (sessionId: String, item: com.openminis.app.ui.sandbox.FileItem) -> Unit,
+    onBrowseFolder: (sessionId: String, linuxPath: String) -> Unit,
+): (String) -> Unit = { url ->
+    val owner = filesSessionId()
+    when (val action = ChatLinkResolver.resolve(url, owner, context)) {
+        is ChatLinkAction.DeepLink -> ChatLinkResolver.dispatchDeepLink(context, url)
+        is ChatLinkAction.SandboxFile -> onPreviewFile(owner, action.item)
+        is ChatLinkAction.SandboxFolder -> onBrowseFolder(owner, action.linuxPath)
+        is ChatLinkAction.ExternalApp ->
+            com.openminis.app.ui.browser.BrowserExternalSchemeHandler.handle(
+                context, action.url,
+                com.openminis.app.ui.browser.BrowserExternalSchemeHandler.Origin.USER_INITIATED,
+            )
+        is ChatLinkAction.Web -> com.openminis.app.ui.components.openExternalUrl(context, action.url)
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AgentTranscriptScreen(sessionId: String, onBack: () -> Unit) {
+fun AgentTranscriptScreen(
+    sessionId: String,
+    onBack: () -> Unit,
+    /** [FIX-261116-B-Android] A tapped file link: the file preview page. */
+    onPreviewFile: (sessionId: String, item: com.openminis.app.ui.sandbox.FileItem) -> Unit = { _, _ -> },
+    /** [FIX-261116-B-Android] A tapped folder link: the Files page of the chat that owns the folder. */
+    onBrowseFolder: (sessionId: String, linuxPath: String) -> Unit = { _, _ -> },
+) {
     val context = LocalContext.current
     // [T-android-vm-store-child-tag-survives-evict] This screen only ever shows a
     // sub agent: re-acquire in the CHILD pool, never the NORMAL default.
@@ -1403,8 +1489,29 @@ fun AgentTranscriptScreen(sessionId: String, onBack: () -> Unit) {
     // survives the list disposing the card.
     var callbackDetailBlock by remember { mutableStateOf<AssistantBlock?>(null) }
 
+    // [FIX-261116-B-Android] The chat whose folders this sub agent's links and
+    // pictures resolve in: its parent's. A view model loaded only to show a
+    // finished run (after a restart) has no helperConfig, so the parent comes
+    // from the session row; until it is read the child's own id stands in.
+    var parentFromDb by remember(sessionId) { mutableStateOf<String?>(null) }
+    LaunchedEffect(sessionId) {
+        if (vm.helperConfig?.parentSessionId == null) {
+            parentFromDb = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    com.openminis.app.data.db.AppDatabase.getInstance(context).chatDao().getSession(sessionId)?.parentSessionId
+                }.getOrNull()
+            }
+        }
+    }
+    val filesSessionId = vm.helperConfig?.parentSessionId ?: parentFromDb ?: sessionId
+    val currentFilesSessionId by androidx.compose.runtime.rememberUpdatedState(filesSessionId)
+    val linkHandler = remember(vm) {
+        agentTranscriptLinkHandler(context, { currentFilesSessionId }, onPreviewFile, onBrowseFolder)
+    }
+
     androidx.compose.runtime.CompositionLocalProvider(
-        LocalMarkdownSessionId provides (vm.helperConfig?.parentSessionId ?: sessionId),
+        LocalMarkdownSessionId provides filesSessionId,
+        LocalMarkdownUrlClickHandler provides linkHandler,
         // [T-android-usage-capsule-blank-tap] Same blank-tap reveal as the main
         // chat — the transcript renders the same text blocks, so without this
         // the capsule would be discoverable on one screen and not the other.
@@ -1556,7 +1663,7 @@ internal fun HelperTranscript(
     ) {
         items(items.asReversed(), key = { it.key }, contentType = { it.contentType }) { item ->
             when (item) {
-                is FlatChatItem.UserBubble -> UserMessageBubble(message = item.message, precededByUser = item.precededByUser, onRetry = null, onEdit = null, onDeleteFromHere = null)
+                is FlatChatItem.UserBubble -> UserMessageBubble(message = item.message, precededByUser = item.precededByUser, replyBlankDp = item.replyBlankDp, onRetry = null, onEdit = null, onDeleteFromHere = null)
                 is FlatChatItem.AgentCallbackCard -> AgentCallbackCard(item.callback, onTap = { onOpenCallback(item.callback) })
                 // [T-android-scheduled-task-card] Same card in the read-only
                 // transcript: a scheduled task can fire into a child session.

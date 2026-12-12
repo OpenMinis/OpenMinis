@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261121-07] The Trash for files the assistant deletes in a protected
+     folder: the dialog's extra wording, Settings > Storage > Trash, the page
+     that lists what is in it, and the confirmation for the `trash` command. -->
+<resources>
+    <string name="file_trash_title_cannot">Nu se poate muta în Coșul de gunoi</string>
+    <string name="file_trash_consequence_cannot">Aceste fișiere nu pot fi puse în Coșul de gunoi (nu au loc, depășesc limitele, sunt legături fizice sau copierea a eșuat). Dacă permiți, vor fi șterse definitiv.</string>
+    <string name="file_trash_consequence_trash">Fișierele permise merg în Coșul de gunoi și sunt păstrate %1$s.</string>
+    <string name="file_trash_consequence_cross">Acest dosar este în afara stocării proprii a aplicației: fișierele sunt copiate în Coșul de gunoi, ceea ce poate dura puțin.</string>
+    <string name="file_trash_move">Mută în Coșul de gunoi</string>
+    <string name="file_trash_delete_permanently">Șterge definitiv</string>
+    <plurals name="file_trash_days">
+        <item quantity="one">%d zi</item>
+        <item quantity="few">%d zile</item>
+        <item quantity="other">%d de zile</item>
+    </plurals>
+    <plurals name="file_trash_items">
+        <item quantity="one">%d element</item>
+        <item quantity="few">%d elemente</item>
+        <item quantity="other">%d de elemente</item>
+    </plurals>
+    <string name="file_trash_header">Coș de gunoi</string>
+    <string name="file_trash_keep_for">Păstrează timp de</string>
+    <string name="file_trash_size_limit">Limită de dimensiune</string>
+    <string name="file_trash_no_limit">Fără limită</string>
+    <string name="file_trash_in_trash">În Coșul de gunoi</string>
+    <string name="file_trash_empty_state">Gol</string>
+    <string name="file_trash_items_size">%1$s · %2$s</string>
+    <string name="file_trash_empty_button">Golește Coșul de gunoi</string>
+    <string name="file_trash_any_size">orice dimensiune</string>
+    <string name="file_trash_footer">Când este activat, fișierele pe care asistentul le șterge într-un dosar protejat sunt mutate aici după ce permiți ștergerea și sunt eliminate definitiv după timpul de mai sus sau când Coșul de gunoi depășește limita de dimensiune. Fișierele dintr-un dosar extern sunt copiate în stocarea proprie a aplicației, ceea ce necesită timp și spațiu; limita de dimensiune se aplică și lor, iar un singur fișier mai mare de %1$s nu este copiat - ești întrebat atunci dacă vrei să-l ștergi definitiv. Coșul de gunoi există doar pe acest dispozitiv și nu face parte din copiile de rezervă.</string>
+    <string name="file_trash_turn_off_title">Dezactivezi Coșul de gunoi?</string>
+    <string name="file_trash_turn_off_message">Coșul de gunoi conține %1$s. Ștergerile noi nu vor mai fi păstrate.</string>
+    <string name="file_trash_turn_off_keep">Păstrează fișierele până expiră</string>
+    <string name="file_trash_turn_off_empty">Golește acum Coșul de gunoi</string>
+    <string name="file_trash_empty_title">Golești Coșul de gunoi?</string>
+    <string name="file_trash_empty_message">%1$s vor fi șterse definitiv. Această acțiune nu poate fi anulată.</string>
+    <string name="file_trash_group_time">Oră</string>
+    <string name="file_trash_group_asker">Cerut de</string>
+    <string name="file_trash_group_folder">Dosar</string>
+    <string name="file_trash_deleted_files">Fișiere șterse</string>
+    <string name="file_trash_is_empty">Coșul de gunoi este gol.</string>
+    <string name="file_trash_ended_chat">O conversație încheiată</string>
+    <string name="file_trash_unknown">Necunoscut</string>
+    <string name="file_trash_batch_title">Ștergere</string>
+    <string name="file_trash_files">Fișiere</string>
+    <plurals name="file_trash_orphans">
+        <item quantity="one">%d fișier fără înregistrare (păstrat până expiră)</item>
+        <item quantity="few">%d fișiere fără înregistrare (păstrate până expiră)</item>
+        <item quantity="other">%d de fișiere fără înregistrare (păstrate până expiră)</item>
+    </plurals>
+    <string name="file_trash_incomplete">Nu tot ce a șters această comandă este aici: unele fișiere nu au putut fi păstrate.</string>
+    <string name="file_trash_restore">Restaurează</string>
+    <string name="file_trash_restore_all">Restaurează tot</string>
+    <string name="file_trash_restore_to_shared">Restaurează în dosarul partajat</string>
+    <string name="file_trash_batch_footer">Restaurează pune fișierele înapoi unde au fost. Un fișier al cărui nume este din nou ocupat revine cu un nume nou; nimic nu este înlocuit. Restaurează în dosarul partajat le pune în /var/minis/shared/Restored from Trash.</string>
+    <string name="file_trash_delete_title">Ștergi definitiv?</string>
+    <string name="file_trash_cannot_undo">Această acțiune nu poate fi anulată.</string>
+    <plurals name="file_trash_restored">
+        <item quantity="one">%d element restaurat.</item>
+        <item quantity="few">%d elemente restaurate.</item>
+        <item quantity="other">%d de elemente restaurate.</item>
+    </plurals>
+    <plurals name="file_trash_restored_renamed">
+        <item quantity="one">%d a primit un nume nou deoarece numele original este ocupat.</item>
+        <item quantity="few">%d au primit un nume nou deoarece numele originale sunt ocupate.</item>
+        <item quantity="other">%d de elemente au primit un nume nou deoarece numele originale sunt ocupate.</item>
+    </plurals>
+    <plurals name="file_trash_restore_failed">
+        <item quantity="one">%d nu a putut fi restaurat: dosarul de origine nu mai există sau nu are loc. Folosește Restaurează în dosarul partajat.</item>
+        <item quantity="few">%d nu au putut fi restaurate: dosarele de origine nu mai există sau nu au loc. Folosește Restaurează în dosarul partajat.</item>
+        <item quantity="other">%d de elemente nu au putut fi restaurate: dosarele de origine nu mai există sau nu au loc. Folosește Restaurează în dosarul partajat.</item>
+    </plurals>
+    <!-- [FEAT-261121-08] The offer to turn the Trash on, and a long copy's progress. -->
+    <string name="file_trash_turn_on_allow">Activează Coșul de gunoi și permite</string>
+    <string name="file_trash_suggest_caption">Fișierele șterse sunt păstrate %1$s și pot fi restaurate din Setări › Stocare › Coș de gunoi.</string>
+    <string name="file_trash_allow_without">Permite o dată fără Coșul de gunoi</string>
+    <string name="file_trash_dont_suggest">Nu mai sugera Coșul de gunoi</string>
+    <string name="file_trash_now_on">Coșul de gunoi este activat. Gestionează-l din Setări › Stocare › Coș de gunoi.</string>
+    <string name="file_trash_moving">Se mută în Coșul de gunoi</string>
+    <string name="file_trash_progress_now">%1$d gata · %2$s · acum %3$s (%4$s din %5$s)</string>
+    <string name="file_trash_progress">%1$d gata · %2$s</string>
+    <string name="file_trash_cli_title">Ștergi din Coșul de gunoi?</string>
+    <string name="file_trash_cli_message">Asistentul a cerut ștergerea definitivă a %1$s (%2$s) din Coșul de gunoi. Această acțiune nu poate fi anulată.</string>
+</resources>

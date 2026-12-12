@@ -134,6 +134,11 @@ struct ContentView: View {
     // aggregates when a badge flips. Row-level observation alone would only
     // refresh the rows, not the header pass.
     @ObservedObject var sidebarBadgeStore = SessionBadgeStore.shared
+    /// [FEAT-261026-20] Same reason: the folded group header's "waiting for
+    /// your answer" flag is aggregated in sidebarGroups.
+    @ObservedObject var sidebarUserAskIndex = UserAskPendingIndex.shared
+    /// [FEAT-261024-04] The Unread section's snapshot, settings and fold.
+    @ObservedObject var unreadSection = UnreadSectionModel.shared
     @ObservedObject var sidebarConcurrencyManager = SessionConcurrencyManager.shared
     /// [T-sidebar-subagent-running] Is this conversation busy, by the same
     /// rule the composer uses (`AIChatView.isBusy`)?
@@ -223,6 +228,9 @@ struct ContentView: View {
     /// correction is needed at all; never drives layout, so the per-frame writes
     /// cost nothing but a dictionary store.
     @State var folderHeaderTopY: [String: CGFloat] = [:]
+    /// [FIX-261107-10] iOS 16: the same positions, in a box that publishes
+    /// nothing (see IOS16ListGuards). iOS 17+ keeps using folderHeaderTopY.
+    @State var folderGeometryBox = FolderGeometryBox()
     /// The list's visible BOTTOM edge in global coords, the lower bound of the
     /// "still on screen" test. Paired with `folderMiniBarTopY` (the top edge).
     @State var folderListBottomY: CGFloat = 0
@@ -272,8 +280,7 @@ struct ContentView: View {
     @State var sessionRowLookupMemo = SessionRowLookupMemo()
     /// Soul name shown as the sidebar title. Sourced from SOUL.md, falls
     /// back to "Minis". Refreshed whenever SoulStore posts .soulMdChanged.
-    @State var soulName: String = SoulStore.cachedMetadata.name.isEmpty
-        ? "Minis" : SoulStore.cachedMetadata.name
+    @State var soulName: String = SoulDiag.nameForUI("ContentView.init")
     /// Subtitle state shown under the "Minis" sidebar title. nil hides the
     /// row; otherwise it renders as small capsules per type or a single
     /// status string. Refreshed by a 5s timer.
@@ -364,8 +371,35 @@ struct ContentView: View {
     @State var sessionRefreshCooldownDeadline: Date?
     /// Whether the initial session load has completed (prevents showing the list before we decide to auto-navigate).
     @State var didInitialLoad = false
-    /// Controls sidebar visibility on iPad (automatic handles iPhone collapse).
-    @State var columnVisibility: NavigationSplitViewVisibility = .automatic
+    /// [UI-261025-04] Sidebar visibility in two columns, persisted: both
+    /// columns unless the user hid the list with the sidebar button. Was
+    /// `.automatic` in @State, so every rebuild of the split view - and the
+    /// system's own choice for the window shape - could drop to one column.
+    @AppStorage("splitColumnVisibility") var storedColumnVisibility = "all"
+    /// [UI-261025-04] The layout (one or two columns) as it was when the app
+    /// went to the background, held until it is active again. In the
+    /// background the system lays the window out again for its app-switcher
+    /// snapshots, and a passing compact size class swapped the split view
+    /// for the stack and back - the list column collapsed on return.
+    @State var heldWideLayout: Bool?
+    /// [FIX-261107-20] Bumped when a layout swap that was held back for a
+    /// presented screen may now go ahead; `body` reads it so it is evaluated
+    /// again. See `wideLayoutHeldForPresentation(_:)`.
+    @State var presentationLayoutRecheck = 0
+    /// [UI-261025-04] The list column's width in two columns, as the user
+    /// last dragged it (SidebarResizeHandle); the live width while dragging.
+    @AppStorage("sidebarColumnWidth") var sidebarColumnWidth: Double = 380
+    @State var sidebarDragWidth: CGFloat?
+    /// [UI-261025-09] The list column sits beside the detail (not a drawer
+    /// over it, collapsed or hidden): only then the boundary line and grip.
+    @State var splitColumnsSideBySide = false
+    /// [FIX-261026-05] The list column is a drawer over the detail (portrait
+    /// iPad, iPhone Duo's inner screen when narrow): choosing a chat in it
+    /// closes it.
+    @State var splitListIsDrawer = false
+    /// [UI-261029-01] The same, read live, for the chat page in the detail
+    /// column: it does not raise the keyboard by itself over an open drawer.
+    @State var listDrawerPresence = ListDrawerPresence()
 
     /// Launch screen preference: 0=Auto, 1=Last Session, 2=New Chat.
     @AppStorage("launchScreen") private var launchScreen: Int = 0
@@ -419,8 +453,27 @@ struct ContentView: View {
     // [T-ios-crash-objectdestroy-fab-uaf] Same, for the draggable FABs.
     @State var fabActions = FABActionChannel()
 
+    /// [UI-261025-05] The one-column list's bars are in the system's vertical
+    /// bar (iPhone Duo; VerticalBarProbe), so read replies is a bar item there.
+    /// [FIX-261027-01] Also picks search / new chat: bar items in the vertical
+    /// bar, the floating buttons otherwise. Seeded from the scene's traits so
+    /// the first frame already shows the right ones - the probe reports one
+    /// run loop turn after the list is in a window, and an unseeded false
+    /// would show the floating buttons on iPhone Duo's outer screen for that
+    /// frame. On every other iPhone the seed and the probe are both false.
+    @State var homeUsesVerticalBar = VerticalBarProbe.sceneUsesVerticalBar()
+    /// [UI-261025-05] Whether read replies' controls exist (they come and go
+    /// with the floating capsule); flips only, not every playback change.
+    @ObservedObject var speechPresence = SpeechControlPresence.shared
+
     // Search
     @State var showSearchBar = false
+    /// [PERF-261030-01] The 0.6 s full refresh after popping back to the list
+    /// was skipped because a search was showing; run it when the search ends.
+    @State var outgoingRefreshDeferredForSearch = false
+    /// [PERF-261030-01] Whether the search field was first responder when a
+    /// chat was pushed from the search results: nil = no return pending.
+    @State var searchRefocusOnReturn: Bool?
     var isSearching: Bool { showSearchBar && !searchText.isEmpty }
     @State var searchText = ""
     /// Session IDs that matched the current search query (nil = no active filter).
@@ -440,6 +493,14 @@ struct ContentView: View {
     /// id → page count, default 1). Reset whenever a new result set arrives
     /// or search ends, so every search starts at the first page.
     @State var searchFolderPages: [String: Int] = [:]
+    /// [T-folder-pages] Pages shown per open folder in the normal list (folder
+    /// id → page count, default 1). Kept apart from `searchFolderPages` so a
+    /// search neither reads nor resets it; a folder drops its entry when it
+    /// collapses.
+    @State var folderPages: [String: Int] = [:]
+    /// [T-search-folder-collapse] Result folders the user folded during the
+    /// current search. Never saved; cleared by a new query or leaving search.
+    @State var searchCollapsedFolderIds: Set<String> = []
     @State var searchTask: Task<Void, Never>?
     /// [T-search-folder-expand] A search result set is on screen (not merely
     /// text in the field: whitespace-only input and the debounce window keep
@@ -449,10 +510,17 @@ struct ContentView: View {
     /// trailing space in the field does not stop the highlight.
     var searchQuery: String { searchText.trimmingCharacters(in: .whitespaces) }
 
-    /// Width threshold below which the layout collapses to single-column (iPhone-style).
-    private let compactThreshold: CGFloat = 700
-    /// Whether the device is an iPad (iPhones always use stack layout regardless of width).
-    private let isIPad = UIDevice.current.userInterfaceIdiom == .pad
+    /// [UI-261024-01] Two columns (list beside the chat) whenever the window
+    /// is regular width - iPad full and half screen, iPhone Duo's inner
+    /// screen, a wide Stage Manager window - and one column (a navigation
+    /// stack) when it is compact: an iPhone, iPhone Duo's outer screen, Slide
+    /// Over. Decided by the size class, not by the device idiom or a width
+    /// breakpoint, so the same window switches when it is folded, opened or
+    /// resized.
+    @Environment(\.horizontalSizeClass) private var layoutSizeClass
+    @Environment(\.layoutDirection) private var layoutDirection
+    /// Right-to-left layout - the FAB group's drag reads it (ContentView+FAB).
+    var layoutIsRightToLeft: Bool { layoutDirection == .rightToLeft }
     /// Whether the current window is wide enough for two-column layout.
     @State var isWideLayout = false
     /// Navigation path for stack (compact) layout.
@@ -563,7 +631,14 @@ struct ContentView: View {
 
     var body: some View {
         GeometryReader { geo in
-            let wide = isIPad && geo.size.width >= compactThreshold
+            // [FIX-261107-20] Rotating an iPhone Plus / Pro Max flips the size
+            // class, which swaps the split view for the stack. That rebuilds
+            // AIChatView, and with it the state behind a file preview (Quick
+            // Look, image viewer, text sheet) presented from the chat - the
+            // preview vanished and the chat came back. While such a screen is
+            // up, keep the layout it was opened on; swap once it is closed.
+            let _ = presentationLayoutRecheck
+            let wide = heldWideLayout ?? wideLayoutHeldForPresentation(layoutSizeClass == .regular)
             Group {
                 if wide {
                     splitLayout
@@ -573,19 +648,43 @@ struct ContentView: View {
             }
             .overlay(alignment: .top) {
                 if let toast = forceSyncToast {
-                    ForceSyncToastBanner(text: toast)
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                        .padding(.top, 8)
+                    UserAskBannerYield {
+                        ForceSyncToastBanner(text: toast)
+                    }
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .padding(.top, 8)
                 }
             }
             .animation(.easeInOut(duration: 0.25), value: forceSyncToast)
+            // [FIX-261019-30] A proxy / Tailscale that keeps failing.
+            .overlay(alignment: .top) { UserAskBannerYield { NetworkAlertBanner() } }
+            // [FEAT-261030-08] A user_ask waiting in a chat not on screen.
+            // Last, so it is on top; the two above step aside while it shows.
+            .overlay(alignment: .top) { UserAskBannerHost() }
+            // [INV-261110-02] iOS 16 PropertyList probe at the root (nothing on 17+).
+            .modifier(PlistProbeModifier(site: .root))
             .onChange(of: wide) { newWide in
                 isWideLayout = newWide
+                minis_crash_info_set_field("layout", newWide ? "split" : "stack")   // [INV-261110-02] H1
+                // [FIX-261025-15] One column -> two: the chat open on the
+                // stack becomes the detail column's selection.
+                if newWide { adoptStackSessionIntoSplit() }
+            }
+            // [UI-261024-01] Folding / opening iPhone Duo, rotating or
+            // resizing the window: the sizes read off the main thread (media
+            // caps in attachment layout) follow at once.
+            .onChange(of: geo.size) { _ in SceneMetrics.refresh() }
+            // [FIX-261107-20] A swap held for a presented screen: apply it once
+            // that screen is closed.
+            .task(id: layoutSizeClass == .regular) {
+                await waitForPresentationThenRecheckLayout(target: layoutSizeClass == .regular)
             }
             .onAppear {
                 isWideLayout = wide
+                minis_crash_info_set_field("layout", wide ? "split" : "stack")   // [INV-261110-02] H1
                 wireMenuActions()
                 wireFABActions()
+                configureFolderDropRouter()  // [FIX-261103-10]
             }
             // [T-storage-session-cache] Sessions deleted from Settings › Storage:
             // drop them from the list now and close the conversation if it is one
@@ -904,6 +1003,7 @@ struct ContentView: View {
             .presentationDetents([.medium, .large])
         }
         .modifier(FolderAlertsModifier(
+            onImportFiles: importFilesIntoFolder,
             folderToRename: $folderToRename,
             renameFolderText: $renameFolderText,
             renameFolderDesc: $renameFolderDesc,
@@ -914,7 +1014,7 @@ struct ContentView: View {
                 Task { @MainActor in
                     // Always pass desc (empty clears): the dialog is seeded with
                     // the stored value when it opens ([T-folder-rename-desc-wipe]),
-                    // so whatever is in the field on Rename is the user's
+                    // so whatever is in the field on Save is the user's
                     // intended state.
                     await ChatStore.shared.renameFolder(folder.id, name: name, desc: desc)
                     refreshSessionList()
@@ -1153,6 +1253,7 @@ struct ContentView: View {
                 return !Self.isNewSessionId(outgoing)
             }()
             if let outgoingId = previousSelectedSessionId, outgoingId != newValue {
+                discardEmptyNewChatIfLeft(draftId: outgoingId, incomingId: newValue)   // [INV-261108-02]
                 if let outgoingVm = ViewModelCache.shared.get(for: outgoingId) {
                     outgoingVm.setSuspendedForTransition(true)
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak outgoingVm] in
@@ -1161,6 +1262,9 @@ struct ContentView: View {
                 }
             }
             previousSelectedSessionId = newValue
+            IOS16TxnProbe.tag(.selection)   // [INV-261110-02] H2
+            // [T-folder-pages] Keep pages a reveal opened for the outgoing row.
+            commitRevealedFolderPages()
             if let sid = newValue {
                 SessionBadgeStore.shared.remove(.unread, for: sid)
                 AIChatViewModel.activeSessionId = sid
@@ -1214,6 +1318,8 @@ struct ContentView: View {
             }
         }
         .onChange(of: navigationPath) { _ in
+            // [PERF-261030-01] Remember the search field's focus on the way in.
+            noteSearchFocusForNavigation()
             // [T-crash-breadcrumbs] Navigation depth; back at the root the
             // current page is the home list (a chat page records its own).
             CrashBreadcrumbs.record("nav", detail: "depth=\(navigationPath.count)")
@@ -1274,6 +1380,9 @@ struct ContentView: View {
             let incomingStackId: String? = navigationPath.isEmpty ? nil : currentStackSessionId
             let outgoingStackId = previousStackSessionId
             previousStackSessionId = incomingStackId
+            if let outgoingId = outgoingStackId, outgoingId != incomingStackId {
+                discardEmptyNewChatIfLeft(draftId: outgoingId, incomingId: incomingStackId)   // [INV-261108-02]
+            }
             if let outgoingId = outgoingStackId,
                outgoingId != incomingStackId,
                let outgoingVm = ViewModelCache.shared.get(for: outgoingId) {
@@ -1345,7 +1454,9 @@ struct ContentView: View {
                 // same "what is actually on screen" test the outgoing-session
                 // tracker at line ~1879 uses.
                 if hadRecord {
-                    let foreground: String? = navigationPath.isEmpty ? nil : currentStackSessionId
+                    // [FIX-261025-04] Two columns too: the chat in the
+                    // detail column (see foregroundShareTarget).
+                    let foreground = foregroundShareTarget
                     if let foreground {
                         // Already on screen — stamp it and navigate nowhere.
                         shareCoordinator.setBufferTarget(foreground)
@@ -1402,6 +1513,14 @@ struct ContentView: View {
             deepLink.pendingSessionId = nil
         }
         .onChange(of: scenePhase) { phase in
+            // [UI-261025-04] Hold the layout through the background; release
+            // it on return, when the size class is the window's real one.
+            IOS16TxnProbe.tag(.scenePhase)
+            if phase == .background {
+                heldWideLayout = isWideLayout
+            } else if phase == .active {
+                heldWideLayout = nil
+            }
             // [T-ios-scenephase-active-sigkill] Defer ALL .active work off the
             // synchronous callback. Writing @Published (SyncCore.isAppInBackground)
             // here triggers objectWillChange → SwiftUI view invalidation in the

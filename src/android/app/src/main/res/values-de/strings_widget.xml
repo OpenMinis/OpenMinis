@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-WIDGET-V1-ANDROID] Home-screen widgets. -->
+<resources>
+    <string name="widget_chats_name">Chats</string>
+    <string name="widget_chats_desc">Deine letzten Chats, einen Fingertipp entfernt</string>
+    <string name="widget_quick_name">Schnellaktionen</string>
+    <string name="widget_empty">Noch keine Chats. Tippe auf +, um zu beginnen.</string>
+    <string name="widget_updated_ago">Aktualisiert %1$s</string>
+    <string name="widget_voice">Sprache</string>
+    <string name="widget_camera">Kamera</string>
+    <string name="widget_hide_content_title">Chat-Inhalte in Widgets ausblenden</string>
+    <string name="widget_hide_content_footer">Widgets auf dem Startbildschirm zeigen nur Chat-Titel, keine Nachrichtenvorschau.</string>
+    <!-- [FEAT-WIDGET-V1.5-ANDROID] Usage & Balance widget. -->
+    <string name="widget_usage_name">Nutzung &amp; Guthaben</string>
+    <string name="widget_usage_desc">Token-Nutzung oder das Guthaben eines Anbieters</string>
+    <string name="widget_usage_all_providers">Alle Anbieter</string>
+    <string name="widget_usage_no_balance">Noch keine Guthabendaten</string>
+    <string name="widget_usage_no_balance_hint">Es können nur Anbieter gewählt werden, deren Guthaben Minis bereits geladen hat. Öffne einen Anbieter in Minis, um sein Guthaben zu laden. Das Widget geht nie selbst online.</string>
+    <string name="widget_usage_items">Anzuzeigende Einträge</string>
+    <!-- [FEAT-WIDGET-V2-ANDROID] Chats widget: content types and scope. -->
+    <string name="widget_unfinished">Unerledigt</string>
+    <string name="widget_all_chats">Alle Chats</string>
+    <string name="widget_unfinished_empty">Nichts wartet auf dich</string>
+    <string name="widget_pinned_empty">Keine angehefteten Chats</string>
+    <!-- [FEAT-WIDGET-USAGE-POLISH-ANDROID] After the change figure on the usage widget. -->
+    <string name="widget_usage_vs_previous">ggü. vorherigem Zeitraum</string>
+</resources>

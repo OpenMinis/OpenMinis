@@ -5,6 +5,10 @@ import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import com.openminis.app.logging.AppLogger
+import com.openminis.app.ui.chat.AttachmentLimits
+import com.openminis.app.ui.chat.AttachmentSize
+import com.openminis.app.ui.chat.AttachmentTooLargeException
+import com.openminis.app.ui.chat.GuardedInputStream
 import java.io.File
 import java.util.UUID
 
@@ -54,6 +58,18 @@ class ShareReceiverActivity : ComponentActivity() {
             }
         } catch (e: Throwable) {
             AppLogger.error(TAG, "extraction failed: ${e.message}")
+        }
+        if (tooLargeCount > 0) {
+            runCatching {
+                toast(
+                    getString(
+                        com.openminis.app.R.string.attachment_too_large,
+                        tooLargeCount,
+                        (AttachmentLimits.MAX_IMAGE_BYTES / AttachmentLimits.MB).toInt(),
+                        (AttachmentLimits.MAX_DOCUMENT_BYTES / AttachmentLimits.MB).toInt(),
+                    ),
+                )
+            }
         }
 
         // [T-android-json-open-provider-import-prompt] If exactly one item was
@@ -284,16 +300,40 @@ class ShareReceiverActivity : ComponentActivity() {
         }
         val name = "$prefix-${shortId()}${if (ext.isNotEmpty()) ".$ext" else ""}"
         val dest = File(SharedShareStore.sharedFileDirectory(this), name)
+        // [FIX-261121-09] (#593) The size limits of a send apply here too.
+        // This copy runs in onCreate, on the main thread, and nothing
+        // bounded it: a file the send would refuse anyway (over 512 MB, an
+        // image over 100 MB) was first copied whole into the staging folder.
+        // It is now left out before its first byte is read when the provider
+        // reports its size, and stopped at the limit when it does not.
+        val isImage = mimeType.startsWith("image/")
+        if (AttachmentLimits.declaredTooLarge(AttachmentSize.of(this, uri), isImage)) {
+            AppLogger.warning(TAG, "shared file over the size limit, not staged")
+            tooLargeCount++
+            return null
+        }
         return try {
             contentResolver.openInputStream(uri)?.use { input ->
-                dest.outputStream().use { input.copyTo(it) }
+                dest.outputStream().use { out ->
+                    GuardedInputStream(input, AttachmentLimits.limitFor(isImage)).copyTo(out, 64 * 1024)
+                }
             }
             name
+        } catch (e: AttachmentTooLargeException) {
+            AppLogger.warning(TAG, "shared file passed the size limit while copying, not staged")
+            runCatching { dest.delete() }
+            tooLargeCount++
+            null
         } catch (e: Exception) {
             AppLogger.warning(TAG, "copyUriToStaging($uri): ${e.message}")
+            // A copy that failed half way (disk full) leaves no part behind.
+            runCatching { dest.delete() }
             null
         }
     }
+
+    /** [FIX-261121-09] Shared files left out for their size in this launch; said once in a toast. */
+    private var tooLargeCount = 0
 
     private fun guessExtension(mimeType: String, uri: Uri): String {
         val mm = android.webkit.MimeTypeMap.getSingleton()

@@ -231,7 +231,7 @@ check("the old keep-alive-only set is gone", !registry.contains("sessionsAwaitin
 print("\n▶️  3. the tracker's active set and who reads it")
 check("busy = running ∪ scheduled ∪ delegating",
       tracker.contains("let busy = activeSessions.union(scheduledSessions).union(delegatingSessions)"))
-check("any change to the running set re-derives it", tracker.contains("@Published var activeSessions: Set<String> = [] {\n        didSet { recomputeBusy() }"))
+check("any change to the running set re-derives it", tracker.contains("@Published var activeSessions: Set<String> = [] {\n        didSet {\n            recomputeBusy()"))
 check("publishes only on a real change", tracker.contains("guard busy != busySessions else { return }"))
 check("isBusy resolves draft aliases", tracker.contains("if let realId = draftAliases[sessionId], busySessions.contains(realId) { return true }"))
 check("list spinner + folder aggregates read it", content.contains("let activeIds = sidebarActivityTracker.resolvedBusySessionIds"))
@@ -248,13 +248,14 @@ check("no job registry anywhere in keep-alive", !bka.contains("AgentJobRegistry"
 check("audio reclaim, debounce, interruption read the active set",
       bka.contains("let sessionCount = SessionActivityTracker.shared.busySessions.count\n        let wantsKeepAlive")
       && bka.contains("let sessionCount = SessionActivityTracker.shared.busySessions.count\n        let shouldDebounce"))
-check("app badge counts active conversations", bka.contains("refreshActiveTaskBadge(\n            sessions: SessionActivityTracker.shared.busySessions,")
+check("app badge counts active conversations",
+      bka.contains("sessions: SessionActivityTracker.shared.busySessions,\n            enabled: backgroundNotificationsEnabled")
       && bka.contains("SessionActivityTracker.shared.$busySessions,\n            $backgroundNotificationsEnabled"))
 // [T-live-activity-scheduled] The cards: running loops, plus a waiting card
 // per conversation its own schedule keeps active (pill data, one source).
 // Sub agent parents get no card: their sub agents have their own.
 let lam = src("Agent/Background/AgentLiveActivityManager.swift")
-let pillPage = src("Views/Chat/ScheduledTaskDetailView.swift")
+let pillPage = (src("Views/Chat/ScheduledTaskDetailView.swift") + src("Agent/Jobs/ScheduledTaskModels.swift"))
 check("Live Activity cards: running loops + waiting cards for scheduled conversations",
       bka.contains("let running = tracker.activeSessions.sorted().map")
       && bka.contains("for: tracker.scheduledSessions.subtracting(tracker.activeSessions).sorted(),")
@@ -269,20 +270,23 @@ check("a waiting card is the pill's state + counter (no second computation)",
       && pillPage.contains("nextRunAt: state.phase == .countdown ? state.job.nextFireAt : nil,"))
 check("a waiting card replaces an older completed card; finishing clears its countdown",
       count(lam, "for s in filteredInput where s.isScheduledWait {\n            completedSessionSnapshots.removeValue(forKey: s.sessionId)") == 2
-      && lam.contains("c.scheduledWaiting = nil\n            c.nextRunAt = nil\n            c.runCounter = nil"))
+      // [T-la-final-state] Every finished card (whole-run finish and a single
+      // session's) is built by finishedSnapshot, which clears the countdown.
+      && lam.contains("c.scheduledWaiting = nil\n        c.nextRunAt = nil\n        c.runCounter = nil")
+      && count(lam, "Self.finishedSnapshot(") == 2)
 check("scheduled set changes refresh the cards, except when nothing is busy (deactivation finishes instead)",
-      tracker.contains("if scheduledChanged, !busySessions.isEmpty {\n            BackgroundKeepAliveManager.shared.updateLiveActivityIfNeeded(source: \"scheduledSessions\")"))
+      tracker.contains("if scheduledChanged, !busySessions.isEmpty {\n            KeepAlive.LiveActivity.updateIfNeeded(source: \"scheduledSessions\")"))
 check("Live Activity finish decision reads the active set", bgTask.contains("let otherActive = SessionActivityTracker.shared.busySessions"))
 check("…and a run of a conversation its schedule keeps active neither finishes the activity nor marks it completed",
       bgTask.contains("let keptBySchedule = !sid.isEmpty && SessionActivityTracker.shared.scheduledSessions.contains(sid)")
-      // [T-bgnotif-outcome] An interrupted turn's branch now sits between
-      // them; the schedule check still comes first.
-      && bgTask.contains("if keptBySchedule {\n                    BackgroundKeepAliveManager.shared.updateLiveActivityIfNeeded(source: \"scheduledRunEnded\")\n                } else if outcome == .interrupted {"))
+      // [T-la-final-state] The schedule check still comes first; every other
+      // outcome (interrupted included) then goes through the finish.
+      && bgTask.contains("if keptBySchedule {\n                    KeepAlive.LiveActivity.updateIfNeeded(source: \"scheduledRunEnded\")\n                } else if otherActive.isEmpty {"))
 let widget = src("AgentWidget/AgentLiveActivityWidget.swift")
 check("widget: a waiting card counts down with a system timer (no per-second pushes)",
       widget.contains("Text(timerInterval: Date()...max(next, Date()), countsDown: true)")
       && count(widget, "RunClock(session: session, startDate:") == 2
-      && src("Shared/AgentActivityAttributes.swift").contains("var scheduledWaiting: Bool? = nil"))
+      && src("Shared/LiveSessionModels.swift").contains("var scheduledWaiting: Bool? = nil"))
 
 // MARK: - [5] loop-only consumers
 

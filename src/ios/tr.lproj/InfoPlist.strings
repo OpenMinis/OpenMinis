@@ -1,7 +1,7 @@
 /* Info.plist permission strings — Türkçe */
 
-"NSLocationWhenInUseUsageDescription" = "Minis, aracı oturumlarının nerede başlatıldığını oturum geçmişinize kaydetmek için konumunuzu kullanır.";
-"NSLocationAlwaysAndWhenInUseUsageDescription" = "Minis, uygulama kapalıyken aracı görevlerinin çalışmaya devam edebilmesi için arka planda konumu kullanır. Konum verileri yalnızca oturum geçmişini kaydetmek için kullanılır.";
+"NSLocationWhenInUseUsageDescription" = "Minis, bir görev konumunuza ihtiyaç duyduğunda (örneğin hava durumunu kontrol etmek, yakındaki yerleri bulmak veya rota planlamak için) konumunuzu kullanır. Konumunuz yalnızca o sohbet için seçtiğiniz yapay zekâ sağlayıcısına gönderilir.";
+"NSLocationAlwaysAndWhenInUseUsageDescription" = "Görevler arka planda çalışırken Minis'in konumunuzu kullanmasına izin verin; örneğin hava durumu hatırlatıcısı gibi mevcut konumunuza ihtiyaç duyan zamanlanmış görevler. Konumunuz yalnızca seçtiğiniz yapay zekâ sağlayıcısına gönderilir.";
 "NSCalendarsUsageDescription" = "Minis, yapay zekâ aracısının programınızı görüntüleyebilmesi, uygunluğunuzu denetleyebilmesi ve sizin adınıza etkinlik oluşturabilmesi için Takvim'e erişir.";
 "NSCalendarsFullAccessUsageDescription" = "Minis, yapay zekâ aracısının programınızı görüntüleyebilmesi, uygunluğunuzu denetleyebilmesi ve sizin adınıza etkinlik oluşturabilmesi için Takvim'e erişir.";
 "NSRemindersUsageDescription" = "Minis, yapay zekâ aracısının sizin adınıza anımsatıcı arayabilmesi ve oluşturabilmesi için Anımsatıcılar'a erişir.";

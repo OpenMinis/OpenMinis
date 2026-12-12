@@ -30,4 +30,12 @@ class ImageInputPreflightTest {
         assertFalse(ImageInputPreflight.isLikelyImageRejection(LLMError.ProviderError("no status"), 1))
         assertFalse(ImageInputPreflight.isLikelyImageRejection(IllegalStateException("x"), 1))
     }
+
+    /** [FIX-261029-04] Too big is not "cannot take images": the too-large ladder explains it. */
+    @Test
+    fun `a size refusal is not read as an image rejection`() {
+        val err = LLMError.ProviderError("image exceeds 5 MB maximum: 6291456 bytes > 5242880 bytes", httpStatus = 400)
+        assertFalse(ImageInputPreflight.isLikelyImageRejection(err, 3))
+        assertFalse(ImageInputPreflight.isLikelyImageRejection(LLMError.ProviderError("请求体过大", httpStatus = 400), 3))
+    }
 }

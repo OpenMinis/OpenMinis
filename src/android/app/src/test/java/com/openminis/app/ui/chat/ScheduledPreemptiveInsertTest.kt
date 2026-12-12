@@ -36,8 +36,13 @@ class ScheduledPreemptiveInsertTest {
 
     @Test
     fun `a scheduled fire goes in at the tool boundary, on its own`() {
-        val q = listOf(callback("1"), fire("2"), user("3"), fire("4"))
+        val q = listOf(callback("1"), fire("2"), fire("4"))
         assertEquals(listOf("2"), ids(QueuedPromptBatching.nextInsertBatch(q)))
+        // [FIX-261127-SUBAGENT-QUEUE-ANDROID] A user follow-up queued after it
+        // goes first now (user > sub agent results > scheduled fire).
+        // [FIX-261127-ANDROID-ALIGN] Alone: a plain programmatic prompt is no
+        // sub agent result, so it waits for the drain (iOS / Windows).
+        assertEquals(listOf("3"), ids(QueuedPromptBatching.nextInsertBatch(listOf(callback("1"), fire("2"), user("3"), fire("4")))))
     }
 
     @Test
@@ -46,11 +51,13 @@ class ScheduledPreemptiveInsertTest {
     }
 
     @Test
-    fun `a user follow-up keeps its old batch, minus any scheduled fire`() {
-        // Before: everything queued was merged into the injected message. The
-        // held callbacks still ride along; scheduled fires never do.
+    fun `a user follow-up takes the user's messages, not other held prompts or fires`() {
+        // Before: everything non-scheduled was merged into the injected
+        // message. [FIX-261127-ANDROID-ALIGN] Now, as iOS / Windows, only the
+        // user's messages and queued sub agent results; a plain programmatic
+        // prompt waits for the drain, a scheduled fire for its own boundary.
         val q = listOf(callback("1"), user("2"), fire("3"), user("4"))
-        assertEquals(listOf("1", "2", "4"), ids(QueuedPromptBatching.nextInsertBatch(q)))
+        assertEquals(listOf("2", "4"), ids(QueuedPromptBatching.nextInsertBatch(q)))
     }
 
     @Test
@@ -71,10 +78,14 @@ class ScheduledPreemptiveInsertTest {
 
     @Test
     fun `the drain never merges a scheduled fire with anything`() {
-        val q = listOf(fire("1"), user("2"), callback("3"), fire("4"))
+        // [FIX-261127-SUBAGENT-QUEUE-ANDROID] No user follow-up or sub agent
+        // result here, so the fire at the head still goes first (see
+        // SubagentQueueOption1PlusTest for the priority case).
+        val q = listOf(fire("1"), callback("3"), fire("4"))
         assertEquals(listOf("1"), ids(QueuedPromptBatching.nextDrainBatch(q)))
         val rest = q.drop(1)
-        assertEquals(listOf("2", "3"), ids(QueuedPromptBatching.nextDrainBatch(rest)))
+        assertEquals(listOf("3"), ids(QueuedPromptBatching.nextDrainBatch(rest)))
+        assertEquals(listOf("2", "3"), ids(QueuedPromptBatching.nextDrainBatch(listOf(fire("1"), user("2"), callback("3"), fire("4")))))
         assertEquals(listOf("4"), ids(QueuedPromptBatching.nextDrainBatch(listOf(fire("4")))))
         assertTrue(QueuedPromptBatching.nextDrainBatch(emptyList()).isEmpty())
     }
@@ -221,7 +232,9 @@ class ScheduledPreemptiveInsertTest {
         assertFalse(inject.contains("ChatMessage.INTERNAL_BRIDGE_TEXT"))
         assertFalse(inject.contains("role = LLMMessage.Role.ASSISTANT"))
         // [T-ctx-builder] The note is appended by ChatAttachmentIngest.queuedHistoryMessage.
-        assertTrue(inject.contains("interruptReminder = if (scheduledInsert) null else ChatMessage.QUEUED_INTERRUPT_REMINDER_TEXT,"))
+        assertTrue(inject.contains("scheduledInsert -> null"))
+        assertTrue(inject.contains("insertKind == QueuedPromptBatching.InsertKind.CALLBACKS -> ChatMessage.subAgentResultInsertReminder(queued.size)"))
+        assertTrue(inject.contains("else -> ChatMessage.QUEUED_INTERRUPT_REMINDER_TEXT"))
         assertTrue(vm.contains("contentParts = if (interruptReminder == null) body else body + AgentContentPart.Text(interruptReminder),"))
         // Its prefill still re-arms the scripted turn after the injection.
         assertTrue(vm.contains("scriptedTurnFor(handled.prefill)?.let { pendingScriptedTurn = it }"))

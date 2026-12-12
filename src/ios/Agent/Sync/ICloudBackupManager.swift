@@ -1,7 +1,6 @@
 #if DEBUG
 import Foundation
 import SwiftUI
-import UIKit
 import SQLite3
 import Compression
 import os.log
@@ -102,7 +101,7 @@ final class ICloudBackupManager: ObservableObject {
         // folder keeps the name it was created under; renaming what a user
         // sees is the settings field's job, relocating their existing iCloud
         // backups is not.
-        let deviceName = UIDevice.current.name
+        let deviceName = DeviceInfo.name
             .replacingOccurrences(of: "/", with: "-")
             .replacingOccurrences(of: ":", with: "-")
         return container
@@ -117,7 +116,7 @@ final class ICloudBackupManager: ObservableObject {
     // MARK: - Local Paths
 
     private var minisBaseURL: URL {
-        let lib = fm.urls(for: .libraryDirectory, in: .userDomainMask)[0]
+        let lib = AppDirectories.library
         return lib.appendingPathComponent("MinisChat", isDirectory: true)
     }
 

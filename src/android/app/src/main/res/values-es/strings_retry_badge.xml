@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="retry_badge_a11y">Reintentando, intento %1$d de %2$d. Toca para ver los reintentos.</string>
+    <string name="retry_sheet_title">Reintentos automáticos</string>
+    <string name="retry_sheet_subtitle">Solicitudes reintentadas durante esta tarea. La lista se borra cuando termina la respuesta.</string>
+    <string name="retry_sheet_empty">No hay reintentos en esta tarea.</string>
+    <string name="retry_record_title">Reintento %1$d de %2$d</string>
+    <string name="retry_record_error">Error: %1$s</string>
+    <string name="retry_record_model">Modelo: %1$s</string>
+    <string name="retry_record_endpoint">Endpoint: %1$s</string>
+    <string name="retry_record_delay">Se esperó %1$d s antes de reintentar</string>
+    <string name="retry_record_switched">Modelo distinto al del reintento anterior</string>
+</resources>

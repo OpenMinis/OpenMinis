@@ -80,7 +80,11 @@ enum class PickerModalityFilter {
     fun matches(model: LLMModel): Boolean = when (this) {
         // [T-openrouter-voice-catalog] Voice candidates, not raw audio flags:
         // an OpenRouter chat model that merely hears audio is not an ASR engine.
-        AUDIO_INPUT -> model.isVoiceInputCandidate
+        // [PAR-261111-03, OpenMinis#545] Realtime models (WebSocket /
+        // Realtime API only, e.g. Bailian `-realtime`) cannot transcribe a
+        // recorded clip and failed with HTTP 500: not offered (iOS 081426629).
+        AUDIO_INPUT -> model.isVoiceInputCandidate &&
+            !com.openminis.app.provider.voice.CloudAsrProtocols.isRealtimeModel(model.id)
         AUDIO_OUTPUT -> model.isVoiceOutputCandidate
         IMAGE_INPUT -> model.hasImageInput
     }
@@ -170,12 +174,7 @@ fun LazyListScope.modelEntryPickerItems(
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             leadingIcon = {
-                Icon(
-                    Icons.Default.Search,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                MenuItemIcon(MenuSymbols.Search, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             },
             trailingIcon = {
                 if (searchQuery.value.isNotEmpty()) {
@@ -362,7 +361,9 @@ fun LazyListScope.modelEntryPickerItems(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
                                         )
                                     },
-                                    tags = { badges.forEach { badge -> ModalityBadge(badge) } },
+                                    tags = {
+                                        badges.forEach { badge -> ModalityBadge(badge) }
+                                    },
                                 )
                             }
                             // System virtual entries have no cloud endpoint to

@@ -147,6 +147,59 @@ final class DebugJSONRPC: @unchecked Sendable {
         }
     }
 
+    // MARK: - [T-netfs-host-call] Network mount prototype (phase 1)
+
+    /// Phase 1 only: mount a network disk without the product UI or storage
+    /// (those are phase 2). Credentials stay in memory (MinisNetfsConfigure);
+    /// iSH and /proc/mounts only ever see the display source and the id.
+    private func handleNetfsMount(params: [String: Any]) throws -> Any {
+        guard let name = params["name"] as? String, !name.isEmpty, !name.contains("/"),
+              let type = params["type"] as? String,
+              let backend = params["params"] as? [String: String] else {
+            throw RPCError(code: -32602, message: "name, type and params (object of strings) are required")
+        }
+        let root = params["root"] as? String ?? ""
+        let id = "debug-\(name)"
+        let linux = "/var/minis/mounts/\(name)"
+        // The mount point must exist in fakefs so `ls /var/minis/mounts` shows it.
+        let rootfs = RootfsManager.shared
+        let hostDir = rootfs.dataPath.appendingPathComponent("var/minis/mounts/\(name)", isDirectory: true)
+        try FileManager.default.createDirectory(at: hostDir, withIntermediateDirectories: true)
+        rootfs.ensureParentDirsInMetaDB(for: linux)
+        rootfs.ensureFakefsMetadata(for: linux, isDirectory: true, mode: 0o040555)
+
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        let config: [String: Any] = [
+            "id": id, "name": name, "type": type, "params": backend, "root": root,
+            "cacheDir": caches.appendingPathComponent("netfs/\(id)").path,
+        ]
+        let json = String(data: try JSONSerialization.data(withJSONObject: config), encoding: .utf8) ?? "{}"
+        let rc = json.withCString { MinisNetfsConfigure(UnsafeMutablePointer(mutating: $0)) }
+        guard rc == 0 else { throw RPCError(code: -32000, message: "MinisNetfsConfigure failed: errno \(rc)") }
+
+        // Display source for /proc/mounts: scheme + host + path, never userinfo.
+        var display = "\(type)://\(name)"
+        if let raw = backend["url"] ?? backend["endpoint"] ?? backend["host"] {
+            if var comps = URLComponents(string: raw), comps.host != nil {
+                comps.user = nil
+                comps.password = nil
+                display = "\(type)://\(comps.host ?? "")\(comps.port.map { ":\($0)" } ?? "")\(comps.path)"
+            } else {
+                display = "\(type)://\(raw)"
+            }
+        }
+        let err = ISHKernel.shared.netfsMount(at: linux, source: display, mountID: id)
+        return ["mounted": err == 0, "err": err, "point": linux, "source": display]
+    }
+
+    private func handleNetfsUmount(params: [String: Any]) throws -> Any {
+        guard let name = params["name"] as? String, !name.isEmpty, !name.contains("/") else {
+            throw RPCError(code: -32602, message: "name is required")
+        }
+        let err = ISHKernel.shared.netfsUnmount(at: "/var/minis/mounts/\(name)")
+        return ["unmounted": err == 0, "err": err]
+    }
+
     // MARK: - Dispatch
 
     private func dispatch(method: String, params: [String: Any]) async throws -> Any {
@@ -177,8 +230,14 @@ final class DebugJSONRPC: @unchecked Sendable {
             return try await handleShellExecute(params: params)
         case "debug.appInfo":
             return handleAppInfo(params: params)
+        case "debug.netfs.mount":
+            return try handleNetfsMount(params: params)
+        case "debug.netfs.umount":
+            return try handleNetfsUmount(params: params)
         case "debug.ish.memStats":
             return handleISHMemStats()
+        case "debug.vm.regions":
+            return handleVMRegions(params: params)
         case "debug.loadtest.getLimits":
             return await Self.loadTestLimits()
         case "debug.loadtest.setLimits":
@@ -296,6 +355,8 @@ final class DebugJSONRPC: @unchecked Sendable {
             return try await handleRootfsReset(params: params)
         case "debug.logs.list":
             return handleLogsList()
+        case "soul.cache":
+            return await MainActor.run { Self.handleSoulCache() }
         case "debug.logs.read":
             return try handleLogsRead(params: params)
         case "debug.logs.flush":
@@ -310,6 +371,24 @@ final class DebugJSONRPC: @unchecked Sendable {
             return handleCrashDiagList()
         case "debug.crashDiag.read":
             return try handleCrashDiagRead(params: params)
+        case "debug.crashDiag.guardSelfTest":
+            // [FEAT-261107-07] DEBUG only: write into an armed guard page so
+            // the app crashes there, to check the record and the fail-safe.
+            let index = (params["page"] as? Int) ?? 0
+            let armed = CrashSignalHandler.guardPagesArmed()
+            guard armed > 0 else { return ["ok": false, "error": "no guard page is armed in this run", "mode": CrashSignalHandler.guardPagesMode()] }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { CrashSignalHandler.guardSelfTestWrite(index) }
+            return ["ok": true, "page": index, "note": "the app crashes on the write in 0.3 s"]
+        case "debug.crashDiag.mainStackOverflow":
+            // [INV-261110-02] DEBUG only: run the main thread off its stack, to
+            // check the main-thread altstack lets the crash handler write its
+            // record (before and after iSH boots).
+            let booted = ISHKernel.shared.isBooted
+            let state = CrashSignalHandler.mainAltstackState()
+            CrashBreadcrumbs.record("debug.overflow", detail: "booted=\(booted) mainAltstack=\(state)")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { CrashSignalHandler.debugOverflowCurrentThread() }
+            return ["ok": true, "kernelBooted": booted, "mainAltstackState": state,
+                    "note": "the main thread overflows in 0.3 s"]
         case "debug.screenshot":
             return try await handleScreenshot(params: params)
         case "debug.screenshot.capture":
@@ -346,6 +425,8 @@ final class DebugJSONRPC: @unchecked Sendable {
             return await handleEnvVarDelete(params: params)
         case "debug.tap":
             return try await handleTap(params: params)
+        case "debug.composer":
+            return try await DebugComposerRPC.handle(params: params)
         case "debug.inputText":
             return try await handleInputText(params: params)
         case "debug.scroll":
@@ -482,13 +563,66 @@ final class DebugJSONRPC: @unchecked Sendable {
             return try await DebugRPCChat.foldersGet(params: params)
         case "debug.folders.rename":
             return try await DebugRPCChat.foldersRename(params: params)
+        case "debug.folders.importFiles":
+            return try await DebugRPCChat.foldersImportFiles(params: params)
         case "debug.sessions.badge":
             return try await DebugRPCChat.sessionsBadge(params: params)
+        case "debug.unread.list":
+            return await DebugRPCChat.unreadList()
+        case "debug.unread.mark":
+            return try await DebugRPCChat.unreadMark(params: params)
+        case "debug.unread.markAll":
+            return await DebugRPCChat.unreadMarkAll()
+        case "debug.unread.setRetention":
+            return await DebugRPCChat.unreadSetRetention(params: params)
+        case "debug.unread.simulateForeground":
+            return await DebugRPCChat.unreadSimulateForeground()
+        case "debug.unread.setSettings":
+            return await DebugRPCChat.unreadSetSettings(params: params)
+        case "debug.unread.simulateRun":
+            return try await DebugRPCChat.unreadSimulateRun(params: params)
+        case "debug.userAsk.begin":
+            return try await DebugRPCChat.userAskBegin(params: params)
+        case "debug.userAsk.banner":
+            return await DebugRPCChat.userAskBanner()
         case "debug.location.setAutoRetract":
             // [T-bka-orphan-retract-exp] true = automatic orphan retracts run (the default).
             let enabled = (params["enabled"] as? Bool) ?? true
             UserDefaults.standard.set(!enabled, forKey: BackgroundKeepAliveManager.debugAutoRetractDisabledKey)
             return ["autoRetract": enabled]
+        case "debug.net.tsStart":
+            return try await DebugRPCTailscale.start(params: params)
+        case "debug.net.tsStatus":
+            return try await DebugRPCTailscale.status()
+        case "debug.net.tsRoutes":
+            return try await DebugRPCTailscale.routes()
+        case "debug.net.tsSetAcceptRoutes":
+            return try await DebugRPCTailscale.setAcceptRoutes(params: params)
+        case "debug.net.settings":
+            return try await DebugRPCTailscale.settings(params: params)
+        case "debug.net.probe":
+            return try await DebugRPCTailscale.probe(params: params)
+        case "debug.net.diagnose":
+            return try await DebugRPCTailscale.diagnose()
+        case "debug.net.killSwitch":
+            return try await DebugRPCTailscale.killSwitch(params: params)
+        case "debug.net.entryStop":
+            return try await DebugRPCTailscale.entryStop(params: params)
+        case "debug.net.xparent":
+            return try await DebugRPCTailscale.xparent(params: params)
+        case "debug.ish.listenFault":
+            // [FIX-261020-03] Fault injection: make guest listeners look reclaimed.
+            return await MainActor.run { () -> [String: Any] in
+                ["listeners": ISHKernel.shared.debugBreakGuestListeners()]
+            }
+        case "debug.net.tsStop":
+            return try await DebugRPCTailscale.stop()
+        case "debug.net.tsLogout":
+            return try await DebugRPCTailscale.logout()
+        case "debug.net.tsLoginPresenter":
+            return try DebugRPCTailscale.loginPresenter(params: params)
+        case "debug.net.tsDialTest":
+            return try await DebugRPCTailscale.dialTest(params: params)
         case "debug.bka.getProfile":
             // [T-bka-debug-profile]
             return await BackgroundKeepAliveManager.shared.debugProfile()
@@ -527,6 +661,8 @@ final class DebugJSONRPC: @unchecked Sendable {
             return try await DebugRPCChat.sessionsPin(params: params)
         case "debug.folders.pin":
             return try await DebugRPCChat.foldersPin(params: params)
+        case "debug.folders.setAutoAssign":
+            return try await DebugRPCChat.foldersSetAutoAssign(params: params)
         case "debug.folders.setAutoGrouping":
             return try await DebugRPCChat.foldersSetAutoGrouping(params: params)
         case "chat.title.regenerate":
@@ -539,6 +675,8 @@ final class DebugJSONRPC: @unchecked Sendable {
             return try await DebugRPCChat.compactRevert(params: params)
         case "chat.simulateLongMessage":
             return try await DebugRPCChat.simulateLongMessage(params: params)
+        case "chat.perf.seedSession":
+            return try await DebugRPCChat.perfSeedSession(params: params)
         case "chat.debugRemoveMessages":
             return try await DebugRPCChat.debugRemoveMessages(params: params)
         case "chat.deleteFromMessage":
@@ -954,6 +1092,36 @@ final class DebugJSONRPC: @unchecked Sendable {
     }
 
     // MARK: - Log Handlers
+
+    /// [T-soul-diag] What the chat UI's cache holds against what SOUL.md says
+    /// right now. Read-only: it does not refresh the cache.
+    @MainActor
+    private static func handleSoulCache() -> Any {
+        let cache = SoulStore.cachedMetadata
+        let probe = SoulDiag.probe()
+        let iso = ISO8601DateFormatter()
+        var result: [String: Any] = [
+            "cacheName": cache.name,
+            "cacheIcon": SoulDiag.iconKind(cache.icon),
+            "cacheIsDefault": cache == SoulMetadata.default,
+            "filePath": probe.path,
+            "fileExists": probe.exists,
+            "fileBytes": probe.bytes,
+            "diskIcon": SoulDiag.iconKind(probe.rawIcon),
+            "protectedDataAvailable": SoulDiag.protectedData(),
+            "agree": probe.name == cache.name,
+            "loggingEnabled": LoggingManager.shared.isEnabled,
+            "logCaptureActive": SoulDiag.isCaptureActive,
+            "recentLines": SoulDiag.recentLines(),
+        ]
+        if let name = probe.name { result["diskName"] = name }
+        if let problem = probe.problem { result["diskProblem"] = problem }
+        if let last = SoulDiag.lastRefresh {
+            result["lastRefreshSource"] = last.source
+            result["lastRefreshAt"] = iso.string(from: last.at)
+        }
+        return result
+    }
 
     private func handleLogsList() -> Any {
         let mgr = LoggingManager.shared
@@ -2390,6 +2558,76 @@ final class DebugJSONRPC: @unchecked Sendable {
             "childStartReservations": AgentJobRegistry.shared.childStartReservations.count,
             "limits": loadTestLimits(),
         ]
+    }
+
+    /// [FIX-261024-01] Who holds the app's address space: every VM region
+    /// (submaps walked) summed by user tag, the largest regions, and the
+    /// task's address range - the crash point DhemsjGwPpbRu8ebdnwiVc died of
+    /// KERN_NO_SPACE with no guest threads running. `top`: regions listed.
+    private func handleVMRegions(params: [String: Any]) -> Any {
+        let topN = (params["top"] as? Int) ?? 20
+        struct Tag { var count = 0; var bytes: UInt64 = 0; var resident: UInt64 = 0 }
+        var byTag: [UInt32: Tag] = [:]
+        var regions: [(start: UInt64, size: UInt64, tag: UInt32, prot: Int32, maxProt: Int32, resident: UInt64)] = []
+        var address: vm_address_t = 0
+        var depth: natural_t = 0
+        let page = UInt64(vm_page_size)
+        while true {
+            var size: vm_size_t = 0
+            var info = vm_region_submap_info_data_64_t()
+            var count = mach_msg_type_number_t(MemoryLayout<vm_region_submap_info_data_64_t>.size / MemoryLayout<natural_t>.size)
+            let kr = withUnsafeMutablePointer(to: &info) {
+                $0.withMemoryRebound(to: Int32.self, capacity: Int(count)) {
+                    vm_region_recurse_64(mach_task_self_, &address, &size, &depth, $0, &count)
+                }
+            }
+            if kr != KERN_SUCCESS { break }
+            if info.is_submap != 0 {
+                depth += 1
+                continue
+            }
+            let resident = UInt64(info.pages_resident) * page
+            var t = byTag[info.user_tag, default: Tag()]
+            t.count += 1
+            t.bytes += UInt64(size)
+            t.resident += resident
+            byTag[info.user_tag] = t
+            regions.append((UInt64(address), UInt64(size), info.user_tag, info.protection, info.max_protection, resident))
+            address += size
+        }
+        var vm = task_vm_info_data_t()
+        var vmCount = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        _ = withUnsafeMutablePointer(to: &vm) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(vmCount)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &vmCount)
+            }
+        }
+        let mb = { (b: UInt64) in Double(b) / 1_048_576 }
+        let tags = byTag.sorted { $0.value.bytes > $1.value.bytes }.map {
+            ["tag": $0.key, "regions": $0.value.count, "mb": mb($0.value.bytes), "residentMB": mb($0.value.resident)] as [String: Any]
+        }
+        let top = regions.sorted { $0.size > $1.size }.prefix(topN).map {
+            ["start": String(format: "0x%llx", $0.start), "mb": mb($0.size), "tag": $0.tag,
+             "prot": $0.prot, "maxProt": $0.maxProt, "residentMB": mb($0.resident)] as [String: Any]
+        }
+        // The holes a new mapping can go into, between min and max address.
+        var gaps: [(start: UInt64, size: UInt64)] = []
+        var cursor = UInt64(vm.min_address)
+        for r in regions.sorted(by: { $0.start < $1.start }) {
+            if r.start > cursor { gaps.append((cursor, r.start - cursor)) }
+            cursor = max(cursor, r.start + r.size)
+        }
+        if UInt64(vm.max_address) > cursor { gaps.append((cursor, UInt64(vm.max_address) - cursor)) }
+        let freeBytes = gaps.reduce(UInt64(0)) { $0 + $1.size }
+        let bigGaps = gaps.sorted { $0.size > $1.size }.prefix(8).map {
+            ["start": String(format: "0x%llx", $0.start), "mb": mb($0.size)] as [String: Any]
+        }
+        return [
+            "virtualMB": mb(vm.virtual_size), "footprintMB": mb(vm.phys_footprint),
+            "minAddress": String(format: "0x%llx", vm.min_address), "maxAddress": String(format: "0x%llx", vm.max_address),
+            "regionCount": regions.count, "byTag": tags, "largest": Array(top),
+            "freeMB": mb(freeBytes), "largestGaps": Array(bigGaps),
+        ] as [String: Any]
     }
 
     private func handleISHMemStats() -> Any {

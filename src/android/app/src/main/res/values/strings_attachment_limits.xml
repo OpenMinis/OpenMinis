@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- [FIX-261121-01] (#593) Attachments over the size limit were left out of the message.
+         %1$d: how many; %2$d: the limit for an image in MB; %3$d: for any other file. -->
+    <string name="attachment_too_large">Attachments left out for being too large: %1$d. Images can be up to %2$d MB, other files up to %3$d MB.</string>
+    <!-- [PERF-261121-08] Images the device could not decode were attached as plain files. %1$d: how many. -->
+    <string name="attachment_image_as_file">Images that could not be read as pictures were attached as files: %1$d.</string>
+</resources>

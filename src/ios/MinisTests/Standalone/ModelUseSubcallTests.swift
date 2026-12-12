@@ -428,8 +428,10 @@ if [cli, bridge, oai, gem, think].contains(where: { $0.isEmpty }) {
           && gem.contains("if let sys = systemPrompt, !sys.isEmpty, !rejectsSystemInstruction {"))
     check("Gemini audio_output → responseModalities AUDIO", gem.contains("config[\"responseModalities\"] = [\"AUDIO\"]"))
     let suffixIdx = think.range(of: "let noThinkingSuffixes = [\"-tts\", \"-image\", \"-embedding\", \"-vision\"]")!.lowerBound
-    let levelIdx = think.range(of: "if level.isEnabled {", range: suffixIdx..<think.endIndex)!.lowerBound
-    check("the -tts short-circuit is hoisted above the level/family branches", suffixIdx < levelIdx)
+    // [OpenMinis#470] rejectsThinking (which holds the list) runs before the family switch.
+    let gateIdx = think.range(of: "if rejectsThinking(modelId) { return [:] }")!.lowerBound
+    let levelIdx = think.range(of: "switch preferred ?? (usesThinkingLevel(modelId) ? .level : .budget)", range: gateIdx..<think.endIndex)!.lowerBound
+    check("the -tts short-circuit is hoisted above the level/family branches", suffixIdx < levelIdx && gateIdx < levelIdx)
 }
 
 print("\n\(failures == 0 ? "✅ ALL PASSED" : "❌ \(failures) FAILURE(S)")")

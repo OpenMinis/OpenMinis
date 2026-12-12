@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261111-08] Chat floating windows. -->
+<resources>
+    <string name="floating_window">Janela flutuante</string>
+    <string name="floating_open">Abrir</string>
+    <string name="floating_close">Fechar</string>
+    <string name="floating_icon_label">%1$s, janela flutuante</string>
+    <string name="floating_preview_action">Prévia</string>
+    <string name="floating_settings_title">Janelas flutuantes</string>
+    <string name="floating_settings_desc">Reduz a prévia de uma página web, imagem, vídeo, áudio ou documento a um ícone redondo sobre o chat. Desativado: as prévias abrem e fecham como antes.</string>
+    <string name="floating_pending_badge">Janela flutuante aguardando</string>
+</resources>

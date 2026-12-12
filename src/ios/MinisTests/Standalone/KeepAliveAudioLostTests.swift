@@ -41,7 +41,7 @@ func run(_ exe: String, _ args: [String]) -> (Int32, String) {
     return (p.terminationStatus, String(decoding: d, as: UTF8.self))
 }
 
-let manager = source("Agent/Background/BackgroundKeepAliveManager.swift")
+let manager = source("Agent/Background/BackgroundKeepAliveManager.swift") + source("Agent/Chat/SilentAudioWatchdog.swift")
 let reporter = source("Diagnostics/CrashReporter.swift")
 let bgTask = source("Agent/Chat/AIChatViewModel+BackgroundTask.swift")
 guard let policy = between(manager, "// BEGIN SilentAudioWatchdog", "// END SilentAudioWatchdog"),
@@ -152,12 +152,16 @@ check("a continued task skipped in the background is asked for again in the fore
       && manager.contains("if self?.continuedAwaitingForeground == true {\n                    self?.evaluateContinuedProcessing(caller: \"didBecomeActive\")")
       && !manager.contains("app not in the foreground\")\n            continuedUnavailableThisRun = true"))
 check("the heartbeat records the keep-alive state and the report uses it",
-      reporter.contains("\"keepAlive\": BackgroundKeepAliveManager.shared.keepAliveHeartbeat,")
-      && reporter.contains("BackgroundKillClassifier.keepAliveLost(heartbeat?[\"keepAlive\"] as? [String: Any])")
+      reporter.contains("\"keepAlive\": KeepAlive.keepAliveHeartbeat,")
+      // [T-crash-jetsam-not-tight] The branch moved into CrashTypeClassifier,
+      // fed from the same heartbeat field.
+      && reporter.contains("classifierInput.keepAlive = heartbeat?[\"keepAlive\"] as? [String: Any]")
+      && reporter.contains("BackgroundKillClassifier.keepAliveLost(i.keepAlive)")
       && reporter.contains("BackgroundKillClassifier.heartbeatLine(hb[\"keepAlive\"] as? [String: Any])"))
 // CPU-limit kills keep their precedence over the new class.
 let cpuAt = reporter.range(of: "Background CPU limit kill (possible)")?.lowerBound ?? reporter.endIndex
-let lostAt = reporter.range(of: "BackgroundKillClassifier.keepAliveLost(heartbeat")?.lowerBound ?? reporter.startIndex
+// Both now live in CrashTypeClassifier.classify (CrashMemoryVerdictTests runs the order too).
+let lostAt = reporter.range(of: "BackgroundKillClassifier.keepAliveLost(i.keepAlive)")?.lowerBound ?? reporter.startIndex
 check("CPU-limit classification still comes first", cpuAt < lostAt)
 
 print(failures == 0 ? "ALL PASSED" : "\(failures) FAILED")

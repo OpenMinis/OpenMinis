@@ -27,6 +27,13 @@ struct SyncedSession: Syncable {
     // normal session titled "Agent · …" — accepted build-skew.
     var parentSessionId: String?
     var parentToolUseId: String?
+    /// [FEAT-261104-01] "manual" | "auto" | nil. Optional, no version bump:
+    /// an older build omits it and the receiver keeps its own value.
+    var folderSource: String?
+    /// [FIX-261105-10] SessionLineage JSON text. Optional, no version bump: an
+    /// older build omits it, and the receiver merges COALESCE(incoming, local)
+    /// so that omission never erases a recorded lineage.
+    var lineage: String? = nil
 
     static let syncMetadata: SyncTypeMetadata<SyncedSession> = {
         typealias F = FieldDescriptor<SyncedSession>
@@ -50,6 +57,8 @@ struct SyncedSession: Syncable {
                 F.optionalString("folderId", \SyncedSession.folderId),
                 F.optionalString("parentSessionId", \SyncedSession.parentSessionId),
                 F.optionalString("parentToolUseId", \SyncedSession.parentToolUseId),
+                F.optionalString("folderSource", \SyncedSession.folderSource),
+                F.optionalString("lineage", \SyncedSession.lineage),
             ],
             conflictPolicy: .lastWriteWinsByField(\SyncedSession.updatedAt),
             version: 1
@@ -69,7 +78,9 @@ struct SyncedSession: Syncable {
             pinnedAt: s.pinnedAt,
             folderId: s.folderId,
             parentSessionId: s.parentSessionId,
-            parentToolUseId: s.parentToolUseId
+            parentToolUseId: s.parentToolUseId,
+            folderSource: s.folderId == nil ? nil : FolderSource.normalized(s.folderSource),
+            lineage: SessionLineage.normalized(s.lineage)
         )
     }
 }
@@ -104,6 +115,11 @@ struct SyncedMessage: Syncable {
     var modelDisplayName: String?
     var providerType: String?
     var providerInstanceId: String?
+    /// [FIX-261029-09] RawMessage.sentTime. Optional for the same reason as
+    /// the attribution fields, and merged with the same COALESCE guard: once
+    /// set it never changes, and an older device echoing the message back
+    /// must not erase it.
+    var sentTime: String? = nil
 
     static let syncMetadata: SyncTypeMetadata<SyncedMessage> = {
         typealias F = FieldDescriptor<SyncedMessage>
@@ -126,6 +142,7 @@ struct SyncedMessage: Syncable {
                 F.optionalString("modelDisplayName",  \SyncedMessage.modelDisplayName),
                 F.optionalString("providerType",      \SyncedMessage.providerType),
                 F.optionalString("providerInstanceId", \SyncedMessage.providerInstanceId),
+                F.optionalString("sentTime",          \SyncedMessage.sentTime),
             ],
             conflictPolicy: .lastWriteWinsByField(\SyncedMessage.updatedAt),
             version: 1
@@ -154,7 +171,8 @@ struct SyncedMessage: Syncable {
             modelId: m.modelId,
             modelDisplayName: m.modelDisplayName,
             providerType: m.providerType,
-            providerInstanceId: m.providerInstanceId
+            providerInstanceId: m.providerInstanceId,
+            sentTime: m.sentTime
         )
     }
 }
@@ -374,13 +392,15 @@ struct SyncedMCPServer: Syncable {
 // failure mode that pinned v2 into the deletedInstances ping-pong loop
 // — solved here at the record-shape level, not application-layer.
 //
-// Secret storage: per the agreed design (decision #2), secrets are
-// inlined on the instance record as `secretBlob` (base64-wrapped
-// ciphertext). Changes to instance metadata (label, baseURL, etc.) and
-// secret rotation both touch the same record, but the cost of
-// re-uploading secret bytes on a label change is negligible at the
-// payload sizes involved (single-instance record is ~hundreds of
-// bytes vs the legacy whole-file 290KB).
+// Secret storage: decision #2 planned to inline secrets on the instance
+// record as `secretBlob` (base64-wrapped ciphertext). [DOC-261105-04]
+// (INV-261105-03 F5) That was never implemented: `secretBlob` is declared
+// and round-tripped (stored, copied from inbound records, sent back out),
+// but nothing ever writes a Keychain secret into it. Keys actually cross
+// devices through the iCloud Keychain (synchronizable items in the app's
+// default access group, ProviderConfigStore), which reaches the user's
+// other devices running this same app only - not the native Mac app, which
+// has its own App ID. See src/macos/docs/KEYCHAIN_ACCESS_GROUP_SPIKE.md.
 
 struct SyncedProviderInstanceV3: Syncable {
     var id: String                       // = ProviderInstance.id (UUID)
@@ -845,7 +865,8 @@ struct SyncedMemoryGlobal: Syncable {
 // One record per calendar day (id = "YYYY-MM-DD"). Payload is a JSON array
 // of MemoryEntry (timestamp + content). Merger does Set Union by timestamp key,
 // so entries from different devices accumulate rather than overwriting each other.
-// Only the most recent 30 days are pushed; older files are never enqueued.
+// [FIX-261107-02] Every daily log is pushed (the 30-day window is gone: older
+// files were never enqueued, so a second device never got them).
 struct SyncedMemoryDaily: Syncable {
     var id: String            // "YYYY-MM-DD" — also the CK recordName
     var entriesJson: String   // JSON-encoded [MemoryEntry]
@@ -886,6 +907,9 @@ struct SyncedFolder: Syncable {
     var sortIndex: Int
     var pinnedAt: Date?
     var desc: String?
+    /// [FEAT-261104-01] 0/1. Optional so an older build's record (no key)
+    /// decodes as nil, which the receiver treats as "keep local".
+    var autoAssign: Int?
     var createdAt: Date
     var updatedAt: Date
 
@@ -904,6 +928,7 @@ struct SyncedFolder: Syncable {
                 F.int("sortIndex",          \SyncedFolder.sortIndex),
                 F.optionalDate("pinnedAt",  \SyncedFolder.pinnedAt),
                 F.optionalString("desc",    \SyncedFolder.desc),
+                F.optionalInt("autoAssign", \SyncedFolder.autoAssign),
                 F.date("createdAt",         \SyncedFolder.createdAt),
                 F.date("updatedAt",         \SyncedFolder.updatedAt),
             ],
@@ -917,6 +942,7 @@ struct SyncedFolder: Syncable {
             id: f.id, name: f.name, icon: f.icon, color: f.color,
             origin: f.origin, sortIndex: f.sortIndex, pinnedAt: f.pinnedAt,
             desc: f.desc,
+            autoAssign: f.autoAssign ? 1 : 0,
             createdAt: f.createdAt, updatedAt: f.updatedAt
         )
     }

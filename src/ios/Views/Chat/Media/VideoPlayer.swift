@@ -38,7 +38,7 @@ struct MinisVideoPlayerView: View {
     }
 
     private var videoContent: some View {
-        let maxH = UIScreen.main.bounds.height / 2
+        let maxH = SceneMetrics.bounds.height / 2
         return VStack(alignment: .leading, spacing: 0) {
             if let thumb = thumbnail {
                 ZStack {
@@ -186,6 +186,9 @@ struct MinisVideoFullscreenPlayer: View {
     @State private var timeObserver: Any?
     @State private var hideTask: DispatchWorkItem?
     @State private var rateObservation: NSKeyValueObservation?
+    /// [FEAT-261108-03] The player moved into a floating window: leaving
+    /// this view must not pause it.
+    @State private var handedOff = false
 
     // Pull-to-dismiss state
     @State private var dragOffset: CGFloat = 0
@@ -217,16 +220,32 @@ struct MinisVideoFullscreenPlayer: View {
                             dragOffset = ty > 0 ? ty : ty * 0.3
                         }
                         .onEnded { value in
-                            if dragOffset > dismissThreshold * 0.5 {
+                            // [FEAT-261108-03] A long pull floats the video
+                            // (FloatingPullRules); otherwise as before.
+                            switch FloatingPullRules.outcome(pulled: dragOffset,
+                                                             dismissThreshold: dismissThreshold * 0.5,
+                                                             containerHeight: UIScreen.main.bounds.height,
+                                                             floatAllowed: canFloatByPull) {
+                            case .float:
+                                floatVideo()
+                                // Could not float after all: spring back.
+                                if !handedOff { withAnimation(.spring(response: 0.3)) { dragOffset = 0 } }
+                            case .dismiss:
                                 player?.pause()
                                 dismiss()
-                            } else {
+                            case .stay:
                                 withAnimation(.spring(response: 0.3)) {
                                     dragOffset = 0
                                 }
                             }
                         }
                 )
+            FloatingPullHint(hint: FloatingPullRules.hint(pulled: dragOffset,
+                                                          dismissThreshold: dismissThreshold * 0.5,
+                                                          containerHeight: UIScreen.main.bounds.height,
+                                                          floatAllowed: canFloatByPull))
+                .frame(maxHeight: .infinity, alignment: .top)
+                .padding(.top, 64)
 
             // Overlays
             if showControls {
@@ -246,6 +265,21 @@ struct MinisVideoFullscreenPlayer: View {
                         }
 
                         Spacer()
+
+                        // [FEAT-261108-03] Shrink into a floating window, same player.
+                        if FloatingWindowStore.shared.canFloatInActiveChat {
+                            Button {
+                                floatVideo()
+                            } label: {
+                                Image(systemName: "pip.enter")
+                                    .font(.body.weight(.semibold))
+                                    .foregroundStyle(ChatColors.primaryText)
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Circle())
+                                    .background(.ultraThinMaterial, in: Circle())
+                            }
+                            .accessibilityLabel(AppLocalized("Floating Window"))
+                        }
 
                         Button {
                             saveVideoToPhotos()
@@ -419,13 +453,44 @@ struct MinisVideoFullscreenPlayer: View {
             rateObservation?.invalidate()
             rateObservation = nil
             hideTask?.cancel()
-            player?.pause()
+            if !handedOff { player?.pause() }
             player = nil
         }
         .sheet(isPresented: $showShareSheet) {
             MinisShareSheet(url: fileURL)
         }
         .statusBar(hidden: true)
+    }
+
+    /// [FEAT-261108-03] Whether a long pull-down floats the video: the same
+    /// condition as the title bar's floating window button, and a player.
+    private var canFloatByPull: Bool {
+        player != nil && FloatingWindowStore.shared.canFloatInActiveChat
+    }
+
+    /// [FEAT-261108-03] The same AVPlayer goes on playing in a floating
+    /// window: an apple-player session moves its presenter, a chat preview
+    /// hands its player to FloatingMediaSessionStore.
+    private func floatVideo() {
+        guard let player else { return }
+        let size = player.currentItem?.presentationSize ?? .zero
+        let aspect: CGFloat? = size.width > 0 && size.height > 0 ? size.width / size.height : nil
+        if let externalPlayer, let mediaId = FloatingMediaSessionStore.shared.id(of: externalPlayer),
+           FloatingWindowStore.shared.returnToIcon(where: { ($0 as? FloatingVideoContent)?.mediaId == mediaId }) {
+            // [G10] This player was opened from a floating window's icon:
+            // back to that icon, the window and its session unchanged.
+        } else if let externalPlayer, let mediaId = FloatingMediaSessionStore.shared.id(of: externalPlayer) {
+            guard PlayerOffloadBridge.moveToFloatingWindow(mediaId: mediaId, aspect: aspect) else { return }
+        } else {
+            let store = FloatingWindowStore.shared
+            guard store.canFloatInActiveChat, let key = store.activeSessionKey else { return }
+            let mediaId = "chat-" + UUID().uuidString.prefix(8).lowercased()
+            FloatingMediaSessionStore.shared.adopt(player, id: mediaId, url: fileURL, chatKey: key)
+            let content = FloatingVideoContent(mediaId: mediaId, title: fileURL.lastPathComponent, aspect: aspect)
+            store.openInActiveChat(content, after: 0.3)
+        }
+        handedOff = true
+        dismiss()
     }
 
     private func toggleControls() {
@@ -474,12 +539,20 @@ struct MinisVideoFullscreenPlayer: View {
 /// Raw AVPlayerLayer wrapper – renders video with no system controls.
 struct MinisAVPlayerLayerView: UIViewRepresentable {
     let player: AVPlayer
+    /// [FEAT-261108-03] Detach the layer while the app is in the background
+    /// so a player with a picture keeps its sound (iOS pauses a video track
+    /// that still has a visible layer). Only for players that must keep
+    /// playing (FloatingMediaSessionStore); the chat's own full-screen player
+    /// keeps today's behaviour.
+    var detachInBackground = false
 
     func makeUIView(context: Context) -> UIView {
         let view = PlayerLayerUIView()
         view.backgroundColor = .black
+        view.player = player
         view.playerLayer.player = player
         view.playerLayer.videoGravity = .resizeAspect
+        if detachInBackground { view.observeBackground() }
         return view
     }
 
@@ -488,5 +561,24 @@ struct MinisAVPlayerLayerView: UIViewRepresentable {
     class PlayerLayerUIView: UIView {
         override class var layerClass: AnyClass { AVPlayerLayer.self }
         var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+        weak var player: AVPlayer?
+        private var observers: [NSObjectProtocol] = []
+
+        func observeBackground() {
+            let nc = NotificationCenter.default
+            observers.append(nc.addObserver(forName: UIApplication.didEnterBackgroundNotification,
+                                            object: nil, queue: .main) { [weak self] _ in
+                self?.playerLayer.player = nil
+            })
+            observers.append(nc.addObserver(forName: UIApplication.willEnterForegroundNotification,
+                                            object: nil, queue: .main) { [weak self] _ in
+                guard let self else { return }
+                self.playerLayer.player = self.player
+            })
+        }
+
+        deinit {
+            observers.forEach(NotificationCenter.default.removeObserver)
+        }
     }
 }

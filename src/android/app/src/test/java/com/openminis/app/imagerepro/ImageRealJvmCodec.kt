@@ -57,6 +57,19 @@ internal class ImageRealJvmCodec : ImageCodec {
         return read(java.io.FileInputStream(path), 1)
     }
 
+    override fun boundsOfFile(path: String): Pair<Int, Int> {
+        // Header only: the first 64 KB is enough for every fixture format.
+        val head = java.io.FileInputStream(path).use { it.readNBytes(65536) }
+        val d = ImageRealFixtures.dims(head)
+        log += "boundsOfFile -> ${d?.width ?: -1}x${d?.height ?: -1}"
+        return if (d == null) Pair(-1, -1) else Pair(d.width, d.height)
+    }
+
+    override fun decodeFile(path: String, inSampleSize: Int): Any? {
+        log += "decodeFile(sample=$inSampleSize)"
+        return read(java.io.FileInputStream(path), inSampleSize)
+    }
+
     private fun read(stream: java.io.InputStream, sample: Int): Any? = stream.use {
         val iis = imageIO.getMethod("createImageInputStream", Any::class.java).invoke(null, it) ?: return null
         val readers = imageIO.getMethod("getImageReaders", Any::class.java).invoke(null, iis) as Iterator<*>

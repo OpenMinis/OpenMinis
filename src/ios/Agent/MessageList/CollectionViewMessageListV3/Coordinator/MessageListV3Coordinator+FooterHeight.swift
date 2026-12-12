@@ -108,6 +108,20 @@ extension CollectionViewMessageListV3.Coordinator {
         ///
         /// `messageId == nil` invalidates every visible footer; passing an id
         /// narrows it to that message's footer.
+        /// [PERF-261103-01] The same for a set of messages, in one pass over
+        /// the snapshot. Empty set: nothing.
+        func invalidateFooterHeightCaches(messageIds: Set<UUID>) {
+            guard !messageIds.isEmpty,
+                  let cv = viewController?.collectionView,
+                  let layout = viewController?.messageListLayout,
+                  let ds = dataSource else { return }
+            for (i, item) in ds.snapshot().itemIdentifiers.enumerated() {
+                guard case .assistantFooter(let mid) = item, messageIds.contains(mid) else { continue }
+                (cv.cellForItem(at: IndexPath(item: i, section: 0)) as? SelfSizingCell)?.clearCachedHeight()
+                layout.invalidateHeight(at: i)
+            }
+        }
+
         func invalidateFooterHeightCaches(messageId: UUID? = nil) {
             guard let cv = viewController?.collectionView,
                   let layout = viewController?.messageListLayout,

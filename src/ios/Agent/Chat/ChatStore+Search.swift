@@ -11,7 +11,6 @@
 import Foundation
 import SQLite3
 import SwiftAnthropic
-import UIKit
 import os.log
 
 private let logger = AppLogger(category: "ChatStore")
@@ -234,7 +233,15 @@ extension ChatStore {
                 t = String(t[t.startIndex..<start.lowerBound] + t[endBound...])
             }
             t = RawMessage.stripAttachmentMarkers(t)
-            if let line = Self.searchHitLine(in: t, terms: terms) { return readable(line) }
+            if let line = Self.searchHitLine(in: t, terms: terms) {
+                // [FEAT-261019-05] A line from a code block is shown as written:
+                // stripping it alone would treat its "<br>" as prose.
+                if let hit = SearchKeywords.firstHit(in: t, terms: terms),
+                   MarkdownStripper.isInCodeBlock(t, byteOffset: t.utf8.distance(from: t.startIndex, to: hit.range.lowerBound)) {
+                    return line
+                }
+                return readable(line)
+            }
         }
         for part in parts {
             guard case .toolUse(let tu) = part else { continue }

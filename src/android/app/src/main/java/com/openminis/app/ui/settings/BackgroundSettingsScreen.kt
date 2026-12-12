@@ -117,6 +117,13 @@ fun BackgroundSettingsScreen(onBack: () -> Unit) {
             com.openminis.app.service.DynamicIslandSupport.isDynamicIslandCapable(context),
         )
     }
+    // [FIX-261031-05, GH #238] Which condition failed, for the footer and the
+    // "open system settings" row. Re-read with the capability on ON_RESUME.
+    var dynamicIslandUnavailable by remember {
+        mutableStateOf(
+            com.openminis.app.service.DynamicIslandSupport.unavailableReason(context),
+        )
+    }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     LaunchedEffect(lifecycleOwner) {
@@ -133,6 +140,8 @@ fun BackgroundSettingsScreen(onBack: () -> Unit) {
                 com.openminis.app.service.DynamicIslandSupport.invalidateCapabilityCache()
                 dynamicIslandCapable =
                     com.openminis.app.service.DynamicIslandSupport.isDynamicIslandCapable(context)
+                dynamicIslandUnavailable =
+                    com.openminis.app.service.DynamicIslandSupport.unavailableReason(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -146,20 +155,19 @@ fun BackgroundSettingsScreen(onBack: () -> Unit) {
             TopAppBar(
                 title = { Text(stringResource(R.string.bg_section_header)) },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
+                    // [FEAT-261103-01] Not beside the settings list on a pad.
+                    if (com.openminis.app.ui.navigation.settingsBackShown()) {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
+                        }
                     }
                 },
+                colors = com.openminis.app.ui.components.glassTopBarColors(),
             )
         },
     ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .padding(horizontal = 16.dp)
-                .verticalScroll(rememberScrollState()),
-        ) {
+        // [UI-261113-16] The page runs behind the see-through top bar.
+        com.openminis.app.ui.components.GlassBarScrollColumn(padding = padding, modifier = Modifier.padding(horizontal = 16.dp)) {
             Spacer(Modifier.size(8.dp))
             // T180-bg-notif: Task Notifications toggle. Mirrors iOS
             // EnhancedBackgroundSettingsView's first section (the toggle
@@ -246,12 +254,32 @@ fun BackgroundSettingsScreen(onBack: () -> Unit) {
                 onCheckedChange = { backgroundRepo.setDynamicIslandEnabled(it) },
             )
             BgFooter(
-                if (!dynamicIslandCapable) {
-                    stringResource(R.string.settings_dynamic_island_unsupported)
-                } else {
-                    stringResource(R.string.settings_dynamic_island_footer)
+                when {
+                    dynamicIslandCapable ->
+                        stringResource(R.string.settings_dynamic_island_footer)
+                    dynamicIslandUnavailable ==
+                        com.openminis.app.service.DynamicIslandSupport.Unavailable.NOT_ALLOWED ->
+                        stringResource(R.string.settings_dynamic_island_not_allowed)
+                    else -> stringResource(R.string.settings_dynamic_island_unsupported)
                 },
             )
+            // [FIX-261031-05, GH #238] On Android 16 the missing piece may be
+            // the per-app grant, which the user can change: link to it.
+            if (!dynamicIslandCapable &&
+                dynamicIslandUnavailable ==
+                com.openminis.app.service.DynamicIslandSupport.Unavailable.NOT_ALLOWED
+            ) {
+                Spacer(Modifier.size(8.dp))
+                BgRow(
+                    icon = Icons.Outlined.Bolt,
+                    iconColor = Color(0xFF34C759),
+                    title = stringResource(R.string.settings_dynamic_island_open_settings),
+                    subtitle = null,
+                    onClick = {
+                        com.openminis.app.service.DynamicIslandSupport.openPromotionSettings(context)
+                    },
+                )
+            }
 
             // [FIX-261025-03] When a waiting scheduled task's chat becomes
             // active again: the ongoing notification, the capsule / Live

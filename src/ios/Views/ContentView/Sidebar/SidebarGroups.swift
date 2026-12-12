@@ -31,7 +31,17 @@ struct SidebarGroup: Equatable, Identifiable {
     /// i.e. a double release while ForEach applied its edit list. The
     /// folderId/label pair is what actually names a group, and it survives
     /// reordering — an update stays an update.
-    var id: String { folderId.map { "f:\($0)" } ?? "b:\(label)" }
+    var id: String {
+        if isUnreadSection { return Self.unreadSectionId }
+        return folderId.map { "f:\($0)" } ?? "b:\(label)"
+    }
+
+    /// [FEAT-261024-04] The Unread section's group: always the FIRST group,
+    /// present even with nothing in it (no rows at all then), so it appearing
+    /// or emptying is only rows coming and going, never a section insert,
+    /// delete or move ([FIX-261023-02]).
+    static let unreadSectionId = "u:unread"
+    var isUnreadSection = false
 
     var label: String            // English key for date buckets; folder name otherwise
 
@@ -110,10 +120,17 @@ struct SidebarGroup: Equatable, Identifiable {
     }
     var folderId: String? = nil
     var totalCount: Int = 0      // member count incl. hidden-by-collapse rows
-    var glyphs: [FolderGlyph] = []   // top-3 distinct member category glyphs
+    var glyphs: [FolderGlyph] = []   // newest 4 members' category glyphs (the group tile)
     var anyUnread = false
     var anyActive = false
+    /// [UI-261023-05] Avatar colour of the newest running member (members are
+    /// newest-first, as on the tile); nil when it has no category colour of
+    /// its own. Tints the folded group's loading border.
+    var activeTint: Color? = nil
     var anyPaused = false
+    /// [FEAT-261026-20] A member has a user_ask card waiting for an answer
+    /// (UserAskPendingIndex; live, no 24 h window).
+    var anyAwaitingAnswer = false
     var isCollapsed = false
     var isFolderPinned = false
     var latestDate: Date? = nil      // newest member updatedAt (nil = empty folder)
@@ -124,13 +141,84 @@ struct SidebarGroup: Equatable, Identifiable {
     /// True on the FIRST folder group only: renders the "Groups" divider
     /// label (styled like the date-bucket headers) above the folder block.
     var showsGroupsHeader = false
-    /// [T-search-folder-pages] Matches of a search-expanded folder not yet
-    /// shown; > 0 renders the "Show more" row below `ids`.
+    /// [T-search-folder-pages] Members of an expanded folder not yet shown
+    /// (search matches, or [T-folder-pages] members in the normal list);
+    /// > 0 renders the "Show more" row below `ids`.
     var hiddenMatchCount = 0
+    /// [T-folder-pages] Pages `ids` currently holds (0 = not paged: collapsed,
+    /// a date bucket, or select mode). "Show more" adds one to THIS value, not
+    /// to the stored count, which a reveal may have overridden.
+    var pagesShown = 0
+
+    // [FEAT-261024-04] Unread section only.
+    /// The section has something in it: its header row is shown.
+    var showsUnreadHeader = false
+    /// Unread chats in it (the header's count).
+    var unreadTotal = 0
+    /// Rows behind "Show N More".
+    var unreadHiddenCount = 0
+    /// Where each mirrored chat lives (by session id), for its source label.
+    var unreadSources: [String: UnreadPartition.Source] = [:]
 
     /// The member row that closes the folder card (bottom segment). With a
     /// "Show more" row below, that row closes it instead.
     func isLastMemberRow(_ id: String) -> Bool { hiddenMatchCount == 0 && id == ids.last }
+
+    /// [FEAT-261024-04] The Unread section's group: `partition` nil means no
+    /// section (no rows, no header), but the group itself is still there.
+    /// [FEAT-261024-06] Its `ids` are the mirror rows' own ids
+    /// ("unread:<sessionId>"), so a chat that is both here and in its place
+    /// is two distinct identities to ForEach and the List; rows map them back
+    /// with `UnreadPartition.sessionId(ofRow:)`.
+    static func unreadSection(_ section: UnreadPartition.Section?) -> SidebarGroup {
+        var g = SidebarGroup(label: "Unread", ids: section?.rows.map(\.rowId) ?? [])
+        g.isUnreadSection = true
+        guard let section else { return g }
+        g.showsUnreadHeader = true
+        g.isCollapsed = section.collapsed
+        g.unreadTotal = section.totalUnread
+        g.unreadHiddenCount = section.hiddenCount
+        g.unreadSources = Dictionary(section.rows.map { ($0.id, $0.source) }, uniquingKeysWith: { a, _ in a })
+        return g
+    }
+}
+
+/// One section of a sidebar List: the group, its position, and the identity
+/// the section ForEach keys it by.
+///
+/// [FIX-261023-02] On iOS 16 the key is the POSITION, not `group.id`.
+/// iOS 16's List (a UICollectionView underneath) turns a section reorder into
+/// one batch update that holds both a section insert and a section move to
+/// the same index, and UIKit aborts: NSInternalInconsistencyException
+/// "attempt to perform an insert and a move to the same section (0)" from
+/// `_endItemAnimationsWithInvalidationContext` (iPhone14,3 on 16.6.1, builds
+/// 10 and 11, INV-261023-03). Sections reorder whenever a folder's newest
+/// member changes - a send, a reply finishing, a sync - so a folder that was
+/// not first jumps to section 0. Keyed by position, sections never move:
+/// only the last ones are inserted or removed, and the rows (keyed by session
+/// id) move between sections instead, which UIKit accepts. iOS 16 loses the
+/// section-move animation, nothing else.
+///
+/// iOS 17+ keeps `group.id`: an index key there brings back the
+/// ForEachState.LazyEdits double release that c86add406 fixed on iOS 26/27
+/// ([T-ios-sidebar-foreach-index-id]).
+struct SidebarSectionSlot: Identifiable {
+    let index: Int
+    let group: SidebarGroup
+    let id: String
+
+    static let keysByPosition: Bool = {
+        if #available(iOS 17.0, *) { return false }
+        return true
+    }()
+
+    static func slots(_ groups: [SidebarGroup],
+                      byPosition: Bool = keysByPosition) -> [SidebarSectionSlot] {
+        groups.enumerated().map { index, group in
+            SidebarSectionSlot(index: index, group: group,
+                               id: byPosition ? "p:\(index)" : group.id)
+        }
+    }
 }
 
 /// A single composed-icon glyph. Small struct instead of a tuple because
@@ -138,6 +226,32 @@ struct SidebarGroup: Equatable, Identifiable {
 struct FolderGlyph: Equatable {
     var systemName: String
     var color: Color
+
+    /// [PAR-261022-01] Members a group tile shows, WeChat style (Windows
+    /// `MEMBER_TILE_MAX`): four stay legible at 44pt.
+    static let memberTileMax = 4
+
+    /// The group tile's cells: the newest `memberTileMax` members, newest
+    /// first, one cell each - not deduplicated by category, so the tile
+    /// follows the members as their order changes (Windows `member_tile`).
+    /// `members` must be newest-first; sub-agent chats never reach the home
+    /// list, so they are never members.
+    /// [UI-261023-05] A running member's colour for the group's loading
+    /// border: its category avatar colour, or nil when the category is unset
+    /// or unknown (the grey fallback avatar), so the border uses the accent.
+    static func loadingTint(for category: String?) -> Color? {
+        let icon = sessionCategoryIcon(for: category)
+        return icon == sessionCategoryIcon(for: nil) ? nil : icon.color
+    }
+
+    /// [UI-261023-02] Running state is not passed through to the cells any
+    /// more: the whole tile's border spins instead (`FolderLoadingBorder`).
+    static func memberTile(_ members: [ChatSession]) -> [FolderGlyph] {
+        members.prefix(memberTileMax).map { s in
+            let icon = sessionCategoryIcon(for: s.category)
+            return FolderGlyph(systemName: icon.systemName, color: icon.color)
+        }
+    }
 }
 
 /// Projection of EXACTLY the per-session fields the sidebar grouping reads —
@@ -172,8 +286,25 @@ struct SidebarGroupsMemoKey: Equatable {
     let searchResultsActive: Bool
     let searchMatchedFolderIds: Set<String>
     let searchFolderPages: [String: Int]
+    /// [T-folder-pages] Normal-list pages; empty while search results show.
+    let folderPages: [String: Int]
+    /// [T-search-folder-collapse] Search-only collapse; empty outside search.
+    let searchCollapsedFolderIds: Set<String>
+    /// Select mode shows every member (no normal-list paging).
+    let isSelecting: Bool
+    /// [T-folder-pages] Sessions that must stay visible inside a paged folder.
+    let revealIds: Set<String>
     let unreadIds: Set<String>
+    /// [FEAT-261024-04] The Unread section's inputs: the applied snapshot
+    /// (unread times) and its settings and fold.
+    let unreadSnapshot: UnreadSnapshot
+    let unreadSectionEnabled: Bool
+    let unreadMaxVisible: Int
+    let unreadCollapsed: Bool
+    let unreadShowAll: Bool
     let freshCornerIds: Set<String>
+    /// [FEAT-261026-20] Chats with a user_ask card waiting for an answer.
+    let awaitingAnswerIds: Set<String>
     let activeIds: Set<String>
     let dayStamp: Date
 }

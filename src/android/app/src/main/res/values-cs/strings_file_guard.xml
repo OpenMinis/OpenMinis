@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261121-06] Delete confirmation for protected folders: the dialog,
+     its notification, and the switches in Settings. -->
+<resources>
+    <string name="file_guard_title_delete">Minis chce smazat soubory</string>
+    <string name="file_guard_title_replace">Minis chce nahradit soubory</string>
+    <string name="file_guard_row_folder">Složka</string>
+    <string name="file_guard_row_files">Soubory</string>
+    <string name="file_guard_row_asked_by">Požádal</string>
+    <string name="file_guard_asker_terminal">Terminál</string>
+    <string name="file_guard_asker_untitled_chat">Chat bez názvu</string>
+    <string name="file_guard_more_waiting">a dalších čekajících: %1$d</string>
+    <string name="file_guard_consequence_delete">Pokud to povolíte, soubory budou nenávratně smazány a nepůjdou obnovit. Příkaz čeká na vaši odpověď.</string>
+    <string name="file_guard_consequence_replace">Pokud to povolíte, stávající soubory budou nahrazeny a jejich současný obsah nepůjde obnovit. Příkaz čeká na vaši odpověď.</string>
+    <string name="file_guard_other_requests">Další čekající požadavky: %1$d</string>
+    <string name="file_guard_allow_once">Povolit jednou</string>
+    <string name="file_guard_allow_session">Povolit tuto složku pro tento chat</string>
+    <string name="file_guard_allow_terminal">Povolit pro tuto složku do restartu</string>
+    <string name="file_guard_deny">Nepovolit</string>
+    <string name="file_guard_stop_command">Zastavit tento příkaz</string>
+    <string name="file_guard_notif_channel">Požadavky na smazání souborů</string>
+    <string name="file_guard_notif_title">Minis čeká na vaši odpověď</string>
+    <string name="file_guard_notif_body_delete">Příkaz chce smazat soubory ve složce %1$s. Otevřete Minis a povolte nebo odmítněte.</string>
+    <string name="file_guard_notif_body_replace">Příkaz chce nahradit soubory ve složce %1$s. Otevřete Minis a povolte nebo odmítněte.</string>
+    <string name="file_guard_settings_header">Ochrana před smazáním</string>
+    <string name="file_guard_settings_footer">Minis se zeptá, než příkazy shellu asistenta smažou nebo nahradí soubory v těchto složkách. Nevztahuje se na: soubory přepsané na místě, nástroje asistenta pro zápis souborů a soubory, které sami smažete v aplikaci. Externí složky mají vlastní přepínač na stránce každé složky.</string>
+    <string name="file_guard_settings_shared">Sdílená složka</string>
+    <string name="file_guard_settings_memory">Paměť</string>
+    <string name="file_guard_settings_skills">Dovednosti</string>
+    <string name="file_guard_settings_mcp_servers">Servery MCP</string>
+    <string name="file_guard_settings_workspace">Pracovní prostory chatů</string>
+    <string name="file_guard_settings_workspace_desc">Ve výchozím stavu vypnuto: příkazy tam vytvářejí a mažou mnoho souborů.</string>
+    <string name="file_guard_mount_confirm">Zeptat se před smazáním</string>
+    <string name="file_guard_mount_confirm_desc">Zeptat se, než příkazy shellu asistenta smažou nebo nahradí soubory v této složce.</string>
+</resources>

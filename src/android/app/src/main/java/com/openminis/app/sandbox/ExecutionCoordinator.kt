@@ -77,7 +77,9 @@ object ExecutionCoordinator {
         val bindMounts = buildSessionBindMounts(fsSessionId ?: sessionId)
         val envVars = envVarRepository?.allAsDict() ?: emptyMap()
 
-        suspend fun attempt(noSeccomp: Boolean): Pair<String, Int> {
+        // [FIX-261027-18] Output text (HeadTailCapture's head/tail cut), exit
+        // code, and how many characters the command printed in all.
+        suspend fun attempt(noSeccomp: Boolean): Triple<String, Int, Long> {
             val shell = FreshProcessShell(
                 context = appContext,
                 sessionId = sessionId,
@@ -107,16 +109,17 @@ object ExecutionCoordinator {
                     set.remove(shell)
                     if (set.isEmpty()) null else set
                 }
-                return Pair(NOT_STARTED_OUTPUT, FreshProcessShell.CANCELLED_EXIT)
+                return Triple(NOT_STARTED_OUTPUT, FreshProcessShell.CANCELLED_EXIT, NOT_STARTED_OUTPUT.length.toLong())
             }
             spawned.set(true)
             return try {
-                shell.execute(
+                val (output, exit) = shell.execute(
                     command = command,
                     timeout = timeout,
                     envVars = envVars,
                     lineCallback = lineCallback,
                 )
+                Triple(output, exit, shell.outputChars)
             } finally {
                 freshShells.computeIfPresent(sessionId) { _, set ->
                     set.remove(shell)
@@ -125,43 +128,78 @@ object ExecutionCoordinator {
             }
         }
 
-        var (rawOutput, exitCode) = attempt(noSeccomp = false)
-        // [T-android-fresh-seccomp-selfheal / GH#186] The warm path
-        // (PersistentShell), ShellExecutor and TerminalSession all retry once
-        // with PROOT_NO_SECCOMP=1 when the child dies on an early fatal signal
-        // with no output. The fresh path became the default without that
-        // self-heal, so on a GH#186 device every shell_execute died with
-        // 135/139. Same narrow gate as the others (SeccompFallbackPolicy):
-        // a normal failure, a timeout (124) or a user Stop (130) never
-        // qualifies, and it fires at most once per command.
-        val firstDurationMs = System.currentTimeMillis() - startTime
-        if (SeccompFallbackPolicy.shouldRetryWithoutSeccomp(
-                exitCode = exitCode,
-                durationMs = firstDurationMs,
-                producedOutput = rawOutput.isNotEmpty(),
-                alreadyRetried = false,
-            )
-        ) {
-            com.openminis.app.logging.AppLogger.warning(
-                TAG,
-                SeccompFallbackPolicy.retryLogLine(exitCode, firstDurationMs, "fresh shell command"),
-            )
-            // No output came out of the first attempt (a precondition of the
-            // retry), so reusing lineCallback cannot duplicate anything.
-            val retried = attempt(noSeccomp = true)
-            rawOutput = retried.first
-            exitCode = retried.second
+        // [FIX-261030-12] The GH#186 signal retry and the ENOSYS storm path
+        // (probe-confirmed) live in ProotRetryFlow, which pins that the
+        // command itself runs at most twice. A device already known to need
+        // compatibility mode starts every command in it.
+        suspend fun timedAttempt(noSeccomp: Boolean): ProotRetryFlow.Run {
+            val t0 = System.currentTimeMillis()
+            val (out, exit, chars) = attempt(noSeccomp)
+            return ProotRetryFlow.Run(out, exit, chars, System.currentTimeMillis() - t0)
         }
+        // The probe is a fixed command with no user variables and no
+        // callback: nothing of it reaches the user's output.
+        suspend fun probe(noSeccomp: Boolean): ProotRetryFlow.Run {
+            val t0 = System.currentTimeMillis()
+            val shell = FreshProcessShell(
+                context = appContext,
+                sessionId = sessionId,
+                sessionBindMounts = bindMounts,
+                useNoSeccomp = noSeccomp,
+            )
+            val (out, exit) = shell.execute(
+                command = SeccompFallbackPolicy.PROBE_COMMAND,
+                timeout = SeccompFallbackPolicy.PROBE_TIMEOUT_MS,
+                envVars = emptyMap(),
+                lineCallback = null,
+            )
+            return ProotRetryFlow.Run(out, exit, shell.outputChars, System.currentTimeMillis() - t0)
+        }
+        val harmony = com.openminis.app.sandbox.offload.OsCompat.harmonyInfo(appContext)
+        val tracker = enosysTrackers.getOrPut(sessionId) {
+            SeccompFallbackPolicy.EnosysStormTracker(hongMengKernel = harmony.hongMengKernel)
+        }
+        val flow = ProotRetryFlow(
+            compat = ProotCompatModeAdapter,
+            tracker = tracker,
+            log = { com.openminis.app.logging.AppLogger.warning(TAG, it) },
+        )
+        val outcome = flow.run(
+            command = command,
+            why = "ENOSYS storm, ${harmony.label()}",
+            attempt = ::timedAttempt,
+            probe = ::probe,
+            switchNote = { rerun -> ProotCompatMode.switchNote(rerun, harmony) },
+            ineffectiveNote = { ProotCompatMode.ineffectiveNote(harmony) },
+            assertionNote = { rerun -> ProotCompatMode.assertionSwitchNote(rerun) },
+        )
+        val rawOutput = outcome.run.output
+        val exitCode = outcome.run.exitCode
+        val compatNote = outcome.note
         val durationMs = System.currentTimeMillis() - startTime
-        val sanitized = TerminalSanitizer.sanitize(rawOutput)
+        // [FIX-261027-18] Already cut to the pre-sanitize size by the capture;
+        // sanitize() would cut the head + marker + tail a second time.
+        val sanitized = TerminalSanitizer.sanitizeCaptured(rawOutput)
         val truncated = TerminalSanitizer.truncateIfNeeded(sanitized)
         val output = if (exitCode != 0 && exitCode != 124) {
             ShellExitCode.ensureSuffix(truncated, exitCode)
         } else {
             truncated
         }
-        return CommandResult(output = output, exitCode = exitCode, durationMs = durationMs)
+        return CommandResult(output = output, exitCode = exitCode, durationMs = durationMs, queueNote = compatNote)
     }
+
+    /** [FIX-261030-12] [ProotCompatMode] as [ProotRetryFlow.Compat]. */
+    private object ProotCompatModeAdapter : ProotRetryFlow.Compat {
+        override val useNoSeccomp: Boolean get() = ProotCompatMode.useNoSeccomp
+        override val mayProbe: Boolean get() = ProotCompatMode.mayProbe
+        override fun recordConfirmed(why: String): Boolean = ProotCompatMode.recordConfirmed(why)
+        override fun recordIneffective(why: String) { ProotCompatMode.recordIneffective(why) }
+        override fun recordFalseAlarm() = ProotCompatMode.recordFalseAlarm()
+    }
+
+    /** [FIX-261030-09] Per-session ENOSYS storm counters; dropped in [sessionDidTerminate]. */
+    private val enosysTrackers = ConcurrentHashMap<String, SeccompFallbackPolicy.EnosysStormTracker>()
 
     private lateinit var appContext: Context
     var envVarRepository: EnvVarRepository? = null
@@ -224,6 +262,8 @@ object ExecutionCoordinator {
 
     fun init(context: Context) {
         appContext = context.applicationContext
+        ProotCompatMode.init(appContext)
+        ProotSeccompDiag.init(appContext)
     }
 
     /**
@@ -252,6 +292,34 @@ object ExecutionCoordinator {
          * Null = taken here.
          */
         stopEpoch: Long? = null,
+    ): CommandResult {
+        // [FEAT-261121-06] The delete guard files this command's deletes under
+        // one id (one question per command and folder) and, when the user
+        // refused some, says so after the output - as the user's decision, so
+        // the model does not read "Operation not permitted" as a permission
+        // problem to work around. Ended in every case: a question still open
+        // when the command returns is withdrawn.
+        val guardCommand = com.openminis.app.fileguard.FileGuardWiring.commandWillStart(
+            sessionId,
+            ownProcess = executionStrategy == ShellExecutionStrategy.FRESH_PROCESS,
+        )
+        var guardNote: String? = null
+        val result = try {
+            executeGuarded(sessionId, command, timeout, lineCallback, fsSessionId, stopEpoch)
+        } finally {
+            guardNote = com.openminis.app.fileguard.FileGuardWiring.commandDidEnd(guardCommand)
+        }
+        val note = guardNote ?: return result
+        return result.copy(output = if (result.output.isEmpty()) note else result.output + "\n\n" + note)
+    }
+
+    private suspend fun executeGuarded(
+        sessionId: String,
+        command: String,
+        timeout: Long,
+        lineCallback: ((String) -> Unit)?,
+        fsSessionId: String?,
+        stopEpoch: Long?,
     ): CommandResult {
         val epoch = stopEpoch ?: stopEpoch(sessionId)
         if (stoppedSince(sessionId, epoch)) return notStarted(sessionId, "before it was queued")
@@ -377,13 +445,19 @@ object ExecutionCoordinator {
             }
             throw e
         }
+        // [FIX-261030-14] Pick up proot's seccomp evidence lines for the log.
+        ProotSeccompDiag.collect()
         if (outcome is GlobalShellThrottle.Outcome.Ran && outcome.value.output == NOT_STARTED_OUTPUT) {
             return notStarted(sessionId, "when it was admitted")
         }
         return when (outcome) {
             is GlobalShellThrottle.Outcome.Ran -> {
                 if (!outcome.queued) outcome.value
-                else outcome.value.copy(queueNote = queueNote(outcome.queuedMs, outcome.startRetries))
+                // [FIX-261030-09] Keep a compatibility-mode note next to the queue note.
+                else outcome.value.copy(
+                    queueNote = listOfNotNull(queueNote(outcome.queuedMs, outcome.startRetries), outcome.value.queueNote)
+                        .joinToString("\n\n"),
+                )
             }
             is GlobalShellThrottle.Outcome.QueueTimedOut -> CommandResult(
                 output = "Not run: waited ${outcome.waitedMs / 1000}s for Android's per-app process limit to " +
@@ -465,12 +539,32 @@ object ExecutionCoordinator {
             )
 
             val durationMs = System.currentTimeMillis() - startTime
-            val sanitized = TerminalSanitizer.sanitize(rawOutput)
+            // [FIX-261027-18] PersistentShell returns a HeadTailCapture cut too.
+            val sanitized = TerminalSanitizer.sanitizeCaptured(rawOutput)
             val truncated = TerminalSanitizer.truncateIfNeeded(sanitized)
             val output = if (exitCode != 0 && exitCode != 124) {
                 ShellExitCode.ensureSuffix(truncated, exitCode)
             } else {
                 truncated
+            }
+
+            // [FIX-261031-11, GH #424] proot's seccomp-path assertion in a
+            // pooled shell: switch the device to compatibility mode and stop
+            // this shell, so its next command respawns in that mode. Not
+            // re-run here - a long-lived shell's command may have done
+            // anything before proot aborted.
+            // [FIX-261031-12] Only when the mode really switched (it can be off on
+            // this device or in this process): otherwise no note, keep the shell.
+            if (!ProotCompatMode.useNoSeccomp && SeccompFallbackPolicy.isSeccompPathAssertion(exitCode, rawOutput) &&
+                ProotCompatMode.recordConfirmed("persistent shell: proot seccomp-path assertion")
+            ) {
+                Log.w(TAG, SeccompFallbackPolicy.assertionSwitchLogLine("persistent shell", rerun = false))
+                runCatching { shell.stop() }
+                return CommandResult(
+                    output = output + "\n" + ProotCompatMode.assertionSwitchNote(rerun = false),
+                    exitCode = exitCode,
+                    durationMs = durationMs,
+                )
             }
 
             CommandResult(output = output, exitCode = exitCode, durationMs = durationMs)
@@ -663,6 +757,7 @@ object ExecutionCoordinator {
      */
     fun sessionDidTerminate(sessionId: String) {
         bumpStopEpoch(sessionId)
+        budgetStopEpochs.remove(sessionId)
         val shell = removeSessionShells(sessionId)
         mutexes.remove(sessionId)
         // T124a: drop the snapshot too — a future shell for the same id
@@ -670,6 +765,7 @@ object ExecutionCoordinator {
         // shouldn't try to `unset` keys that don't exist in the new shell.
         lastInjectedKeys.remove(sessionId)
         mountedSessionIds.remove(sessionId)
+        enosysTrackers.remove(sessionId)
         shell?.stop()
         if (shell != null) Log.i(TAG, "[$sessionId] Shell terminated")
         // [T-android-fresh-session-terminate] Fresh-process commands are not in
@@ -707,7 +803,8 @@ object ExecutionCoordinator {
             // reaches the exported log file.
             com.openminis.app.logging.AppLogger.info(
                 TAG,
-                "[StopLate] [$sessionId] stopped by user, command killed: " +
+                "[StopLate] [$sessionId] " +
+                    (if (stoppedByBudget(sessionId)) "stopped by the time budget, command killed: " else "stopped by user, command killed: ") +
                     "persistentShell=${shell != null} freshCommands=$fresh",
             )
         } else {
@@ -768,15 +865,34 @@ object ExecutionCoordinator {
         stopEpochs.computeIfAbsent(sessionId) { java.util.concurrent.atomic.AtomicLong() }.incrementAndGet()
     }
 
+    /** [FIX-261102-12] The epoch a sub agent's time budget stopped it at. */
+    private val budgetStopEpochs = ConcurrentHashMap<String, Long>()
+
+    /**
+     * [FIX-261102-12] [stopCurrentCommand] for a sub agent out of time. Recorded
+     * ahead of the epoch move that wakes a waiting command, so that command
+     * reads the right reason. A later Stop moves the epoch and ends this.
+     */
+    fun stopCommandsForBudget(sessionId: String) {
+        budgetStopEpochs[sessionId] = stopEpoch(sessionId) + 1
+        stopCurrentCommand(sessionId)
+    }
+
+    fun stoppedByBudget(sessionId: String): Boolean = budgetStopEpochs[sessionId] == stopEpoch(sessionId)
+
     private class StoppedBeforeStart : kotlinx.coroutines.CancellationException("stopped by the user before the command started")
 
     private fun notStarted(sessionId: String, phase: String): CommandResult {
         com.openminis.app.logging.AppLogger.info(TAG, "[stop-tool] [$sessionId] command stopped $phase - not run")
-        return CommandResult(output = NOT_STARTED_OUTPUT, exitCode = FreshProcessShell.CANCELLED_EXIT, durationMs = 0L)
+        val output = if (stoppedByBudget(sessionId)) BUDGET_NOT_STARTED_OUTPUT else NOT_STARTED_OUTPUT
+        return CommandResult(output = output, exitCode = FreshProcessShell.CANCELLED_EXIT, durationMs = 0L)
     }
 
     /** What a command stopped before it started answers. Read by the model. */
     const val NOT_STARTED_OUTPUT = "[Cancelled] Stopped by the user before the command started; nothing was run."
+
+    /** [FIX-261102-12] The same for a stop that came from the time budget, not a person. */
+    const val BUDGET_NOT_STARTED_OUTPUT = "[Cancelled] The time budget ran out before the command started; nothing was run."
 
     private const val STOP_WATCH_MS = 200L
 

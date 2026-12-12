@@ -1,6 +1,5 @@
 import Foundation
 import UserNotifications
-import UIKit
 
 private let logger = AppLogger(category: "ScheduledJobRunner")
 
@@ -9,10 +8,12 @@ private let logger = AppLogger(category: "ScheduledJobRunner")
 // Task and, when it fires, lands the job's prompt on its target through
 // component A (`submitProgrammaticPrompt`).
 //
-// Everything here is best effort within the process lifetime (design v4
-// §8.3 / §12): iOS has no AlarmManager, so a timer dies with the app. The
-// insurance notification (§3 of the schedule design) is the only thing that
-// survives a kill, and it is honest about that — it never claims a result.
+// iOS has no AlarmManager, so a timer only runs while the app process is
+// alive (design v4 §8.3 / §12). [T-sched-persist] The jobs themselves are
+// written to disk (ScheduledJobStore) and re-armed at the next launch, which
+// also catches up a run missed while the app was not running. The insurance
+// notification (§3 of the schedule design) still covers the time the app is
+// not running, and it is honest about that — it never claims a result.
 
 @MainActor
 enum ScheduledJobRunner {
@@ -43,7 +44,9 @@ enum ScheduledJobRunner {
             job.task = Task { @MainActor in await fire(job) ; finishIfExhausted(job) }
 
         case .once(let after):
-            let at = preclaimed ? Date() : Date().addingTimeInterval(after)
+            // [T-sched-persist] `firstFireAt` re-arms a restored job at its
+            // original time (or a catch-up) instead of `after` from now.
+            let at = preclaimed ? Date() : (firstFireAt ?? Date().addingTimeInterval(after))
             job.nextFireAt = at
             scheduleInsurance(job, at: at)
             job.task = Task { @MainActor in
@@ -299,7 +302,12 @@ enum ScheduledJobRunner {
                 return nil
             }
         }
+        // [T-sched-persist] Written to disk before the prompt is handed over,
+        // so a kill mid-fire is restored as "this run happened" (counted, not
+        // run again) rather than as a missed run that would fire twice.
+        ScheduledJobStore.shared.fireStarted(job)
         defer { job.fireInFlight = false }
+        defer { ScheduledJobStore.shared.fireEnded(job) }
         let registry = AgentJobRegistry.shared
         var prompt = job.prompt ?? ""
         if let up = upstreamJobId, let upstream = registry.job(id: up) {
@@ -323,9 +331,9 @@ enum ScheduledJobRunner {
             let session = await ChatStore.shared.createSession(modelId: entry.model.id,
                                                                title: job.label.map { "Scheduled · \($0)" },
                                                                source: sourceTag)
-            if let override = job.modelEntryId, ProviderConfigStore.shared.entry(for: override) != nil {
+            if let pinned = pinnedEntry(for: job) {
                 ProviderConfigStore.shared.setBinding(
-                    SessionModelBinding(sessionId: session.id, primarySource: .directEntry(modelEntryId: override)),
+                    SessionModelBinding(sessionId: session.id, primarySource: .directEntry(modelEntryId: pinned.id)),
                     for: session.id)
             }
             applyThinkingLevel(job, sessionId: session.id, entry: entry)
@@ -579,11 +587,30 @@ enum ScheduledJobRunner {
 
     private static func resolveModel(for job: AgentJob) -> ModelEntry? {
         let store = ProviderConfigStore.shared
-        if let override = job.modelEntryId, let e = store.entry(for: override) { return e }
+        if let e = pinnedEntry(for: job) { return e }
         if let gid = store.defaultPrimaryGroupId, let group = store.group(for: gid),
            let id = ModelGroupRouter.resolve(group: group, sessionId: job.id, store: store),
            let e = store.entry(for: id) { return e }
         return store.resolvedAgentLoopEntries.first
+    }
+
+    /// The entry a job's `--model` pins. [OpenMinis#445] A job created before
+    /// create-time resolution may hold `entry:<id>` or a bare model id: those
+    /// are read through the same ModelSourceRef rules (a bare model id only
+    /// when one visible entry serves it). Anything else falls back as before.
+    private static func pinnedEntry(for job: AgentJob) -> ModelEntry? {
+        guard let override = job.modelEntryId else { return nil }
+        let store = ProviderConfigStore.shared
+        if let e = store.entry(for: override) { return e }
+        let entries = store.config.modelEntries.map {
+            ModelSourceRef.Entry(id: $0.id, modelId: $0.baseModel.id,
+                                 visible: !$0.isHidden && (store.instance(for: $0.providerInstanceId)?.isEnabled ?? false))
+        }
+        guard case .success(.entry(let id)) = ModelSourceRef.resolve(
+            override, entries: entries, groupIds: [], normalize: { store.normalizeEntryRef($0) }, allowBare: true),
+            let e = store.entry(for: id) else { return nil }
+        logger.info("[Sched] \(job.id.prefix(8)) legacy --model '\(override)' read as entry \(id)")
+        return e
     }
 
     /// Sleep until `date`. Returns false when cancelled.
@@ -794,3 +821,344 @@ enum ScheduledFireClaim {
     }
 }
 // END ScheduledFireClaim
+
+// MARK: - Persistence  [T-sched-persist]
+
+// BEGIN ScheduledJobPersistence
+/// [T-sched-persist] A scheduled job as written to disk. Only what is needed
+/// to rebuild and re-arm it: the CLI parameters, the counters, and where the
+/// schedule stood. Live-only state (tasks, run sessions, fire logs) is not
+/// kept.
+struct ScheduledJobRecord: Codable, Equatable {
+    enum Trigger: Codable, Equatable {
+        case once(after: TimeInterval)
+        case loop(interval: TimeInterval, count: Int?)
+        case cron(hour: Int, minute: Int, days: [Int], start: Date?, end: Date?)
+        case onCompletion(ofJobId: String)
+    }
+
+    enum Target: Codable, Equatable {
+        case new
+        case followUp(sessionId: String)
+        case rerun(sessionId: String, messageId: String)
+        case childOfCurrent(parentSessionId: String, parentToolUseId: String?)
+    }
+
+    var id: String
+    var label: String?
+    var title: String
+    var origin: String
+    var trigger: Trigger
+    var target: Target
+    var prompt: String?
+    var followsUpParent: Bool
+    var thenTemplate: String?
+    var isEnabled: Bool
+    var remaining: Int?
+    var skippedCount: Int
+    var firedCount: Int
+    var lastFireOk: Bool?
+    var nextFireAt: Date?
+    /// Set while a fire is being handed over; a record that still carries it
+    /// at launch was killed mid-fire.
+    var firingStartedAt: Date?
+    var createdAt: Date
+    var modelEntryId: String?
+    var thinkingLevel: String?
+    var presetToolCall: ScheduledPresetToolCall?
+    var creatorSessionId: String?
+}
+
+struct ScheduledJobFile: Codable, Equatable {
+    var version = 1
+    var jobs: [ScheduledJobRecord]
+}
+
+/// [T-sched-persist] What a launch does with each record. Pure.
+enum ScheduledJobRecovery {
+    enum Plan: Equatable {
+        /// Do not restore.
+        case drop(reason: String)
+        /// Restore into the list, disabled, unarmed.
+        case keepDisabled
+        /// Re-arm with this first fire (nil: an event trigger, armed as-is).
+        case arm(at: Date?)
+        /// A run was missed while the app was not running: fire it once
+        /// shortly after launch, then continue the schedule.
+        case catchUp
+    }
+
+    /// A calendar run missed by up to this much is still run on launch;
+    /// older ones are skipped for the next calendar time (Android skips
+    /// every missed calendar time; a short grace keeps "Minis was killed at
+    /// 7:59, reopened at 8:10" from losing the 8:00 run).
+    static let cronLateWindow: TimeInterval = 30 * 60
+
+    /// Counters after a fire the previous process started but may not have
+    /// counted: a record killed mid-fire counts that fire once.
+    static func settledCounters(_ r: ScheduledJobRecord) -> (fired: Int, remaining: Int?) {
+        guard r.firingStartedAt != nil else { return (r.firedCount, r.remaining) }
+        return (r.firedCount + 1, r.remaining.map { max(0, $0 - 1) })
+    }
+
+    /// `nextCron(after)` is the first calendar time strictly after `after`.
+    static func plan(_ r: ScheduledJobRecord, now: Date, upstreamRestored: Bool,
+                     nextCron: (Date) -> Date?) -> Plan {
+        guard r.isEnabled else { return .keepDisabled }
+        let interrupted = r.firingStartedAt
+        switch r.trigger {
+        case .once(let after):
+            if interrupted != nil { return .drop(reason: "its run started before the app was stopped") }
+            let at = r.nextFireAt ?? r.createdAt.addingTimeInterval(after)
+            return at > now ? .arm(at: at) : .catchUp
+        case .loop(let interval, _):
+            if let rem = settledCounters(r).remaining, rem <= 0 {
+                return .drop(reason: "its runs are used up")
+            }
+            var next = r.nextFireAt ?? r.createdAt.addingTimeInterval(interval)
+            if let started = interrupted { next = max(next, started.addingTimeInterval(interval)) }
+            return next > now ? .arm(at: next) : .catchUp
+        case .cron:
+            var slot = r.nextFireAt
+            if let started = interrupted {
+                // The slot being fired was used up by the interrupted run.
+                slot = nextCron(max(r.nextFireAt ?? started, started))
+            } else if slot == nil {
+                slot = nextCron(now)
+            }
+            guard let s = slot else { return .drop(reason: "no calendar time left") }
+            if s > now { return .arm(at: s) }
+            if now.timeIntervalSince(s) <= cronLateWindow { return .catchUp }
+            guard let next = nextCron(now) else { return .drop(reason: "no calendar time left") }
+            return .arm(at: next)
+        case .onCompletion:
+            return upstreamRestored ? .arm(at: nil) : .drop(reason: "the job it waits for is gone")
+        }
+    }
+}
+// END ScheduledJobPersistence
+
+extension ScheduledJobRecord.Trigger {
+    init?(_ t: AgentJobTrigger) {
+        switch t {
+        case .immediate: return nil
+        case .once(let after): self = .once(after: after)
+        case .loop(let interval, let count): self = .loop(interval: interval, count: count)
+        case .cron(let h, let m, let days, let start, let end):
+            self = .cron(hour: h, minute: m, days: days.sorted(), start: start, end: end)
+        case .onCompletion(let id): self = .onCompletion(ofJobId: id)
+        }
+    }
+
+    var agentTrigger: AgentJobTrigger? {
+        switch self {
+        case .once(let after): return .once(after: after)
+        case .loop(let interval, let count): return .loop(interval: interval, count: count)
+        case .cron(let h, let m, let days, let start, let end):
+            return .cron(hour: h, minute: m, days: Set(days), start: start, end: end)
+        case .onCompletion(let id): return .onCompletion(ofJobId: id)
+        }
+    }
+}
+
+extension ScheduledJobRecord.Target {
+    init(_ t: AgentJobTarget) {
+        switch t {
+        case .new: self = .new
+        case .followUp(let sid): self = .followUp(sessionId: sid)
+        case .rerun(let sid, let mid): self = .rerun(sessionId: sid, messageId: mid)
+        case .childOfCurrent(let p, let tool): self = .childOfCurrent(parentSessionId: p, parentToolUseId: tool)
+        }
+    }
+
+    var agentTarget: AgentJobTarget {
+        switch self {
+        case .new: return .new
+        case .followUp(let sid): return .followUp(sessionId: sid)
+        case .rerun(let sid, let mid): return .rerun(sessionId: sid, messageId: mid)
+        case .childOfCurrent(let p, let tool): return .childOfCurrent(parentSessionId: p, parentToolUseId: tool)
+        }
+    }
+}
+
+/// [T-sched-persist] Scheduled jobs on disk, so a timer outlives the app
+/// process. The registry stays the live source of truth; this mirrors its
+/// scheduled jobs into `Library/MinisChat/scheduled-jobs.json` and rebuilds
+/// them once per launch.
+///
+/// Persisted: jobs made by `minis-scheduled` / Shortcuts (not delegate_task
+/// runs) with a timer or completion trigger, while pending or running.
+/// Finished, cancelled and deleted jobs drop out of the file with the next
+/// save.
+@MainActor
+final class ScheduledJobStore {
+    static let shared = ScheduledJobStore()
+    private init() {}
+
+    private let logger = AppLogger(category: "ScheduledJobStore")
+    /// No save until the launch restore has run: an early save would replace
+    /// the file with whatever is registered so far and lose the rest.
+    private(set) var restored = false
+    /// A restore is queued on ProtectedDataGate.
+    private var restoreArmed = false
+    private var saveTask: Task<Void, Never>?
+    private var lastWritten: Data?
+    /// Job id -> when its in-progress fire started (see `fireStarted`).
+    private var firing: [String: Date] = [:]
+    /// Delay before a catch-up fire, so the launch settles first.
+    static let catchUpDelay: TimeInterval = 10
+
+    var fileURL: URL {
+        let library = AppDirectories.library
+        return library.appendingPathComponent("MinisChat/scheduled-jobs.json")
+    }
+
+    static func isPersisted(_ job: AgentJob) -> Bool {
+        job.origin != .tool && job.trigger != .immediate
+            && (job.state == .pending || job.state == .running)
+    }
+
+    func record(for job: AgentJob) -> ScheduledJobRecord? {
+        guard Self.isPersisted(job), let trigger = ScheduledJobRecord.Trigger(job.trigger) else { return nil }
+        var followsUpParent = false
+        var template: String?
+        if case .followUpParent(let t) = job.then { followsUpParent = true; template = t }
+        return ScheduledJobRecord(
+            id: job.id, label: job.label, title: job.title, origin: job.origin.rawValue,
+            trigger: trigger, target: ScheduledJobRecord.Target(job.target), prompt: job.prompt,
+            followsUpParent: followsUpParent, thenTemplate: template,
+            isEnabled: job.isEnabled, remaining: job.remaining, skippedCount: job.skippedCount,
+            firedCount: job.firedCount, lastFireOk: job.lastFireOk, nextFireAt: job.nextFireAt,
+            firingStartedAt: firing[job.id], createdAt: job.createdAt,
+            modelEntryId: job.modelEntryId, thinkingLevel: job.thinkingLevel?.rawValue,
+            presetToolCall: job.presetToolCall, creatorSessionId: job.creatorSessionId)
+    }
+
+    // MARK: Save
+
+    /// Coalesce the burst of changes one action makes into one write.
+    func scheduleSave() {
+        guard restored, saveTask == nil else { return }
+        saveTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            self?.saveTask = nil
+            self?.saveNow()
+        }
+    }
+
+    func saveNow() {
+        guard restored else { return }
+        let records = AgentJobRegistry.shared.list().compactMap { record(for: $0) }
+            .sorted { $0.createdAt < $1.createdAt }
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .secondsSince1970
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(ScheduledJobFile(jobs: records)), data != lastWritten else { return }
+        do {
+            try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: fileURL, options: .atomic)
+            lastWritten = data
+            logger.debug("[SchedPersist] saved \(records.count) job(s)")
+        } catch {
+            logger.error("[SchedPersist] save failed: \(error.localizedDescription)")
+        }
+    }
+
+    /// A fire is about to hand its prompt over: written at once.
+    func fireStarted(_ job: AgentJob) {
+        firing[job.id] = Date()
+        if Self.isPersisted(job) { saveNow() }
+    }
+
+    func fireEnded(_ job: AgentJob) {
+        guard firing.removeValue(forKey: job.id) != nil else { return }
+        scheduleSave()
+    }
+
+    // MARK: Restore
+
+    /// Rebuild and re-arm the jobs of the previous process. Once per launch;
+    /// later calls do nothing.
+    ///
+    /// [FIX-261019-19] Before the first unlock after a reboot the file exists
+    /// but cannot be read. That used to count as "no saved jobs": `restored`
+    /// was set and the (empty) registry saved over the file, so every
+    /// scheduled task was gone. Now the restore waits for protected data and
+    /// nothing is saved until it has run.
+    func restoreAtLaunch(now: Date = Date()) {
+        guard !restored else { return }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .secondsSince1970
+        let read = ProtectedFile.decode(ScheduledJobFile.self, from: fileURL, decoder: decoder)
+        let file: ScheduledJobFile
+        switch ProtectedLoadDecision.decide(read, protectedDataAvailable: ProtectedDataGate.isAvailable) {
+        case .wait(let why):
+            logger.warning("[SchedPersist] saved scheduled jobs not readable yet (\(why)) — restore waits for the unlock; nothing is saved until then")
+            if !restoreArmed {
+                restoreArmed = true
+                ProtectedDataGate.whenAvailable("scheduled jobs") { [weak self] in
+                    self?.restoreArmed = false
+                    self?.restoreAtLaunch()
+                }
+            }
+            return
+        case .startEmpty:
+            logger.info("[SchedPersist] no saved scheduled jobs")
+            restored = true
+            saveNow()
+            return
+        case .setAsideCorrupt(let why):
+            let aside = fileURL.appendingPathExtension("corrupt-\(Int(Date().timeIntervalSince1970))")
+            try? FileManager.default.moveItem(at: fileURL, to: aside)
+            logger.error("[SchedPersist] saved scheduled jobs undecodable (\(why)) — kept as \(aside.lastPathComponent), not restored")
+            restored = true
+            saveNow()
+            return
+        case .use(let f):
+            file = f
+        }
+        defer {
+            restored = true
+            saveNow()
+        }
+        let ids = Set(file.jobs.map(\.id))
+        let registry = AgentJobRegistry.shared
+        var restoredCount = 0, caughtUp = 0, dropped = 0
+        for r in file.jobs {
+            let upstreamRestored: Bool = {
+                if case .onCompletion(let up) = r.trigger { return ids.contains(up) }
+                return false
+            }()
+            let plan = ScheduledJobRecovery.plan(r, now: now, upstreamRestored: upstreamRestored) { after in
+                guard case .cron(let h, let m, let days, let start, let end) = r.trigger else { return nil }
+                return ScheduledJobRunner.nextCronDate(hour: h, minute: m, days: Set(days), start: start, end: end,
+                                                       from: after.addingTimeInterval(60))
+            }
+            if case .drop(let reason) = plan {
+                logger.info("[SchedPersist] not restoring job \(r.id.prefix(8)) \(r.trigger): \(reason)")
+                dropped += 1
+                continue
+            }
+            let counters = ScheduledJobRecovery.settledCounters(r)
+            if r.firingStartedAt != nil {
+                logger.info("[SchedPersist] job \(r.id.prefix(8)) was stopped mid-fire — counted that run, not running it again")
+            }
+            guard let job = registry.restoreScheduled(r, firedCount: counters.fired, remaining: counters.remaining) else {
+                continue
+            }
+            restoredCount += 1
+            switch plan {
+            case .keepDisabled, .drop:
+                break
+            case .arm(let at):
+                ScheduledJobRunner.arm(job, firstFireAt: at)
+            case .catchUp:
+                caughtUp += 1
+                logger.info("[SchedPersist] job \(r.id.prefix(8)) missed its run at \(r.nextFireAt.map { ScheduledJobRunner.iso($0) } ?? "?") while the app was not running — catching up")
+                ScheduledJobRunner.arm(job, firstFireAt: now.addingTimeInterval(Self.catchUpDelay))
+            }
+        }
+        logger.info("[SchedPersist] restored \(restoredCount) scheduled job(s) (catch-up \(caughtUp), dropped \(dropped)) from \(file.jobs.count) saved")
+        registry.jobsDidChange()
+    }
+}

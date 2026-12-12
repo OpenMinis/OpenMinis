@@ -184,6 +184,29 @@ final class MessageListLayout: UICollectionViewLayout {
     /// Computed layout attributes for all items.
     private var itemAttributes: [UICollectionViewLayoutAttributes] = []
 
+    deinit {
+        // [INV-261109-03] Releasing this array crashed on an element whose
+        // isa read "MUTX": the object had been freed elsewhere and its block
+        // reused. Before the array goes, check every element's class bits
+        // (raw loads: no retain, no message) and record a foreign one, so the
+        // next such crash leaves which element and what now occupies it.
+        // Logging only; the release that follows is unchanged.
+        let expected = UInt(bitPattern: unsafeBitCast(UICollectionViewLayoutAttributes.self as AnyClass,
+                                                      to: UnsafeRawPointer.self))
+        let found = itemAttributes.withUnsafeBufferPointer { buf -> LayoutAttributesAudit.Result? in
+            guard let base = buf.baseAddress else { return nil }
+            return LayoutAttributesAudit.scan(elements: UnsafeRawPointer(base), count: buf.count, expectedClass: expected)
+        }
+        guard let found, !found.bad.isEmpty else { return }
+        let first = found.bad[0]
+        CrashBreadcrumbs.record("layout.attrs_bad",
+                                detail: "n=\(found.badCount)/\(found.checked) idx=\(first.index) obj=0x\(String(first.address, radix: 16)) isa=0x\(String(first.isa, radix: 16))")
+        let detail = found.bad.map {
+            "idx=\($0.index) obj=0x\(String($0.address, radix: 16)) isa=0x\(String($0.isa, radix: 16)) words=\(LayoutAttributesAudit.words(at: $0.address))"
+        }.joined(separator: " | ")
+        AppLogger(category: "LayoutAudit").fault("[INV-261109-03] MessageListLayout deinit: \(found.badCount) of \(found.checked) attributes are no longer UICollectionViewLayoutAttributes :: \(detail)")
+    }
+
     /// Total content height (sum of all item heights).
     private var totalHeight: CGFloat = 0
 
@@ -1133,106 +1156,6 @@ final class CrossLoadHeightMemo {
     #endif
 }
 
-// MARK: - [T-ios-scroll-metrics-ring] In-memory scroll diagnostics ring buffer
-
-#if DEBUG
-/// Records every layout-relevant event during scrolling into a fixed-size
-/// in-memory ring — no log I/O, no thresholds, negligible overhead — so the
-/// COMPLETE change history of a scroll session can be pulled at once through
-/// the debug server (`debug.scrollMetrics`). Event kinds:
-///   scroll  — per-frame contentOffset/contentSize sample (a=offset, b=csHeight)
-///   measure — every SelfSizingCell self-size (a=est, b=fit)
-///   inv     — every invalidationContext height correction (a=old, b=new)
-///   flush   — each deferred height applied at settle (a=old, b=new)
-///   settle  — settle anchor shift (a=screenDelta)
-///   prepare — full layout re-flow (a=itemCount, b=totalHeight)
-/// DEBUG-only (the whole class and every call site are compiled out in
-/// Release) and OFF by default — recording starts only after an explicit
-/// `debug.scrollMetrics {enabled:true}` through the debug server.
-final class ScrollMetricsRecorder {
-    static let shared = ScrollMetricsRecorder()
-
-    /// Master switch — false until enabled through the debug server.
-    /// Plain Bool read on the hot path (no lock): worst case a race skips or
-    /// records one extra event, which is fine for diagnostics.
-    private(set) var isEnabled = false
-
-    func setEnabled(_ on: Bool) {
-        lock.lock()
-        isEnabled = on
-        if !on { head = 0; count = 0 }
-        lock.unlock()
-    }
-
-    struct Event {
-        let t: Double        // CACurrentMediaTime
-        let kind: String
-        let idx: Int
-        let a: Double
-        let b: Double
-        let key: String      // content key prefix ("b:", "w:", "f:", "h:") or ""
-        let src: String      // estimate source (pre/est/cache/def) or phase tag
-        let pos: String      // above/inside/below viewport, or scroll phase
-        let offset: Double   // contentOffset.y at event time
-        let note: String
-        let tag: String      // stable content-hash cell identity — survives
-                             // message-object regeneration (history paging), so
-                             // one cell's height trajectory can be followed
-                             // across seed → measure → inv → flush events
-    }
-
-    private var buf: [Event?]
-    private var head = 0          // next write slot
-    private var count = 0
-    private let capacity = 20000
-    private let lock = NSLock()
-
-    private init() {
-        buf = Array(repeating: nil, count: capacity)
-    }
-
-    func record(kind: String, idx: Int = -1, a: Double = 0, b: Double = 0,
-                key: String = "", src: String = "", pos: String = "",
-                offset: Double = 0, note: String = "", tag: String = "") {
-        guard isEnabled else { return }
-        let e = Event(t: CACurrentMediaTime(), kind: kind, idx: idx, a: a, b: b,
-                      key: key, src: src, pos: pos, offset: offset, note: note, tag: tag)
-        lock.lock()
-        buf[head] = e
-        head = (head + 1) % capacity
-        if count < capacity { count += 1 }
-        lock.unlock()
-    }
-
-    /// Snapshot events in chronological order; optionally clear the ring.
-    func snapshot(clear: Bool) -> [[String: Any]] {
-        lock.lock()
-        var events: [Event] = []
-        events.reserveCapacity(count)
-        let start = (head - count + capacity) % capacity
-        for i in 0..<count {
-            if let e = buf[(start + i) % capacity] { events.append(e) }
-        }
-        if clear {
-            buf = Array(repeating: nil, count: capacity)
-            head = 0
-            count = 0
-        }
-        lock.unlock()
-        return events.map { e in
-            [
-                "t": (e.t * 1000).rounded() / 1000,
-                "kind": e.kind, "idx": e.idx,
-                "a": (e.a * 10).rounded() / 10, "b": (e.b * 10).rounded() / 10,
-                "key": e.key, "src": e.src, "pos": e.pos,
-                "offset": (e.offset * 10).rounded() / 10, "note": e.note,
-                "tag": e.tag,
-            ]
-        }
-    }
-}
-#endif
-
 // Kept byte-identical with MinisTests/Standalone/ToggleAnchorMathTests.swift.
 // BEGIN ToggleAnchorMath
 /// [T-user-ask-toggle-drift] Geometry for expanding / collapsing a cell in
@@ -1283,6 +1206,13 @@ enum ToggleAnchorMath {
 
     /// Notification userInfo key for a `ToggleRequest`.
     static let toggleRequestKey = "toggleRequest"
+
+    /// [T-user-ask-pending-tap-drift] Notification userInfo key: set to
+    /// `true` on a `.thinkingBlockToggled` post from a cell that changes
+    /// height in place while the user works in it (the pending user_ask
+    /// card). The plain re-measure then holds the cell's top: no animation,
+    /// no change of scroll mode, only the visible-cell compensation skipped.
+    static let keepTopKey = "keepTop"
 }
 
 /// [T-user-ask-expand-anim] One expand / collapse, applied exactly once. The
@@ -1425,7 +1355,7 @@ struct MarkdownHeightEstimate {
     }
 
     func height(of content: String) -> CGFloat {
-        guard !content.isEmpty else { return 0 }
+        guard !AssistantTextVisibility.rendersNothing(content) else { return 0 }
         let base = baseFontSize
         let lineSpacing = base * 0.25
         var total: CGFloat = 0
@@ -1574,56 +1504,6 @@ struct MarkdownHeightEstimate {
 }
 // END MarkdownHeightEstimate
 
-// [T-scroll-sync-defer] Work that is not urgent but costs a frame or more on the
-// main thread (the home list re-diffing 2000+ rows after an iCloud batch, a chat
-// reload) used to land in the middle of a fling: on device every 50-90 ms
-// dropped frame while flicking coincided with an inbound sync apply or the
-// home list refresh it triggered. Callers route such work through here; it runs
-// at once while the chat list is still, and otherwise once the list has been
-// still for `quietInterval`. Same key coalesces (the latest closure wins).
-//
-// "Moving" is derived from the last user-driven scroll callback rather than a
-// begin/end flag, so a list torn down mid-fling can never leave it stuck on.
-// BEGIN ChatScrollActivity
-@MainActor
-enum ChatScrollActivity {
-    static let quietInterval: CFTimeInterval = 0.3
-    static var clock: () -> CFTimeInterval = { CACurrentMediaTime() }
-    private static var lastMovedAt: CFTimeInterval = -.infinity
-    private(set) static var pending: [String: () -> Void] = [:]
-    private static var drainScheduled = false
-
-    /// Called from the chat list's `scrollViewDidScroll` while the user drags or it decelerates.
-    static func noteMoving() { lastMovedAt = clock() }
-
-    static var isMoving: Bool { clock() - lastMovedAt < quietInterval }
-
-    static func runWhenStill(_ key: String, _ work: @escaping () -> Void) {
-        guard isMoving else { work(); return }
-        pending[key] = work
-        scheduleDrain()
-    }
-
-    private static func scheduleDrain() {
-        guard !drainScheduled else { return }
-        drainScheduled = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + quietInterval) {
-            MainActor.assumeIsolated { drain() }
-        }
-    }
-
-    /// Runs everything held back once the list is still; re-arms while it keeps moving.
-    static func drain() {
-        drainScheduled = false
-        guard !pending.isEmpty else { return }
-        if isMoving { scheduleDrain(); return }
-        let work = pending
-        pending = [:]
-        for key in work.keys.sorted() { work[key]?() }
-    }
-}
-// END ChatScrollActivity
-
 // BEGIN StreamGrowthPin
 /// [T-new-session-first-block-jump] How far a pinned list scrolls when a
 /// streaming row grows by `delta`: enough to keep the content's bottom on the
@@ -1638,3 +1518,57 @@ enum StreamGrowthPin {
     }
 }
 // END StreamGrowthPin
+
+// BEGIN LayoutAttributesAudit
+/// [INV-261109-03] Checks that every element of a buffer of object
+/// references still points at an object of the expected class, reading the
+/// raw words only (no retain, no message send), so a freed and reused element
+/// is found without touching it as an object.
+enum LayoutAttributesAudit {
+    struct Bad: Equatable {
+        let index: Int
+        let address: UInt
+        let isa: UInt
+    }
+    struct Result {
+        /// The first few foreign elements (at most `limit`).
+        let bad: [Bad]
+        let badCount: Int
+        let checked: Int
+    }
+
+    /// The class bits of an isa word: bits 3...35 on arm64 and on arm64e
+    /// (non-pointer isa; a raw class pointer has the same bits), for classes
+    /// below 64 GB, where the shared cache and the app image are.
+    static let classMask: UInt = 0x0000_000f_ffff_fff8
+
+    /// `elements` is the start of `count` object references.
+    static func scan(elements: UnsafeRawPointer, count: Int, expectedClass: UInt, limit: Int = 3) -> Result {
+        var bad: [Bad] = []
+        var badCount = 0
+        for i in 0..<count {
+            let address = elements.load(fromByteOffset: i * MemoryLayout<UInt>.stride, as: UInt.self)
+            let isa = UnsafeRawPointer(bitPattern: address)?.load(as: UInt.self) ?? 0
+            if isa & classMask == expectedClass & classMask { continue }
+            badCount += 1
+            if bad.count < limit { bad.append(Bad(index: i, address: address, isa: isa)) }
+        }
+        return Result(bad: bad, badCount: badCount, checked: count)
+    }
+
+    /// `count` 8-byte words from `address`, in hex, read with
+    /// vm_read_overwrite so an unmapped address gives "unreadable" instead of
+    /// a fault.
+    static func words(at address: UInt, count: Int = 8) -> String {
+        var buffer = [UInt64](repeating: 0, count: count)
+        var got: vm_size_t = 0
+        let size = vm_size_t(count * MemoryLayout<UInt64>.stride)
+        let kr = buffer.withUnsafeMutableBytes { raw in
+            vm_read_overwrite(mach_task_self_, vm_address_t(address), size,
+                              vm_address_t(UInt(bitPattern: raw.baseAddress)), &got)
+        }
+        guard kr == KERN_SUCCESS, got == size else { return "unreadable" }
+        return buffer.map { String(format: "%016llx", $0) }.joined(separator: " ")
+    }
+}
+// END LayoutAttributesAudit

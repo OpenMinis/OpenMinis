@@ -117,11 +117,16 @@ enum VoiceProviderError: LocalizedError {
     /// its watchdog fired. A failure (so the audio is kept and the user asked
     /// to retry), not an empty "you said nothing" result.
     case timedOut
+    /// [FIX-261022-06] The vendor answered with its own error code (not an HTTP
+    /// status); the message carries the code and what to check.
+    case service(String)
 
     var errorDescription: String? {
         switch self {
         case .timedOut:
             return AppLocalized("Speech recognition timed out", comment: "Voice provider produced no result before its time limit")
+        case .service(let msg):
+            return msg
         case .unsupported(let msg):
             return AppLocalized("Unsupported: \(msg)", comment: "Voice provider unsupported capability")
         case .httpError(let code, let body):

@@ -13,7 +13,6 @@
 import AVFoundation
 import AVKit
 import Combine
-import GameController
 import PhotosUI
 import QuickLook
 import QuickLook
@@ -29,10 +28,12 @@ extension AIChatView {
     /// the old inline ToolbarItem so ChatToolbarHost can render it. Layout
     /// preserved verbatim:
     /// [T-navbar-title-centering] iOS 18 and below let the principal toolbar
-    /// item shrink to its content width and anchor it left-of-center; iOS 19+
-    /// centers natively — wrap in an infinite-width HStack with bookend
-    /// Spacers on legacy iOS, and cap the width to (screen − ~140pt chrome)
-    /// so long titles truncate instead of pushing through the trailing menu.
+    /// item shrink to its content width and anchor it left-of-center — wrap in
+    /// an infinite-width HStack with bookend Spacers on legacy iOS. iOS 19+
+    /// centres it on the bar only while it fits there, else pins it leading,
+    /// so it goes through ChatNavGapCentredLayout [FIX-261025-21]. Both cap
+    /// the width to (screen − ~140pt chrome) so long titles truncate instead
+    /// of pushing through the trailing menu.
     @ViewBuilder
     var chatNavPrincipalContent: some View {
         // Cap the title width to (screen − chrome) on ALL versions.
@@ -51,10 +52,13 @@ extension AIChatView {
         // the cap). This is a MITIGATION of the system snapshot behavior, not
         // a fix of it: the top-crop of the snapshot itself is UIKit-level and
         // out of SwiftUI's reach.
-        let cap = max(120, UIScreen.main.bounds.width - 140)
+        let cap = max(120, SceneMetrics.bounds.width - 140)
         if #available(iOS 19, *) {
-            titleView
-                .frame(maxWidth: cap)
+            // [FIX-261025-21] Centred between the bar's buttons, not on the bar.
+            ChatNavGapCentredLayout {
+                titleView
+                    .frame(maxWidth: cap)
+            }
         } else {
             HStack(spacing: 0) {
                 Spacer(minLength: 0)
@@ -83,6 +87,7 @@ extension AIChatView {
             showFastModeToggle: activeModelSupportsFastMode,
             speedTier: displayedSpeedTier,
             showUltrafast: activeModelSupportsUltrafast,
+            overlayCloseEpoch: toolbarOverlayCloseEpoch,
             keepAwakeEnabled: keepAwakeThisChat,
             screenSaverNowEnabled: screenSaverNowThisChat
         )
@@ -107,7 +112,7 @@ extension AIChatView {
     /// one: SpeedTierSettings.supportsUltrafast.
     var activeModelSupportsUltrafast: Bool {
         guard activeModelSupportsFastMode else { return false }
-        let display = SessionModelDisplay(store: configStore, draftGroupId: vm.initialGroupId)
+        let display = SessionModelDisplay(store: configStore, draftGroupId: vm.initialGroupId, draftEntryId: vm.draftEntryId)
         guard let (instance, modelId) = display.resolvedInstanceAndModel(for: vm.sessionId),
               instance.providerType != .xAI else { return false }
         return SpeedTierSettings.supportsUltrafast(modelId: modelId)
@@ -124,7 +129,7 @@ extension AIChatView {
     }
 
     var activeModelSupportsFastMode: Bool {
-        let display = SessionModelDisplay(store: configStore, draftGroupId: vm.initialGroupId)
+        let display = SessionModelDisplay(store: configStore, draftGroupId: vm.initialGroupId, draftEntryId: vm.draftEntryId)
         guard let (instance, modelId) = display.resolvedInstanceAndModel(for: vm.sessionId) else { return false }
         // [T-xai-priority-processing] xAI Priority Processing is the same
         // user-facing feature (pay more, go faster) reached through the same
@@ -149,7 +154,7 @@ extension AIChatView {
         #if DEBUG
         NavbarEvalStats.toolbarPass += 1
         #endif
-        let display = SessionModelDisplay(store: configStore, draftGroupId: vm.initialGroupId)
+        let display = SessionModelDisplay(store: configStore, draftGroupId: vm.initialGroupId, draftEntryId: vm.draftEntryId)
         let resolved = display.resolvedDetail(for: vm.sessionId)
         let sessionTitle: String? = (titlePillSession?.title?.trimmingCharacters(in: .whitespacesAndNewlines))
             .flatMap { $0.isEmpty ? nil : $0 }
@@ -173,7 +178,7 @@ extension AIChatView {
     }
 
     private var titleView: some View {
-        let display = SessionModelDisplay(store: configStore, draftGroupId: vm.initialGroupId)
+        let display = SessionModelDisplay(store: configStore, draftGroupId: vm.initialGroupId, draftEntryId: vm.draftEntryId)
         let modelName = display.displayName(for: vm.sessionId)
         let isGroupBound = display.isGroupBound(for: vm.sessionId)
         let resolved = display.resolvedDetail(for: vm.sessionId)
@@ -290,8 +295,7 @@ extension AIChatView {
                     // re-introducing the top crop.
                     .padding(.top, legacyLayout ? 0 : 2)
                     .onReceive(NotificationCenter.default.publisher(for: .soulMdChanged)) { _ in
-                        let n = SoulStore.cachedMetadata.name
-                        soulName = n.isEmpty ? "Minis" : n
+                        soulName = SoulDiag.nameForUI("AIChatView.onReceive")
                     }
             }
             .buttonStyle(.plain)
@@ -577,3 +581,76 @@ extension AIChatView {
         }
     }
 }
+
+/// [FIX-261025-21] Centres the chat title between the navigation bar's
+/// leading and trailing buttons.
+///
+/// On iOS 19+ UIKit sizes a `.principal` item to its ideal width and centres
+/// it on the whole bar when it fits there; when it does not - the trailing
+/// side is much wider than the leading one - it pins the item leading, right
+/// after the leading button (measured on the iPad simulator, 669 pt bar,
+/// 218 pt title: centre 175 pt where the gap's centre is 234 pt). On iPhone
+/// Duo's inner screen the status bar sits beside "..." in the bar's
+/// trailing corner, so the title landed beside the sidebar button. A
+/// `.frame(maxWidth: .infinity)` does not help: the ideal width is still the
+/// text's.
+///
+/// This layout's ideal width is unbounded, so UIKit always takes the pinned
+/// path and offers it the whole gap between the buttons; the title is then
+/// centred in that gap itself. Where the two sides are equal (iPhone) the
+/// gap's centre is the bar's, so nothing moves there. A title longer than
+/// the gap still truncates (the child is offered the bounds' width).
+///
+/// [FIX-261102-18] A back swipe that is cancelled leaves UIKit's bar host at
+/// the ideal width, inside a title container still as wide as the gap. Centred
+/// on those bounds the title sat 50,000 pt off screen: the bar kept Back and
+/// "...", and the title and model rows were gone until the chat was reopened.
+/// So bounds at the ideal width are not a real gap. The title is centred in the
+/// last gap UIKit really gave, measured from the host's leading edge, which
+/// stays on the container's.
+private struct ChatNavGapCentredLayout: Layout {
+    struct Cache {
+        var gapWidth: CGFloat?
+    }
+
+    func makeCache(subviews: Subviews) -> Cache { Cache() }
+    /// The default rebuilds the cache, which would lose the gap.
+    func updateCache(_ cache: inout Cache, subviews: Subviews) {}
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+        guard let child = subviews.first else { return .zero }
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? ChatNavGap.greedyWidth
+        let height = child.sizeThatFits(ProposedViewSize(width: width, height: proposal.height)).height
+        return CGSize(width: width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+        guard let child = subviews.first else { return }
+        let gap = ChatNavGap.width(bounds: bounds.width, lastGap: cache.gapWidth, barWidth: SceneMetrics.bounds.width)
+        if ChatNavGap.isRealGap(bounds.width) { cache.gapWidth = gap }
+        child.place(at: CGPoint(x: bounds.minX + gap / 2, y: bounds.midY),
+                    anchor: .center,
+                    proposal: ProposedViewSize(width: gap, height: bounds.height))
+    }
+}
+
+// BEGIN ChatNavGap
+/// [FIX-261102-18] Which width the title is laid out in.
+enum ChatNavGap {
+    /// Ideal width reported when UIKit asks without a width: larger than any
+    /// bar, so the item never counts as fitting on the bar's centre.
+    static let greedyWidth: CGFloat = 100_000
+    /// Bar buttons and their margins on one side, for a title with no gap on
+    /// record yet.
+    static let typicalSideInset: CGFloat = 76
+
+    static func isRealGap(_ boundsWidth: CGFloat) -> Bool {
+        boundsWidth < greedyWidth
+    }
+
+    static func width(bounds: CGFloat, lastGap: CGFloat?, barWidth: CGFloat) -> CGFloat {
+        if isRealGap(bounds) { return bounds }
+        return lastGap ?? max(120, barWidth - 2 * typicalSideInset)
+    }
+}
+// END ChatNavGap

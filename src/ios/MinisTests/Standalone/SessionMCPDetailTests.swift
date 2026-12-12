@@ -116,7 +116,7 @@ check("the toggle stays in the row and writes the session override",
 let mgmt = source("Views/Skills/SkillsManagementView.swift")
 check("shared copy modifier: title defaults to Copy Source URL, still haptic",
       mgmt.contains("var title: String = AppLocalized(\"Copy Source URL\")") && mgmt.contains("Label(title, systemImage: \"link\")")
-      && mgmt.contains("UINotificationFeedbackGenerator().notificationOccurred(.success)"))
+      && mgmt.contains("Haptics.notify(.success)"))
 check("kept: bulk header, footer, empty card, search, Done",
       view.contains("SessionBulkToggleHeader(") && view.contains("SessionOverrideListFooter(")
       && view.contains("SessionOverrideEmptyCard(") && view.contains(".searchable(text: $searchQuery")

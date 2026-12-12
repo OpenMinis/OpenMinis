@@ -256,6 +256,13 @@ object SessionExporter {
                         }
                     }
                 }
+                // [FIX-261121-10] Files that have no mediaRef part (named only
+                // in the <user-attached-files> text, which is exported above).
+                if (row.role == "user") {
+                    repeat(com.openminis.app.data.repository.AttachedFilesInventory.uploadedFiles(row.partsJson).size) {
+                        summary = summary.countMedia("")
+                    }
+                }
                 if (clean.length() == 0) return@forEachRowFromFirstUser
                 val msg = JSONObject().apply {
                     put("role", row.role)
@@ -317,6 +324,11 @@ object SessionExporter {
                             lines.add("[Attachment]")
                             summary = summary.countMedia(v?.optString("mimeType").orEmpty())
                         }
+                    }
+                }
+                if (row.role == "user") {
+                    repeat(com.openminis.app.data.repository.AttachedFilesInventory.uploadedFiles(row.partsJson).size) {
+                        summary = summary.countMedia("")
                     }
                 }
                 val body = lines.joinToString("\n")

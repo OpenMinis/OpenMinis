@@ -57,7 +57,10 @@ final class ANSIParser {
 
     // OSC accumulation
     private var oscCommand: Int = 0
-    private var oscPayload: String = ""
+    /// Raw payload bytes, decoded as UTF-8 at dispatch: a title with CJK or
+    /// emoji arrives as multi-byte sequences, and appending each byte as its
+    /// own scalar turned them into Latin-1 mojibake.
+    private var oscPayload: [UInt8] = []
     private var oscHasCommand: Bool = false
 
     // ESC intermediate
@@ -89,7 +92,7 @@ final class ANSIParser {
         hasParam = false
         csiIntermediate = nil
         oscCommand = 0
-        oscPayload = ""
+        oscPayload = []
         oscHasCommand = false
         escIntermediate = nil
         utf8Buffer = []
@@ -185,7 +188,7 @@ final class ANSIParser {
         case 0x5D: // ]  → OSC
             state = .oscParam
             oscCommand = 0
-            oscPayload = ""
+            oscPayload = []
             oscHasCommand = false
         case 0x20...0x2F: // SP to /  → intermediate
             escIntermediate = Character(UnicodeScalar(byte))
@@ -320,11 +323,11 @@ final class ANSIParser {
         case 0x3B: // ;
             state = .oscString
         case 0x07: // BEL — string terminator
-            action(.oscDispatch(command: oscCommand, payload: oscPayload))
+            action(.oscDispatch(command: oscCommand, payload: String(decoding: oscPayload, as: UTF8.self)))
             state = .ground
         case 0x1B: // ESC — possible ST (ESC \)
             // We handle this by peeking; for simplicity, just dispatch
-            action(.oscDispatch(command: oscCommand, payload: oscPayload))
+            action(.oscDispatch(command: oscCommand, payload: String(decoding: oscPayload, as: UTF8.self)))
             state = .escape
         default:
             state = .ground
@@ -334,14 +337,14 @@ final class ANSIParser {
     private func processOSCString(_ byte: UInt8, action: (ParsedAction) -> Void) {
         switch byte {
         case 0x07: // BEL — string terminator
-            action(.oscDispatch(command: oscCommand, payload: oscPayload))
+            action(.oscDispatch(command: oscCommand, payload: String(decoding: oscPayload, as: UTF8.self)))
             state = .ground
         case 0x1B: // ESC — possible ST
-            action(.oscDispatch(command: oscCommand, payload: oscPayload))
+            action(.oscDispatch(command: oscCommand, payload: String(decoding: oscPayload, as: UTF8.self)))
             state = .escape
         case 0x20...0x7E, 0x80...0xFF:
             // Printable or high byte — accumulate
-            oscPayload.append(Character(UnicodeScalar(byte)))
+            oscPayload.append(byte)
         default:
             // Control chars in OSC — ignore
             break

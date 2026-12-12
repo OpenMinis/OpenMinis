@@ -4,6 +4,7 @@ import android.content.Context
 import com.openminis.app.data.model.LLMModel
 import com.openminis.app.data.model.VoiceRole
 import com.openminis.app.data.model.normalizeModalities
+import com.openminis.app.data.repository.ModelListReport
 import com.openminis.app.provider.ModelsDevApi
 import com.openminis.app.provider.applyUserAgentOverride
 import com.openminis.app.provider.ProviderModelsCache
@@ -44,6 +45,9 @@ object OpenRouterModelsApi {
         // [FEAT-261021-16] The instance's Settings > Network tag (prov:<id>);
         // null follows the default route.
         netTag: String? = null,
+        // [FIX-261103-01] Told when part of the catalog failed: a voice model
+        // missing from this answer has not left OpenRouter.
+        report: ModelListReport? = null,
     ): List<LLMModel> = withContext(Dispatchers.IO) {
         val cacheKey = apiKey
         if (context != null && !forceRefresh) {
@@ -67,6 +71,7 @@ object OpenRouterModelsApi {
                 if (context != null && (defaultResult.code == 401 || defaultResult.code == 403)) {
                     cache.invalidate(context, cacheKey)
                 }
+                report?.failed("HTTP ${defaultResult.code}")
                 return@withContext emptyList()
             }
         }
@@ -75,6 +80,7 @@ object OpenRouterModelsApi {
         val speechModels = (speech as? ListResult.Ok)?.models.orEmpty()
         val transcriptionModels = (transcription as? ListResult.Ok)?.models.orEmpty()
         if (speech is ListResult.Failed || transcription is ListResult.Failed) {
+            report?.incomplete("a voice catalog failed")
             android.util.Log.w(
                 "OpenRouterModelsApi",
                 "voice catalog partial: speech=${speech.describe()} transcription=${transcription.describe()}",

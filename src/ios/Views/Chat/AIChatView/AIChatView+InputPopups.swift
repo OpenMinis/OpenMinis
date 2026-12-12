@@ -12,7 +12,6 @@
 import AVFoundation
 import AVKit
 import Combine
-import GameController
 import PhotosUI
 import QuickLook
 import QuickLook
@@ -88,7 +87,7 @@ extension AIChatView {
             .compactMap { $0 as? UIWindowScene }
             .flatMap(\.windows)
             .first(where: \.isKeyWindow)
-        guard let window else { return UIScreen.main.bounds }
+        guard let window else { return SceneMetrics.bounds }
         // SwiftUI's .global space is the window's own coordinate space, so the
         // window's bounds (origin .zero) — not its frame — is the right rect.
         return window.bounds

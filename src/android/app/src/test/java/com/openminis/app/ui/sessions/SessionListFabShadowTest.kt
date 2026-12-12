@@ -6,34 +6,40 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * [T-newchat-fab-shadow] The home New Chat FAB had no shadow: its `.shadow` came after
- * the `.clip(CircleShape)` that keeps the long-press ripple round, so the shadow (and
- * the FAB's own elevation shadow) was clipped away. The shadow must precede the clip,
- * the clip must still precede the long-press clickable, and both FABs must carry the
- * same shadow and elevation.
+ * [UI-261101-11] Both home buttons are glass with no outer shadow, as on iOS: the
+ * rim lifts them, and a shadow reads as a halo. This replaces T-newchat-fab-shadow,
+ * which pinned a shadow on both. Its ordering lesson still holds for the glass: it
+ * must precede the clip, or the clip cuts the rim, and the clip must still precede
+ * the long-press clickable so the ripple stays round.
  */
 class SessionListFabShadowTest {
     private val src = ProductionSources.read("ui/sessions/SessionListScreen.kt")
     private val chatFab = src.substringAfter("val chatFab: @Composable () -> Unit = {").substringBefore("val searchFab:")
     private val searchFab = src.substringAfter("val searchFab: @Composable () -> Unit = {").substringBefore("\n    Row(")
 
-    private val shadow = ".shadow(6.dp, CircleShape, ambientColor = Color.Black.copy(alpha = 0.15f))"
-    private val elevation = "FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp)"
+    private val noElevation = "FloatingActionButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp)"
 
-    @Test fun `new chat shadow is drawn before the clip, clip still before the long-press clickable`() {
-        val s = chatFab.indexOf(shadow)
+    @Test fun `new chat glass is drawn before the clip, clip still before the long-press clickable`() {
+        val glass = chatFab.indexOf(".chatGlass(")
         val clip = chatFab.indexOf(".clip(CircleShape)\n") // the modifier line, not a comment mentioning it
         val click = chatFab.indexOf(".combinedClickable(")
-        assertTrue("shadow present", s >= 0)
-        assertTrue("shadow before clip", s < clip)
+        assertTrue("glass present", glass >= 0)
+        assertTrue("glass before clip", glass < clip)
         assertTrue("clip before combinedClickable (round ripple)", clip in 0 until click)
-        assertEquals("exactly one shadow on the new chat FAB", 1, chatFab.split(".shadow(").size - 1)
     }
 
-    @Test fun `both FABs carry the same shadow and elevation`() {
+    @Test fun `neither button has a shadow, and their containers leave the glass showing`() {
         for ((name, fab) in listOf("chat" to chatFab, "search" to searchFab)) {
-            assertTrue("$name shadow", fab.contains(shadow))
-            assertTrue("$name elevation", fab.contains(elevation))
+            assertTrue("$name glass", fab.contains(".chatGlass("))
+            assertEquals("$name shadow", 1, fab.split(".shadow(").size)
         }
+        // Search is still a FloatingActionButton: its elevation and container
+        // must stay off so only the glass shows.
+        assertTrue("search elevation", searchFab.contains(noElevation))
+        assertTrue("search container", searchFab.contains("containerColor = Color.Transparent"))
+        // [PAR-261104-02] New chat is a plain Box (a FAB's own click swallowed
+        // the long press): no elevation to zero, and no fill of its own over the glass.
+        assertTrue("chat has no FAB elevation", !chatFab.contains("elevation ="))
+        assertTrue("chat has no fill over the glass", !chatFab.contains(".background("))
     }
 }

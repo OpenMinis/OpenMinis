@@ -85,12 +85,37 @@ extension SelectableMarkdownTextView {
         // $...$ / $$...$$ form that most LaTeX editors expect. LLM output often
         // uses the \(...\) / \[...\] alternate delimiters which are valid LaTeX
         // but not recognized by many markdown renderers.
-        var md = rawMarkdown
-        md = md.replacingOccurrences(of: "\\(", with: "$")
-        md = md.replacingOccurrences(of: "\\)", with: "$")
-        md = md.replacingOccurrences(of: "\\[", with: "$$")
-        md = md.replacingOccurrences(of: "\\]", with: "$$")
-        UIPasteboard.general.string = md
+        // [FIX-261029-12] The whole reply, not just this view's piece of it.
+        let run = fullReplyRun()
+        let md = run.count > 1 ? FullReplyCopy.markdown(run) : rawMarkdown
+        UIPasteboard.general.string = FullReplyCopy.normalizingMathDelimiters(md)
+    }
+
+    /// [FIX-261029-12] The text blocks the reply shown here was split into,
+    /// in order; fewer than two when this view holds all of it.
+    func fullReplyRun() -> [FullReplyCopy.Block] {
+        FullReplyCopy.run(of: copyBlockId, in: fullReplyBlocks?() ?? [])
+    }
+
+    /// [FIX-261029-12] The whole reply as rendered text: this view's own text
+    /// for its piece, the other pieces rendered from their markdown with the
+    /// same renderer settings, one line break between pieces.
+    func fullReplyAttributedText() -> NSAttributedString {
+        let own = attributedText ?? NSAttributedString()
+        let run = fullReplyRun()
+        guard run.count > 1 else { return own }
+        let out = NSMutableAttributedString()
+        let renderer = MarkdownNSRenderer(baseFontSize: FontSettings.shared.scaledMessage(16.5))
+        for block in run where !block.content.isEmpty {
+            if out.length > 0 { out.append(NSAttributedString(string: "\n")) }
+            if block.id == copyBlockId {
+                out.append(own)
+            } else {
+                renderer.blockId = block.id
+                out.append(renderer.render(blocks: MarkdownContent(prepareMarkdownForRender(block.content)).blocks))
+            }
+        }
+        return out
     }
 
     /// Override the standard Copy so selections spanning tables include table
@@ -159,15 +184,16 @@ extension SelectableMarkdownTextView {
     /// whenever the long-press left one behind, which is the exact confusion
     /// this menu was restructured to remove.
     @objc func copyFullRichText(_ sender: Any?) {
-        let full = NSRange(location: 0, length: attributedText.length)
-        let subAttr = attributedText.attributedSubstring(from: full)
-        if let rtfData = try? subAttr.data(from: NSRange(location: 0, length: subAttr.length),
-                                           documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf]) {
+        // [FIX-261029-12] Every piece of a split reply, not only this view's.
+        let text = fullReplyAttributedText()
+        let full = NSRange(location: 0, length: text.length)
+        if let rtfData = try? text.data(from: full,
+                                        documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf]) {
             UIPasteboard.general.setData(rtfData, forPasteboardType: "public.rtf")
         }
         // Plain-text fallback for targets that ignore RTF (same reason as
         // copyRichText: a table's NSTextAttachment collapses to a space).
-        UIPasteboard.general.string = plainTextWithTables(in: full)
+        UIPasteboard.general.string = SelectionTextExpander.expand(text, in: full, includeCode: true)
     }
 
     /// [T-ios-copy-full-scope] Whole reply as plain text: paragraph structure
@@ -181,8 +207,9 @@ extension SelectableMarkdownTextView {
     /// `$…$` for formulae) because dropping them entirely would lose content
     /// rather than formatting.
     @objc func copyFullPlainText(_ sender: Any?) {
-        let full = NSRange(location: 0, length: attributedText.length)
-        UIPasteboard.general.string = plainTextWithTables(in: full)
+        // [FIX-261029-12] Every piece of a split reply, not only this view's.
+        let text = fullReplyAttributedText()
+        UIPasteboard.general.string = SelectionTextExpander.expand(text, in: NSRange(location: 0, length: text.length), includeCode: true)
     }
 
     /// Returns the plain-text representation of `range`, expanding any
@@ -296,3 +323,50 @@ extension SelectableMarkdownTextView {
         }
     }
 }
+
+// BEGIN full-reply-copy
+/// [FIX-261029-12] What "Copy Full Reply" covers when a reply is shown as
+/// several text blocks.
+///
+/// A finished reply over 4000 characters is split into several `.text`
+/// blocks when it is loaded (RawMessage.splitLongAssistantText), each in its
+/// own cell and text view, and the menu copied only the text view that was
+/// pressed: one piece of the reply. The pieces of one split are always
+/// consecutive text blocks, so the run of text blocks around the pressed one
+/// is the whole reply text. Text across a tool call or a thinking block
+/// stays out, as before; a reply that was not split is a run of one and is
+/// copied exactly as before.
+enum FullReplyCopy {
+    struct Block: Equatable {
+        let id: UUID
+        let isText: Bool
+        let content: String
+    }
+
+    /// The text blocks in the unbroken run that holds `current`, in order;
+    /// empty when `current` is not a text block in `blocks`.
+    static func run(of current: UUID?, in blocks: [Block]) -> [Block] {
+        guard let current, let i = blocks.firstIndex(where: { $0.id == current && $0.isText }) else { return [] }
+        var lo = i
+        var hi = i
+        while lo > 0, blocks[lo - 1].isText { lo -= 1 }
+        while hi + 1 < blocks.count, blocks[hi + 1].isText { hi += 1 }
+        return Array(blocks[lo...hi])
+    }
+
+    /// The run's markdown. The split cuts at a blank line and drops it, so a
+    /// blank line between the pieces gives the reply's markdown back.
+    static func markdown(_ run: [Block]) -> String {
+        run.map(\.content).filter { !$0.isEmpty }.joined(separator: "\n\n")
+    }
+
+    /// [T-ios-math-copy-latex-delimiters] \( \) and \[ \] become $ and $$.
+    static func normalizingMathDelimiters(_ markdown: String) -> String {
+        markdown
+            .replacingOccurrences(of: "\\(", with: "$")
+            .replacingOccurrences(of: "\\)", with: "$")
+            .replacingOccurrences(of: "\\[", with: "$$")
+            .replacingOccurrences(of: "\\]", with: "$$")
+    }
+}
+// END full-reply-copy

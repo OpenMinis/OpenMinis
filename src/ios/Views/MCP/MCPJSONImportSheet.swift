@@ -24,6 +24,7 @@ struct MCPJSONImportSheet: View {
                     TextEditor(text: $text)
                         .font(.system(.footnote, design: .monospaced))
                         .frame(minHeight: 220)
+                        .settingsTextEditorBox()
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
                         .onChange(of: text) { _ in
@@ -58,6 +59,8 @@ struct MCPJSONImportSheet: View {
                     }
                 }
             }
+            // Mac: grouped and sized, so the text box reads as a box (iOS: unchanged).
+            .settingsSheetForm()
             .navigationTitle(Text("Import JSON"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

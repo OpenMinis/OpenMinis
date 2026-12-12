@@ -7,7 +7,8 @@
 // directory as SkillDescriptionStaleTests / InLoopCompactOrderTests.
 //
 // The two functions below are copied VERBATIM from
-// PaginatedMarkdownView.swift so this pins the shipped logic, not a
+// PaginatedMarkdownView.swift and Agent/Markdown/MarkdownSegments.swift so
+// this pins the shipped logic, not a
 // paraphrase of it.
 
 import Foundation

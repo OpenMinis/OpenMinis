@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="usage_range_today">امروز</string>
+    <string name="usage_range_7d">۷ روز</string>
+    <string name="usage_range_30d">۳۰ روز</string>
+    <string name="usage_range_all">همه</string>
+    <string name="usage_range_caption_fmt">%1$s · وقت محلی</string>
+    <string name="usage_total_tokens">کل توکن‌ها (با کش)</string>
+    <string name="usage_non_cached_fmt">بدون خواندن‌های کش %1$s</string>
+    <string name="usage_daily_avg_fmt">میانگین روزانه %1$s</string>
+    <string name="usage_active_days_fmt">فعال %1$d از %2$d روز</string>
+    <string name="usage_seg_input">ورودی</string>
+    <string name="usage_seg_cache_write">نوشتن کش</string>
+    <string name="usage_seg_cache_read">خواندن کش</string>
+    <string name="usage_seg_output">خروجی</string>
+    <string name="usage_cache_hit">نرخ برخورد کش</string>
+    <string name="usage_cache_basis_fmt">بر اساس %1$s از ورودی</string>
+    <string name="usage_trend">روند</string>
+    <string name="usage_trend_peak_fmt">اوج %1$s</string>
+    <string name="usage_today_short">امروز</string>
+    <string name="usage_a11y_chart_fmt">نمودار مصرف. مجموع %1$s توکن، بیشترین %2$s در %3$s</string>
+    <string name="usage_dim_provider">ارائه‌دهندگان</string>
+    <string name="usage_dim_model">مدل‌ها</string>
+    <string name="usage_merge_models">ادغام مدل‌های یکسان</string>
+    <plurals name="usage_n_models">
+        <item quantity="one">%1$d مدل</item>
+        <item quantity="other">%1$d مدل</item>
+    </plurals>
+    <plurals name="usage_n_providers">
+        <item quantity="one">%1$d ارائه‌دهنده</item>
+        <item quantity="other">%1$d ارائه‌دهنده</item>
+    </plurals>
+    <string name="usage_other_fmt">سایر (%1$d)</string>
+    <string name="usage_removed_instances">نمونه‌های حذف‌شده</string>
+    <string name="usage_instance_unknown">نمونه ثبت نشده است</string>
+    <string name="usage_unknown_provider">نامشخص</string>
+    <string name="usage_unknown_model">مدل نامشخص</string>
+    <string name="usage_raw_ids_fmt">شناسه‌های خام: %1$s</string>
+    <string name="usage_detail_fresh_input">ورودی تازه</string>
+    <string name="usage_empty_all">هنوز داده‌ای از مصرف وجود ندارد. مصرف توکن پس از گفتگو در اینجا نمایش داده می‌شود.</string>
+    <string name="usage_empty_range">در این بازه مصرفی وجود ندارد</string>
+    <string name="usage_show_all">نمایش همهٔ زمان‌ها</string>
+    <string name="usage_error">خواندن مصرف ممکن نشد</string>
+    <string name="usage_retry">تلاش دوباره</string>
+    <string name="usage_note_retained">بر اساس گفتگوهایی که هنوز دارید؛ گفتگوهای حذف‌شده شمرده نمی‌شوند.</string>
+    <string name="usage_note_background">فراخوانی‌های پس‌زمینه مثل تولید عنوان و فشرده‌سازی زمینه را شامل نمی‌شود.</string>
+    <string name="usage_counting_header">شمارش</string>
+    <string name="usage_counting_footer">مصرف هر بار که این صفحه باز می‌شود از گفتگوهای شما محاسبه می‌شود. این گزینه‌ها فقط آنچه را روی این دستگاه شمرده می‌شود تغییر می‌دهند؛ هیچ گفتگو یا رقمی حذف نمی‌شود.</string>
+    <string name="usage_new_period">شروع یک بازهٔ جدید</string>
+    <string name="usage_new_period_hint">از همین حالا بشمار، مثلاً در ابتدای دورهٔ صورتحساب.</string>
+    <string name="usage_counting_since_fmt">شمارش از %1$s. برای شروع دوباره از همین حالا ضربه بزنید.</string>
+    <string name="usage_count_all_again">شمارش دوبارهٔ همهٔ مصرف</string>
+    <string name="usage_hide_removed">پنهان کردن ارائه‌دهندگان حذف‌شده</string>
+    <string name="usage_hide_removed_hint">مصرف ارائه‌دهندگانی را که در تنظیمات ← ارائه‌دهندگان حذف کرده‌اید کنار بگذارید.</string>
+    <string name="usage_new_period_confirm_title">بازهٔ جدید شروع شود؟</string>
+    <string name="usage_new_period_confirm_body">مصرف پیش از این لحظه دیگر در این صفحه شمرده نمی‌شود. چیزی حذف نمی‌شود: «شمارش دوبارهٔ همهٔ مصرف» آن را برمی‌گرداند.</string>
+    <string name="usage_new_period_confirm">شروع</string>
+</resources>

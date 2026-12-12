@@ -229,9 +229,9 @@ private struct SkillFilePreviewView: View {
             if isImage {
                 let fileURL = store.skillDirectoryURL(for: skillId).appendingPathComponent(relativePath)
                 if let data = try? Data(contentsOf: fileURL),
-                   let uiImage = UIImage(data: data) {
+                   let image = PlatformImage(data: data) {
                     ScrollView {
-                        Image(uiImage: uiImage)
+                        Image(platformImage: image)
                             .resizable()
                             .scaledToFit()
                             .padding()

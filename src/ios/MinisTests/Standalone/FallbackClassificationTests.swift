@@ -335,7 +335,8 @@ if errSrc.isEmpty || fb.isEmpty || oai.isEmpty || router.isEmpty {
     check("mapHTTPError keeps the upstream JSON message on other codes", oai.contains("return .providerError(message: \"[\\(statusCode)] \\(message)\")"))
     check("the short budget applies only with a group AND a 5xx",
           fb.contains("guard hasGroup, (error as? LLMError)?.isServerCapacityTransient == true else {\n            return retryDelays"))
-    check("fallbackable errors advance immediately", fb.contains("} catch let error as LLMError where error.isFallbackable {"))
+    // [FIX-261029-08] The catch binds `rawError` and names the 429's cause.
+    check("fallbackable errors advance immediately", fb.contains("} catch let rawError as LLMError where rawError.isFallbackable {\n                // [FIX-261029-08] A 429 that answered a re-send keeps what made\n                // the re-send necessary, for the message.\n                let error = rawError.withRateLimitCause(carriedCause)"))
     check("the always strategy advances on any error", fb.contains("if groupFallbackStrategy == .always {"))
     check("groupExhaustedError appends the final error's full description",
           fb.contains("return LLMError.providerError(message: trailLines.joined(separator: \"\\n\") + \"\\n\" + finalDesc)"))

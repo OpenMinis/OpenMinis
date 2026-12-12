@@ -43,13 +43,13 @@ class ClaudeCliMimicryHeadersTest {
 
     /** Header name → value exactly as the chat path sends them. */
     private val expected = mapOf(
-        "User-Agent" to "claude-cli/2.1.280 (external, cli)",
+        "User-Agent" to "claude-cli/2.1.321 (external, cli)",
         "X-Stainless-Lang" to "js",
-        "X-Stainless-Package-Version" to "0.106.0",
+        "X-Stainless-Package-Version" to "0.128.0",
         "X-Stainless-OS" to "Linux",
         "X-Stainless-Arch" to "arm64",
         "X-Stainless-Runtime" to "node",
-        "X-Stainless-Runtime-Version" to "v24.18.0",
+        "X-Stainless-Runtime-Version" to "v26.12.1",
         "X-Stainless-Retry-Count" to "0",
         "X-Stainless-Timeout" to "600",
         "X-App" to "cli",

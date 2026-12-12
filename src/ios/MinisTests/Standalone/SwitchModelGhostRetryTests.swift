@@ -274,7 +274,7 @@ ck("the observer filters on sessionId",
    vm.contains("notification.userInfo?[\"sessionId\"] as? String"))
 // The seam must NOT reach the job registry — that is Stop's job.
 let seam = vm.range(of: "func cancelWorkBoundToPreviousModel(reason: String)").map {
-    String(vm[$0.lowerBound...].prefix(2200))
+    String(vm[$0.lowerBound...].prefix(4000))   // [FEAT-261107-08] the seam grew a diagnostics line (2334ab1d6)
 } ?? ""
 ck("the seam does not cancel sub agents", !seam.contains("AgentJobRegistry"))
 ck("the seam does not stop shell commands", !seam.contains("stopCurrentCommand"))

@@ -26,7 +26,7 @@ struct BackupHistoryDetailView: View {
         }
         .navigationTitle(record.startedAt.formatted(date: .abbreviated, time: .shortened))
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear { keepScreenAwake = BackupScreenAwake.isEnabled }
+        .onAppear { keepScreenAwake = KeepAlive.Backup.screenAwakeEnabled }
         .toolbar {
             // The list offers this as a swipe action, which is invisible until
             // discovered — and a record opened from a notification or a deep
@@ -104,15 +104,19 @@ struct BackupHistoryDetailView: View {
             // background time: iOS can still suspend or jetsam a backgrounded
             // app under memory pressure, which a large export is exactly the
             // thing to trigger. This trades screen-on time for certainty.
+            // macOS: a running backup already holds the no-idle-sleep
+            // assertion (KeepAlive.Backup, M-16), so there is nothing to offer.
+            #if os(iOS)
             Toggle(isOn: Binding(
                 get: { keepScreenAwake },
                 set: { on in
                     keepScreenAwake = on
-                    BackupScreenAwake.set(on)
+                    KeepAlive.Backup.setScreenAwake(on)
                 }
             )) {
                 Label("Keep Screen Awake", systemImage: "sun.max")
             }
+            #endif
         } footer: {
             Text("Stopping keeps what has been backed up so far, and this run can be resumed later. Deleting the record discards it.")
         }

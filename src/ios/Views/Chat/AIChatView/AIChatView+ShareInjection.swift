@@ -12,7 +12,6 @@
 import AVFoundation
 import AVKit
 import Combine
-import GameController
 import PhotosUI
 import QuickLook
 import QuickLook
@@ -203,6 +202,19 @@ extension AIChatView {
             if pageLeaveLatch.isLeaving {
                 AppLogger(category: "InputBarLayout").info("delayed composer focus (\(source)) skipped — the page is leaving")
             }
+            return false
+        }
+        return listDrawerAllowsAutoFocus(source)
+    }
+
+    /// [UI-261029-01] No focus by itself while the list is a drawer open over
+    /// this chat: see `ComposerKeyboardRules.shouldAutoFocus`. Asked when the
+    /// focus would happen, so a drawer that a chosen chat just closed counts
+    /// as closed.
+    func listDrawerAllowsAutoFocus(_ source: String) -> Bool {
+        let open = listDrawerPresence?.isOpen ?? false
+        guard ComposerKeyboardRules.shouldAutoFocus(listDrawerOpen: open, userInitiated: false) else {
+            AppLogger(category: "InputBarLayout").info("composer auto-focus (\(source)) skipped — the list drawer is open over the chat")
             return false
         }
         return true

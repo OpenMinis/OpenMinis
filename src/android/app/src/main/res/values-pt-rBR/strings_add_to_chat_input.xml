@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="add_to_chat_input">Adicionar à entrada do chat</string>
+    <string name="add_to_chat_input_short">Adicionar ao chat</string>
+    <string name="add_to_chat_input_already">Já está na entrada</string>
+    <string name="add_to_chat_input_missing">Este arquivo não existe mais</string>
+    <string name="add_to_chat_input_failed">Não foi possível adicionar o arquivo à entrada</string>
+    <string name="add_to_chat_input_added">Adicionado à entrada do chat</string>
+</resources>

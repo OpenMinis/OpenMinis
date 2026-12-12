@@ -7,6 +7,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.ui.draw.alpha
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -101,7 +102,8 @@ fun SettingsScaffold(
             val navigationSlot: @Composable () -> Unit = {
                 when {
                     navigation != null -> navigation()
-                    onBack != null -> IconButton(onClick = onBack) {
+                    // [FEAT-261103-01] Not beside the settings list on a pad.
+                    onBack != null && com.openminis.app.ui.navigation.settingsBackShown() -> IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 }
@@ -111,18 +113,15 @@ fun SettingsScaffold(
                     title = titleSlot,
                     navigationIcon = navigationSlot,
                     actions = { actions?.invoke() },
-                    colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.background,
-                    ),
+                    // [UI-261113-16] GlassBarBody's scrim, under the bar, is its surface.
+                    colors = com.openminis.app.ui.components.glassCenterTopBarColors(),
                 )
             } else {
                 TopAppBar(
                     title = titleSlot,
                     navigationIcon = navigationSlot,
                     actions = { actions?.invoke() },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.background,
-                    ),
+                    colors = com.openminis.app.ui.components.glassTopBarColors(),
                 )
             }
         },
@@ -136,14 +135,26 @@ fun SettingsScaffold(
         // keyboard" rect to scroll a focused TextField into. Without it,
         // adjustResize + edge-to-edge leaves the scrollable column at
         // full height behind the IME and bringIntoView is a no-op.
-        val baseMod = Modifier
-            .fillMaxSize()
-            .padding(padding)
-            .imePadding()
-        Column(
-            modifier = if (scrollable) baseMod.verticalScroll(rememberScrollState()) else baseMod,
-            content = content,
-        )
+        // [UI-261113-16] A scrolling page runs behind the bar (GlassBarBody). A
+        // page that scrolls on its own (scrollable = false) keeps the body
+        // below the bar, which then only shows the background colour.
+        val scroll = rememberScrollState()
+        com.openminis.app.ui.components.GlassBarBody(
+            padding = padding,
+            modifier = Modifier.imePadding(),
+            contentBehind = { if (scrollable) scroll.value > 0 else false },
+        ) { bar ->
+            if (scrollable) {
+                Column(
+                    modifier = with(bar) { Modifier.fillMaxSize().behindTopBar() }
+                        .verticalScroll(scroll)
+                        .padding(top = bar.top),
+                    content = content,
+                )
+            } else {
+                Column(modifier = Modifier.fillMaxSize(), content = content)
+            }
+        }
     }
 }
 
@@ -213,6 +224,9 @@ fun SettingsSection(
     header: String? = null,
     footer: String? = null,
     modifier: Modifier = Modifier,
+    // [UI-261113-20] The space above the section. A caller that draws its own
+    // header row above the card (a label with buttons beside it) passes less.
+    topGap: Dp = 24.dp,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     // [T-android-settings-ui-md3] Section vertical rhythm normalized to the 4dp
@@ -222,7 +236,7 @@ fun SettingsSection(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(top = 24.dp),
+            .padding(top = topGap),
     ) {
         if (header != null) {
             Text(
@@ -297,6 +311,8 @@ fun SettingsRow(
     // Long-press on a row that is also tappable (e.g. a skill's context menu).
     // Null keeps the plain clickable, so no other row changes.
     onLongClick: (() -> Unit)? = null,
+    // [PAR-261111-04] Extra content under the subtitle (a skill's length note).
+    below: (@Composable () -> Unit)? = null,
 ) {
     Column {
         Row(
@@ -359,6 +375,7 @@ fun SettingsRow(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                below?.invoke()
             }
 
             if (trailing != null) {
@@ -461,15 +478,18 @@ fun SettingsChoiceRow(
     onSelect: () -> Unit,
     leading: (@Composable () -> Unit)? = null,
     showDivider: Boolean = true,
+    // [UI-261102-08] Why a row cannot be chosen here, with [enabled] false.
+    subtitle: String? = null,
+    enabled: Boolean = true,
 ) {
-    Column {
+    Column(Modifier.alpha(if (enabled) 1f else 0.5f)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 // [T-android-settings-ui-md3] #1 match SettingsRow's 56dp min so
                 // choice/radio rows line up with toggle/value rows in mixed lists.
                 .heightIn(min = 56.dp)
-                .clickable(onClick = onSelect)
+                .clickable(enabled = enabled, onClick = onSelect)
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -477,12 +497,20 @@ fun SettingsChoiceRow(
                 leading()
                 Spacer(Modifier.width(12.dp))
             }
-            Text(
-                title,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f),
-            )
+            Column(Modifier.weight(1f)) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                if (subtitle != null) {
+                    Text(
+                        subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
             if (selected) {
                 Icon(
                     Icons.Default.Check,

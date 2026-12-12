@@ -1,5 +1,4 @@
 import Foundation
-import UIKit
 
 private let logger = AppLogger(category: "AIChatVM")
 
@@ -56,13 +55,17 @@ private final class StreamStallWatchdog: @unchecked Sendable {
     private var waitingSince: Date?
     private var current: Waiter?
     private var firedError: Error?
+    private var eventsSeen = 0
 
     /// The loop started awaiting the next event.
     func beginWait(at date: Date) { lock.withLock { waitingSince = date } }
     /// An event arrived; processing it is not stall time.
-    func endWait() { lock.withLock { waitingSince = nil } }
+    func endWait() { lock.withLock { waitingSince = nil; eventsSeen += 1 } }
     /// When the current wait started, or nil while an event is being processed.
     var waitStart: Date? { lock.withLock { waitingSince } }
+    /// [FIX-261029-08] Whether any event has arrived yet: until one does, the
+    /// longer first-answer wait applies.
+    var sawEvent: Bool { lock.withLock { eventsSeen > 0 } }
 
     /// Suspends until the watchdog fires (throws its error) or the calling task
     /// is cancelled (returns normally - the racing event already won).
@@ -127,12 +130,7 @@ extension AIChatViewModel {
     /// suspect; if it was active the whole time, candidate 3 is out.
     @MainActor
     static func diagAppStateName() -> String {
-        switch UIApplication.shared.applicationState {
-        case .active: return "active"
-        case .inactive: return "inactive"
-        case .background: return "background"
-        @unknown default: return "unknown"
-        }
+        AppLifecycle.stateName
     }
 
     /// Short event-kind label for the arrival timeline. Deliberately does NOT
@@ -154,6 +152,7 @@ extension AIChatViewModel {
         case .reasoningContent: return "reasoningContent"
         case .reasoningEcho: return "reasoningEcho"
         case .streamActivity: return "streamActivity"
+        case .refusalDetails(let category, _): return "refusalDetails(\(category ?? "nil"))"
         case .done(let stop): return "done(\(stop))"
         }
     }
@@ -177,6 +176,8 @@ extension AIChatViewModel {
         }
         var assistantText: String = ""
         var spokenTextOffset: Int = 0  // characters already submitted to TTS
+        /// [FIX-261102-13] A non-blank textDelta came in this stream.
+        var hasWrittenText = false
         /// Set true after the first textDelta stops the previous reply's TTS.
         var hasStoppedPreviousTTS = false
         /// Completed sentences extracted but not yet flushed to TTS — accumulated
@@ -184,6 +185,9 @@ extension AIChatViewModel {
         var pendingSpeakBuffer: String = ""
         var toolEntries: [ToolEntry] = []
         var stopReason: AgentStopReason? = nil
+        /// [FIX-261018-12] Provider-reported reason for a refusal, if any.
+        var refusalCategory: String? = nil
+        var refusalExplanation: String? = nil
         var turnUsage: TokenUsage = TokenUsage()
         /// Reasoning content from thinking models — must be stored and echoed back.
         var reasoningContent: String? = nil
@@ -349,7 +353,8 @@ extension AIChatViewModel {
     nonisolated func processStreamEvents(
         stream: AsyncThrowingStream<AgentStreamEvent, Error>,
         msgIdx: Int,
-        provider: any AgentProvider
+        provider: any AgentProvider,
+        promptTokens: Int = 0
     ) async throws -> StreamResult {
         var result = StreamResult()
         var currentTextBlockIdx: Int? = nil
@@ -406,8 +411,21 @@ extension AIChatViewModel {
         // (a local server prefilling a large context sends nothing for
         // minutes). Read once per stream.
         let stallTimeoutSeconds: TimeInterval = provider.responseIdleTimeout
+        // [FIX-261029-08] Until the first event, a large request is given
+        // longer: the server reads the whole request before it answers
+        // (ResponseIdleTimeoutSetting.firstAnswerWait). Measured from the
+        // stream's opening, like the idle wait.
+        let firstAnswerSeconds = TimeInterval(ResponseIdleTimeoutSetting.firstAnswerWait(
+            idleSeconds: Int(stallTimeoutSeconds), promptTokens: promptTokens))
         var _streamError: Error? = nil
         let iterBox = StreamIteratorBox(stream)
+        // [FEAT-261031-01] Record only: the trace made around this stream's
+        // creation (Fallback), its events as the watchdog counts them, and
+        // how it ended. Nothing below reads it back.
+        let trace = StreamTraceRecorder.claim(owner: ObjectIdentifier(self),
+                                              stallFirst: firstAnswerSeconds, stallIdle: stallTimeoutSeconds)
+        var traceEnd: StreamTraceState.End = .failed
+        defer { trace.finish(reason: traceEnd) }
         // [StreamDiag] (#181) Diagnostics for the "No response from the server
         // for 120 seconds" stall. Three hypotheses are still live and this
         // instrumentation is what separates them:
@@ -446,19 +464,40 @@ extension AIChatViewModel {
                 guard !Task.isCancelled, let waitStart = stallWatchdog.waitStart else { continue }
                 let firedAt = Date()
                 let measured = firedAt.timeIntervalSince(waitStart)
-                guard measured >= stallTimeoutSeconds else { continue }
+                let started = stallWatchdog.sawEvent
+                let limit = started ? stallTimeoutSeconds : firstAnswerSeconds
+                guard measured >= limit else { continue }
                 // Measured wait vs the nominal timeout: with a 1s tick a gap far
                 // above 120s means the tick was stretched (candidate 3); a gap
                 // close to 120s points at a genuinely silent stream (candidate 2).
                 let appState = await MainActor.run { Self.diagAppStateName() }
                 logger.error(
                     "[StreamDiag][STALL] watchdog fired session=\(streamDiagSession) provider=\(provider.name) model=\(streamDiagModel) "
-                    + "nominal=\(Int(stallTimeoutSeconds))s measured=\(String(format: "%.1f", measured))s "
+                    + "nominal=\(Int(limit))s started=\(started) promptTokens=\(promptTokens) measured=\(String(format: "%.1f", measured))s "
                     + "appState=\(appState) iterStart=\(Self.diagTimestamp(waitStart)) firedAt=\(Self.diagTimestamp(firedAt))"
+                    + " \(trace.stallFields())"
                 )
+                trace.markStall()
+                // [FIX-261107-22] A sub agent's run remembers its stalls, so an
+                // ending after them is reported as stalled, not "no text".
+                let stallLimit = Int(limit)
+                await MainActor.run {
+                    guard self.helperConfig != nil else { return }
+                    self.helperStallCount += 1
+                    self.helperStallSeconds = stallLimit
+                }
+                // [FIX-261107-01] Diagnostics only: the stall ends this stream's request.
+                NetCancelLog.note(.timeout, site: "AIChatViewModel.stallWatchdog", id: "sid=\(streamDiagSession)",
+                                  alive: measured, detail: "started=\(started ? 1 : 0) limit=\(Int(limit))s")
                 // [T-ios-stream-stall-no-retry] An LLMError so the agent
                 // loop's retryable-error gate catches it — see the header
                 // comment at the top of this file.
+                if !started {
+                    // [FIX-261029-08] Nothing had started: say so, rather than
+                    // blaming a stall "mid-generation" (Windows wording).
+                    stallWatchdog.fire(LLMError.transientError(message: "No response from the server \(Int(firstAnswerSeconds)) seconds after the request — it had not started answering"))
+                    return
+                }
                 stallWatchdog.fire(LLMError.transientError(message: "No response from the server for \(Int(stallTimeoutSeconds)) seconds — the stream stalled mid-generation"))
                 return
             }
@@ -481,6 +520,7 @@ extension AIChatViewModel {
             }
             stallWatchdog.endWait()
             guard let event = maybeEvent else { break }
+            trace.consumerEvent()
             try Task.checkCancellation()
             // [StreamDiag] Per-event timeline. Throttled: the first 5 events of
             // a stream (covers "did the first byte ever arrive"), then only when
@@ -626,7 +666,7 @@ extension AIChatViewModel {
                         #if DEBUG
                         logger.debug("[TOOL:CREATED] \(name) id:\(tuId.prefix(20)) displayText=\"\(toolBlock.toolSummary ?? toolBlock.toolDescription)\" content=\"\"")
                         #endif
-                        logger.info("[ToolLifecycle] RECEIVED toolId=\(tuId.prefix(20)) tool=\(name) sid=\(self.sessionId?.prefix(8) ?? "nil") appState=\(UIApplication.shared.applicationState == .active ? "fg" : "bg") suspended=\(self.streamingUIUpdatesSuspended) isProcessing=\(self.isProcessing)")
+                        logger.info("[ToolLifecycle] RECEIVED toolId=\(tuId.prefix(20)) tool=\(name) sid=\(self.sessionId?.prefix(8) ?? "nil") appState=\(AppLifecycle.isActive ? "fg" : "bg") suspended=\(self.streamingUIUpdatesSuspended) isProcessing=\(self.isProcessing)")
                         // [T-ios-stream-publish-transition-gap]
                         publishUnlessTransitioning()
                         scrollToBottomSignal.send()
@@ -635,6 +675,12 @@ extension AIChatViewModel {
                 }
 
             case .textDelta(let text):
+                // [FIX-261102-13] Writing text: it may be the answer, so the
+                // budget watcher lets it run on.
+                if !result.hasWrittenText, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    result.hasWrittenText = true
+                    await MainActor.run { self.helperAwaitingModel = false }
+                }
                 if let blockIdx = currentTextBlockIdx {
                     result.assistantText += text
 
@@ -643,7 +689,9 @@ extension AIChatViewModel {
                     // so toggling read-replies ON mid-reply takes effect this turn.
                     // `speakQueued` itself re-checks `canSpeakNow`, so when off this
                     // just advances the spoken offset cheaply.
-                    let liveSpeak = await MainActor.run { self.speakEnabled }
+                    // [T-shortcut-speech-mode] Live per-turn decision: Read Replies,
+                    // unless the prompt this turn answers asked for on/off.
+                    let liveSpeak = await MainActor.run { self.turnWantsReplySpeech }
                     if liveSpeak {
                         // On the FIRST textDelta of this TURN, clear THIS session's
                         // previous reply from the TTS queue so the new content takes
@@ -941,14 +989,14 @@ extension AIChatViewModel {
                        let argsStr = String(data: argsData, encoding: .utf8) {
                         messages[msgIdx].blocks[blockIdx].toolInputArgs = argsStr
                     }
-                    if let desc = args["tool_title"] as? String {
+                    if let desc = ToolTitleReminder.title(in: args) {
                         messages[msgIdx].blocks[blockIdx].toolSummary = desc
                     }
                     if let sid = self.sessionId {
                         let blk = messages[msgIdx].blocks[blockIdx]
                         let snippet = blk.toolSummary ?? blk.toolDescription
                         SessionActivityTracker.shared.updateToolInfo(sessionId: sid, toolName: name, toolStatus: snippet)
-                        logger.info("[ToolLifecycle] RENDERED_STATUSBAR toolId=\(id.prefix(20)) tool=\(name) sid=\(sid.prefix(8)) appState=\(UIApplication.shared.applicationState == .active ? "fg" : "bg") suspended=\(self.streamingUIUpdatesSuspended) isProcessing=\(self.isProcessing)")
+                        logger.info("[ToolLifecycle] RENDERED_STATUSBAR toolId=\(id.prefix(20)) tool=\(name) sid=\(sid.prefix(8)) appState=\(AppLifecycle.isActive ? "fg" : "bg") suspended=\(self.streamingUIUpdatesSuspended) isProcessing=\(self.isProcessing)")
                     }
                     let speakDesc: String
                     do {
@@ -1086,6 +1134,10 @@ extension AIChatViewModel {
                 // parent block / job can show the effective model in place.
                 await MainActor.run { self.noteResponseModel(reported) }
 
+            case .refusalDetails(let category, let explanation):
+                result.refusalCategory = category
+                result.refusalExplanation = explanation
+
             case .done(let reason):
                 // Final flush of thinking block content
                 if let thinkIdx = currentThinkingBlockIdx, !result.thinkingText.isEmpty {
@@ -1115,6 +1167,7 @@ extension AIChatViewModel {
         // the caller never receives a half-parsed StreamResult.
         try Task.checkCancellation()
         } catch is CancellationError {
+            traceEnd = .userstop
             // Flush any throttled text to the block before propagating cancellation,
             // so handleUserCancelledCleanup sees the full streamed content.
             if let blockIdx = currentTextBlockIdx, !result.assistantText.isEmpty {
@@ -1171,6 +1224,7 @@ extension AIChatViewModel {
             result.pendingSpeakBuffer = ""
             _ = await MainActor.run { self.feedDynamicTTS(buf, force: true) }
         }
+        traceEnd = .finished
         return result
     }
 
@@ -1246,7 +1300,9 @@ extension AIChatViewModel {
     /// property listed first in `propertyOrdering`) would be displayed
     /// in the terminal preview as literal `{"tool_title":"..."}`.
     nonisolated private func toolInputPreview(name: String, json: String) -> (preview: String?, description: String?) {
+        // [FIX-261031-16] `title` too: some models use it instead.
         let desc = extractPartialStringValue("tool_title", from: json)
+            ?? extractPartialStringValue("title", from: json)
 
         // Try to extract the primary parameter value from partial JSON
         switch name {

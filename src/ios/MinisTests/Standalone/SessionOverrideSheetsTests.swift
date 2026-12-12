@@ -8,7 +8,7 @@
 // field is active, so the button was out of reach exactly when the list was
 // filtered. Both empty states were one grey line. Android's sheets have an
 // empty card with icon, title and subtitle. The two sheets now share
-// Views/Chat/AIChatView/SessionOverrideListParts.swift: two fixed buttons in
+// Views/Chat/SessionOverrideListParts.swift: two fixed buttons in
 // the section header, a footer stating the search scope, an empty card.
 //
 //   [1] SessionBulkToggleRules, compiled from the shipping file
@@ -41,7 +41,7 @@ func run(_ exe: String, _ args: [String]) -> (Int32, String) {
     return (p.terminationStatus, String(decoding: d, as: UTF8.self))
 }
 
-let parts = source("Views/Chat/AIChatView/SessionOverrideListParts.swift")
+let parts = source("Views/Chat/SessionOverrideListParts.swift")
 guard let rules = between(parts, "// BEGIN SessionBulkToggleRules", "// END SessionBulkToggleRules") else {
     print("❌ SessionBulkToggleRules not found"); exit(1)
 }

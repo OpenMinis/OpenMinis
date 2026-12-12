@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [PAR-261111-03] How to get a voice vendor's key: the keyGuide texts of src/shared/provider-templates/ProviderTemplates.json (iOS 1d8b2801b, FEAT-261105-16). VoiceKeyGuideTest checks them against that file. -->
+<resources>
+    <string name="voice_key_get_api_key">Lấy API Key</string>
+    <string name="voice_key_guide_elevenlabs">Đăng ký tại elevenlabs.io và tạo khóa trong Settings → API keys.</string>
+    <string name="voice_key_guide_fishaudio">Đăng ký tại fish.audio và tạo khóa trong mục API.</string>
+    <string name="voice_key_guide_deepgram">Đăng ký tại console.deepgram.com và tạo khóa trong mục API Keys.</string>
+    <string name="voice_key_guide_azure_tts">Tạo tài nguyên Azure Speech, rồi sao chép khóa và khu vực của nó.</string>
+    <string name="voice_key_guide_minimax">Đăng ký trên nền tảng MiniMax và tạo khóa giao diện (interface key). Hãy dùng trang web khớp với tài khoản của bạn.</string>
+    <string name="voice_key_guide_alibaba">Mở Model Studio (Bailian), kích hoạt dịch vụ, rồi tạo API Key.</string>
+    <string name="voice_key_guide_doubao">Mở Volcano Ark, kích hoạt các mô hình bạn cần, rồi tạo API Key.</string>
+    <string name="voice_key_guide_xunfei">Đăng ký tại console.xfyun.cn, tạo một ứng dụng, rồi sao chép APPID, APIKey và APISecret.</string>
+    <string name="voice_key_guide_mimo">Đăng ký trên nền tảng Xiaomi MiMo và tạo API Key.</string>
+    <string name="voice_key_guide_deepseek">Đăng ký tại platform.deepseek.com, nạp tiền, rồi tạo khóa trong mục API keys.</string>
+</resources>

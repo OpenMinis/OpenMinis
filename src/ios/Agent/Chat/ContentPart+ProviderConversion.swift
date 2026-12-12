@@ -11,7 +11,6 @@
 import Foundation
 import SQLite3
 import SwiftAnthropic
-import UIKit
 import os.log
 
 // MARK: - Anthropic Conversion

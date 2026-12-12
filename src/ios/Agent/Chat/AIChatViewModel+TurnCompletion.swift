@@ -20,7 +20,6 @@ import CryptoKit
 import Foundation
 import ImageIO
 import SQLite3
-import UIKit
 import os.log
 
 private let logger = AppLogger(category: "AIChatVM")
@@ -33,7 +32,7 @@ extension AIChatViewModel {
         // (isProcessing didSet), so a queued programmatic prompt drained inside
         // the user's own turn still gets the user's completion haptic.
         guard !programmaticSilentTurn else { return }
-        UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+        Haptics.impact(.soft)
     }
 
     /// [T-ios-error-banner-lost] Surface a turn failure that has no assistant
@@ -248,7 +247,7 @@ extension AIChatViewModel {
                         }
                     }
                     if !tailTextParts.isEmpty {
-                        tailTextParts.append(.text("<system-reminder>The user stopped this response. Content may be incomplete.</system-reminder>"))
+                        tailTextParts.append(.text(helperStoppedForTimeout ? SubAgentTerminationRules.timeCutResponseReminder : "<system-reminder>The user stopped this response. Content may be incomplete.</system-reminder>"))  // [FIX-261102-13]
                         let assistantMsg = AgentMessage(role: .assistant, parts: tailTextParts)
                         let asstIdx = agentHistory.count
                         agentHistory.append(assistantMsg)
@@ -335,7 +334,7 @@ extension AIChatViewModel {
                 let histLastIsAsst = agentHistory.last?.role == .assistant
                 logger.info("⏹️[StopDiag] Case2 collect textParts=\(textParts.count) safeStart=\(safeStart) histLastIsAsst=\(histLastIsAsst) → \(!textParts.isEmpty && !histLastIsAsst ? "WILL COMMIT" : "SKIP commit")")
                 if !textParts.isEmpty, agentHistory.last?.role != .assistant {
-                    textParts.append(.text("<system-reminder>The user stopped this response. Content may be incomplete.</system-reminder>"))
+                    textParts.append(.text(helperStoppedForTimeout ? SubAgentTerminationRules.timeCutResponseReminder : "<system-reminder>The user stopped this response. Content may be incomplete.</system-reminder>"))  // [FIX-261102-13]
                     let assistantMsg = AgentMessage(role: .assistant, parts: textParts)
                     let asstIdx = agentHistory.count
                     agentHistory.append(assistantMsg)

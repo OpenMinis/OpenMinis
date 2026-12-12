@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="add_to_chat_input">إضافة إلى حقل الإدخال</string>
+    <string name="add_to_chat_input_short">إلى المحادثة</string>
+    <string name="add_to_chat_input_already">موجود بالفعل في حقل الإدخال</string>
+    <string name="add_to_chat_input_missing">هذا الملف لم يعد موجودًا</string>
+    <string name="add_to_chat_input_failed">تعذّرت إضافة الملف إلى حقل الإدخال</string>
+    <string name="add_to_chat_input_added">تمت الإضافة إلى حقل الإدخال</string>
+</resources>

@@ -41,6 +41,9 @@ enum VoiceTextSanitizer {
         // Fenced / inline code → keep inner text (code blocks are usually skipped
         // upstream, but strip fences/backticks defensively).
         sub("```[\\s\\S]*?```", " ")                 // fenced code block → drop
+        // [FEAT-261019-05] Whitelisted inline HTML: <br> is a pause, style tags
+        // are not read out. Before the backticks go, so code is left alone.
+        s = MarkdownStripper.stripInlineHTMLTags(s, lineBreak: "\n")
         sub("`([^`]+)`", "$1")                        // inline `code` → code
         // Markdown links/images: keep the description; if there's no description,
         // read "<host> 的链接" instead of the (possibly very long) URL.

@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261121-06] Delete confirmation for protected folders: the dialog,
+     its notification, and the switches in Settings. -->
+<resources>
+    <string name="file_guard_title_delete">Minis möchte Dateien löschen</string>
+    <string name="file_guard_title_replace">Minis möchte Dateien ersetzen</string>
+    <string name="file_guard_row_folder">Ordner</string>
+    <string name="file_guard_row_files">Dateien</string>
+    <string name="file_guard_row_asked_by">Angefordert von</string>
+    <string name="file_guard_asker_terminal">Terminal</string>
+    <string name="file_guard_asker_untitled_chat">Unbenannter Chat</string>
+    <string name="file_guard_more_waiting">und %1$d weitere warten</string>
+    <string name="file_guard_consequence_delete">Wenn du das erlaubst, werden die Dateien endgültig gelöscht und lassen sich nicht wiederherstellen. Der Befehl wartet, bis du antwortest.</string>
+    <string name="file_guard_consequence_replace">Wenn du das erlaubst, werden die vorhandenen Dateien ersetzt und ihr aktueller Inhalt lässt sich nicht wiederherstellen. Der Befehl wartet, bis du antwortest.</string>
+    <string name="file_guard_other_requests">%1$d weitere Anfragen warten</string>
+    <string name="file_guard_allow_once">Einmal erlauben</string>
+    <string name="file_guard_allow_session">Diesen Ordner für diesen Chat erlauben</string>
+    <string name="file_guard_allow_terminal">Für diesen Ordner bis zum Neustart erlauben</string>
+    <string name="file_guard_deny">Nicht erlauben</string>
+    <string name="file_guard_stop_command">Diesen Befehl stoppen</string>
+    <string name="file_guard_notif_channel">Anfragen zum Löschen von Dateien</string>
+    <string name="file_guard_notif_title">Minis wartet auf deine Antwort</string>
+    <string name="file_guard_notif_body_delete">Ein Befehl möchte Dateien in %1$s löschen. Öffne Minis, um zu erlauben oder abzulehnen.</string>
+    <string name="file_guard_notif_body_replace">Ein Befehl möchte Dateien in %1$s ersetzen. Öffne Minis, um zu erlauben oder abzulehnen.</string>
+    <string name="file_guard_settings_header">Löschschutz</string>
+    <string name="file_guard_settings_footer">Minis fragt nach, bevor Shell-Befehle des Assistenten Dateien in diesen Ordnern löschen oder ersetzen. Nicht abgedeckt: direkt überschriebene Dateien, die Dateischreib-Tools des Assistenten und Dateien, die du selbst in der App löschst. Externe Ordner haben auf der Seite des jeweiligen Ordners einen eigenen Schalter.</string>
+    <string name="file_guard_settings_shared">Geteilter Ordner</string>
+    <string name="file_guard_settings_memory">Gedächtnis</string>
+    <string name="file_guard_settings_skills">Skills</string>
+    <string name="file_guard_settings_mcp_servers">MCP-Server</string>
+    <string name="file_guard_settings_workspace">Chat-Arbeitsbereiche</string>
+    <string name="file_guard_settings_workspace_desc">Standardmäßig aus: Befehle erstellen und löschen dort viele Dateien.</string>
+    <string name="file_guard_mount_confirm">Vor dem Löschen fragen</string>
+    <string name="file_guard_mount_confirm_desc">Nachfragen, bevor Shell-Befehle des Assistenten Dateien in diesem Ordner löschen oder ersetzen.</string>
+</resources>

@@ -183,6 +183,13 @@ enum RcloneRemoteStore {
         return String(data: data, encoding: .utf8)
     }
 
+    /// [T-netmount-p2] Q5: a network disk can start from a backup server's
+    /// settings, including a COPY of its password, which then lives under
+    /// the network disk's own Keychain account. Only for that copy.
+    static func secretForCopy(remoteName: String) -> String? {
+        loadSecret(for: remoteName)
+    }
+
     /// DEBUG ONLY: a short, non-reversible fingerprint of the stored secret,
     /// so a test can tell "the password changed" from "the write silently
     /// failed" without ever printing the credential.

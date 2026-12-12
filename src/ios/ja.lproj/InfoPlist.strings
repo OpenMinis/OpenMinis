@@ -1,7 +1,7 @@
 /* Info.plist permission strings — 日本語 */
 
-"NSLocationWhenInUseUsageDescription" = "Minis はセッション履歴のために、エージェントセッションの開始位置を記録します。";
-"NSLocationAlwaysAndWhenInUseUsageDescription" = "Minis はバックグラウンドでエージェントタスクを実行し続けるために、バックグラウンド位置情報を使用します。位置データはセッション接続履歴の記録にのみ使用されます。";
+"NSLocationWhenInUseUsageDescription" = "Minis は、天気の確認、近くの場所の検索、ルートの計画など、タスクに位置情報が必要なときに位置情報を使用します。位置情報は、その会話で選択した AI プロバイダにのみ送信されます。";
+"NSLocationAlwaysAndWhenInUseUsageDescription" = "タスクをバックグラウンドで実行している間、Minis が位置情報を使用することを許可します。たとえば、天気のリマインダーのように現在地が必要な定期実行タスクなどです。位置情報は、選択した AI プロバイダにのみ送信されます。";
 "NSCalendarsUsageDescription" = "Minis はAIエージェントがあなたの予定を確認し、空き状況をチェックし、代わりにイベントを作成できるようにカレンダーへのアクセスを使用します。";
 "NSCalendarsFullAccessUsageDescription" = "Minis はAIエージェントがあなたの予定を確認し、空き状況をチェックし、代わりにイベントを作成できるようにカレンダーへのアクセスを使用します。";
 "NSRemindersUsageDescription" = "Minis はAIエージェントがリマインダーを検索・作成できるようにリマインダーへのアクセスを使用します。";

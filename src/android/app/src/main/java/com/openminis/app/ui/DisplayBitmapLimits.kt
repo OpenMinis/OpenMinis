@@ -123,4 +123,49 @@ object DisplayBitmapLimits {
     } catch (_: Throwable) {
         null
     }
+
+    /**
+     * [FIX-261121-02] (OpenMinis/OpenMinis#593) Pixel ceiling for an image
+     * shown whole in the file preview: 16 Mpx, 64 MB as ARGB_8888 - the same
+     * worst case [MAX_DISPLAY_EDGE_PX] admits (4096x4096).
+     *
+     * A pixel count, not an edge, because the preview fills the screen's
+     * width and scrolls: a long screenshot (1080x9000, 9.7 Mpx) has to keep
+     * its full width to stay readable, and an edge limit would have cut it to
+     * a quarter. Only what would not have fitted in memory or on a canvas
+     * anyway (a 12000x9000 photo is 432 MB) is sampled down.
+     */
+    const val MAX_PREVIEW_PIXELS = 16_000_000L
+
+    /**
+     * Power-of-two `inSampleSize` that brings `width * height` to at most
+     * [maxPixels]. 1 for an image already within it.
+     */
+    fun sampleSizeForPixels(width: Int, height: Int, maxPixels: Long): Int {
+        if (width <= 0 || height <= 0 || maxPixels <= 0) return 1
+        var sample = 1
+        while ((width / sample).toLong() * (height / sample).toLong() > maxPixels) sample *= 2
+        return sample
+    }
+
+    /** A bitmap decoded within a limit, with the size the file itself has. */
+    class Bounded(val bitmap: Bitmap, val sourceWidth: Int, val sourceHeight: Int)
+
+    /**
+     * Decode [path] with at most [maxPixels] pixels: bounds first, then a
+     * sampled decode. Null when it is not a decodable image. Unlike
+     * [decodeFileBounded] it lets an OutOfMemoryError through, so the caller
+     * can say that rather than "not an image". EXIF orientation is not
+     * applied, as with a bare `decodeFile`.
+     */
+    fun decodeFileWithinPixels(path: String, maxPixels: Long = MAX_PREVIEW_PIXELS): Bounded? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = sampleSizeForPixels(bounds.outWidth, bounds.outHeight, maxPixels)
+        }
+        val bitmap = BitmapFactory.decodeFile(path, opts) ?: return null
+        return Bounded(bitmap, bounds.outWidth, bounds.outHeight)
+    }
 }

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="retry_badge_a11y">Újrapróbálkozás, %1$d. kísérlet a(z) %2$d közül. Koppints az újrapróbálkozások megtekintéséhez.</string>
+    <string name="retry_sheet_title">Automatikus újrapróbálkozások</string>
+    <string name="retry_sheet_subtitle">A feladat során újrapróbált kérések. A lista a válasz végén törlődik.</string>
+    <string name="retry_sheet_empty">Nincs újrapróbálkozás ebben a feladatban.</string>
+    <string name="retry_record_title">%1$d. újrapróbálkozás / %2$d</string>
+    <string name="retry_record_error">Hiba: %1$s</string>
+    <string name="retry_record_model">Modell: %1$s</string>
+    <string name="retry_record_endpoint">Végpont: %1$s</string>
+    <string name="retry_record_delay">%1$d mp várakozás az újrapróbálkozás előtt</string>
+    <string name="retry_record_switched">Az előző újrapróbálkozástól eltérő modell</string>
+</resources>

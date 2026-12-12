@@ -187,7 +187,7 @@ class ImageRealFactsTest {
         assertTrue(loop.substring(0, i).contains("val requestContext = RequestContextBuilder.build(requestContextInput())"))
         val build = vm.substringAfter("    fun build(input: Input, onOutbound").substringBefore("\n    }\n")
         assertTrue(build.contains("val outbound = outbound(input, compactionTrace, orphanTrace)"))
-        assertTrue(build.contains("applyRequestBudget(outbound, input.resolveAttachmentsRoot)"))
+        assertTrue(build.contains("applyRequestBudget(outbound, input.resolveAttachmentsRoot, input.imageLimits()"))
     }
 
     /** (A, source) P-a9: Takeover builds no image; no takeover file builds image parts. */

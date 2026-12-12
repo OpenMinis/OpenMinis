@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [PAR-261112-02] Add Custom Voice: Test Voice (iOS d330dba8e). -->
+<resources>
+    <string name="custom_voice_test">Vyzkoušet hlas</string>
+    <string name="custom_voice_test_footer">Přečte krátkou ukázku tímto hlasem. Hlas se uloží, i když test selže.</string>
+</resources>

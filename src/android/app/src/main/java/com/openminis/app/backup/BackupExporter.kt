@@ -11,6 +11,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import java.io.File
@@ -38,6 +39,10 @@ import java.util.UUID
 class BackupExporter(
     private val context: Context,
     private val db: AppDatabase,
+    /** [FIX-261116-B-Android] Null = the application's own store; see [BackupImporter]. */
+    private val providerRepository: com.openminis.app.data.repository.ProviderRepository? = null,
+    /** [FIX-261119-A] The skill store whose rows go into data/skills.jsonl. Null = the application's own. */
+    private val skillRepository: com.openminis.app.data.repository.SkillRepository? = null,
 ) {
 
     data class Options(
@@ -72,7 +77,23 @@ class BackupExporter(
         val skippedBytes: Long,
         val skippedPaths: List<BackupBlobStore.SkippedPath>,
         val durationMillis: Long,
-    )
+        /**
+         * [FIX-261116-B-Android] Lines for the run's history record, which is
+         * kept whether or not the app log is on: whether SOUL.md went in, and
+         * which sub agents. A problem line marks something that did NOT go in.
+         */
+        val notes: List<Note> = emptyList(),
+    ) {
+        data class Note(val line: String, val isProblem: Boolean = false)
+    }
+
+    /** One exporter per run (see [export]'s lock); filled by the category exporters. */
+    private val runNotes = mutableListOf<Summary.Note>()
+
+    private fun note(line: String, isProblem: Boolean = false) {
+        runNotes += Summary.Note(line, isProblem)
+        if (isProblem) AppLogger.warning(TAG, "[Backup] $line") else AppLogger.info(TAG, "[Backup] $line")
+    }
 
     /**
      * Export a package.
@@ -144,7 +165,7 @@ class BackupExporter(
                 }
                 if (BackupCategory.SKILLS in options.categories) {
                     onProgress?.invoke("Exporting skills…")
-                    stats[BackupCategory.SKILLS.key] = exportSkills(trees)
+                    stats[BackupCategory.SKILLS.key] = exportSkills(dataDir, trees)
                 }
                 if (BackupCategory.MEMORY in options.categories) {
                     onProgress?.invoke("Exporting memory…")
@@ -237,6 +258,7 @@ class BackupExporter(
                 skippedBytes = blobStore.skippedBytes,
                 skippedPaths = blobStore.skippedPaths.toList(),
                 durationMillis = duration,
+                notes = runNotes.toList(),
             )
         } finally {
             // The archive is the deliverable; the staging tree is scratch and
@@ -363,15 +385,51 @@ class BackupExporter(
      * importer restores into) rather than from the repository, so it stays
      * correct when the export runs before subsystems are ready.
      */
-    private fun exportSkills(trees: BackupFileTreeExporter): BackupManifest.CategoryStat {
+    private fun exportSkills(dataDir: File, trees: BackupFileTreeExporter): BackupManifest.CategoryStat {
         val root = File(context.filesDir, "minis-global/skills")
         val r = trees.export(root, "skills", BackupCategory.SKILLS)
+        val recordBytes = exportSkillRecords(dataDir, root)
         return BackupManifest.CategoryStat(
             entries = Companion.skillCount(root),
-            bytes = r.bytesIncluded,
+            bytes = r.bytesIncluded + recordBytes,
             encrypted = false,
             files = r.filesIncluded,
         )
+    }
+
+    /**
+     * [FIX-261119-A] `data/skills.jsonl`: one record per skill, as iOS writes
+     * it (BackupExporter.swift SkillRecord - same type tag, same field names).
+     *
+     * The files alone do not carry a skill whose SKILL.md has no frontmatter:
+     * its name, whether it is enabled and where it was imported from live in
+     * skills.db. Without this file a restore of such a skill - on Android or
+     * on an iPhone - fell back to the directory name and "enabled".
+     *
+     * One record for every directory that has a SKILL.md (what the restore
+     * registers), from the skill list's row when there is one, else from the
+     * file itself. Returns the bytes written.
+     */
+    private fun exportSkillRecords(dataDir: File, root: File): Long {
+        val ids = com.openminis.app.data.repository.SkillDiskSignature.skillIdsOnDiskOrNull(root).orEmpty().sorted()
+        if (ids.isEmpty()) return 0
+        val repository = skillRepository
+            ?: (context.applicationContext as? com.openminis.app.MinisApp)?.skillRepository
+        val rows = repository?.skills?.value.orEmpty().associateBy { it.id }
+        if (repository == null) {
+            note("Skills: the skill list was not available; names and enabled states come from the SKILL.md files alone")
+        }
+        var bytes = 0L
+        BackupJsonlWriter(dataDir, BackupRestoreSkills.FILE_BASE).use { writer ->
+            for (id in ids) {
+                val file = File(root, "$id/SKILL.md")
+                val text = runCatching { file.readText() }.getOrNull() ?: continue
+                val record = BackupRestoreSkills.exportRecord(id, rows[id], text, file.lastModified())
+                writer.write(BackupRestoreSkills.RECORD_TYPE, 1, record)
+                bytes += record.toString().length
+            }
+        }
+        return bytes
     }
 
     /** `GLOBAL.md` / `SOUL.md` / daily notes, copied verbatim into `data/memory/`. */
@@ -388,6 +446,16 @@ class BackupExporter(
                 entries += 1
                 bytes += file.length()
             }
+        }
+        // [FIX-261116-B-Android] The Soul by name: "memory: 14 files" does not
+        // say whether SOUL.md was one of them.
+        val soul = File(source, "SOUL.md")
+        if (soul.isFile) {
+            val sidecars = listOf("SOUL.icon.png", "SOUL.user.icon.png").filter { File(source, it).isFile }
+            note("Soul: SOUL.md included (${soul.length()} bytes)" +
+                if (sidecars.isEmpty()) "" else ", with ${sidecars.joinToString(" and ")}")
+        } else {
+            note("Soul: no SOUL.md on this device, none in the backup", isProblem = true)
         }
         return BackupManifest.CategoryStat(entries, bytes, encrypted = false)
     }
@@ -430,7 +498,18 @@ class BackupExporter(
         dataDir: File,
         includeCredentials: Boolean,
     ): BackupManifest.CategoryStat {
-        val repo = app?.providerRepositoryOrNull
+        val repo = providerRepository ?: app?.providerRepositoryOrNull
+        // [FIX-261116-B-Android] An empty config is still written when the
+        // repository is not there (the package keeps its shape), but no longer
+        // without a word: it used to read as "0 providers" and nothing else,
+        // and the sub agents were gone with it.
+        if (repo == null) {
+            note(
+                "Providers: the provider store was not ready - this backup holds NO providers, " +
+                    "model groups or sub agents. Run the backup again.",
+                isProblem = true,
+            )
+        }
         val config = repo?.config?.value ?: com.openminis.app.data.model.ProviderConfig()
         val url = File(dataDir, "provider_config.json")
         url.writeText(BackupProviderWire.encode(config))
@@ -476,6 +555,11 @@ class BackupExporter(
         roster: List<com.openminis.app.data.model.SubAgentDefinition>,
     ): Int {
         val custom = BackupSubAgentMapping.exportable(roster)
+        // [FIX-261116-B-Android] Named in the run's history record.
+        note(
+            if (custom.isEmpty()) "Sub agents: no custom sub agents to back up"
+            else "Sub agents: ${custom.size} included - ${custom.joinToString(", ") { it.name }}",
+        )
         if (custom.isEmpty()) return 0
         BackupJsonlWriter(dataDir, BackupSubAgentMapping.FILE_BASE).use { writer ->
             for (def in custom) {
@@ -764,6 +848,10 @@ class BackupExporter(
             put("role", JsonPrimitive(m.role))
             put("parts", parseParts(m.partsJson))
             put("createdAt", JsonPrimitive(iso8601(m.createdAt)))
+            // [FIX-261105-09] createdAt is whole seconds; iOS orders same-second
+            // rows by id on open, which reversed restored tool turns. Same key
+            // as iOS BackupMessageRecord and Windows MessageJson.
+            put("createdAtMs", JsonPrimitive(m.createdAt))
             put("tokenUsage", m.tokenUsage?.let { parseJsonOrNull(it) } ?: JsonNull)
             put("reasoningContent", m.reasoningContent?.let(::JsonPrimitive) ?: JsonNull)
             put("streamInterruptCount", JsonPrimitive(m.streamInterruptCount))
@@ -782,6 +870,8 @@ class BackupExporter(
             m.modelDisplayName?.let { put("modelDisplayName", JsonPrimitive(it)) }
             m.providerType?.let { put("providerType", JsonPrimitive(it)) }
             m.providerInstanceId?.let { put("providerInstanceId", JsonPrimitive(it)) }
+            // [FIX-261029-09] The prompt's send time, same key as iOS RawMessage.
+            m.sentTime?.let { put("sentTime", JsonPrimitive(it)) }
         }
 
         internal fun markerRecord(c: CompactMarkerEntity): JsonElement = buildJsonObject {
@@ -845,6 +935,13 @@ class BackupExporter(
                 // [T-p1-delegate-task] iOS wire names verbatim (design §3.1).
                 put("parentSessionId", s.parentSessionId?.let(::JsonPrimitive) ?: JsonNull)
                 put("parentToolUseId", s.parentToolUseId?.let(::JsonPrimitive) ?: JsonNull)
+                // [FEAT-261104-02] "manual" | "auto" | null; same name on every platform.
+                put("folderSource", s.folderSource?.let(::JsonPrimitive) ?: JsonNull)
+                // [FEAT-261113-06] "manual" | "auto" | "rule" | null; the iOS name.
+                put("categorySource", s.categorySource?.let(::JsonPrimitive) ?: JsonNull)
+                // [FIX-261105-10] A JSON object on the wire (keep_both.md §3);
+                // omitted when absent or not an object.
+                s.lineage?.let(::parseJsonOrNull)?.let { it as? JsonObject }?.let { put("lineage", it) }
             })
             // iOS's SessionRecord wrapper fields, siblings of `session`.
             put("memoryEnabled", JsonPrimitive(s.memoryEnabled != 0))
@@ -876,6 +973,8 @@ class BackupExporter(
             // Record edits only (rename / pin / icon) — a session moving in or out
             // of the group must not touch it, so this is a stable merge key.
             put("updatedAt", JsonPrimitive(iso8601(f.updatedAt)))
+            // [FEAT-261104-02] Always a bool on the wire; a NULL column is off.
+            put("autoAssign", JsonPrimitive(f.isAutoAssign))
         }
 
         /** ISO-8601 in UTC, matching Swift's `.iso8601` date encoding strategy. */

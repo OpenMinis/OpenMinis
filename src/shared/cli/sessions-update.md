@@ -9,7 +9,7 @@ The cross-platform test list is in [`sessions-update-cases.md`](sessions-update-
 ## 1. Commands
 
 ```
-minis-sessions-cli update --id <session_id> [--title <text> | --title-auto] [--group <name>] [--icon <icon>]
+minis-sessions-cli update --id <session_id> [--title <text> | --title-auto] [--group <name>] [--icon <icon> | --icon-auto]
 minis-sessions-cli groups
 minis-sessions-cli list   [existing options] [--group <name>]
 minis-sessions-cli status --id <session_id>
@@ -28,10 +28,11 @@ subcommand. `-q` prints only `data` on success, or only `error` on failure.
 | `--title <text>` | New title. Trimmed. Empty or blank after trimming → `invalid_arguments`. |
 | `--title-auto` | Regenerate the title with the app's own **Regenerate Title** action (iOS: the session menu's "Regenerate Title"; Android: the same action in the chat). Cannot be combined with `--title`. See 2.4. |
 | `--group <name>` | Trimmed. `""` or blank → move out of any group (ungrouped). Otherwise the group whose name equals `<name>` **exactly and case-sensitively**; when none exists, a group with that name is **created** (as the "Move to Group → New Group" picker does), and the session is moved into it. |
-| `--icon <icon>` | One of the 16 icon keys in section 4. Matched after trimming and **case-insensitively** (`Code` = `code`). `""` or blank → default icon. Anything else → `invalid_icon`. |
+| `--icon <icon>` | One of the 21 icon keys in section 4. Matched after trimming and **case-insensitively** (`Code` = `code`). `""` or blank → default icon. Anything else → `invalid_icon`. An icon set here counts as **the user's choice** (2.5): automatic passes do not replace it. `""` hands the icon back to automatic. |
+| `--icon-auto` | A flag, no value (FEAT-261113-06). Re-classify **the icon alone** from the stored conversation, with the app's own **Regenerate Icon** action. The title is not touched and no group is suggested. An icon the user picked is kept, without a model call. Cannot be combined with `--icon` (not even `--icon ""`). See 2.5. |
 
-- At least one of `--title`, `--title-auto`, `--group` or `--icon` is required.
-  Fields not given are left unchanged.
+- At least one of `--title`, `--title-auto`, `--group`, `--icon` or `--icon-auto`
+  is required. Fields not given are left unchanged.
 - **Missing value.** These are `invalid_arguments`:
   - a value option (`--id`, `--title`, `--group`, `--icon`) that is the last token;
   - a value option followed directly by another option of the command, e.g. `--title --group X`.
@@ -50,33 +51,47 @@ The first one that applies wins:
 
 1. Missing value for a value option, or missing `--id` → `invalid_arguments`.
 2. No field given → `invalid_arguments`.
-3. `--title` together with `--title-auto` → `invalid_arguments`.
-4. Empty or blank `--title` → `invalid_arguments`.
-5. Unknown `--icon` → `invalid_icon`. The message lists all 16 valid keys.
+3. `--icon` together with `--icon-auto` → `invalid_arguments`.
+4. `--title` together with `--title-auto` → `invalid_arguments`.
+5. Empty or blank `--title` → `invalid_arguments`.
+6. Unknown `--icon` → `invalid_icon`. The message lists all 21 valid keys.
 
 After that, the session checks:
 
-6. The session is unknown → `session_not_found`. This includes a deleted
+7. The session is unknown → `session_not_found`. This includes a deleted
    session: deletion removes the session's rows at once, in the app's store.
    Do **not** consult a recent-delete tombstone. On iOS it outlives a legitimate
    re-insert by a newer edit from another device, and would then refuse a live
    session.
-7. The session is a hidden child session (a sub agent's run, `parent_session_id`
-   set) → `not_allowed`.
-8. `--title-auto` produced no title → `title_auto_failed`. Causes:
+8. The session is a hidden child session (a sub agent's run, `parent_session_id`
+   set) → `not_allowed`. This holds for `--icon-auto` too: such a session's
+   icon is `agent`, set by rule when it is created.
+9. `--title-auto` produced no title → `title_auto_failed`. Causes:
    - no usable model;
    - the provider failed;
    - 60 s timeout;
    - the session has no user message and reply yet.
 
    Nothing else in the request is applied.
+10. `--icon-auto` could not get an answer from a model → `icon_auto_failed`.
+    Causes:
+    - no usable model;
+    - the provider failed;
+    - 60 s timeout.
+
+    `--icon-auto` runs **last** (2.4), so a `--title` or `--group` given in the
+    same call has already been applied when this is reported. These are **not**
+    failures, they are successes with an `icon_auto` value (2.5): the user
+    picked the icon (`kept_manual`), the model's answer is the icon already in
+    place (`unchanged`), there is no conversation to read or the model named
+    no known category (`no_answer`).
 
 Sessions synced from another device are editable, as in the app.
 
 | Code | Exit status |
 |---|---|
 | `invalid_arguments`, `invalid_icon` | 2 |
-| `session_not_found`, `not_allowed`, `title_auto_failed` | 1 |
+| `session_not_found`, `not_allowed`, `title_auto_failed`, `icon_auto_failed` | 1 |
 | success | 0 |
 
 Error output is the CLI's existing error envelope, with `error.code` set to one of
@@ -109,8 +124,10 @@ but the code and the exit status must match.
 - `--title-auto` can change more than the title, exactly as the app's button does.
   That is why `changed` comes from comparing before and after, not from the
   options given. The regeneration may:
-  - set the icon;
+  - set the icon - unless the user picked it (2.5), which is kept;
   - file a session that has **no** group into a suggested group.
+- With `--icon-auto`, and only then, `data` also carries `icon_auto` (2.5).
+  Every other update keeps exactly the keys above.
 
 ### 2.4 Writes (must reuse the app's own paths)
 
@@ -119,11 +136,52 @@ but the code and the exit status must match.
 | title, icon | The edit sheet's title/category update (one write for both). | bumped, which reorders the list as a rename does | yes; the session merges last-writer-wins on `updated_at` |
 | group | The group picker's set-folder; create-folder when the group is new. | not bumped (as in the app) | yes; folder membership and the new group sync as in the app |
 | `--title-auto` | The Regenerate Title action. | as the action does | as the action does |
+| `--icon-auto` | The Regenerate Icon action: the icon and its source (`auto`), nothing else. | moved forward by one millisecond: enough to win the last-writer-wins merge on other devices, too little to reorder the list | yes, with the session |
 
-`--title-auto` runs first; if it fails, nothing else in the request is written.
+Order: `--title-auto` first; if it fails, nothing else in the request is
+written. Then title and icon, then the group, and `--icon-auto` **last**, so
+the model is told the group the session was just moved into.
 The UI must refresh as after an edit in the app: the home list (sessions and
 groups) and the title of an open chat. iOS posts `.sessionDidUpdate`; Android's
 Room flows refresh on their own.
+
+### 2.5 `--icon-auto` and who chose the icon (FEAT-261113-06)
+
+Every session records who chose its icon (`category_source` in the store,
+`categorySource` in sync and backups):
+
+| Source | Set by | Automatic passes |
+|---|---|---|
+| `manual` | The user: the edit sheet, or `--icon <key>` - only when the icon actually **changed**. Saving a new title with the icon untouched is not a choice of icon. | never replace it |
+| `auto` | The title model: automatic titling, Regenerate Title, Regenerate Icon / `--icon-auto`. | may replace it |
+| `rule` | A fixed rule: a sub agent's session is `agent` from the moment it is created (from its parent link, not its title; no model call). | never replace it |
+| none | Unknown: set before the source was recorded, or by an older build. Counts as automatic. | may replace it |
+
+Setting the default icon (`--icon ""`) clears the source: the session is
+handed back to automatic.
+
+`--icon-auto` asks the title model for the session's category with the same
+prompt as title generation (one line per category, the group's name as a
+`Group:` line when the session is in one) and uses only the category of the
+answer. `data.icon_auto` says what happened:
+
+| `icon_auto` | Meaning | Model call | Written |
+|---|---|---|---|
+| `changed` | The icon is now the model's answer; `changed` contains `"icon"`. | yes | icon, source `auto` |
+| `unchanged` | The model's answer is the icon already in place. | yes | nothing |
+| `kept_manual` | The user picked the icon (or a rule set it): it stands. | **no** | nothing |
+| `no_answer` | The session has no user message and reply yet, or no model named a category from the list (an answer outside the list is not stored). | only in the second case | nothing |
+
+The title is never touched, and no group is suggested. All four are successes
+(exit status 0). The title models are tried in the order Regenerate Title uses
+(iOS and Windows: the first three); a model that answers without a usable
+category is passed over for the next one.
+
+```json
+{ "ok": true, "tool": "minis-sessions-cli", "action": "update", "timestamp": "…",
+  "data": { "id": "…", "title": "…", "group": "…", "icon": "bug", "changed": ["icon"],
+            "id_source": "explicit", "icon_auto": "changed" } }
+```
 
 ## 3. `list`, `status`, `groups`
 
@@ -162,10 +220,19 @@ as `title` and `model_name`.
 
 ## 4. Icon keys
 
-The session icon is the session's **category**, which already exists on both
-platforms:
-- iOS: `ChatSession.category`, in the edit sheet's grid.
+The session icon is the session's **category**, which already exists on every
+platform:
+- iOS: `ChatSession.category`, in the edit sheet's grid. The list is
+  `SessionCategoryCatalog` (keys, labels, and the one-sentence definitions the
+  title model is given).
 - Android: `SessionListScreen` categories.
+- Windows: `minis_core::session::SESSION_CATEGORIES` / `session_category`.
+
+There are 21 keys, in the catalog's order (the order of the table, of the edit
+sheet and of the `invalid_icon` message). FEAT-261113-06 added `bug`, `review`,
+`devops`, `device` and `agent` after `code`. **Keys are only ever added**: a
+build that does not know a key shows the default icon and leaves the value
+alone.
 
 The keys are plain English words, so they are identical across platforms. Each
 platform keeps drawing its own native glyph for a key. Emoji and SF Symbol names
@@ -174,6 +241,11 @@ are **not** accepted: neither app stores those as a session icon.
 | Key | iOS SF Symbol | iOS color | Android glyph (`SessionListScreen.categoryStyle`) |
 |---|---|---|---|
 | `code` | `terminal.fill` | orange | `Icons.Outlined.Code` |
+| `bug` | `ladybug.fill` | red | `Icons.Outlined.BugReport` |
+| `review` | `checkmark.seal.fill` | green | `Icons.Outlined.Verified` |
+| `devops` | `server.rack` | teal | `Icons.Outlined.Dns` |
+| `device` | `iphone` | cyan | `Icons.Outlined.Smartphone` |
+| `agent` | `point.3.filled.connected.trianglepath.dotted` | indigo | `Icons.Outlined.Hub` |
 | `writing` | `doc.text.fill` | blue | `Icons.Outlined.Description` |
 | `research` | `globe.americas.fill` | teal | `Icons.Outlined.Language` |
 | `analysis` | `chart.pie.fill` | indigo | `Icons.Outlined.BarChart` |
@@ -192,7 +264,9 @@ are **not** accepted: neither app stores those as a session icon.
 | `""` (default) | `bubble.left.fill` | gray | `Icons.Outlined.Forum`, gray |
 
 `chat` and the default are different states: `chat` is green, the default is gray.
-Adding a key means adding it on both platforms and here. The iOS standalone test
+`agent` is also what a sub agent's own session gets by rule (2.5); such a
+session cannot be changed with `update` (`not_allowed`).
+Adding a key means adding it on every platform and here. The iOS standalone test
 (`SessionsCliUpdateTests.swift`) fails when the iOS edit sheet's keys and the
 CLI's keys differ.
 
@@ -274,12 +348,13 @@ No existing key changes.
 
 ## 6. Implementations
 
-| | iOS | Android |
-|---|---|---|
-| CLI parsing and help | `src/ios/NativeOffloads/SessionsOffload.m` (`cmd_update`, `cmd_groups`) | `sandbox/offload/SessionsOffloadHandler.kt` (`cmdUpdate`, `cmdGroups`) |
-| Rules | `SessionsOffloadBridge.swift`, `SessionsUpdateRules` (between `BEGIN/END sessions-update-rules`) | `SessionIcons.kt` and the handler |
-| Writes | `ChatStore.updateSessionTitleAndCategory`, `setFolder`, `createFolder`, `AIChatViewModel.regenerateSessionTitle` | repository equivalents |
-| Unit test | `src/ios/MinisTests/Standalone/SessionsCliUpdateTests.swift` | `SessionsCliUpdateTest` (Android) |
+| | iOS | Android | Windows |
+|---|---|---|---|
+| CLI parsing and help | `src/ios/NativeOffloads/SessionsOffload.m` (`cmd_update`, `cmd_groups`) | `sandbox/offload/SessionsOffloadHandler.kt` (`cmdUpdate`, `cmdGroups`) | `minis-agent/src/offload/minis_cmds/sessions.rs` (`parse_update`), `help/minis-sessions-cli.txt` |
+| Rules | `SessionsOffloadBridge.swift`, `SessionsUpdateRules` (between `BEGIN/END sessions-update-rules`) | `SessionsUpdateRules.kt` and the handler | `sessions.rs`; `minis-core/src/session.rs` (`session_category`, `category_source`) |
+| Writes | `ChatStore.updateSessionTitleAndCategory`, `setFolder`, `createFolder`, `AIChatViewModel.regenerateSessionTitle` | repository equivalents | `ChatStore::set_title_and_category_exact`, `set_folder`, `regenerate_title_now` (host: `minis-agent/src/chat/service.rs`, `update_session`) |
+| `--icon-auto` | `AIChatViewModel.reclassifySessionIcon`, `ChatStore.updateSessionCategoryAuto` | `SessionTitleRegenerator.reclassifyIcon` | `regenerate_icon_now`, `ChatStore::set_category_auto` |
+| Unit test | `src/ios/MinisTests/Standalone/SessionsCliUpdateTests.swift` | `SessionsCliUpdateTest` (Android) | `minis_cmds/tests.rs` (`sessions_update_and_groups`), `minis-agent/tests/service.rs` |
 
 ## 7. Open points
 

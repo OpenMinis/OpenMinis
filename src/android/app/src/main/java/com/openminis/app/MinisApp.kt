@@ -261,6 +261,9 @@ class MinisApp : Application(), ImageLoaderFactory {
         // [T-oauth-wait-fgs] Before anything can start an OAuth callback server:
         // gives it a context to keep the process out of the freezer with.
         com.openminis.app.service.OAuthWaitKeepAlive.install(this)
+        // [FEAT-261111-08] Chat floating windows: the master switch, and the
+        // handler that keeps a background chat's `minis-open --float` for it.
+        com.openminis.app.ui.floating.FloatingStore.install(this)
         // [T-android-tls-trust-error] Localized text for a rejected certificate;
         // LLMError has no Context of its own.
         com.openminis.app.data.model.CertificateErrorText.resolver = { kind, host ->
@@ -370,6 +373,12 @@ class MinisApp : Application(), ImageLoaderFactory {
         // On Dispatchers.IO, matching every other init in this method: it reads
         // the task store off disk and makes one binder call per task, and cold
         // start is not the place for either.
+        // [FIX-261121-09] Shared files that waited in a composer which no
+        // longer exists (the process ended, the chat was cleared): only ones
+        // older than three days, see ShareInbox.
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            runCatching { com.openminis.app.share.ShareInbox.sweepStale(filesDir, cacheDir) }
+        }
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
             runCatching {
                 com.openminis.app.scheduled.ScheduledTaskManager(this@MinisApp).rescheduleAll()
@@ -414,9 +423,24 @@ class MinisApp : Application(), ImageLoaderFactory {
                 } catch (t: Throwable) {
                     Log.w("MinisApp", "FGS-timeout handler internal failure: ${t.message}")
                 }
+                // [GH #426] A record on THIS thread first: ACRA needs new
+                // threads and a logcat process to build its report, and a
+                // process out of mappings or threads cannot make either (1.15:
+                // "pthread_create failed" thrown inside ACRA's handler, and no
+                // report at all). No thread, no process, no big allocation.
+                com.openminis.app.crash.EarlyCrashRecord.write(java.io.File(filesDir, "logs"), thread, throwable)
                 // Always defer to the prior handler so ACRA's
                 // dump-and-relaunch flow runs intact.
-                priorHandler?.uncaughtException(thread, throwable)
+                try {
+                    priorHandler?.uncaughtException(thread, throwable)
+                } catch (reporterFailure: Throwable) {
+                    // ACRA itself failed and never reached the platform handler
+                    // that ends the process; end it here, as that handler would,
+                    // rather than leave a process whose crashed thread is gone.
+                    runCatching { Log.e("MinisApp", "crash reporter failed: $reporterFailure") }
+                    android.os.Process.killProcess(android.os.Process.myPid())
+                    kotlin.system.exitProcess(10)
+                }
             }
         } catch (t: Throwable) {
             Log.w("MinisApp", "install FGS-timeout handler failed: ${t.message}")
@@ -546,23 +570,30 @@ class MinisApp : Application(), ImageLoaderFactory {
             // termination record as its delivery state (no-op for jobs that
             // have none): delivered / queued / failed.
             val terminations = com.openminis.app.agent.jobs.SubAgentTerminationStore.shared
+            // [PAR-261101-03] A decline that can clear by itself is retried
+            // (FollowUpDelivery) instead of dropping the result.
             kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                val log: (String) -> Unit = { line ->
+                    com.openminis.app.logging.AppLogger.info("AgentJobRegistry", "followUp ${jobId.take(8)} -> parent ${parentId.take(8)} $line")
+                }
                 runCatching {
-                    if (chatRepository.getSession(parentId) == null) {
-                        com.openminis.app.logging.AppLogger.warning("AgentJobRegistry", "followUp ${jobId.take(8)} dropped — parent ${parentId.take(8)} no longer exists")
-                        terminations.setDeliveryForJob(jobId, com.openminis.app.agent.jobs.SubAgentTermination.Delivery.FAILED, "parent session no longer exists")
-                        return@launch
-                    }
-                    val r = com.openminis.app.debug.HeadlessChatRunner.prompt(
-                        context = this@MinisApp, sessionId = parentId, text = text,
-                        attachments = emptyList(), thinkingLevel = null, wait = false, timeoutMs = 0L,
-                    )
-                    com.openminis.app.logging.AppLogger.info("AgentJobRegistry", "followUp ${jobId.take(8)} → parent ${parentId.take(8)} outcome=${r.status}")
-                    when (r.status) {
-                        "Running" -> terminations.setDeliveryForJob(jobId, com.openminis.app.agent.jobs.SubAgentTermination.Delivery.DELIVERED)
-                        "Queued" -> terminations.setDeliveryForJob(jobId, com.openminis.app.agent.jobs.SubAgentTermination.Delivery.QUEUED, "waiting behind the parent's running turn")
-                        else -> terminations.setDeliveryForJob(jobId, com.openminis.app.agent.jobs.SubAgentTermination.Delivery.FAILED, listOfNotNull(r.status, r.responseText).joinToString(": "))
-                    }
+                    com.openminis.app.agent.jobs.FollowUpDelivery(object : com.openminis.app.agent.jobs.FollowUpDelivery.Port {
+                        override suspend fun parentExists() = chatRepository.getSession(parentId) != null
+                        override fun parentMuted() = com.openminis.app.agent.jobs.AgentJobRegistry.isDelegationMuted(parentId)
+                        override suspend fun submit(): Pair<String, String?> {
+                            val r = com.openminis.app.debug.HeadlessChatRunner.prompt(
+                                context = this@MinisApp, sessionId = parentId, text = text,
+                                attachments = emptyList(), thinkingLevel = null, wait = false, timeoutMs = 0L,
+                            )
+                            return r.status to r.responseText
+                        }
+                        override suspend fun parentCompacting() =
+                            com.openminis.app.debug.HeadlessChatRunner.existingViewModel(parentId)?.isCompacting?.value == true
+                        override fun record(delivery: com.openminis.app.agent.jobs.SubAgentTermination.Delivery, detail: String?) {
+                            terminations.setDeliveryForJob(jobId, delivery, detail)
+                        }
+                        override fun log(line: String) = log(line)
+                    }).run()
                 }.onFailure {
                     com.openminis.app.logging.AppLogger.warning("AgentJobRegistry", "followUp ${jobId.take(8)} failed: ${it.message}")
                     terminations.setDeliveryForJob(jobId, com.openminis.app.agent.jobs.SubAgentTermination.Delivery.FAILED, it.message ?: "delivery threw")
@@ -594,6 +625,25 @@ class MinisApp : Application(), ImageLoaderFactory {
         )
         mcpRepository = MCPRepository(this)
         memoryRepository = MemoryRepository(java.io.File(filesDir, "minis-global/memory"))
+        // [FEAT-WIDGET-V1-ANDROID] Home-screen widgets follow the session table
+        // and the set of running chats, and are redrawn at once when the app
+        // comes to the front. Guarded: a widget problem must never stop launch.
+        runCatching {
+            com.openminis.app.widget.WidgetRefresher.start(
+                this,
+                chatRepository.observeSessions(),
+                // [FIX-261124-06] Working chats only: one waiting for its
+                // scheduled task is not "running" on the widget.
+                com.openminis.app.service.SessionActivityTracker.spinningSessions,
+            )
+            androidx.lifecycle.ProcessLifecycleOwner.get().lifecycle.addObserver(
+                object : androidx.lifecycle.DefaultLifecycleObserver {
+                    override fun onStart(owner: androidx.lifecycle.LifecycleOwner) {
+                        com.openminis.app.widget.WidgetRefresher.refreshNow(this@MinisApp)
+                    }
+                }
+            )
+        }
         webAppShortcutRepository = WebAppShortcutRepository(database.webAppShortcutDao())
 
         // T-android-safemode-lateinit-crash: every repository the UI layer
@@ -631,9 +681,13 @@ class MinisApp : Application(), ImageLoaderFactory {
         // ConfigRegistry.get() is safe from any thread for the rest of
         // the process. Mirrors iOS ConfigRegistry.shared.registerBuiltinsIfNeeded().
         com.openminis.app.config.MinisConfigPermissionStore.init(this)
+        // [PAR-261212-01] The Codex client version npm last reported, so the
+        // first Codex request of this process presents it, not just the floor.
+        com.openminis.app.provider.openai.CodexClientVersion.load(this)
         com.openminis.app.config.audit.ConfigAuditLog.init(this)
         com.openminis.app.config.ConfigRegistry.init(
             this, providerRepository, envVarRepository, chatRepository,
+            mcpRepository = mcpRepository,
         )
 
         // Initialize models.dev registry (loads from bundled asset, refreshes in background)
@@ -694,6 +748,23 @@ class MinisApp : Application(), ImageLoaderFactory {
         // published local entry is checked and restarted if it died (clients
         // go direct meanwhile), and the Tailscale status is refreshed.
         com.openminis.app.network.NetworkHub.init(this)
+        // [PAR-261028-08] Unread state and the Unread section's kept read
+        // rows: loaded (with the cold-start sweep), swept again on each return
+        // from the background, and released when their chat runs again.
+        runCatching {
+            com.openminis.app.service.SessionUnreadStore.install(this)
+            androidx.lifecycle.ProcessLifecycleOwner.get().lifecycle.addObserver(
+                object : androidx.lifecycle.DefaultLifecycleObserver {
+                    override fun onStart(owner: androidx.lifecycle.LifecycleOwner) {
+                        com.openminis.app.service.SessionUnreadStore.onForeground()
+                    }
+
+                    override fun onStop(owner: androidx.lifecycle.LifecycleOwner) {
+                        com.openminis.app.service.SessionUnreadStore.onBackground()
+                    }
+                }
+            )
+        }.onFailure { AppLogger.warning("MinisApp", "unread store install failed: ${it.message}") }
         androidx.lifecycle.ProcessLifecycleOwner.get().lifecycle.addObserver(
             object : androidx.lifecycle.DefaultLifecycleObserver {
                 override fun onStart(owner: androidx.lifecycle.LifecycleOwner) {
@@ -705,11 +776,35 @@ class MinisApp : Application(), ImageLoaderFactory {
                 }
             }
         )
+        // [FEAT-261115-03] Foreground / background for com.openminis.app.ext.AppEventSink
+        // (a no-op unless a build replaces it).
+        androidx.lifecycle.ProcessLifecycleOwner.get().lifecycle.addObserver(
+            object : androidx.lifecycle.DefaultLifecycleObserver {
+                override fun onStart(owner: androidx.lifecycle.LifecycleOwner) =
+                    com.openminis.app.ext.AppEvents.foreground()
+
+                override fun onStop(owner: androidx.lifecycle.LifecycleOwner) =
+                    com.openminis.app.ext.AppEvents.background()
+            }
+        )
+        // [FEAT-261115-06] Usage statistics. Returns at once, doing nothing at
+        // all, unless the build injected an endpoint and a version key.
+        com.openminis.app.stats.StatsModule.install(this)
 
         // Register global /var/minis/{memory,skills,shared} bind mounts up-front
         // so direct file I/O tools (file_read) resolve these paths even before
         // PRoot has booted or any shell has started.
         PRootKernel.registerGlobalBindMounts(this)
+
+        // [FEAT-261104-05] Custom-voice error messages read string resources.
+        com.openminis.app.provider.voice.CustomVoiceProtocols.install(this)
+
+        // [FEAT-261103-02] Install the bundled Minis manual at /var/minis/docs
+        // when its stamp changed (first launch, app update). Off the main
+        // thread: an update unpacks a few hundred KB.
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            com.openminis.app.sandbox.MinisManual.syncFromAssets(this@MinisApp)
+        }
 
         // T219-1: load user-mounted external folders and seed PRoot's
         // bindMounts before the first proot invocation, so the very first
@@ -730,6 +825,8 @@ class MinisApp : Application(), ImageLoaderFactory {
         PRootKernel.mountedFoldersStore = mountedFoldersStore
         mountedFoldersStore.onChange = {
             PRootKernel.applyMountedFoldersSnapshot(this)
+            // [FEAT-261121-06] A mount came, went, or changed whether deletes in it are asked about.
+            com.openminis.app.fileguard.FileGuardWiring.refresh()
             ExecutionCoordinator.stopCurrentCommand()
         }
         // T219-6: route launch-time seeding through applyMountedFoldersSnapshot
@@ -740,6 +837,21 @@ class MinisApp : Application(), ImageLoaderFactory {
         // and PRootKernel.boot calls applyMountedFoldersSnapshot again at the
         // end of boot to materialize the targets once rootfs is on disk).
         PRootKernel.applyMountedFoldersSnapshot(this)
+
+        // [FEAT-261121-06] Delete confirmation for protected folders: the table,
+        // the socket proot asks on, and the variables every proot launch gets.
+        com.openminis.app.fileguard.FileGuardWiring.install(this)
+        com.openminis.app.notification.FileGuardNotifier.install(this)
+        // [FEAT-261121-07] The Trash: the confirmation `trash empty` / `trash
+        // purge` wait for, and its clean-up when the app comes back in front.
+        com.openminis.app.ui.fileguard.TrashConfirmUi.install()
+        com.openminis.app.ui.fileguard.TrashCopyUi.install()
+        androidx.lifecycle.ProcessLifecycleOwner.get().lifecycle.addObserver(
+            object : androidx.lifecycle.DefaultLifecycleObserver {
+                override fun onStart(owner: androidx.lifecycle.LifecycleOwner) =
+                    com.openminis.app.fileguard.FileGuardWiring.appDidBecomeActive()
+            }
+        )
 
         // Register native_offload handlers and start the server eagerly —
         // the server only needs the rootfs tmp directory, which can be
@@ -769,6 +881,24 @@ class MinisApp : Application(), ImageLoaderFactory {
             com.openminis.app.sandbox.offload.ConfigOffloadHandler(),
         )
         NativeOffloadServer.register("minis-browser-use", BrowserUseOffloadHandler(this))
+        // [FEAT-261121-07] trash - list, restore and (with the user's yes)
+        // empty Minis's Trash. Same name, subcommands and JSON as on iOS.
+        NativeOffloadServer.register(
+            "trash",
+            com.openminis.app.sandbox.offload.TrashOffloadHandler(
+                runtime = { com.openminis.app.fileguard.TrashRuntime.sharedOrNull },
+                settings = {
+                    val prefs = com.openminis.app.fileguard.FileGuardSettings.prefs(this)
+                    com.openminis.app.sandbox.offload.TrashOffloadHandler.Settings(
+                        enabled = com.openminis.app.fileguard.TrashSettings.isEnabled(prefs),
+                        keepDays = com.openminis.app.fileguard.TrashSettings.retentionDays(prefs),
+                        sizeLimitMB = (com.openminis.app.fileguard.TrashSettings.maxTotalBytes(prefs) / 1024 / 1024).toInt(),
+                    )
+                },
+                sharedDir = { java.io.File(filesDir, "minis-global/shared").path },
+                confirm = { action, items, bytes -> com.openminis.app.fileguard.TrashConfirmGate.shared.ask(action, items, bytes) },
+            ),
+        )
         // T188: minis-sessions-cli — agent-side query of chat history.
         // Registers next to the other minis-* tools so PRootKernel.
         // installHandlerStubs() picks it up on the next rootfs boot
@@ -784,6 +914,15 @@ class MinisApp : Application(), ImageLoaderFactory {
                     com.openminis.app.ui.sessions.SessionTitleRegenerator(chatRepository, providerRepository, this)
                         .regenerate(id, origin = "cli")
                 },
+                // [FEAT-261113-06] `update --icon-auto` = the list's Regenerate Icon.
+                iconReclassifier = { id ->
+                    com.openminis.app.ui.sessions.SessionTitleRegenerator(chatRepository, providerRepository, this)
+                        .reclassifyIcon(id, origin = "cli-icon")
+                },
+                // [FEAT-261124-05] `files`: where the per-session folders are.
+                filesDir = filesDir,
+                // [FEAT-261125-42] `send`: new chats (by model group or entry) and follow-ups.
+                sendPort = com.openminis.app.sandbox.offload.SessionsSendPort.forApp(this),
             ),
         )
         // [T-android-scheduled-tasks-full] minis-scheduled — create/list/run
@@ -800,6 +939,8 @@ class MinisApp : Application(), ImageLoaderFactory {
         // up the binder lifecycle listeners + StateFlow.
         NativeOffloadServer.register("android-shizuku-cli", ShizukuOffloadHandler(this))
         com.openminis.app.offload.ShizukuManager.init(this)
+        com.openminis.app.accessibility.AccessibilityStateMonitor.start(this)
+        com.openminis.app.accessibility.AccessibilityKeepOnline.start(this)
 
         // T-android-minis-debug-cli: shell-side CLI wrapper around the in-app
         // DebugServer (127.0.0.1:5321) JSON-RPC. DEBUG-only — Release builds
@@ -832,6 +973,28 @@ class MinisApp : Application(), ImageLoaderFactory {
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default).launch {
             com.openminis.app.scheduled.ScheduledSessionHold.observe(this@MinisApp).collect { held ->
                 SessionActivityTracker.setScheduledSessions(held)
+            }
+        }
+        // [FIX-261108-12] The same chats for the whole wait, without the
+        // countdown lead: what the list spinner and Stop read (iOS semantics).
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default).launch {
+            com.openminis.app.scheduled.ScheduledSessionHold.observeWaiting(this@MinisApp).collect { waiting ->
+                SessionActivityTracker.setWaitingSessions(waiting)
+            }
+        }
+        // [FIX-261124-06] The chats a scheduled fire is being run for: with
+        // the turns and sub agents, what the list spins for; the rest of the
+        // waiting set shows the clock badge.
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default).launch {
+            com.openminis.app.scheduled.ScheduledSessionHold.observeFiring(this@MinisApp).collect { firing ->
+                SessionActivityTracker.setFiringSessions(firing)
+            }
+        }
+        // [FIX-261125-04] The chats with a scheduled task still planned: the
+        // list's clock badge, shown beside the spinner while such a chat works.
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default).launch {
+            com.openminis.app.scheduled.ScheduledSessionHold.observePlanned(this@MinisApp).collect { planned ->
+                SessionActivityTracker.setPlannedSessions(planned)
             }
         }
         // [FIX-261025-19] Timed tasks fire on time from inside the process
@@ -870,12 +1033,12 @@ class MinisApp : Application(), ImageLoaderFactory {
         // message tail is the durable source of truth — scan it off-main and
         // reconcile. Runs after init() so it merges with the restored queues.
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-            val interrupted = runCatching { chatRepository.interruptedSessionIds() }.getOrElse { emptySet() }
+            val interrupted = runCatching { chatRepository.interruptedSessions() }.getOrElse { emptyMap() }
             // Exclude any session that is already actively streaming (defensive;
             // at cold start this is empty, but keeps the rule "active ⇒ never
             // paused" uniform with the foreground reconcile path).
             val active = SessionActivityTracker.activeSessions.value
-            com.openminis.app.service.SessionBadgeStore.reconcileInterruptedSessions(interrupted - active)
+            com.openminis.app.service.SessionBadgeStore.reconcileInterruptedSessions(interrupted.keys - active, interrupted)
         }
 
         // [T-android-zombie-child-sweep] Remove hidden sub agent sessions whose
@@ -926,6 +1089,7 @@ class MinisApp : Application(), ImageLoaderFactory {
         // [T-android-user-ask-notify] A user_ask question asked while the app is
         // away is posted as a notification, answerable from it (iOS parity).
         com.openminis.app.notification.UserAskNotifier.install(this)
+        com.openminis.app.network.StreamTraceRegistry.observeAppState()
 
         // Track foreground state via ActivityLifecycleCallbacks. Counting
         // started/stopped balances out around configuration changes (the
@@ -962,9 +1126,9 @@ class MinisApp : Application(), ImageLoaderFactory {
                 // a mid-loop running session is never flagged.
                 if (wasBackgrounded) {
                     kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-                        val interrupted = runCatching { chatRepository.interruptedSessionIds() }.getOrElse { emptySet() }
+                        val interrupted = runCatching { chatRepository.interruptedSessions() }.getOrElse { emptyMap() }
                         val active = SessionActivityTracker.activeSessions.value
-                        com.openminis.app.service.SessionBadgeStore.reconcileInterruptedSessions(interrupted - active)
+                        com.openminis.app.service.SessionBadgeStore.reconcileInterruptedSessions(interrupted.keys - active, interrupted)
                     }
                 }
             }

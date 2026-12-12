@@ -2,6 +2,9 @@ package com.openminis.app.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * App-level persisted "auto-compact on threshold" toggle.
@@ -22,16 +25,31 @@ import android.content.SharedPreferences
  * offered on the prompt.
  */
 object AutoCompactPrefs {
-    private const val PREFS = "minis_auto_compact_prefs"
-    private const val KEY_ENABLED = "autoCompactOnThreshold"
+    /** [PAR-261111-04] Also the backing store of minis-config `chat.autoCompact`. */
+    const val PREFS = "minis_auto_compact_prefs"
+    const val KEY_ENABLED = "autoCompactOnThreshold"
 
     @Volatile
     private var appContext: Context? = null
 
-    @Volatile
-    private var cachedEnabled: Boolean = false
+    /**
+     * [PAR-261111-04] The live value. Settings › Appearance › Context, the
+     * chat menu and minis-config all change it, and each open chat's menu
+     * follows it - a per-chat copy taken at open went stale after a change
+     * made elsewhere.
+     */
+    private val _enabled = MutableStateFlow(false)
+    val enabled: StateFlow<Boolean> = _enabled.asStateFlow()
 
-    private fun prefs(context: Context): SharedPreferences =
+    /**
+     * Picks up a write made straight to the prefs file (minis-config's
+     * PrefsBoolField). Held here: SharedPreferences keeps listeners weakly.
+     */
+    private val listener = SharedPreferences.OnSharedPreferenceChangeListener { p, key ->
+        if (key == KEY_ENABLED) _enabled.value = p.getBoolean(KEY_ENABLED, false)
+    }
+
+    fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     /**
@@ -41,14 +59,16 @@ object AutoCompactPrefs {
      */
     fun prime(context: Context) {
         appContext = context.applicationContext
-        cachedEnabled = prefs(context).getBoolean(KEY_ENABLED, false)
+        val p = prefs(context)
+        _enabled.value = p.getBoolean(KEY_ENABLED, false)
+        p.registerOnSharedPreferenceChangeListener(listener)
     }
 
     /** Context-free read. False before [prime] runs, matching a fresh install. */
-    fun isEnabled(): Boolean = cachedEnabled
+    fun isEnabled(): Boolean = _enabled.value
 
     fun setEnabled(context: Context, enabled: Boolean) {
-        cachedEnabled = enabled
+        _enabled.value = enabled
         prefs(context).edit().putBoolean(KEY_ENABLED, enabled).apply()
     }
 
@@ -59,7 +79,7 @@ object AutoCompactPrefs {
      * updates the cache so the current process behaves as asked.
      */
     fun setEnabled(enabled: Boolean) {
-        cachedEnabled = enabled
+        _enabled.value = enabled
         appContext?.let { prefs(it).edit().putBoolean(KEY_ENABLED, enabled).apply() }
     }
 }

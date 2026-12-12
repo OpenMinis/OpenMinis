@@ -94,7 +94,7 @@ struct KimiDeviceLoginSheet: View {
 
         // The user code — tap to copy.
         Button {
-            UIPasteboard.general.string = userCode
+            Pasteboard.string = userCode
             copied = true
         } label: {
             HStack(spacing: 8) {
@@ -166,6 +166,9 @@ struct KimiDeviceLoginSheet: View {
     /// Dismiss the `SFSafariViewController` this sheet presented, if present.
     /// Type-checked so an unrelated presentation is never torn down.
     private func dismissPresentedSafari() {
+        #if os(macOS)
+        // The Mac signs in in the default browser: nothing to dismiss.
+        #else
         guard let scene = UIApplication.shared.connectedScenes
             .compactMap({ $0 as? UIWindowScene }).first,
               let root = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController
@@ -175,6 +178,7 @@ struct KimiDeviceLoginSheet: View {
         if topVC is SFSafariViewController {
             topVC.dismiss(animated: true)
         }
+        #endif
     }
 
     /// Open the verification page in an in-app SFSafariViewController — matching
@@ -182,11 +186,16 @@ struct KimiDeviceLoginSheet: View {
     /// pages, rather than jumping out to system Safari. Presented from the
     /// top-most VC (which is this sheet) so it stacks over the login sheet.
     private func presentSafari(_ url: URL) {
+        #if os(macOS)
+        // No in-app Safari on the Mac: the default browser.
+        AppLifecycle.open(url)
+        #else
         guard let scene = UIApplication.shared.connectedScenes
             .compactMap({ $0 as? UIWindowScene }).first,
               let root = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController else { return }
         var topVC = root
         while let presented = topVC.presentedViewController { topVC = presented }
         topVC.present(SFSafariViewController(url: url), animated: true)
+        #endif
     }
 }

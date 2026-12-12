@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="model_picker_recent_section">Utilizate recent</string>
+    <string name="model_picker_recent_show_more">Afișează încă %d</string>
+    <string name="model_picker_recent_show_less">Afișează mai puțin</string>
+</resources>

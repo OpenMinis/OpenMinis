@@ -4,4 +4,11 @@
     <string name="chat_search_no_results">Tiada keputusan</string>
     <string name="chat_search_clear">Kosongkan</string>
     <string name="chat_search_done">Selesai</string>
+    <string name="chat_search_in_chat">Cari dalam Perbualan</string>
+    <string name="chat_search_placeholder">Cari dalam perbualan ini</string>
+    <string name="chat_search_wrapped_first">Kembali ke hasil pertama</string>
+    <string name="chat_search_wrapped_last">Kembali ke hasil terakhir</string>
+    <string name="chat_search_previous">Hasil Sebelumnya</string>
+    <string name="chat_search_next">Hasil Seterusnya</string>
+    <string name="chat_search_result_of">Hasil %1$d daripada %2$d</string>
 </resources>

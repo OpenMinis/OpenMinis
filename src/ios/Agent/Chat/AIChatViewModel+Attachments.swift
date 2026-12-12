@@ -1,5 +1,4 @@
 import Foundation
-import UIKit
 import UniformTypeIdentifiers
 
 private let logger = AppLogger(category: "AIChatVM")
@@ -359,7 +358,7 @@ extension AIChatViewModel {
     }
 
     private var attachmentCacheDir: URL {
-        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        let caches = AppDirectories.caches
         return caches.appendingPathComponent("InputAttachments")
     }
 
@@ -369,7 +368,7 @@ extension AIChatViewModel {
     /// When you have the original file bytes (e.g. from PhotosPicker `loadTransferable`),
     /// prefer ``addImageAttachment(data:fileExtension:originalDate:)`` so the original
     /// encoding is preserved verbatim.
-    func addImageAttachment(_ image: UIImage, originalDate: Date? = nil) {
+    func addImageAttachment(_ image: PlatformImage, originalDate: Date? = nil) {
         let fm = FileManager.default
         let dir = attachmentCacheDir
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -569,6 +568,15 @@ extension AIChatViewModel {
     /// photos from Shortcuts variables), the data's magic bytes are inspected
     /// to determine the real file type and a correct extension is appended.
     func addDataAttachment(data: Data, fileName: String) {
+        if let attachment = makeDataAttachment(data: data, fileName: fileName) {
+            attachments.append(attachment)
+        }
+    }
+
+    /// [FIX-261018-07] `addDataAttachment` without the append: caches the file
+    /// and returns the attachment, for callers that send it with a
+    /// programmatic prompt instead of staging it in the user's composer.
+    func makeDataAttachment(data: Data, fileName: String) -> InputAttachment? {
         let fm = FileManager.default
         let dir = attachmentCacheDir
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -600,9 +608,10 @@ extension AIChatViewModel {
         let url = dir.appendingPathComponent(safeName)
         do {
             try data.write(to: url)
-            attachments.append(InputAttachment(fileName: resolvedName, cacheURL: url, kind: kind))
+            return InputAttachment(fileName: resolvedName, cacheURL: url, kind: kind)
         } catch {
             logger.error("Failed to cache data attachment: \(error.localizedDescription)")
+            return nil
         }
     }
 

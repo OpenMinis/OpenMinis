@@ -36,7 +36,7 @@ tailnet). JSON keys and defaults:
 | `hostname` | string | `""` | Node name; empty = derived from the device. |
 | `acceptRoutes` | bool | `false` | Use subnet routes advertised in the tailnet. |
 | `exitNodeIP` | string? | `null` | Tailscale IP of the exit node; `null` = none. |
-| `bonjourEnabled` | bool | `true` | iOS only: `minis-bonjour` may browse / advertise / connect. Independent of routing. **[may differ]** |
+| `bonjourEnabled` | bool | `true` | iOS and Windows: `minis-bonjour` may browse / advertise / connect. Independent of routing. **[may differ]** |
 
 Decoding must accept any subset of keys (older builds wrote fewer): missing
 keys take the defaults above. `{}` decodes to the defaults.
@@ -69,7 +69,7 @@ where a tag may follow the default route.
 | `network.tailscale.status` | read: `state`, `tailnet`, `ips`, `dnsName`, `devices[]` (name, ips, online, os, exitNode) |
 | `network.status` | read: entry listening, ports (never the password), per-tag routes, last error |
 | `proxies.<id>.<field>` | `name` `type` `host` `port` `username` `password` (write-only) `bypass` |
-| `network.bonjourEnabled` | iOS only |
+| `network.bonjourEnabled` | iOS and Windows |
 
 **Open decision (owner):** today `network.tailscale.status` returns the raw
 sign-in URL as `loginURL` while the node needs login. It works like a bearer

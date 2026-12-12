@@ -62,5 +62,10 @@ enum SessionMenuAction {
     case forcePull(String)
     case select(String)
     case moveToFolder(String)
+    /// [FEAT-261104-01] Take an auto-filed chat out of its group.
+    case removeFromFolder(String)
     case delete(String)
+    /// [FEAT-261024-04]
+    case markRead(String)
+    case markUnread(String)
 }

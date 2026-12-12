@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261121-07] The Trash for files the assistant deletes in a protected
+     folder: the dialog's extra wording, Settings > Storage > Trash, the page
+     that lists what is in it, and the confirmation for the `trash` command. -->
+<resources>
+    <string name="file_trash_title_cannot">Can\'t move to Trash</string>
+    <string name="file_trash_consequence_cannot">These files can\'t be put in the Trash (it has no room for them, they are over its limits, they are hard-linked, or copying them failed). If you allow, they are deleted permanently.</string>
+    <string name="file_trash_consequence_trash">Allowed files go to the Trash and are kept for %1$s.</string>
+    <string name="file_trash_consequence_cross">This folder is outside the app\'s own storage: the files are copied into the Trash, which may take a while.</string>
+    <string name="file_trash_move">Move to Trash</string>
+    <string name="file_trash_delete_permanently">Delete Permanently</string>
+    <plurals name="file_trash_days">
+        <item quantity="one">%d day</item>
+        <item quantity="other">%d days</item>
+    </plurals>
+    <plurals name="file_trash_items">
+        <item quantity="one">%d item</item>
+        <item quantity="other">%d items</item>
+    </plurals>
+    <string name="file_trash_header">Trash</string>
+    <string name="file_trash_keep_for">Keep For</string>
+    <string name="file_trash_size_limit">Size Limit</string>
+    <string name="file_trash_no_limit">No Limit</string>
+    <string name="file_trash_in_trash">In Trash</string>
+    <string name="file_trash_empty_state">Empty</string>
+    <string name="file_trash_items_size">%1$s · %2$s</string>
+    <string name="file_trash_empty_button">Empty Trash</string>
+    <string name="file_trash_any_size">any size</string>
+    <string name="file_trash_footer">When on, files the assistant deletes in a protected folder are moved here after you allow the deletion, and removed for good after the time above or when the Trash is over its size limit. Files in an external folder are copied into the app\'s own storage, which takes time and space; the size limit applies to them as well, and a single file over %1$s is not copied - you are then asked whether to delete it permanently. The Trash is only on this device and is not part of backups.</string>
+    <string name="file_trash_turn_off_title">Turn off Trash?</string>
+    <string name="file_trash_turn_off_message">The Trash has %1$s. New deletions will no longer be kept.</string>
+    <string name="file_trash_turn_off_keep">Keep Files Until They Expire</string>
+    <string name="file_trash_turn_off_empty">Empty Trash Now</string>
+    <string name="file_trash_empty_title">Empty Trash?</string>
+    <string name="file_trash_empty_message">%1$s will be deleted permanently. This cannot be undone.</string>
+    <string name="file_trash_group_time">Time</string>
+    <string name="file_trash_group_asker">Asked by</string>
+    <string name="file_trash_group_folder">Folder</string>
+    <string name="file_trash_deleted_files">Deleted Files</string>
+    <string name="file_trash_is_empty">The Trash is empty.</string>
+    <string name="file_trash_ended_chat">A chat that has ended</string>
+    <string name="file_trash_unknown">Unknown</string>
+    <string name="file_trash_batch_title">Deletion</string>
+    <string name="file_trash_files">Files</string>
+    <plurals name="file_trash_orphans">
+        <item quantity="one">%d file without a record (kept until it expires)</item>
+        <item quantity="other">%d files without a record (kept until they expire)</item>
+    </plurals>
+    <string name="file_trash_incomplete">Not everything this command deleted is here: some files could not be kept.</string>
+    <string name="file_trash_restore">Restore</string>
+    <string name="file_trash_restore_all">Restore All</string>
+    <string name="file_trash_restore_to_shared">Restore To Shared Folder</string>
+    <string name="file_trash_batch_footer">Restore puts the files back where they were. A file whose name is taken again goes back under a new name; nothing is replaced. Restore To Shared Folder puts them in /var/minis/shared/Restored from Trash.</string>
+    <string name="file_trash_delete_title">Delete permanently?</string>
+    <string name="file_trash_cannot_undo">This cannot be undone.</string>
+    <plurals name="file_trash_restored">
+        <item quantity="one">%d item restored.</item>
+        <item quantity="other">%d items restored.</item>
+    </plurals>
+    <plurals name="file_trash_restored_renamed">
+        <item quantity="one">%d was given a new name because the original name is taken.</item>
+        <item quantity="other">%d were given a new name because the original name is taken.</item>
+    </plurals>
+    <plurals name="file_trash_restore_failed">
+        <item quantity="one">%d could not be restored: the folder it came from is no longer there, or has no room. Use Restore To Shared Folder.</item>
+        <item quantity="other">%d could not be restored: the folder they came from is no longer there, or has no room. Use Restore To Shared Folder.</item>
+    </plurals>
+    <!-- [FEAT-261121-08] The offer to turn the Trash on, and a long copy's progress. -->
+    <string name="file_trash_turn_on_allow">Turn On Trash and Allow</string>
+    <string name="file_trash_suggest_caption">Deleted files are kept for %1$s and can be restored in Settings › Storage › Trash.</string>
+    <string name="file_trash_allow_without">Allow Once Without Trash</string>
+    <string name="file_trash_dont_suggest">Don\'t Suggest Trash Again</string>
+    <string name="file_trash_now_on">Trash is on. Manage it in Settings › Storage › Trash.</string>
+    <string name="file_trash_moving">Moving to Trash</string>
+    <string name="file_trash_progress_now">%1$d done · %2$s · now %3$s (%4$s of %5$s)</string>
+    <string name="file_trash_progress">%1$d done · %2$s</string>
+    <string name="file_trash_cli_title">Delete from Trash?</string>
+    <string name="file_trash_cli_message">The assistant asked to permanently delete %1$s (%2$s) from the Trash. This cannot be undone.</string>
+</resources>

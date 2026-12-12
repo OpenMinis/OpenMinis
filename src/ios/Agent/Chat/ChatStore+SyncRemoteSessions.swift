@@ -11,7 +11,6 @@
 import Foundation
 import SQLite3
 import SwiftAnthropic
-import UIKit
 import os.log
 
 private let iCloudLogger = AppLogger(category: "iCloud")
@@ -39,6 +38,42 @@ extension ChatStore {
         sqlite3_finalize(stmt)
     }
 
+    /// [FEAT-261104-01] See the defer in mergeRemoteSession. Pure rule in
+    /// `FolderSourceMerge.resolve` (unit-tested); this only reads and writes.
+    private func reconcileFolderSource(
+        sessionId: String, folderBefore: String?, existedBefore: Bool,
+        remoteFolderId: String?, remoteHasFolderField: Bool,
+        remoteFolderSource: String?, remoteHasFolderSourceField: Bool
+    ) {
+        var folderNow: String?
+        var sourceNow: String?
+        var found = false
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, "SELECT folder_id, folder_source FROM sessions WHERE id = ?", -1, &stmt, nil) == SQLITE_OK {
+            sqlite3_bind_text(stmt, 1, (sessionId as NSString).utf8String, -1, nil)
+            if sqlite3_step(stmt) == SQLITE_ROW {
+                found = true
+                folderNow = sqlite3_column_text(stmt, 0).map { String(cString: $0) }
+                sourceNow = sqlite3_column_text(stmt, 1).map { String(cString: $0) }
+            }
+        }
+        sqlite3_finalize(stmt)
+        guard found else { return }
+        let wanted = FolderSourceMerge.resolve(
+            folderBefore: existedBefore ? folderBefore : nil, folderNow: folderNow, sourceNow: sourceNow,
+            remoteFolderId: remoteHasFolderField ? remoteFolderId : nil,
+            remoteSource: remoteHasFolderSourceField ? remoteFolderSource : nil,
+            remoteHasSource: remoteHasFolderSourceField)
+        guard wanted != sourceNow else { return }
+        stmt = nil
+        if sqlite3_prepare_v2(db, "UPDATE sessions SET folder_source = ? WHERE id = ?", -1, &stmt, nil) == SQLITE_OK {
+            bindOptionalText(stmt, index: 1, value: wanted)
+            sqlite3_bind_text(stmt, 2, (sessionId as NSString).utf8String, -1, nil)
+            sqlite3_step(stmt)
+        }
+        sqlite3_finalize(stmt)
+    }
+
     /// Merge a remote session into local sessions table (last-write-wins).
     /// If local doesn't have this session → insert with remote_origin_device_id.
     /// If local has it but remote updated_at is newer → update title/category/updated_at.
@@ -52,10 +87,26 @@ extension ChatStore {
     ///   sending an explicit nil means "ungrouped on that device" and, when
     ///   remote is newer, that wins (folder_id rides the session's LWW).
     func mergeRemoteSession(_ session: ChatSession, fromDeviceId: String, memoryEnabled: Bool = true, modelBinding: String? = nil, remotePinnedAtRaw: Date? = nil, remoteFolderId: String? = nil, remoteHasFolderField: Bool = false,
-                            remoteParentSessionId: String? = nil, remoteParentToolUseId: String? = nil, remoteHasParentField: Bool = false) {
+                            remoteParentSessionId: String? = nil, remoteParentToolUseId: String? = nil, remoteHasParentField: Bool = false,
+                            remoteFolderSource: String? = nil, remoteHasFolderSourceField: Bool = false,
+                            remoteLineage: String? = nil) {
         // FULL: a remote session may be one this device has never seen, so it
         // can ADD a row to the set — the incremental patch cannot express that.
         invalidateSessionListCache()
+        // [FIX-261105-10] Lineage is COALESCE(incoming, local), applied whichever
+        // side wins the LWW (it never changes once set): a peer on an older
+        // build sends none and must not erase ours (the schema rules).
+        defer {
+            if let remoteLineage {
+                var lStmt: OpaquePointer?
+                if sqlite3_prepare_v2(db, "UPDATE sessions SET lineage = COALESCE(?, lineage) WHERE id = ?", -1, &lStmt, nil) == SQLITE_OK {
+                    sqlite3_bind_text(lStmt, 1, (remoteLineage as NSString).utf8String, -1, nil)
+                    sqlite3_bind_text(lStmt, 2, (session.id as NSString).utf8String, -1, nil)
+                    sqlite3_step(lStmt)
+                }
+                sqlite3_finalize(lStmt)
+            }
+        }
         // [T-p1-delegate-task] Parent linkage is immutable for the life of a
         // child (only a future "promote" clears it), so the merge rule is
         // simple: adopt the peer's value whenever the peer's record carries
@@ -90,6 +141,19 @@ extension ChatStore {
             }
         }
         sqlite3_finalize(checkStmt)
+
+        // [FEAT-261104-01] Once the merge below has settled folder_id, make
+        // folder_source agree with it: the peer's value when its record says
+        // how the session got into the folder now in place; NULL (unknown)
+        // when an older-build peer moved it; NULL when ungrouped.
+        let folderBefore = localFolderId
+        let existedBefore = localUpdatedAt != nil
+        defer {
+            reconcileFolderSource(
+                sessionId: session.id, folderBefore: folderBefore, existedBefore: existedBefore,
+                remoteFolderId: remoteFolderId, remoteHasFolderField: remoteHasFolderField,
+                remoteFolderSource: remoteFolderSource, remoteHasFolderSourceField: remoteHasFolderSourceField)
+        }
 
         let remoteUpdated = session.updatedAt.timeIntervalSince1970
 
@@ -317,7 +381,9 @@ extension ChatStore {
         // says this is empty" — the UPDATE below preserves the local value in
         // that case. See the COALESCE note there.
         modelId: String? = nil, modelDisplayName: String? = nil,
-        providerType: String? = nil, providerInstanceId: String? = nil
+        providerType: String? = nil, providerInstanceId: String? = nil,
+        // [FIX-261029-09] Same nil semantics, same COALESCE guard.
+        sentTime: String? = nil
     ) {
         // PER-SESSION: a remote message lands in one known session. If that
         // session does not exist locally yet it arrives through
@@ -441,7 +507,8 @@ extension ChatStore {
                     model_id = COALESCE(?, model_id),
                     model_display_name = COALESCE(?, model_display_name),
                     provider_type = COALESCE(?, provider_type),
-                    provider_instance_id = COALESCE(?, provider_instance_id)
+                    provider_instance_id = COALESCE(?, provider_instance_id),
+                    sent_time = COALESCE(?, sent_time)
                 WHERE id = ?
             """
             var stmt: OpaquePointer?
@@ -461,7 +528,8 @@ extension ChatStore {
                 bindOptionalText(stmt, index: 8, value: modelDisplayName)
                 bindOptionalText(stmt, index: 9, value: providerType)
                 bindOptionalText(stmt, index: 10, value: providerInstanceId)
-                sqlite3_bind_text(stmt, 11, (id as NSString).utf8String, -1, nil)
+                bindOptionalText(stmt, index: 11, value: sentTime)
+                sqlite3_bind_text(stmt, 12, (id as NSString).utf8String, -1, nil)
                 sqlite3_step(stmt)
             }
             sqlite3_finalize(stmt)
@@ -542,8 +610,8 @@ extension ChatStore {
             // [T-ios-listsessions-part-flags] recompute from the inbound JSON.
             let partFlags = Self.partFlags(fromPartsJSON: partsJson)
             let insertSql = """
-                INSERT INTO messages (id, session_id, role, parts_json, created_at, token_usage, sort_order, reasoning_content, stream_interrupt_count, updated_at, part_flags, model_id, model_display_name, provider_type, provider_instance_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO messages (id, session_id, role, parts_json, created_at, token_usage, sort_order, reasoning_content, stream_interrupt_count, updated_at, part_flags, model_id, model_display_name, provider_type, provider_instance_id, sent_time)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """
             var stmt: OpaquePointer?
             if sqlite3_prepare_v2(db, insertSql, -1, &stmt, nil) == SQLITE_OK {
@@ -568,6 +636,7 @@ extension ChatStore {
                 bindOptionalText(stmt, index: 13, value: modelDisplayName)
                 bindOptionalText(stmt, index: 14, value: providerType)
                 bindOptionalText(stmt, index: 15, value: providerInstanceId)
+                bindOptionalText(stmt, index: 16, value: sentTime)  // [FIX-261029-09]
                 sqlite3_step(stmt)
             }
             sqlite3_finalize(stmt)

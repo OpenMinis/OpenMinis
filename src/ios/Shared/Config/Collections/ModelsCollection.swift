@@ -93,6 +93,8 @@ struct ModelsCollection: ConfigCollection {
             modalitiesOverrideField(for: id),
             contextWindowField(for: id),
             contextWindowOverrideField(for: id),
+            temperatureOverrideField(for: id),
+            topPOverrideField(for: id),
             supportsToolsField(for: id),
             supportsVisionField(for: id),
         ]
@@ -436,6 +438,57 @@ struct ModelsCollection: ConfigCollection {
             writer: { [self] v in
                 guard case .int(let i) = v else { throw ConfigError.typeMismatch(expected: "int") }
                 try mutate(id) { $0.overrides.contextWindow = (i == 0) ? nil : i }
+            }
+        )
+    }
+
+    // [T-minis-config-coverage] The model page's Temperature / Top P overrides
+    // (ModelOverrides.temperature / .topP). null = no override: the request
+    // carries no such parameter and the provider's own default applies.
+    // customHeaders and extraBodyParams stay out of minis-config: headers can
+    // hold credentials, and body params rewrite the request arbitrarily.
+    private func temperatureOverrideField(for id: String) -> ConfigField {
+        samplingOverrideField(for: id, path: "models.\(id).temperatureOverride", displayName: "Temperature",
+                              what: "Sampling temperature sent with every request to this model",
+                              range: 0...2, keyPath: \.temperature)
+    }
+
+    private func topPOverrideField(for id: String) -> ConfigField {
+        samplingOverrideField(for: id, path: "models.\(id).topPOverride", displayName: "Top P",
+                              what: "Nucleus-sampling top_p sent with every request to this model",
+                              range: 0...1, keyPath: \.topP)
+    }
+
+    private func samplingOverrideField(for id: String, path: String, displayName: String, what: String,
+                                       range: ClosedRange<Double>,
+                                       keyPath: WritableKeyPath<ModelOverrides, Double?>) -> ConfigField {
+        ClosureField(
+            path: path,
+            displayName: displayName,
+            description: "\(what). \(range.lowerBound)..\(range.upperBound), or null to clear the override (the provider's default applies and the parameter is not sent). Some models reject or ignore it (reasoning models often require the default).",
+            valueSchema: .optional(.double(min: range.lowerBound, max: range.upperBound)),
+            risk: .sensitive, revertable: true,
+            readable: ConfigReadable(.custom { v in
+                if case .double(let d) = v { return .text(String(format: "%g", d)) }
+                if case .int(let i) = v { return .text(String(i)) }
+                return .key("Default")
+            }),
+            reader: { [self] in
+                guard let e = entry(id) else { return .null }
+                return e.overrides[keyPath: keyPath].map { ConfigValue.double($0) } ?? .null
+            },
+            writer: { [self] v in
+                let value: Double?
+                switch v {
+                case .null: value = nil
+                case .double(let d): value = d
+                case .int(let i): value = Double(i)
+                default: throw ConfigError.typeMismatch(expected: "number or null")
+                }
+                if let value, !range.contains(value) {
+                    throw ConfigError.invalidValue("\(displayName) must be between \(range.lowerBound) and \(range.upperBound), or null")
+                }
+                try mutate(id) { $0.overrides[keyPath: keyPath] = value }
             }
         )
     }

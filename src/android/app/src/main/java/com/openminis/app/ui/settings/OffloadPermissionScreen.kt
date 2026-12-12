@@ -1,14 +1,17 @@
 package com.openminis.app.ui.settings
 
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
-import android.provider.Settings
+import android.widget.Toast
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Accessibility
+import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenuItem
@@ -20,7 +23,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -29,22 +31,36 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.openminis.app.R
-import com.openminis.app.accessibility.MinisAccessibilityService
-import com.openminis.app.accessibility.RestrictedSettingsManager
 import com.openminis.app.logging.AppLogger
 import com.openminis.app.offload.OffloadPermissionManager
 import com.openminis.app.offload.ShizukuManager
 import com.openminis.app.ui.components.MinisMenu
 import com.openminis.app.ui.components.MinisTextButton
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
+/** [FEAT-261104-07] The groups of Settings > Permissions, top to bottom. */
+internal object PermissionsPage {
+    enum class Section { DEVICE_CONTROL, PRIVACY_DATA, AGENT_SELF_CONFIG }
+
+    val sections: List<Section> = listOf(
+        Section.DEVICE_CONTROL,
+        Section.PRIVACY_DATA,
+        Section.AGENT_SELF_CONFIG,
+    )
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun OffloadPermissionScreen(
     onBack: () -> Unit,
     // [T-android-privileged-backend] Navigate to the multi-backend
     // (Shizuku + AXManager) screen from the privileged-backend integration row.
     onOpenPrivilegedBackend: () -> Unit = {},
+    // [FEAT-261104-07] Background & notifications, home of battery
+    // optimisation and OEM autostart.
+    onOpenBackground: () -> Unit = {},
+    // [FEAT-261104-07] Set by the System permissions route, now an alias of
+    // this page: bring "Device control" into view on open.
+    focusDeviceControl: Boolean = false,
 ) {
     val grouped = OffloadPermissionManager.toolRegistry
         .filter { it.showInSettings }
@@ -61,26 +77,11 @@ fun OffloadPermissionScreen(
 
     val context = LocalContext.current
 
-    var a11yEnabled by remember { mutableStateOf(isA11yServiceEnabled(context)) }
-    // [T-android-restricted-settings] Android 13+ refuses to arm the
-    // accessibility toggle for installs flagged as restricted; surfaced below
-    // so the "Open accessibility settings" action doesn't dead-end.
-    var a11yRestricted by remember { mutableStateOf(false) }
-    var unrestricting by remember { mutableStateOf(false) }
-    var unrestrictFailed by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-    LaunchedEffect(Unit) {
-        // Re-poll once a second so coming back from system Accessibility
-        // settings flips the row without a manual refresh.
-        while (true) {
-            a11yEnabled = isA11yServiceEnabled(context) || MinisAccessibilityService.getInstance() != null
-            // Re-probed each tick so the section disappears by itself once the
-            // user allows restricted settings and returns.
-            a11yRestricted = !a11yEnabled && RestrictedSettingsManager.isRestricted(context)
-            delay(1000)
-        }
-    }
     val shizukuSnap by ShizukuManager.snapshot.collectAsState()
+    val deviceControl = remember { BringIntoViewRequester() }
+    if (focusDeviceControl) {
+        LaunchedEffect(Unit) { deviceControl.bringIntoView() }
+    }
 
     SettingsScaffold(
         title = stringResource(R.string.perm_title),
@@ -91,130 +92,81 @@ fun OffloadPermissionScreen(
             }
         },
     ) {
-        // T-config: master switch for the minis-config CLI surface.
-        SettingsSection(
-            header = stringResource(R.string.perm_section_config_tool),
-            footer = stringResource(R.string.perm_minis_config_desc),
-        ) {
-            SettingsSwitchRow(
-                title = stringResource(R.string.perm_allow_minis_config),
-                checked = configEnabled,
-                onCheckedChange = {
-                    com.openminis.app.config.MinisConfigPermissionStore.setEnabled(it)
-                },
-                showDivider = false,
-            )
-        }
-
-        autoCategories.forEach { (category, tools) ->
-            SettingsSection(header = stringResource(categoryHeaderRes(category))) {
-                tools.forEachIndexed { idx, tool ->
-                    PermissionRow(
-                        tool = tool,
-                        showDivider = idx < tools.size - 1,
-                    )
-                }
-            }
-        }
-
-        // T336 / T345-2: dedicated SectionCard per integration CLI, rendered
-        // after the Privacy/Media/System auto-categories so the information
-        // hierarchy reads: configuration → privacy → system integrations.
-        // Each card shows the CLI description, the tri-state agent gate, the
-        // system-layer status, and (when system-layer is not satisfied) a
-        // deeplink back to the OS settings page that fixes it.
-        IntegrationSection(
-            iconVector = Icons.Outlined.Accessibility,
-            iconTint = Color(0xFF34C759),
-            sectionHeaderRes = R.string.perm_section_a11y,
-            sectionFooterRes = R.string.perm_a11y_section_footer,
-            toolName = "a11y_cli",
-            descriptionRes = R.string.perm_a11y_cli_description,
-            systemReady = a11yEnabled,
-            systemStatusTitleRes =
-                if (a11yEnabled) R.string.perm_a11y_system_ready
-                else R.string.perm_a11y_system_disabled,
-            systemActionTitleRes = R.string.perm_a11y_open_settings,
-            onSystemAction = { openAccessibilitySettings(context) },
-        )
-
-        // [T-android-restricted-settings] Shown ONLY when the OS has actually
-        // flagged this install (appop ACCESS_RESTRICTED_SETTINGS ==
-        // MODE_ERRORED) and the service is still off. That is precisely the
-        // state where the "Open accessibility settings" action right above
-        // leads to a toggle the user cannot move: Android 13+ blocks the
-        // accessibility toggle for packages installed by an installer that
-        // declared PACKAGE_SOURCE_LOCAL_FILE / _DOWNLOADED_FILE, which is what
-        // a browser or file manager opening a downloaded APK does. Without
-        // this the user follows our own instruction into a dead end with no
-        // explanation — the reported HyperOS / Android 14 case.
-        //
-        // We cannot clear the flag ourselves: it is set on our own uid and
-        // clearing it needs the signature permission MANAGE_APP_OPS_MODES.
-        // That is deliberate, since the policy exists to stop a sideloaded app
-        // from talking the user into granting it screen-reading power. So the
-        // manual route is the primary affordance and stays visible even when
-        // the Shizuku one-tap shortcut is also offered.
-        if (a11yRestricted) {
-            SettingsSection(
-                header = stringResource(R.string.system_permissions_a11y_restricted_header),
-                footer = stringResource(R.string.system_permissions_a11y_restricted_footer),
+        // [FEAT-261104-07] Group order lives in PermissionsPage.sections.
+        for (section in PermissionsPage.sections) when (section) {
+            PermissionsPage.Section.DEVICE_CONTROL -> Column(
+                Modifier.bringIntoViewRequester(deviceControl),
             ) {
-                if (shizukuSnap.state == ShizukuManager.State.READY) {
-                    SettingsRow(
-                        title = stringResource(R.string.system_permissions_a11y_restricted_shizuku),
-                        subtitle = when {
-                            unrestricting ->
-                                stringResource(R.string.system_permissions_a11y_restricted_working)
-                            unrestrictFailed ->
-                                stringResource(R.string.system_permissions_a11y_restricted_failed)
-                            else ->
-                                stringResource(R.string.system_permissions_a11y_restricted_shizuku_sub)
+                    // [FEAT-261104-07] "Device control": the accessibility card, now
+                    // carrying everything System permissions used to show (repair,
+                    // "Keep accessibility online", restricted-settings guidance), and the
+                    // Shizuku card right under it, sharing the one group header.
+                    AccessibilityDeviceCard(
+                        header = stringResource(R.string.perm_section_device_control),
+                        agentPolicyRow = { AgentPolicyRow(toolName = "a11y_cli", showDivider = true) },
+                        toolTitle = stringResource(toolTitleRes("a11y_cli")),
+                        onOpenBackground = onOpenBackground,
+                    )
+
+                    IntegrationSection(
+                        iconVector = Icons.Outlined.Shield,
+                        iconTint = Color(0xFFAF52DE),
+                        // [T-android-privileged-backend] One section covers both Shizuku
+                        // and AXManager (they share the same binder slot + protocol);
+                        // toolName stays "shizuku_cli" so user authz is preserved.
+                        sectionHeaderRes = null,
+                        sectionFooterRes = R.string.perm_shizuku_section_footer,
+                        toolName = "shizuku_cli",
+                        descriptionRes = R.string.perm_privileged_cli_description,
+                        systemReady = ShizukuManager.isReady(),
+                        systemStatusTitleRes = shizukuSubtitleRes(shizukuSnap.state),
+                        systemActionTitleRes = shizukuActionTitleRes(shizukuSnap.state),
+                        // Open the unified Shizuku-protocol screen for setup actions.
+                        onSystemAction = onOpenPrivilegedBackend,
+                        // The status row itself opens the same page so users can revisit
+                        // the setup walkthrough even after the manager is already ready.
+                        onStatusRowClick = onOpenPrivilegedBackend,
+                    )
+            }
+            PermissionsPage.Section.PRIVACY_DATA -> {
+                autoCategories.forEach { (category, tools) ->
+                    // [FEAT-261104-07] "Privacy & data": the privacy tools plus voice
+                    // correction learning, a control over data kept on the device,
+                    // moved here from System permissions.
+                    val privacy = category == OffloadPermissionManager.PermissionCategory.PRIVACY
+                    SettingsSection(
+                        header = stringResource(categoryHeaderRes(category)),
+                        footer = if (privacy) stringResource(R.string.voice_correction_footer) else null,
+                    ) {
+                        tools.forEachIndexed { idx, tool ->
+                            PermissionRow(
+                                tool = tool,
+                                showDivider = privacy || idx < tools.size - 1,
+                            )
+                        }
+                        if (privacy) VoiceCorrectionRows()
+                    }
+                }
+            }
+            PermissionsPage.Section.AGENT_SELF_CONFIG -> {
+                // T-config: master switch for the minis-config CLI surface.
+                // [FEAT-261104-07] At the bottom, as "Agent self-configuration": it
+                // governs what the Agent may change in Minis itself.
+                SettingsSection(
+                    header = stringResource(R.string.perm_section_agent_self_config),
+                    footer = stringResource(R.string.perm_minis_config_desc),
+                ) {
+                    SettingsSwitchRow(
+                        title = stringResource(R.string.perm_allow_minis_config),
+                        checked = configEnabled,
+                        onCheckedChange = {
+                            com.openminis.app.config.MinisConfigPermissionStore.setEnabled(it)
                         },
-                        onClick = {
-                            if (unrestricting) return@SettingsRow
-                            unrestricting = true
-                            unrestrictFailed = false
-                            scope.launch {
-                                val ok = RestrictedSettingsManager.clearWithShizuku(context)
-                                unrestricting = false
-                                unrestrictFailed = !ok
-                                // On success the poll above clears
-                                // a11yRestricted and this section vanishes.
-                            }
-                        },
+                        showDivider = false,
                     )
                 }
-                SettingsRow(
-                    title = stringResource(R.string.system_permissions_a11y_restricted_manual),
-                    subtitle = stringResource(R.string.system_permissions_a11y_restricted_manual_sub),
-                    // Lands on Minis' own App info page, where "Allow
-                    // restricted settings" lives in the overflow menu.
-                    onClick = { openAppDetailsSettings(context) },
-                    showDivider = false,
-                )
             }
         }
-
-        IntegrationSection(
-            iconVector = Icons.Outlined.Shield,
-            iconTint = Color(0xFFAF52DE),
-            // [T-android-privileged-backend] One section covers both Shizuku
-            // and AXManager (they share the same binder slot + protocol);
-            // toolName stays "shizuku_cli" so user authz is preserved.
-            sectionHeaderRes = R.string.perm_section_privileged_backend,
-            sectionFooterRes = R.string.perm_shizuku_section_footer,
-            toolName = "shizuku_cli",
-            descriptionRes = R.string.perm_privileged_cli_description,
-            systemReady = ShizukuManager.isReady(),
-            systemStatusTitleRes = shizukuSubtitleRes(shizukuSnap.state),
-            systemActionTitleRes = shizukuActionTitleRes(shizukuSnap.state),
-            // Open the unified Shizuku-protocol screen for setup actions.
-            onSystemAction = onOpenPrivilegedBackend,
-            // The status row itself opens the same page so users can revisit
-            // the setup walkthrough even after the manager is already ready.
-            onStatusRowClick = onOpenPrivilegedBackend,
-        )
 
         Spacer(Modifier.height(16.dp))
     }
@@ -263,7 +215,7 @@ fun OffloadPermissionScreen(
 private fun IntegrationSection(
     iconVector: ImageVector,
     iconTint: Color,
-    sectionHeaderRes: Int,
+    sectionHeaderRes: Int?,
     sectionFooterRes: Int,
     toolName: String,
     descriptionRes: Int,
@@ -279,7 +231,7 @@ private fun IntegrationSection(
     onStatusRowClick: (() -> Unit)? = null,
 ) {
     SettingsSection(
-        header = stringResource(sectionHeaderRes),
+        header = sectionHeaderRes?.let { stringResource(it) },
         footer = stringResource(sectionFooterRes),
     ) {
         // Header row: CLI title + description, with a colored leading icon.
@@ -382,6 +334,74 @@ private fun AgentPolicyRow(
     }
 }
 
+/**
+ * [T-android-voice-correction] Opt-in consent for storing correction learning
+ * data, plus the wipe action. [FEAT-261104-07] Moved from System permissions
+ * into "Privacy & data" unchanged: same keys, same confirmation, same calls.
+ */
+@Composable
+private fun VoiceCorrectionRows() {
+    val context = LocalContext.current
+    var correctionEnabled by remember {
+        mutableStateOf(
+            com.openminis.app.speech.correction.VoiceCorrectionConsent.isEnabled(context),
+        )
+    }
+    var showClearCorrectionConfirm by remember { mutableStateOf(false) }
+
+    SettingsSwitchRow(
+        icon = Icons.Outlined.RecordVoiceOver,
+        title = stringResource(R.string.voice_correction_toggle),
+        checked = correctionEnabled,
+        onCheckedChange = { on ->
+            correctionEnabled = on
+            com.openminis.app.speech.correction.VoiceCorrectionConsent
+                .setEnabled(context, on)
+            // Turning the toggle off counts as an answer, so the one-time
+            // prompt must not reappear afterwards.
+            com.openminis.app.speech.correction.VoiceCorrectionConsent
+                .setPrompted(context, true)
+        },
+    )
+    SettingsRow(
+        icon = Icons.Outlined.DeleteSweep,
+        iconColor = MaterialTheme.colorScheme.error,
+        title = stringResource(R.string.voice_correction_clear),
+        titleColor = MaterialTheme.colorScheme.error,
+        onClick = { showClearCorrectionConfirm = true },
+        showDivider = false,
+    )
+
+    if (showClearCorrectionConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearCorrectionConfirm = false },
+            title = { Text(stringResource(R.string.voice_correction_clear_title)) },
+            confirmButton = {
+                MinisTextButton(onClick = {
+                    showClearCorrectionConfirm = false
+                    com.openminis.app.speech.correction.VoiceCorrection
+                        .clearAllData(context)
+                    Toast.makeText(
+                        context,
+                        context.getString(R.string.voice_correction_cleared),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }) {
+                    Text(
+                        stringResource(R.string.voice_correction_clear),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            },
+            dismissButton = {
+                MinisTextButton(onClick = { showClearCorrectionConfirm = false }) {
+                    Text(stringResource(R.string.voice_correction_consent_not_now))
+                }
+            },
+        )
+    }
+}
+
 @Composable
 private fun PermissionRow(
     tool: OffloadPermissionManager.ToolPermissionInfo,
@@ -434,7 +454,7 @@ private fun PermissionRow(
 }
 
 private fun categoryHeaderRes(category: OffloadPermissionManager.PermissionCategory): Int = when (category) {
-    OffloadPermissionManager.PermissionCategory.PRIVACY -> R.string.perm_section_privacy
+    OffloadPermissionManager.PermissionCategory.PRIVACY -> R.string.perm_section_privacy_data
     OffloadPermissionManager.PermissionCategory.MEDIA -> R.string.perm_section_media
     OffloadPermissionManager.PermissionCategory.SYSTEM -> R.string.perm_section_system
     // INTEGRATIONS is rendered by IntegrationSection above; this branch is
@@ -475,57 +495,6 @@ private fun levelColor(level: OffloadPermissionManager.PermissionLevel): Color =
     OffloadPermissionManager.PermissionLevel.BYPASS -> MaterialTheme.colorScheme.primary
     OffloadPermissionManager.PermissionLevel.ASK_ONCE -> MaterialTheme.colorScheme.tertiary
     OffloadPermissionManager.PermissionLevel.NOT_ALLOWED -> MaterialTheme.colorScheme.error
-}
-
-private fun isA11yServiceEnabled(context: Context): Boolean {
-    val expected = "${context.packageName}/${MinisAccessibilityService::class.java.name}"
-    val enabled = Settings.Secure.getString(
-        context.contentResolver,
-        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
-    ) ?: return false
-    return enabled.split(':').any { it.equals(expected, ignoreCase = true) }
-}
-
-private fun openAccessibilitySettings(context: Context) {
-    try {
-        context.startActivity(
-            Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-        )
-    } catch (_: Throwable) {
-        try {
-            context.startActivity(
-                Intent(Settings.ACTION_SETTINGS).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-            )
-        } catch (_: Throwable) {}
-    }
-}
-
-/**
- * [T-android-restricted-settings] Open Minis' own App info page — "Allow
- * restricted settings" lives in that page's overflow (⋮) menu, and there is no
- * public intent that opens the menu item directly.
- */
-private fun openAppDetailsSettings(context: Context) {
-    try {
-        context.startActivity(
-            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                data = Uri.fromParts("package", context.packageName, null)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-        )
-    } catch (_: Throwable) {
-        try {
-            context.startActivity(
-                Intent(Settings.ACTION_SETTINGS).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-            )
-        } catch (_: Throwable) {}
-    }
 }
 
 private fun shizukuSubtitleRes(state: ShizukuManager.State): Int = when (state) {

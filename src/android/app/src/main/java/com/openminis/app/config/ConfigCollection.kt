@@ -69,4 +69,41 @@ interface ConfigCollection {
 
     /** Sentences describing a `remove`, rendered BEFORE the removal. */
     fun readableForRemove(id: String): List<ReadableLine>
+
+    // [FEAT-261129-01] Optional hooks, first used by the `mcp` collection,
+    // whose entries carry secrets inside structured values (headers / env)
+    // that the SECRET_KEYS masking does not reach. Every default keeps the
+    // behaviour the other collections had before.
+
+    /**
+     * The copy of an `add` payload shown in the confirmation sheet and
+     * written to the audit log. The real payload still reaches [add].
+     */
+    fun redactAddPayload(payload: ConfigValue): ConfigValue = payload.redactingSecrets()
+
+    /**
+     * The audit row's old value for a `remove` of [id], taken just before the
+     * removal. Null = the bridge snapshots the child by reading its fields.
+     */
+    fun removalSnapshot(id: String): ConfigValue? = null
+
+    /**
+     * The [add] payload that undoes a `remove` whose audit snapshot is
+     * [snapshot]. Null = the bridge's original model-entry replay.
+     */
+    fun revertPayloadForRemoval(snapshot: Map<String, ConfigValue>): ConfigValue? = null
+
+    /**
+     * A read-only field for the whole entry, so `get <base>.<id>` answers
+     * with the entry instead of "names an entry, not a field". Null = no
+     * such read (the default).
+     */
+    fun entryField(id: String): ConfigField? = null
+
+    /**
+     * For a path under this collection that resolved to nothing ([rest] is
+     * the part after `<base>.`): a `not_found` reason when the entry itself
+     * does not exist, or null to keep the generic `unknown_path` answer.
+     */
+    fun missingEntryReason(rest: String): String? = null
 }

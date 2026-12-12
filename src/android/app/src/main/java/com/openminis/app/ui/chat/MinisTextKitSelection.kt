@@ -874,9 +874,23 @@ class SelectionController {
             }.getOrNull() ?: continue
             // Union both boxes — covers the case where the selection spans
             // multiple lines within this shard.
-            val left = origin.x + minOf(startBox.left, endBox.left)
+            var boxLeft = minOf(startBox.left, endBox.left)
+            var boxRight = maxOf(startBox.right, endBox.right)
+            // [PAR-261111-01] Across lines the highlight runs to each line's
+            // ends, so the span is every covered line's width, not only the
+            // first and last characters' boxes: the menu is centred on it as
+            // iOS centres its edit menu on a multi-line selection.
+            val firstLine = runCatching { tlr.getLineForOffset(lo) }.getOrNull()
+            val lastLine = runCatching { tlr.getLineForOffset((hi - 1).coerceAtLeast(lo)) }.getOrNull()
+            if (firstLine != null && lastLine != null && lastLine > firstLine) {
+                for (line in firstLine..lastLine) {
+                    boxLeft = minOf(boxLeft, tlr.getLineLeft(line))
+                    boxRight = maxOf(boxRight, tlr.getLineRight(line))
+                }
+            }
+            val left = origin.x + boxLeft
             val top = origin.y + minOf(startBox.top, endBox.top)
-            val right = origin.x + maxOf(startBox.right, endBox.right)
+            val right = origin.x + boxRight
             val bottom = origin.y + maxOf(startBox.bottom, endBox.bottom)
             if (left < minL) minL = left
             if (top < minT) minT = top

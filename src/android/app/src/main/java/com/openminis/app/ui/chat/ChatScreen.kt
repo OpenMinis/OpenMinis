@@ -50,7 +50,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
-import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -149,6 +148,7 @@ import com.openminis.app.data.FileMentionIndex
 import com.openminis.app.logging.AppLogger
 import com.openminis.app.ui.components.MinisAlertDialog
 import com.openminis.app.ui.components.MinisMenu
+import com.openminis.app.ui.components.chatPanelSurface
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.CloseFullscreen
@@ -160,7 +160,6 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Delete
-import com.openminis.app.ui.components.MinisIcons
 import com.openminis.app.ui.components.MenuItemIcon
 import com.openminis.app.ui.components.MinisMenuDivider
 import androidx.compose.material3.HorizontalDivider
@@ -209,13 +208,20 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onGloballyPositioned
+import com.openminis.app.ui.floating.FloatingIconLayer
+import com.openminis.app.ui.floating.FloatingObstacleRegistry
+import com.openminis.app.ui.floating.floatingObstacle
 import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
@@ -251,6 +257,7 @@ import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -306,6 +313,7 @@ import com.openminis.app.ui.browser.BrowserSheet
 import com.openminis.app.ui.theme.ChatColors
 import com.openminis.app.ui.components.MinisTextButton
 import com.openminis.app.ui.components.safeLaunchPicker
+import com.openminis.app.ui.components.MenuSymbols
 
 // iOS ChatColors equivalent
 internal val ToolCheckColor = Color(0xFF34C759) // iOS .green
@@ -411,6 +419,16 @@ private val SLASH_PICKER_MAX_HEIGHT: Dp = 280.dp
  * tablet's list pane — it is inert and the content still fills the width.
  */
 private val CHAT_MAX_CONTENT_WIDTH = 900.dp
+
+/**
+ * [UI-261103-05] The scroll buttons' extra end inset in a pane [paneWidth]
+ * wide (T-android-scroll-fab-content-inset): half the width past the content
+ * cap, 0 on a phone. For controls that share their column, outside this file.
+ */
+internal fun chatFabEndInset(paneWidth: Dp): Dp {
+    val leftover = paneWidth - CHAT_MAX_CONTENT_WIDTH
+    return if (leftover > 0.dp) leftover / 2 else 0.dp
+}
 
 @Composable
 private fun slashPickerHeight(
@@ -626,6 +644,9 @@ fun ChatScreen(
     val isStreaming by viewModel.isStreaming.collectAsState()
     // [T-android-jankdiag] Tag frame summaries with "a reply is streaming".
     LaunchedEffect(isStreaming) { com.openminis.app.diagnostics.JankDiag.setStreaming(isStreaming) }
+    // [FIX-261104-15] Read this session's new replies aloud while "Read
+    // replies" is on, in text mode as well as with the voice panel open.
+    LaunchedEffect(viewModel) { viewModel.startReplyReadAloud(context) }
     // [T-android-jankdiag] A chat opens inside the sessions route on a phone: name it.
     DisposableEffect(sessionId) {
         com.openminis.app.diagnostics.JankDiag.enterScreen("chat")
@@ -671,7 +692,7 @@ fun ChatScreen(
             .requestAndroidPermission(listOf(perm))
         if (result == com.openminis.app.offload.OffloadPermissionManager
                 .AndroidPermissionResult.DENIED &&
-            com.openminis.app.offload.OffloadPermissionManager.pollForPermissionGrant(hasPerm)
+            com.openminis.app.offload.OffloadPermissionManager.pollForGrantRace(hasPerm)
         ) {
             result = com.openminis.app.offload.OffloadPermissionManager
                 .AndroidPermissionResult.GRANTED
@@ -796,6 +817,8 @@ fun ChatScreen(
     val tHangDiagAppContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
     androidx.compose.runtime.DisposableEffect(sessionId) {
         ChatViewModelStore.setActiveSession(sessionId)
+        // [FEAT-261111-08] Its floating icons show while it is on screen.
+        com.openminis.app.ui.floating.FloatingStore.chatAppeared(sessionId)
         // [OpenMinis#433] On screen again (back from a pushed page, or reopened
         // by New Chat): no other New Chat may take this draft now.
         ChatViewModelStore.unparkDraft(sessionId)
@@ -821,6 +844,10 @@ fun ChatScreen(
             // Nulling unconditionally left the chat on screen unprotected from
             // eviction and made `minis-config session.*` report no session.
             ChatViewModelStore.clearActiveSession(sessionId)
+            com.openminis.app.ui.floating.FloatingStore.chatDisappeared(
+                sessionId,
+                changingConfiguration = (context as? android.app.Activity)?.isChangingConfigurations == true,
+            )
             // [OpenMinis#433] A new chat left with unsent text or attachments
             // keeps them, like an existing session does: the next New Chat for
             // the same model group and folder reopens this draft. Leaving it
@@ -924,6 +951,12 @@ fun ChatScreen(
     // height), not the user's content actually moving. See StreamFollowDeadband.
     var followLastDistPx by remember { mutableStateOf(0f) }
     var followLastGrowMs by remember { mutableStateOf(0L) }
+    // [FEAT-261116-08] After a draft was moved in or out: no selection left over.
+    androidx.compose.runtime.LaunchedEffect(ComposerMoveUndoSlot.caretToEnd) {
+        if (ComposerMoveUndoSlot.caretToEnd > 0) {
+            inputFieldValue = inputFieldValue.copy(selection = androidx.compose.ui.text.TextRange(inputFieldValue.text.length))
+        }
+    }
     androidx.compose.runtime.LaunchedEffect(inputText) {
         if (inputFieldValue.text != inputText) {
             // [T-android-slash-menu-align-ios-prepend] Honor a one-shot caret
@@ -957,6 +990,10 @@ fun ChatScreen(
     // Live fingertip position inside the input bar (px). Hint floats ~60dp
     // above this point so it isn't hidden under the user's thumb.
     var sendSwipeLocation by remember { mutableStateOf(Offset.Zero) }
+    val composerTouch = remember { arrayOf(Offset.Zero) }
+    val previewTuck = remember(sessionId) { PreviewTuckState() }
+    // [PAR-261101-15] The voice transcript is being edited with no room to spare.
+    var voiceEditNeedsToolRow by remember { mutableStateOf(false) }
     val swipeThresholdPx = with(LocalDensity.current) { 120.dp.toPx() }
     // Match iOS: haptic + capsule full-opacity + release-fires-send all
     // engage at this fraction (below 1.0 so user gets earlier confirmation).
@@ -1020,7 +1057,10 @@ fun ChatScreen(
     // ChatScreen so the trigger (capsule inside the composer) and the
     // sheet body (rendered later in the layout tree) share the same
     // backing state without needing fragile scope wiring.
-    var showMoveSheet by remember { mutableStateOf(false) }
+    // [FEAT-261116-08] "Move to...": the picker, the merge question, the undo
+    // bar and the entries' actions live in ComposerMoveState (ComposerMove.kt),
+    // not in this function's body.
+    val composerMove = rememberComposerMoveState(viewModel, sessionId, onMoveToSession)
     var showClearChatDialog by remember { mutableStateOf(false) }
     // [T-android-delete-from-here] Id of the message a pending "Delete From
     // Here" would cut at, or null when no confirmation is open. Holding the
@@ -1072,10 +1112,28 @@ fun ChatScreen(
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         val limited = uris.take(ATTACHMENT_PICK_LIMIT)
         for (uri in limited) {
-            val mimeType = context.contentResolver.getType(uri) ?: "image/jpeg"
-            val isVideo = mimeType.startsWith("video/")
-            val defaultName = if (isVideo) "video.mp4" else "image.jpg"
-            val fileName = getFileName(context, uri) ?: defaultName
+            // [FIX-261121-01] (#593) An item the system gives no type for is
+            // no longer taken for a JPEG: that sent anything unclassified (a
+            // video included) down the path that reads the whole file into
+            // memory. Its name's extension, then its first bytes, decide;
+            // only a recognised picture is an image.
+            val pickedName = getFileName(context, uri)
+            val sniffed = AttachmentKindSniffer.classify(context.contentResolver.getType(uri), pickedName) {
+                runCatching {
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        val head = ByteArray(AttachmentKindSniffer.HEAD_BYTES)
+                        val n = input.read(head)
+                        if (n > 0) head.copyOf(n) else null
+                    }
+                }.getOrNull()
+            }
+            val mimeType = sniffed.mimeType
+            val defaultName = when {
+                sniffed.isImage -> "image.jpg"
+                mimeType.startsWith("video/") -> "video.mp4"
+                else -> "file"
+            }
+            val fileName = pickedName ?: defaultName
             viewModel.addAttachment(
                 InputAttachment(
                     fileName = fileName,
@@ -1084,7 +1142,7 @@ fun ChatScreen(
                     // Videos are routed as DOCUMENT for now — vision pipeline only
                     // handles images today; videos still upload as raw files so
                     // tools that read them (e.g. ffmpeg) get the bytes.
-                    kind = if (isVideo) InputAttachment.Kind.DOCUMENT else InputAttachment.Kind.IMAGE,
+                    kind = if (sniffed.isImage) InputAttachment.Kind.IMAGE else InputAttachment.Kind.DOCUMENT,
                 ),
             )
         }
@@ -1662,8 +1720,12 @@ fun ChatScreen(
         // Visibility is read from the pre-seek layout on purpose: the seek
         // below mutates the viewport, so anything derived afterwards would
         // describe where the search happened to stop, not where the user was.
-        val viewportTop = info.viewportStartOffset
-        val viewportBottom = info.viewportEndOffset
+        // [UI-261101-14] 0, the composer's top edge: below it a turn is behind the
+        // composer. Under reverseLayout the viewport's start is its visual bottom.
+        val viewportTop = 0
+        // [UI-261101-07] Not the space behind the top bar: a turn there is not
+        // readable. Under reverseLayout the end of the viewport is its visual top.
+        val viewportBottom = info.viewportEndOffset - info.afterContentPadding
         val fullyVisibleUserIds: Set<String> = visible
             .asSequence()
             .filter { item ->
@@ -1851,7 +1913,10 @@ fun ChatScreen(
         // than hardcoded, so it follows the header/status-bar height on any
         // device.
         val headerInset = listState.layoutInfo.beforeContentPadding
-        val topOffset = rowSize - vpH + headerInset
+        // [UI-261101-07] The viewport now runs behind the top bar: the space
+        // reserved for the bar is the list's after-content padding (the visual
+        // top under reverseLayout), and the bubble rests below it.
+        val topOffset = rowSize - vpH + headerInset + listState.layoutInfo.afterContentPadding
         tracedScrollToItem("FAB-UP/turn-walk-top", landIndex, topOffset)
     }
 
@@ -1905,6 +1970,61 @@ fun ChatScreen(
             keyboardController?.hide()
             focusManager.clearFocus()
         }
+    }
+
+    val stashPaste: (String) -> String = { pasted ->
+        if (pasted.length > PASTE_AS_FILE_THRESHOLD) {
+            if (viewModel.stashPastedTextAsFile(pasted) != null) {
+                ""
+            } else {
+                viewModel.stashPastedText(pasted)
+            }
+        } else {
+            viewModel.stashPastedText(pasted)
+        }
+    }
+
+    // [PAR-261101-14] The voice panel's Paste. The clipboard is read here, on
+    // the tap, and never while building the menu (iOS f66786de5: a pasteboard
+    // read in a view's body hung the main thread into the watchdog). Images
+    // when there are any, otherwise text, which folds like a typed paste.
+    val pasteIntoComposer: () -> Unit = paste@{
+        val manager = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+            as android.content.ClipboardManager
+        val clip = runCatching { manager.primaryClip }.getOrNull()
+        if (clip == null || clip.itemCount == 0) {
+            com.openminis.app.logging.AppLogger.info("Voice", "[voice-paste] clipboard is empty")
+            return@paste
+        }
+        val images = (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }
+            .mapNotNull { uri -> context.contentResolver.getType(uri)?.takeIf { it.startsWith("image/") }?.let { uri to it } }
+        if (images.isNotEmpty()) {
+            for ((uri, mimeType) in images) {
+                viewModel.addAttachment(
+                    InputAttachment(
+                        fileName = getFileName(context, uri) ?: "image.jpg",
+                        uri = uri,
+                        mimeType = mimeType,
+                        kind = InputAttachment.Kind.IMAGE,
+                    ),
+                )
+            }
+            return@paste
+        }
+        val text = clip.getItemAt(0).coerceToText(context)?.toString().orEmpty()
+        if (text.isEmpty()) {
+            com.openminis.app.logging.AppLogger.info("Voice", "[voice-paste] clipboard holds nothing to paste")
+            return@paste
+        }
+        val joined = inputFieldValue.text + text
+        val value = foldLongPasteIfNeeded(
+            old = inputFieldValue,
+            new = androidx.compose.ui.text.input.TextFieldValue(joined, androidx.compose.ui.text.TextRange(joined.length)),
+            stash = stashPaste,
+        )
+        inputFieldValue = value
+        viewModel.setInputText(value.text)
+        viewModel.updateSlashMenuState(value.text)
     }
 
     val performSendOrEnqueueNow: (String) -> Unit = handler@{ rawText ->
@@ -2236,7 +2356,8 @@ fun ChatScreen(
             // animateScrollToItem is a genuine smooth glide. (The "accumulate
             // then glide" the user asked for now lives in the VM flush; here we
             // just keep up smoothly.)
-            .sample(120L)
+            // [PERF-261210-03] Not sample(): its ticker never stops.
+            .throttleLatest(120L)
             .collect {
                 if (!viewModel.isStreaming.value) return@collect
                 if (userScrolledAway) return@collect
@@ -2665,6 +2786,42 @@ fun ChatScreen(
         }
     }
 
+    // [PAR-261112-01] An attachment that could not be stored on this device
+    // was left out of the message: say so (iOS 119711a1f, #253).
+    LaunchedEffect(Unit) {
+        viewModel.attachmentSaveFailedEvent.collect { count ->
+            snackbarHostState.showSnackbar(
+                context.resources.getQuantityString(R.plurals.attachment_save_failed, count, count),
+            )
+        }
+    }
+
+    // [PERF-261121-08] An image the device could not decode went out as a
+    // plain file, not as a picture: the model did not see it.
+    LaunchedEffect(Unit) {
+        viewModel.attachmentImageAsFileEvent.collect { count ->
+            snackbarHostState.showSnackbar(context.getString(R.string.attachment_image_as_file, count))
+        }
+    }
+
+    // [FIX-261121-01] (#593) An attachment over the size limit was left out
+    // of the message: said apart from "could not be saved".
+    LaunchedEffect(Unit) {
+        viewModel.attachmentTooLargeEvent.collect { count ->
+            snackbarHostState.showSnackbar(
+                context.getString(
+                    R.string.attachment_too_large,
+                    count,
+                    (AttachmentLimits.MAX_IMAGE_BYTES / AttachmentLimits.MB).toInt(),
+                    (AttachmentLimits.MAX_DOCUMENT_BYTES / AttachmentLimits.MB).toInt(),
+                ),
+            )
+        }
+    }
+
+    // [FEAT-261112-07] A preview's "Add to Chat Input" focuses the composer.
+    ComposerFocusOnRequest(viewModel, inputFocusRequester)
+
     // [T-silence-auto-notices] Request-level image elisions (older history
     // images replaced by placeholders to fit the 25MB request cap) are no
     // longer shown. Once a chat crossed the cap the Snackbar came back on
@@ -2676,6 +2833,7 @@ fun ChatScreen(
     var messageFontLevel by remember { mutableStateOf(appearancePrefs.getInt(com.openminis.app.ui.settings.KEY_FONT_MESSAGE, 0)) }
     var chatInputLevel by remember { mutableStateOf(appearancePrefs.getInt(com.openminis.app.ui.settings.KEY_FONT_CHAT_INPUT, 0)) }
     var toolPreviewEnabled by remember { mutableStateOf(appearancePrefs.getBoolean(com.openminis.app.ui.settings.KEY_TOOL_PREVIEW, true)) }
+    var toolPreviewTrailing by remember { mutableStateOf(appearancePrefs.getBoolean(com.openminis.app.ui.settings.KEY_TOOL_PREVIEW_TRAILING, false)) }
     // T-chat-title-pill: live-toggled by Settings → Appearance and by
     // `minis-config set appearance.show_chat_title …`. Default ON.
     var showChatTitlePill by remember { mutableStateOf(appearancePrefs.getBoolean(com.openminis.app.ui.settings.KEY_SHOW_CHAT_TITLE, true)) }
@@ -2690,6 +2848,7 @@ fun ChatScreen(
                 com.openminis.app.ui.settings.KEY_FONT_MESSAGE -> messageFontLevel = sp.getInt(key, 0)
                 com.openminis.app.ui.settings.KEY_FONT_CHAT_INPUT -> chatInputLevel = sp.getInt(key, 0)
                 com.openminis.app.ui.settings.KEY_TOOL_PREVIEW -> toolPreviewEnabled = sp.getBoolean(key, true)
+                com.openminis.app.ui.settings.KEY_TOOL_PREVIEW_TRAILING -> toolPreviewTrailing = sp.getBoolean(key, false)
                 com.openminis.app.ui.settings.KEY_SHOW_CHAT_TITLE -> showChatTitlePill = sp.getBoolean(key, true)
             }
         }
@@ -2729,6 +2888,15 @@ fun ChatScreen(
         )
     }
     androidx.activity.compose.BackHandler(enabled = chatSearch.isActive) { chatSearch.deactivate() }
+    // [FEAT-261112-04] Opened from a session-list search result that quoted a
+    // message: land on that message with the keyword highlighted. A long chat
+    // shows its newest messages only, so older ones are loaded until the
+    // message is there.
+    LaunchedEffect(chatSearch) {
+        com.openminis.app.ui.chat.search.ChatSearchJumpRequests.take(sessionId)?.let { terms ->
+            chatSearch.requestJump(terms, canLoadOlder = { viewModel.hasOlderMessages.value }, loadOlder = { viewModel.loadOlderMessages() })
+        }
+    }
     // [T-android-retry-badge] The retry log sheet, opened from the typing row's
     // badge. Shows the live log, or the log as it was when opened once the
     // generation has ended and the live one was emptied.
@@ -2874,19 +3042,9 @@ fun ChatScreen(
     // into `urlClickHandler` routes it exactly like a chat-link tap —
     // http(s)/about → UrlPreviewSheet, minis:// deep links → DeepLinkHandler,
     // minis://<host>/<path> → in-app file preview by extension.
-    val pendingMinisOpenUrl by com.openminis.app.terminal.MinisOpenUrlBroker.pendingUrl
-        .collectAsState()
-    val minisOpenTerminalVisible by com.openminis.app.terminal.MinisOpenUrlBroker.terminalVisible
-        .collectAsState()
-    LaunchedEffect(pendingMinisOpenUrl, minisOpenTerminalVisible) {
-        val url = pendingMinisOpenUrl ?: return@LaunchedEffect
-        // The fullscreen TerminalScreen owns the broker while it's up —
-        // let it present its own web preview (mirrors iOS ISHTerminalView)
-        // so we don't try to open a sheet on a covered ChatScreen.
-        if (minisOpenTerminalVisible) return@LaunchedEffect
-        urlClickHandler(url.toString())
-        com.openminis.app.terminal.MinisOpenUrlBroker.consume()
-    }
+    // [FEAT-261111-08] Moved out with the session ownership: a URL from a
+    // chat that is not on screen waits for it, `--float` opens as an icon.
+    com.openminis.app.ui.floating.MinisOpenChatConsumer(sessionId, urlClickHandler)
 
     // [T-android-markdown-image-gallery-cross-message] Collect every
     // `![alt](src)` markdown image emitted by any assistant message in the
@@ -2953,6 +3111,8 @@ fun ChatScreen(
         LocalBrowserTabPool provides viewModel.browserTabPool,
         LocalMarkdownFontScale provides markdownFontScale,
         LocalToolPreviewEnabled provides toolPreviewEnabled,
+        LocalToolPreviewTrailing provides toolPreviewTrailing,
+        LocalPreviewTuck provides previewTuck,
         LocalMarkdownUrlClickHandler provides urlClickHandler,
         LocalMarkdownImageTapHandler provides markdownImageTapHandler,
         // [T-android-usage-capsule-blank-tap] Tapping blank space in any
@@ -2968,16 +3128,24 @@ fun ChatScreen(
         // Route markdown media resolution through this chat's session so
         // minis://attachments/* lookups don't rely on the global bindMounts
         // map (which is last-writer-wins across sessions).
-        LocalMarkdownSessionId provides sessionId,
+        // [FIX-261116-B-Android] The real id once a new chat has one: with the
+        // draft key an image the agent had just written resolved against the
+        // draft's empty folder and did not show until the chat was reopened.
+        LocalMarkdownSessionId provides ChatViewModelStore.rememberPersistedId(sessionId),
+        // [FEAT-261111-08] Controls the floating icons keep clear of.
+        com.openminis.app.ui.floating.LocalFloatingObstacles provides
+            remember(sessionId) { com.openminis.app.ui.floating.FloatingObstacleRegistry() },
     ) {
     Scaffold(
         containerColor = ChatColors.background,
         contentWindowInsets = WindowInsets(0),
-        // [T-port-sched-pill] The top bar slot is the app bar plus, below it,
-        // the scheduled-task pill, so the list (padded by the Scaffold) starts
-        // under the pill instead of scrolling beneath it. The app bar keeps
-        // its old indentation to keep this diff small.
-        topBar = { Column {
+        // The app bar keeps its old indentation to keep this diff small.
+        // [FEAT-261115-11] A Column so a registered top banner sits under the
+        // bar and the content is padded below both; with none registered the
+        // host emits nothing and the bar measures as before.
+        topBar = { androidx.compose.foundation.layout.Column {
+            // [UI-261103-06] Row and bar heights from the font in use.
+            val titleRows = rememberChatTitleRows()
             TopAppBar(
                 title = {
                     // iOS-style centered layout: "Minis" + group row + provider·model row
@@ -3027,17 +3195,37 @@ fun ChatScreen(
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(Color.Red.copy(alpha = 0.35f * fallbackPulseAlpha.value))
+                                // [FIX-261104-08] Blank until the session's own
+                                // title and model are read, not the Soul name
+                                // and "No model selected" first.
+                                .shownWhen(viewModel.headerReady)
+                                // [UI-261108-02] The fallback pulse is drawn
+                                // 24dp wider on each side than the block, so it
+                                // keeps its old breathing room without taking
+                                // layout width. It used to be a 32dp
+                                // horizontal padding, invisible except during a
+                                // pulse, which cut the title's width by 48dp
+                                // and ellipsized long titles while wide gaps
+                                // still showed beside them (Pixel 6: 235dp of
+                                // a 411dp bar for the title).
+                                .drawBehind {
+                                    val a = 0.35f * fallbackPulseAlpha.value
+                                    if (a <= 0f) return@drawBehind
+                                    val out = 24.dp.toPx()
+                                    drawRoundRect(
+                                        color = Color.Red.copy(alpha = a),
+                                        topLeft = androidx.compose.ui.geometry.Offset(-out, 0f),
+                                        size = androidx.compose.ui.geometry.Size(size.width + 2 * out, size.height),
+                                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(10.dp.toPx()),
+                                    )
+                                }
                                 // [T-android-topbar-shrink] vertical 4dp→2dp.
                                 // Combined with the expandedHeight drop below,
                                 // closes the dead-space gap between the model
                                 // name row and the TopAppBar bottom edge that
                                 // T-topbar-model-row-clip's 76dp overshoot left
-                                // behind. Horizontal 32dp keeps the fallback
-                                // pulse highlight comfortably padded around
-                                // the longest title.
-                                .padding(horizontal = 32.dp, vertical = 2.dp),
+                                // behind.
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
                         ) {
                             // Nav title: current session title when one
                             // exists and the toggle is on, else fall back to
@@ -3061,8 +3249,8 @@ fun ChatScreen(
                             }
                             Text(
                                 text = displayTitle,
-                                fontSize = 16.sp,
-                                lineHeight = 19.sp,
+                                fontSize = CHAT_TITLE_SIZE,
+                                lineHeight = titleRows.title,
                                 fontWeight = FontWeight.SemiBold,
                                 color = ChatColors.primaryText,
                                 maxLines = 1,
@@ -3075,7 +3263,10 @@ fun ChatScreen(
                                             editingSession = viewModel.loadSessionEntity()
                                         }
                                     }
-                                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                                    // [UI-261108-02] 1dp less below: the title
+                                    // sat 8dp above the group row, which read
+                                    // as detached (group to model row is 4.6dp).
+                                    .padding(start = 4.dp, end = 4.dp, top = 2.dp, bottom = 1.dp),
                             )
                             // Model picker subtitle: green dot + group +
                             // provider/model. Tap opens the model picker —
@@ -3201,23 +3392,23 @@ fun ChatScreen(
                                             Icon(
                                                 Icons.Default.Layers,
                                                 contentDescription = null,
-                                                tint = ChatColors.tertiaryText,
+                                                tint = ChatColors.secondaryText,
                                                 modifier = Modifier.size(10.dp),
                                             )
                                         }
                                         Text(
                                             text = groupNameDisplay,
-                                            fontSize = 12.sp,
-                                            lineHeight = 14.sp,
+                                            fontSize = CHAT_GROUP_SIZE,
+                                            lineHeight = titleRows.group,
                                             fontWeight = FontWeight.Medium,
-                                            color = ChatColors.secondaryText,
+                                            color = ChatColors.primaryText.copy(alpha = CHAT_BAR_GROUP_TEXT_ALPHA),
                                             maxLines = 1,
                                             style = noFontPad,
                                         )
                                         Icon(
                                             Icons.Default.KeyboardArrowDown,
                                             contentDescription = null,
-                                            tint = ChatColors.tertiaryText,
+                                            tint = ChatColors.secondaryText,
                                             modifier = Modifier.size(14.dp),
                                         )
                                     }
@@ -3267,9 +3458,9 @@ fun ChatScreen(
                                             } else {
                                                 modelName.ifEmpty { providerName }
                                             },
-                                            fontSize = 11.sp,
-                                            lineHeight = 13.sp,
-                                            color = ChatColors.tertiaryText,
+                                            fontSize = CHAT_MODEL_SIZE,
+                                            lineHeight = titleRows.model,
+                                            color = ChatColors.primaryText.copy(alpha = CHAT_BAR_MODEL_TEXT_ALPHA),
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                             style = noFontPad,
@@ -3348,13 +3539,13 @@ fun ChatScreen(
                         // kebab, it measured 8px shorter and 3.5px lower than
                         // its actual neighbours.
                         //
-                        // 1. `offset(y = -2.dp)`: this bar is 68dp (see
+                        // 1. `offset(y = 2.dp)`: this bar is 60dp (see
                         //    expandedHeight below — sized for the 3-row title
                         //    and NOT reducible without re-triggering
                         //    T-topbar-model-row-clip), while the list's bar is
                         //    M3's default 64dp. A TopAppBar centres its
                         //    navigation icon in its OWN height, so the 4dp
-                        //    difference put this glyph 2dp below the list's row.
+                        //    difference put this glyph 2dp above the list's row.
                         //    Offsetting by half the delta lands it on the list's
                         //    baseline while leaving the taller bar intact.
                         //
@@ -3368,7 +3559,7 @@ fun ChatScreen(
                         //    unchanged, so this is purely visual weight.
                         IconButton(
                             onClick = onToggleSidebar,
-                            modifier = Modifier.offset(y = (-2).dp),
+                            modifier = Modifier.offset(y = 2.dp),
                         ) {
                             Icon(
                                 Icons.Filled.Menu,
@@ -3393,6 +3584,8 @@ fun ChatScreen(
                         MinisMenu(
                             expanded = showChatMenu,
                             onDismissRequest = { showChatMenu = false },
+                            // [UI-261103-04] A long chat menu stops at 60% of the window and scrolls.
+                            heightFraction = 0.6f,
                         ) {
                             // [T-android-memory-enabled-minisconfig] Gate the
                             // "Memories in Session" item below on the session's
@@ -3420,7 +3613,7 @@ fun ChatScreen(
                                     }
                                 },
                                 leadingIcon = {
-                                    MenuItemIcon(MinisIcons.SquareAndPencil)
+                                    MenuItemIcon(MenuSymbols.EditSquare)
                                 },
                             )
                             // [T-multi-select-share] Share Chat… beside New Chat (iOS
@@ -3433,7 +3626,7 @@ fun ChatScreen(
                                     openSharePicker(null)
                                 },
                                 leadingIcon = {
-                                    MenuItemIcon(Icons.Outlined.IosShare)
+                                    MenuItemIcon(MenuSymbols.IosShare)
                                 },
                             )
                             // [T-in-chat-search] Search in Chat, after Share Chat…
@@ -3446,7 +3639,7 @@ fun ChatScreen(
                                     chatSearch.activate()
                                 },
                                 leadingIcon = {
-                                    MenuItemIcon(Icons.Default.Search)
+                                    MenuItemIcon(MenuSymbols.Search)
                                 },
                             )
                             MinisMenuDivider()
@@ -3458,7 +3651,7 @@ fun ChatScreen(
                                     showClearChatDialog = true
                                 },
                                 leadingIcon = {
-                                    MenuItemIcon(Icons.Outlined.Delete, tint = MaterialTheme.colorScheme.error)
+                                    MenuItemIcon(MenuSymbols.Delete, tint = MaterialTheme.colorScheme.error)
                                 },
                             )
                             MinisMenuDivider()
@@ -3470,7 +3663,7 @@ fun ChatScreen(
                                     onOpenTerminal()
                                 },
                                 leadingIcon = {
-                                    MenuItemIcon(Icons.Outlined.Terminal)
+                                    MenuItemIcon(MenuSymbols.Terminal)
                                 },
                             )
                             // Open Browser (iOS parity)
@@ -3481,7 +3674,7 @@ fun ChatScreen(
                                     viewModel.toggleBrowserSheet()
                                 },
                                 leadingIcon = {
-                                    MenuItemIcon(Icons.Outlined.Language)
+                                    MenuItemIcon(MenuSymbols.Language)
                                 },
                             )
                             // Browse Chat Files (iOS parity) — opens file browser at /var/minis
@@ -3492,7 +3685,7 @@ fun ChatScreen(
                                     onBrowseChatFiles()
                                 },
                                 leadingIcon = {
-                                    MenuItemIcon(Icons.Outlined.Folder)
+                                    MenuItemIcon(MenuSymbols.Folder)
                                 },
                             )
                             MinisMenuDivider()
@@ -3505,7 +3698,7 @@ fun ChatScreen(
                                         showSkillsSheet = true
                                     },
                                     leadingIcon = {
-                                        MenuItemIcon(Icons.Outlined.Extension)
+                                        MenuItemIcon(MenuSymbols.Extension)
                                     },
                                 )
                             }
@@ -3518,7 +3711,7 @@ fun ChatScreen(
                                         showMcpsSheet = true
                                     },
                                     leadingIcon = {
-                                        MenuItemIcon(Icons.Outlined.Handyman)
+                                        MenuItemIcon(MenuSymbols.Handyman)
                                     },
                                 )
                             }
@@ -3531,10 +3724,12 @@ fun ChatScreen(
                                         viewModel.toggleMemorySheet()
                                     },
                                     leadingIcon = {
-                                        MenuItemIcon(Icons.Outlined.Psychology)
+                                        MenuItemIcon(MenuSymbols.Psychology)
                                     },
                                 )
                             }
+                            // [PAR-261104-01] Speak Responses, after the session rows as on iOS.
+                            SpeakResponsesMenuItem()
                             MinisMenuDivider()
                             // Token Usage (iOS parity)
                             DropdownMenuItem(
@@ -3544,7 +3739,7 @@ fun ChatScreen(
                                     showTokenUsageSheet = true
                                 },
                                 leadingIcon = {
-                                    MenuItemIcon(Icons.Outlined.Tag)
+                                    MenuItemIcon(MenuSymbols.Tag)
                                 },
                             )
                             // Enhanced Cache (iOS parity, commit 57aaf122):
@@ -3569,7 +3764,7 @@ fun ChatScreen(
                                         }
                                     },
                                     leadingIcon = {
-                                        MenuItemIcon(Icons.Outlined.History)
+                                        MenuItemIcon(MenuSymbols.History)
                                     },
                                     trailingIcon = {
                                         SettingsSwitch(
@@ -3668,7 +3863,7 @@ fun ChatScreen(
                                 text = { Text(stringResource(R.string.chat_menu_auto_compact)) },
                                 onClick = { viewModel.setAutoCompactEnabled(!autoCompactOn) },
                                 leadingIcon = {
-                                    MenuItemIcon(Icons.Outlined.CloseFullscreen)
+                                    MenuItemIcon(MenuSymbols.CloseFullscreen)
                                 },
                                 trailingIcon = {
                                     SettingsSwitch(
@@ -3699,7 +3894,7 @@ fun ChatScreen(
                                     },
                                     leadingIcon = {
                                         MenuItemIcon(
-                                            Icons.Outlined.BugReport,
+                                            MenuSymbols.BugReport,
                                             tint = MaterialTheme.colorScheme.error,
                                         )
                                     },
@@ -3739,8 +3934,9 @@ fun ChatScreen(
                 },
                 windowInsets = WindowInsets.statusBars,
                 colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(
-                    containerColor = ChatColors.background.copy(alpha = 0.92f),
-                    scrolledContainerColor = ChatColors.background.copy(alpha = 0.92f),
+                    // [UI-261101-07] ChatTopBarScrim, under the bar, is the fade.
+                    containerColor = Color.Transparent,
+                    scrolledContainerColor = Color.Transparent,
                 ),
                 // [T-android-topbar-shrink] 76dp → 68dp. The earlier
                 // T-topbar-model-row-clip fix bumped 60dp → 76dp to give the
@@ -3755,19 +3951,38 @@ fun ChatScreen(
                 // user-configured font scale on xhdpi/xxhdpi without
                 // re-clipping (T-topbar-model-row-clip regression check).
                 // Font sizes + lineHeights stay untouched per spec.
-                expandedHeight = 68.dp,
+                //
+                // [UI-261031-01, GH #509] ...but the margin only held up to
+                // about 110%: at a 125% system font the three line heights
+                // (19sp + 14sp + 13sp = 46sp) alone grow by ~12dp, and the
+                // provider/model row and thinking badge were cut off along
+                // their bottom edge. Grow the bar by exactly what those 46sp
+                // gain over 46dp at the current font scale (non-linear on
+                // Android 14+, hence sp.toDp rather than a multiply), so
+                // 100% stays at 68dp.
+                //
+                // [UI-261101-07] 68dp -> 60dp. Messages now fade out behind
+                // the bar, so its empty space reads as lost screen: measured on
+                // a Pixel 6 the title's ink is 46dp of the 68dp. Checked for
+                // clipping at 100% and 125% system font.
+                //
+                // Per row, not 46.sp in one go: font scaling is non-linear, so
+                // the small rows grow by more than their sum would.
+                //
+                // [UI-261103-06] The rows' heights now come from the font in
+                // use (rememberChatTitleRows): 60dp at 100% on Roboto as
+                // before, taller where the system font needs more.
+                expandedHeight = titleRows.barHeight,
             )
-            // [T-port-sched-pill-visible] The REAL session id, read when the
-            // pill composes. A new chat opens as a "__new__…" draft and gets
-            // its id on the first message, while `sessionId` here stays the
-            // draft id - so the pill matched no task in a chat started fresh.
-            ScheduledTaskPill(currentSessionId = { viewModel.currentSessionId })
+            com.openminis.app.ui.ext.TopBannerHost()
         } },
         snackbarHost = { SnackbarHost(snackbarHostState) },
     ) { padding ->
         // [T-android-scroll-fab-content-inset] The chat pane's own width, used
         // below to inset the scroll buttons to the capped content column.
         var chatPaneWidthPx by remember { mutableStateOf(0) }
+        val chatBackdrop = rememberChatBackdrop()
+        val composerInset = remember { ChatComposerInset() }
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -3928,9 +4143,22 @@ fun ChatScreen(
                 // is fed from, so the reserve and the bar change in the same
                 // frame; a toggle
                 // re-pins through LaunchedEffect(bottomReserve) below.
+                // [PAR-261101-20] Trailing thumbnail: a last line ending short
+                // of it runs down beside it. A 250 ms look, not a layout hook,
+                // since a running shell command lays nothing out at all.
+                // [UI-261101-10] The resume banner and the compact progress are
+                // list rows below the reply, not in flatItems: a tail measured
+                // above them would leave them under the thumbnail, Resume included.
+                val rowBelowReply = canResume || compactProgress != null
+                val previewTuckActive = hasFloatingTools && toolPreviewEnabled && toolPreviewTrailing && !rowBelowReply
+                // [FIX-261116-11] The tail row decides while it is measured how
+                // much room it keeps above the thumbnail (previewTuckSpace), so
+                // the list's own padding no longer changes with the tuck.
+                PreviewTuckDriver(previewTuck, previewTuckActive, viewModel.isStreaming)
                 val bottomReserve =
                     if (hasFloatingTools) {
-                        FloatingToolBarMetrics.visibleTop(toolPreviewEnabled) + FloatingToolBarMetrics.ROW_GAP
+                        FloatingToolBarMetrics.visibleTop(toolPreviewEnabled && !previewTuckActive) +
+                            FloatingToolBarMetrics.ROW_GAP
                     } else 20.dp
                 // [T-android-reserve-anchor] The reserve is the reversed list's
                 // bottom contentPadding, which sits BEFORE every item: when it
@@ -4089,9 +4317,13 @@ fun ChatScreen(
                         // [T-port-fold-tools] Re-fold on a toggle, the setting,
                         // or the user coming back to the bottom.
                         toolFold.changes,
-                    ) { msgs, stream, _ -> msgs to stream }
+                        // [PAR-261117-01] Display order: an inserted prompt
+                        // stands where it was delivered, the ones still
+                        // waiting last. Everything below reads this one list.
+                    ) { msgs, stream, _ -> toolFold.queuedOrder.apply(msgs) to stream }
                         .conflate()
-                        .sample(80L)
+                        // [PERF-261210-03] Not sample(): its ticker never stops.
+                        .throttleLatest(80L)
                         .collect { (msgs, stream) ->
                             val tickStartNs = System.nanoTime()
                             if (stream.isNotEmpty() && !streamWasActive) {
@@ -4374,10 +4606,8 @@ fun ChatScreen(
                 // newest match, or a next / previous step (a refresh after new
                 // content emits nothing, so streaming never moves the reader).
                 // A match inside a folded tool run opens the run first (expand,
-                // never toggle) and waits for its rows. The row lands about a
-                // third from the top: reverseLayout puts a scrolled-to item at
-                // the bottom edge, so the list then backs off by 60% of the
-                // viewport toward newer rows.
+                // never toggle) and waits for its rows. The row's top lands a
+                // little below the top bar (ChatSearchJumpMath).
                 LaunchedEffect(chatSearch) {
                     chatSearch.navigations.collect { match ->
                         val key = match.key.rowKey
@@ -4407,8 +4637,11 @@ fun ChatScreen(
                             val mid = row?.foldMessageId()
                             val bid = row?.foldBlockId()
                             val run = if (mid != null && bid != null) toolFold.runKeyContaining(mid, bid) else null
-                            if (run != null) {
-                                toolFold.expand(run)
+                            if (run != null) toolFold.expand(run)
+                            // [FEAT-261112-04] Also without a fold to open: a
+                            // jump right after older messages were loaded can
+                            // arrive a frame before the list holds its row.
+                            if (run != null || row != null) {
                                 idx = kotlinx.coroutines.withTimeoutOrNull(1_500) {
                                     snapshotFlow { lazyIndex() }.filterNotNull().first()
                                 }
@@ -4427,8 +4660,24 @@ fun ChatScreen(
                         userScrolledAway = true
                         lastInterruptMs = System.currentTimeMillis()
                         listState.scrollToItem(target)
-                        val viewport = listState.layoutInfo.viewportSize.height
-                        if (viewport > 0) listState.scrollBy(-(viewport * 0.6f))
+                        // [FIX-261107-19] Land the row's top a fixed share
+                        // below the top bar, measured from the top edge, not
+                        // as 60% of a viewport the keyboard may be shrinking
+                        // (that hid the first result under the bar).
+                        val info = listState.layoutInfo
+                        val row = info.visibleItemsInfo.firstOrNull { it.index == target }
+                        if (row != null) {
+                            listState.scrollBy(
+                                com.openminis.app.ui.chat.search.ChatSearchJumpMath.landingScrollDelta(
+                                    itemOffset = row.offset,
+                                    itemSize = row.size,
+                                    viewportEndOffset = info.viewportEndOffset,
+                                    afterContentPadding = info.afterContentPadding,
+                                ),
+                            )
+                        } else if (info.viewportSize.height > 0) {
+                            listState.scrollBy(-(info.viewportSize.height * 0.6f))
+                        }
                     }
                 }
                 // messageId → isCompactedHistory map. Used to fade entire
@@ -4457,6 +4706,11 @@ fun ChatScreen(
                     is FlatChatItem.AssistantUsage -> grayedMap[originalMessageId(messageId)] == true
                     is FlatChatItem.AssistantLegacyContent -> grayedMap[originalMessageId(messageId)] == true
                 }
+                // [PAR-261115-01] The last message's latest tool row: only its
+                // capsules can give way to the trailing thumbnail (iOS
+                // FIX-261115-16). A new tool row, or a reply / prompt after it,
+                // moves or clears it on the next flatten.
+                val latestToolRowKey = remember(flatItems) { PreviewTuckRule.latestToolRowKey(flatItems) }
                 // [T-android-stream-grow-reveal] The reply whose rows glide
                 // open over 0.2 s while it streams (see StreamGrowReveal.kt).
                 val growLiveMessageId = if (isStreaming) {
@@ -4596,7 +4850,8 @@ fun ChatScreen(
                 // auto-scroll calculations.
                 var listRootCoords by remember { mutableStateOf<androidx.compose.ui.layout.LayoutCoordinates?>(null) }
                 toggleAnchor.listCoords = { listRootCoords }
-                toggleAnchor.bottomInsetPx = with(LocalDensity.current) { (if (bottomReserve == 0.dp) 12.dp else bottomReserve).toPx() }
+                toggleAnchor.setInsets(LocalDensity.current, padding.calculateTopPadding(), chatListBottomPadding(bottomReserve), composerInset)
+                readingAnchor.hiddenBelowPx = { composerInset.px }
                 // [Perf][LongCtx] T-android-long-ctx-reentry-perf:
                 // fires once per session when the LazyColumn first reports
                 // a layout. Combined with `buildFlatChatItems.firstBuild`
@@ -4616,7 +4871,13 @@ fun ChatScreen(
                 // breadcrumb once.
                 val perfNewestLogged = remember(sessionId) { java.util.concurrent.ConcurrentHashMap.newKeySet<String>() }
                 Box {
-                AlwaysStretchOverscrollBox { sharedEffect ->
+                // [UI-261101-07] On this box, not the list: the stretch
+                // overscroll clips what it draws to the box it is applied to.
+                AlwaysStretchOverscrollBox(
+                    Modifier
+                        .extendBeyondParent(padding.calculateTopPadding()) { composerInset.px }
+                        .chatBackdropSource(chatBackdrop),
+                ) { sharedEffect ->
                 LazyColumn(
                     state = listState,
                     reverseLayout = true,
@@ -4634,9 +4895,17 @@ fun ChatScreen(
                     // the bubble's 4dp = 8dp (≈22px), tighter but still a clear
                     // breath under the title bar. Bottom padding and inter-
                     // message spacing are untouched.
-                    contentPadding = PaddingValues(
-                        top = 4.dp,
-                        bottom = if (bottomReserve == 0.dp) 12.dp else bottomReserve,
+                    //
+                    // [UI-261108-12] No room is kept for the floating scheduled
+                    // pill: it overlays the list and the messages scroll under
+                    // it. Reserving its height (UI-261101-05) left a pill-tall
+                    // blank between the bar and the oldest message.
+                    contentPadding = chatListPadding(
+                        // [UI-261101-07] The list starts behind the top bar.
+                        top = 4.dp + padding.calculateTopPadding(),
+                        // [UI-261101-14] And ends behind the composer's bottom corners.
+                        bottomReserve = bottomReserve,
+                        inset = composerInset,
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -4836,13 +5105,22 @@ fun ChatScreen(
                             }
                         }
                         val isNewestItem = item == flatItems.lastOrNull()
+                        val isTuckTail = item == PreviewTuckRule.tailItem(flatItems) { originalMessageId(it) in revealedUsageIds }
+                        // [PAR-261115-01] Only this row's capsules can give way to the thumbnail.
+                        val isLatestToolRow = item.key == latestToolRowKey
                         val growOwner = if (growLiveMessageId == null) null else item.growOwnerMessageId()
                         // [#443] Outermost, so it sees the height the list
                         // places (including the grow glide's).
                         val rowHold = remember(item.key) { readingAnchor.RowHold(item.key) }
+                        CompositionLocalProvider(
+                            LocalPreviewTuckTail provides isTuckTail,
+                            LocalPreviewTuckLatestTool provides isLatestToolRow,
+                        ) {
                         Box(
                             modifier = Modifier
+                                .previewTuckRow()
                                 .then(rowHold.modifier)
+                                .previewTuckSpace()
                                 .then(
                                     if (growOwner != null && growOwner == growLiveMessageId) {
                                         Modifier.streamGrowReveal()
@@ -4883,15 +5161,30 @@ fun ChatScreen(
                                                 // fingerprint so a future hang report maps straight to "which
                                                 // message, what structure" without re-querying the DB. Gated at
                                                 // 5000 chars — small messages never drive a render hang.
-                                                messages.forEachIndexed { idx, m ->
-                                                    if (m.content.length >= com.openminis.app.diagnostics.CONTENT_DIAG_MIN_CHARS) {
-                                                        val s = com.openminis.app.diagnostics.ContentDiag.summarize(m.content)
-                                                        AppLogger.info(
-                                                            "Perf",
-                                                            "[Perf][ContentDiag] session=$sessionId msgIdx=$idx role=${m.role} " +
-                                                                "streaming=${m.isStreaming} ${s.asLogFields()}",
-                                                        )
-                                                    }
+                                                // [#426] Only the newest CONTENT_DIAG_COLD_OPEN_MAX large
+                                                // messages (the ones on and near the first screen): this runs on
+                                                // the main thread, and over a whole long session it took ~0.35 s
+                                                // per long reply (INV-261028-01 repro.md).
+                                                val diagMax = com.openminis.app.diagnostics.CONTENT_DIAG_COLD_OPEN_MAX
+                                                var diagLogged = 0
+                                                var diagSkipped = 0
+                                                for (idx in messages.indices.reversed()) {
+                                                    val m = messages[idx]
+                                                    if (m.content.length < com.openminis.app.diagnostics.CONTENT_DIAG_MIN_CHARS) continue
+                                                    if (diagLogged >= diagMax) { diagSkipped++; continue }
+                                                    diagLogged++
+                                                    val s = com.openminis.app.diagnostics.ContentDiag.summarize(m.content)
+                                                    AppLogger.info(
+                                                        "Perf",
+                                                        "[Perf][ContentDiag] session=$sessionId msgIdx=$idx role=${m.role} " +
+                                                            "streaming=${m.isStreaming} ${s.asLogFields()}",
+                                                    )
+                                                }
+                                                if (diagSkipped > 0) {
+                                                    AppLogger.info(
+                                                        "Perf",
+                                                        "[Perf][ContentDiag] session=$sessionId olderLargeMessagesSkipped=$diagSkipped",
+                                                    )
                                                 }
                                             }
                                         }
@@ -4915,6 +5208,7 @@ fun ChatScreen(
                                 // gap when this bubble directly follows another
                                 // user bubble (back-to-back candidate sends).
                                 precededByUser = item.precededByUser,
+                                replyBlankDp = item.replyBlankDp,
                                 // [T-in-chat-search]
                                 onSearchInChat = { chatSearch.activate() },
                                 onCopy = {
@@ -4990,6 +5284,16 @@ fun ChatScreen(
                                                 modifiedMs = file.lastModified(),
                                             )
                                         )
+                                    } else if (AttachmentFileState.isMissing(uri)) {
+                                        // [FIX-261121-07] The card's file was
+                                        // removed (it has one copy, in the
+                                        // uploads folder): say so instead of
+                                        // doing nothing.
+                                        android.widget.Toast.makeText(
+                                            context,
+                                            context.getString(R.string.attachment_file_missing),
+                                            android.widget.Toast.LENGTH_SHORT,
+                                        ).show()
                                     }
                                 },
                             )
@@ -5091,6 +5395,9 @@ fun ChatScreen(
                             is FlatChatItem.AgentCallbackCard -> AgentCallbackCard(
                                 callback = item.callback,
                                 onTap = { callbackDetailBlock = item.callback.syntheticBlock() },
+                                // [PAR-261117-01] The newest of a folded run of progress reports.
+                                fold = toolFold.progress.folds[item.key],
+                                onToggleFold = { toolFold.progress.toggle(item.callback.jobId) },
                             )
                             // [T-android-subagent-control-capsule] A control call
                             // (status/steer/cancel/resume) is the model managing
@@ -5230,15 +5537,24 @@ fun ChatScreen(
                                 onRevert = if (item.block.toolName == "compact") {
                                     { viewModel.revertCompact() }
                                 } else null,
+                                // [FEAT-261121-05] Retry on the notice of a
+                                // compaction that failed, while it is offered.
+                                retry = compactRetryAction(viewModel, item.block.id),
                             )
                             is FlatChatItem.AssistantTyping -> {
                                 // [T-android-retry-badge] "↻ n/3" before "… is thinking"
                                 // while an automatic retry runs; tap lists the retries.
                                 val retryAttempt by viewModel.autoRetryAttempt.collectAsState()
+                                // [PAR-261111-04] "/max" of the ladder that is running.
+                                val retryMax by viewModel.autoRetryMax.collectAsState()
+                                // [FIX-261104-12] (#521) Only this chat's wait.
+                                val firstTokenWait by viewModel.firstTokenWait.collectAsState()
                                 TypingIndicator(
                                     retryAttempt = retryAttempt,
-                                    retryMax = viewModel.autoRetryMax,
+                                    retryMax = retryMax,
                                     onRetryBadgeClick = { retrySheetSnapshot = viewModel.retryLog.value },
+                                    firstTokenWaitSeconds = firstTokenWait
+                                        ?.takeIf { it.first == viewModel.currentSessionId }?.second ?: 0,
                                 )
                             }
                             // [T-android-usage-capsule-time] Same composable the
@@ -5309,6 +5625,7 @@ fun ChatScreen(
                         }
                         } // ChatSearchRowScope
                         } // Box (alpha wrapper)
+                        } // LocalPreviewTuckTail
                     }
                     // [T-android-larky-longsession-followup] "Load older
                     // messages" header — placed AFTER items() so under
@@ -5341,6 +5658,15 @@ fun ChatScreen(
                     }
                 }
                 } // AlwaysStretchOverscrollBox
+                // Under reverseLayout "forward" is toward older messages, the visual top.
+                ChatTopBarScrim(
+                    padding.calculateTopPadding(),
+                    ChatColors.background,
+                    ChatColors.separator.copy(alpha = ChatColors.separator.alpha * CHAT_BAR_HAIRLINE_STRENGTH),
+                    chatBackdrop,
+                ) {
+                    chatTopBarContentBehind(listState.layoutInfo.totalItemsCount, listState.canScrollForward)
+                }
                 // SelectionDragTracker bridges gesture-published dragIntent
                 // with listState scroll observation — that's what keeps the
                 // selection extending across newly-scrolled-in shards when
@@ -5352,6 +5678,11 @@ fun ChatScreen(
                     listState = listState,
                     listRootCoordinates = { listRootCoords },
                     reverseLayout = true,
+                    // [UI-261101-08] The drag's edges are the readable part of
+                    // the list, not the parts behind the top bar and composer.
+                    edgeInsetsPx = {
+                        with(density) { padding.calculateTopPadding().toPx() to composerInset.px.toFloat() }
+                    },
                 )
                 MinisMarkdownTextToolbarHost(markdownToolbar)
                 // MinisTextKit floating toolbar — driven by selectionController.
@@ -5369,9 +5700,10 @@ fun ChatScreen(
                             val origin = coords.positionInWindow()
                             androidx.compose.ui.geometry.Rect(
                                 left = origin.x,
-                                top = origin.y,
+                                // [UI-261101-07] The list starts behind the top bar.
+                                top = origin.y + with(density) { padding.calculateTopPadding().toPx() },
                                 right = origin.x + coords.size.width,
-                                bottom = origin.y + coords.size.height,
+                                bottom = origin.y + coords.size.height - composerInset.px,
                             )
                         } else null
                     },
@@ -5463,7 +5795,7 @@ fun ChatScreen(
                 // [T-p2-agent-series] The agent block is just another entry of
                 // the floating tool bar (its background block stays RUNNING);
                 // the standalone capsule is gone.
-                if (lastToolBlocks.isNotEmpty()) {
+                if (lastToolBlocks.isNotEmpty() && !voiceEditNeedsToolRow) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
@@ -5489,7 +5821,9 @@ fun ChatScreen(
                             .fillMaxWidth()
                             .onGloballyPositioned { toolBarHeightPx = it.size.height }
                             .padding(horizontal = 12.dp)
-                            .padding(bottom = FloatingToolBarMetrics.WRAPPER_BOTTOM_PADDING),
+                            .padding(bottom = FloatingToolBarMetrics.WRAPPER_BOTTOM_PADDING)
+                            // [FEAT-261111-08] The tool status bar, by its own frame.
+                            .floatingObstacle("toolBar"),
                     ) {
                         Column {
                         FloatingToolStatusBar(
@@ -5502,6 +5836,7 @@ fun ChatScreen(
                             // state as in-list pills so both surfaces share
                             // one always-mounted sheet instance.
                             onOpenDetail = { viewModel.openToolDetail(it) },
+                            backdrop = chatBackdrop,
                         )
                         }
                     }
@@ -5541,6 +5876,7 @@ fun ChatScreen(
                     bottomObstructionPx = toolBarHeightPx,
                     additionalObstructionDp = fabStackTopDp,
                     onEditProvider = onEditProviderClick,
+                    backdrop = chatBackdrop,
                 )
 
                 // T261: tool-detail sheet hoisted out of LazyColumn item
@@ -5635,7 +5971,13 @@ fun ChatScreen(
                 // than jumping to the oldest message.
                 if (messages.isNotEmpty() && !isNearBottom.value) {
                     val upBaseBottom = if (lastToolBlocks.isNotEmpty()) 80.dp else 8.dp
-                    androidx.compose.material3.FilledIconButton(
+                    ChatGlassCircleButton(
+                        backdrop = chatBackdrop,
+                        // Matches iOS's `arrow.up.to.line`: an arrow at a top line
+                        // reads as "jump to a top anchor" for the turn-walk, and
+                        // keeps this button distinct from the down chevron.
+                        icon = Icons.Default.VerticalAlignTop,
+                        contentDescription = "Scroll to previous message",
                         onClick = {
                             // [T-android-updown-fab-asymmetry] Arm the same flag a
                             // finger-drag would. The down-button is gated on
@@ -5656,28 +5998,16 @@ fun ChatScreen(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(end = 12.dp + fabEndInset, bottom = upBaseBottom + 46.dp)
-                            .shadow(4.dp, CircleShape)
-                            .size(36.dp),
-                        colors = androidx.compose.material3.IconButtonDefaults.filledIconButtonColors(
-                            containerColor = ChatColors.inputBg,
-                            contentColor = ChatColors.primaryText,
-                        ),
-                    ) {
-                        Icon(
-                            // Matches iOS's `arrow.up.to.line` (AIChatView.swift:2501):
-                            // an arrow pointing at a top line reads as "jump to a top
-                            // anchor" for the turn-walk, and keeps this button visually
-                            // distinct from the down button's plain chevron.
-                            imageVector = Icons.Default.VerticalAlignTop,
-                            contentDescription = "Scroll to previous message",
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
+                            .floatingObstacle("scrollUp"),
+                    )
                 }
 
                 if (userScrolledAway && contentOverflows.value && messages.isNotEmpty()) {
                     val fabBottomPadding = if (lastToolBlocks.isNotEmpty()) 80.dp else 8.dp
-                    androidx.compose.material3.FilledIconButton(
+                    ChatGlassCircleButton(
+                        backdrop = chatBackdrop,
+                        icon = Icons.Default.KeyboardArrowDown,
+                        contentDescription = "Scroll to bottom",
                         onClick = {
                             // [T-android-scroll-fab-down-stuck] Clear the
                             // scrolled-away intent SYNCHRONOUSLY on tap — that
@@ -5708,20 +6038,47 @@ fun ChatScreen(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(end = 12.dp + fabEndInset, bottom = fabBottomPadding)
-                            .shadow(4.dp, CircleShape)
-                            .size(36.dp),
-                        colors = androidx.compose.material3.IconButtonDefaults.filledIconButtonColors(
-                            containerColor = ChatColors.inputBg,
-                            contentColor = ChatColors.primaryText,
-                        ),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.KeyboardArrowDown,
-                            contentDescription = "Scroll to bottom",
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
+                            .floatingObstacle("scrollDown"),
+                    )
                 }
+
+                // [PAR-261101-16] Pending questions in this chat. A browse
+                // action like the up button, so it sets userScrolledAway: the
+                // bottom pin would otherwise snap the list straight back.
+                PendingAskJumpButton(
+                    sessionId = viewModel.currentSessionId,
+                    rows = { flatRowIndexByKey.value },
+                    viewportTop = {
+                        val info = listState.layoutInfo
+                        // [UI-261101-07] A row wholly behind the top bar is off screen.
+                        val belowBar = info.viewportEndOffset - info.afterContentPadding
+                        info.visibleItemsInfo
+                            .filter { it.offset < belowBar }
+                            .mapNotNull { (it.key as? String)?.let(flatRowIndexByKey.value::get) }
+                            .minOrNull() ?: Int.MAX_VALUE
+                    },
+                    onJump = { card ->
+                        val info = listState.layoutInfo
+                        val rows = flatRowIndexByKey.value
+                        val lastFlat = (rows.size - 1).coerceAtLeast(0)
+                        val lead = info.visibleItemsInfo.firstNotNullOfOrNull { item ->
+                            (item.key as? String)?.let(rows::get)?.let { flat -> item.index - (lastFlat - flat) }
+                        } ?: 0
+                        userScrolledAway = true
+                        coroutineScope.launch {
+                            tracedScrollToItem("ASK-JUMP", (lastFlat - card.flat + lead).coerceAtLeast(0), 0)
+                            // Row 0 sits on the bottom edge in a reversed list;
+                            // lift the card clear of the composer and the bar.
+                            runCatching {
+                                listState.scrollBy(-listState.layoutInfo.viewportSize.height / 3f)
+                            }
+                        }
+                    },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 8.dp, end = 12.dp + fabEndInset)
+                        .floatingObstacle("pendingAsk"),
+                )
 
                 // T51 / T185: the "Move to…" capsule was previously rendered
                 // here, on top of the message list. After the user actually
@@ -5733,6 +6090,34 @@ fun ChatScreen(
 
                 // T-chat-title-pill: sticky session title overlay. Sits
                 // above the LazyColumn (top-center), animates in once the
+
+                // [UI-261101-05] The scheduled-task pill floats over the list:
+                // in the top bar slot it added its height to the opaque bar and
+                // took that much from the reading area on every scroll position.
+                // [UI-261108-12] It takes no layout space at all now - the list
+                // reserves nothing for it, so messages pass under the capsule
+                // (opaque, shadowed, so it stays readable) and no blank is left
+                // at the top whether it is shown or not.
+                //
+                // [T-port-sched-pill-visible] The REAL session id, read when the
+                // pill composes. A new chat opens as a "__new__…" draft and gets
+                // its id on the first message, while `sessionId` here stays the
+                // draft id - so the pill matched no task in a chat started fresh.
+                // [PAR-261117-01] With the running sub agents' pill beside it.
+                TopPillRow(
+                    currentSessionId = { viewModel.currentSessionId },
+                    onJumpToRow = { chatSearch.jumpToRow(it) },
+                    rows = { chatSearch.publishedRows() },
+                    modifier = Modifier.align(Alignment.TopCenter).floatingObstacle("scheduledPill"),
+                )
+                // [PAR-261118-01] The first New Chat's tip about the folders (iOS EmptyChatDirectoryTimeline).
+                EmptyChatWorkspaceHint(
+                    sessionId = sessionId,
+                    messagesEmpty = messages.isEmpty(),
+                    chatRepository = chatRepository,
+                    onBrowse = onBrowseChatFiles,
+                    modifier = Modifier.align(Alignment.Center),
+                )
             }
 
             // T-chat-title-pill-edit: reuse SessionEditSheet from the session
@@ -5742,6 +6127,7 @@ fun ChatScreen(
             editingSession?.let { session ->
                 com.openminis.app.ui.sessions.SessionEditSheet(
                     session = session,
+                    loadRecentCategories = { viewModel.recentSessionCategories() },
                     onDismiss = { editingSession = null },
                     onSave = { newTitle, newCategory ->
                         viewModel.updateTitleAndCategory(newTitle, newCategory)
@@ -5779,9 +6165,12 @@ fun ChatScreen(
                     // which is exactly how the first attempt at this fix still
                     // looked broken.
                     .onGloballyPositioned { composerWidthPx = it.size.width }
+                    // [FEAT-261111-08] Floating icons stay above the composer.
+                    .floatingObstacle("composer", FloatingObstacleRegistry.Kind.BOTTOM)
                     .navigationBarsPadding()
                     .padding(horizontal = 12.dp)
-                    .padding(top = 2.dp, bottom = 8.dp),
+                    .padding(top = 2.dp, bottom = 8.dp)
+                    .measureChatComposerInset(composerInset),
             ) {
                 // T13 banner moved INSIDE the LazyColumn so it renders at the
                 // visual end of the message list (mirrors iOS — see the
@@ -5874,9 +6263,7 @@ fun ChatScreen(
                                 .padding(horizontal = 12.dp)
                                 // T240: keep a thin visible border instead of the
                                 // diffuse 8dp halo that bled out past the panel edge.
-                                .shadow(elevation = 3.dp, shape = RoundedCornerShape(10.dp))
-                                .background(ChatColors.inputBg, RoundedCornerShape(10.dp))
-                                .border(0.5.dp, ChatColors.toolBorder, RoundedCornerShape(10.dp)),
+                                .chatPanelSurface(3.dp),
                         ) {
                             androidx.compose.foundation.lazy.LazyColumn(
                                 state = slashListState,
@@ -6065,9 +6452,7 @@ fun ChatScreen(
                                     },
                                 )
                                 .padding(horizontal = 12.dp)
-                                .shadow(elevation = 8.dp, shape = RoundedCornerShape(10.dp))
-                                .background(ChatColors.inputBg, RoundedCornerShape(10.dp))
-                                .border(0.5.dp, ChatColors.toolBorder, RoundedCornerShape(10.dp)),
+                                .chatPanelSurface(8.dp),
                         ) {
                             if (mentionEntries.isEmpty()) {
                                 Row(
@@ -6208,16 +6593,6 @@ fun ChatScreen(
                     }
                 }
 
-                // Input box: iOS-style floating card — no visible border, separated
-                // from the backdrop by a symmetric soft shadow painted by hand
-                // (Android's Modifier.shadow only casts downward).
-                val inputBgArgb = ChatColors.inputBg.toArgb()
-                val shadowPaint = remember(inputBgArgb) {
-                    android.graphics.Paint().apply {
-                        color = inputBgArgb
-                        isAntiAlias = true
-                    }
-                }
                 // T185: Move-to-session capsule mirrors iOS
                 // AIChatView.swift:1816 (.overlay(alignment: .topTrailing))
                 // on the input card. We render it as the first child of the
@@ -6242,6 +6617,16 @@ fun ChatScreen(
                 // coordinate space without disturbing the bar's own layout.
                 Box(modifier = Modifier
                     .fillMaxWidth()
+                    .pointerInput(Unit) {
+                        // [PAR-261101-14] A pull on the voice transcript reaches
+                        // us as nested scroll, which carries no position.
+                        awaitEachGesture {
+                            do {
+                                val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                                event.changes.firstOrNull()?.let { composerTouch[0] = it.position }
+                            } while (event.changes.any { it.pressed })
+                        }
+                    }
                     .pointerInput(Unit) {
                         val slop = viewConfiguration.touchSlop
                         awaitEachGesture {
@@ -6276,8 +6661,13 @@ fun ChatScreen(
                                     // activation to onEnd.
                                     // [T-voice-send-waits-for-asr] Owed voice
                                     // text counts: the swipe finishes it.
-                                    val hasText = viewModel.inputText.value.isNotBlank() ||
-                                        com.openminis.app.ui.chat.voice.VoiceSendGate.owesText()
+                                    // [PAR-261111-03] So does an attachment
+                                    // alone (ComposerSendRules).
+                                    val hasText = ComposerSendRules.hasSendable(
+                                        viewModel.inputText.value,
+                                        viewModel.attachments.value.size,
+                                        com.openminis.app.ui.chat.voice.VoiceSendGate.owesText(),
+                                    )
                                     if (hasText) {
                                         val newProgress = (-totalDy / swipeThresholdPx).coerceIn(0f, 1f)
                                         if (newProgress >= swipeArmFraction && sendSwipeProgress < swipeArmFraction) {
@@ -6296,14 +6686,17 @@ fun ChatScreen(
                                 }
                             }
                             // Drag ended (finger up or pointer cancel).
-                            val hasText = viewModel.inputText.value.isNotBlank() ||
-                                com.openminis.app.ui.chat.voice.VoiceSendGate.owesText()
+                            // [PAR-261111-03] Attachments alone are sendable:
+                            // the swipe sends them instead of opening the keyboard.
+                            val hasText = ComposerSendRules.hasSendable(
+                                viewModel.inputText.value,
+                                viewModel.attachments.value.size,
+                                com.openminis.app.ui.chat.voice.VoiceSendGate.owesText(),
+                            )
                             val swipedUp = claimed && totalDy < 0 &&
                                 kotlin.math.abs(totalDy) > kotlin.math.abs(totalDx)
                             if (swipedUp && hasText) {
-                                val attachmentsCount = viewModel.attachments.value.size
-                                val canSendNow = hasText || attachmentsCount > 0
-                                if (sendSwipeProgress >= swipeArmFraction && canSendNow) {
+                                if (sendSwipeProgress >= swipeArmFraction) {
                                     // T-drag-send-queue: route through the
                                     // shared send-or-enqueue handler so a
                                     // drag-to-send during streaming enqueues
@@ -6321,6 +6714,15 @@ fun ChatScreen(
                                 // doesn't re-trigger anything.
                                 inputFocusRequester.requestFocus()
                                 keyboardController?.show()
+                                sendSwipeProgress = 0f
+                            } else if (ComposerSendRules.dragDismissesKeyboard(
+                                    claimed, totalDx, totalDy, inputFocused, lastPos.y, size.height.toFloat(),
+                                )
+                            ) {
+                                // [PAR-261114-01] Dragged down off the composer
+                                // onto the keyboard: put it away (iOS).
+                                keyboardController?.hide()
+                                focusManager.clearFocus()
                                 sendSwipeProgress = 0f
                             } else {
                                 sendSwipeProgress = 0f
@@ -6349,30 +6751,9 @@ fun ChatScreen(
                                     }
                             } else Modifier,
                         )
-                        .drawBehind {
-                            val radiusPx = 20.dp.toPx()
-                            val canvas = drawContext.canvas.nativeCanvas
-                            // Pass 1: symmetric ambient halo — small blur, low alpha.
-                            shadowPaint.setShadowLayer(
-                                6.dp.toPx(), 0f, 0f,
-                                android.graphics.Color.argb(22, 0, 0, 0),
-                            )
-                            canvas.drawRoundRect(
-                                0f, 0f, size.width, size.height,
-                                radiusPx, radiusPx,
-                                shadowPaint,
-                            )
-                            // Pass 2: soft downward shadow (spot light).
-                            shadowPaint.setShadowLayer(
-                                10.dp.toPx(), 0f, 3.dp.toPx(),
-                                android.graphics.Color.argb(24, 0, 0, 0),
-                            )
-                            canvas.drawRoundRect(
-                                0f, 0f, size.width, size.height,
-                                radiusPx, radiusPx,
-                                shadowPaint,
-                            )
-                        }
+                        // [UI-261101-14] Glass, as iOS's ComposerSurface: no hand-drawn
+                        // shadows, the rim lifts it.
+                        .chatGlass(chatBackdrop, RoundedCornerShape(20.dp), GLASS_COMPOSER)
                         // [T-android-context-usage-hint] Ambient inner glow
                         // along the card's inside edge once the context window
                         // is under pressure. Applied to the composer CARD (not
@@ -6448,7 +6829,7 @@ fun ChatScreen(
                                     0.5.dp,
                                     ChatColors.thumbnailBorder,
                                 ),
-                                modifier = Modifier.clickable { showMoveSheet = true },
+                                modifier = Modifier.clickable { composerMove.openPicker() },
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -6560,9 +6941,9 @@ fun ChatScreen(
                                     // the WebApp "Add to Home Screen" menu —
                                     // disabled while entry point is hidden.
                                     // Re-enable by restoring `if (isHtmlAttachment)`.
-                                    onLongClick = if (false && isHtmlAttachment) {
-                                        { webAppMenuExpanded = true }
-                                    } else null,
+                                    // [FEAT-261116-08] Long press: "Move to..."
+                                    // (the whole draft, not this one file).
+                                    onLongClick = { composerMove.chipMenuFor = attachment.id },
                                     onClick = {
                                         // Mirror iOS InputAttachmentTile
                                         // (AIChatView.swift:3699) which
@@ -6590,8 +6971,8 @@ fun ChatScreen(
                                         } else {
                                             // T162: shares funnel through
                                             // addAttachmentFromStagedShare,
-                                            // which copies the bytes into
-                                            // cacheDir/share_inbound/<uuid>-
+                                            // which moves the file into
+                                            // filesDir/share_inbound/<uuid>-
                                             // <name> and returns a
                                             // Uri.fromFile() URI. Handing
                                             // that file:// URI directly to
@@ -6645,6 +7026,8 @@ fun ChatScreen(
                                         }
                                     },
                                 )
+                                // [FEAT-261116-08] Anchored to this chip.
+                                ComposerMoveChipMenu(composerMove, attachment.id)
                                 // TODO(webapp-hidden): WebApp / "Add to Home
                                 // Screen" entry point temporarily hidden —
                                 // feature not yet validated/complete. Re-enable
@@ -6657,10 +7040,7 @@ fun ChatScreen(
                                         DropdownMenuItem(
                                             text = { Text(stringResource(R.string.webapp_add_to_home)) },
                                             leadingIcon = {
-                                                Icon(
-                                                    Icons.Default.AppShortcut,
-                                                    contentDescription = null,
-                                                )
+                                                MenuItemIcon(MenuSymbols.AppShortcut)
                                             },
                                             onClick = {
                                                 webAppMenuExpanded = false
@@ -6724,6 +7104,28 @@ fun ChatScreen(
                             // focus-driven lifecycle.
                             contextUsageHint = contextUsageHint,
                             onEditProvider = onEditProviderClick,
+                            onPaste = pasteIntoComposer,
+                            onToolPreviewYield = { voiceEditNeedsToolRow = it },
+                            onSendPull = { px ->
+                                val hasText = ComposerSendRules.hasSendable(
+                                    viewModel.inputText.value,
+                                    viewModel.attachments.value.size,
+                                    com.openminis.app.ui.chat.voice.VoiceSendGate.owesText(),
+                                )
+                                val progress = if (hasText) (px / swipeThresholdPx).coerceIn(0f, 1f) else 0f
+                                if (progress >= swipeArmFraction && sendSwipeProgress < swipeArmFraction) {
+                                    swipeHaptics.performHapticFeedback(
+                                        androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress,
+                                    )
+                                }
+                                sendSwipeProgress = progress
+                                sendSwipeLocation = composerTouch[0]
+                            },
+                            onSendPullEnd = {
+                                val armed = sendSwipeProgress >= swipeArmFraction
+                                sendSwipeProgress = 0f
+                                if (armed) performSendOrEnqueue(viewModel.inputText.value)
+                            },
                         )
                     } else if (recIsRecording) {
                         val levels by com.openminis.app.speech.SpeechRecognitionManager
@@ -6852,9 +7254,16 @@ fun ChatScreen(
                         LaunchedEffect(imeVisible) {
                             if (imeVisible) onComposerVisit(usageLifecycle.onImeShown())
                         }
+                        // [FEAT-261105-14] Typed text takes each paragraph's own
+                        // direction and aligns to its start (Arabic right,
+                        // others left); an empty field follows the app language,
+                        // so an ar/fa caret starts on the right.
+                        val composerAppRtl = com.openminis.app.i18n.appLanguageIsRtl()
                         val mergedTextStyle = MaterialTheme.typography.bodyMedium.copy(
                             fontSize = 16.5.sp * chatInputFontScale,
                             color = MaterialTheme.colorScheme.onSurface,
+                            textDirection = com.openminis.app.i18n.ContentDirection.fieldDirection(composerAppRtl),
+                            textAlign = TextAlign.Start,
                         )
                         // [T-android-enter-to-send-broken] Live read of the
                         // "Return key sends" preference. Bound here (not
@@ -6913,6 +7322,9 @@ fun ChatScreen(
                             }
                             true
                         }
+                        // [FIX-261122-01] (#601) The keyboard is told, when it attaches,
+                        // whether the first letter should be a capital; see WithInitialCapsMode.
+                        WithInitialCapsMode {
                         BasicTextField(
                             value = inputFieldValue,
                             onValueChange = { tfv ->
@@ -7026,17 +7438,7 @@ fun ChatScreen(
                                 val value = foldLongPasteIfNeeded(
                                     old = inputFieldValue,
                                     new = tfv,
-                                    stash = { pasted ->
-                                        if (pasted.length > PASTE_AS_FILE_THRESHOLD) {
-                                            if (viewModel.stashPastedTextAsFile(pasted) != null) {
-                                                ""
-                                            } else {
-                                                viewModel.stashPastedText(pasted)
-                                            }
-                                        } else {
-                                            viewModel.stashPastedText(pasted)
-                                        }
-                                    },
+                                    stash = stashPaste,
                                 )
                                 inputFieldValue = value
                                 if (inputText != value.text) {
@@ -7055,6 +7457,9 @@ fun ChatScreen(
                                 )
                             },
                             modifier = Modifier
+                                // [FEAT-261116-08] "Move to..." in the input's
+                                // long-press menu, after the system's items.
+                                .composerMoveMenuItem(composerMove)
                                 .fillMaxWidth()
                                 .heightIn(min = 25.dp)
                                 .focusRequester(inputFocusRequester)
@@ -7184,13 +7589,40 @@ fun ChatScreen(
                                     // [T-android-enter-to-send-broken] Hardware-
                                     // keyboard path. Soft IME route goes through
                                     // KeyboardActions.onSend below.
-                                    if (event.type == KeyEventType.KeyDown &&
-                                        event.key == Key.Enter &&
-                                        !event.isShiftPressed &&
-                                        sendOnEnter
-                                    ) {
-                                        performEnterSend()
-                                    } else false
+                                    // [FIX-261123-02] Modifiers follow the
+                                    // setting like Windows: in Newline mode
+                                    // Ctrl/Meta+Enter sends, in Send mode it
+                                    // inserts a newline (ComposerReturnKey.kt).
+                                    if (event.type != KeyEventType.KeyDown ||
+                                        (event.key != Key.Enter && event.key != Key.NumPadEnter)
+                                    ) return@onKeyEvent false
+                                    when (composerReturnAction(
+                                        sendsOnReturn = sendOnEnter,
+                                        shift = event.isShiftPressed,
+                                        ctrl = event.isCtrlPressed,
+                                        meta = event.isMetaPressed,
+                                        alt = event.isAltPressed,
+                                        composing = inputFieldValue.composition != null,
+                                    )) {
+                                        ComposerReturnAction.SEND -> performEnterSend()
+                                        // Newline mode, Enter / Shift / Alt: the
+                                        // field's own newline, as before.
+                                        ComposerReturnAction.NEWLINE -> if (!sendOnEnter &&
+                                            !event.isCtrlPressed && !event.isMetaPressed
+                                        ) {
+                                            false
+                                        } else {
+                                            // Inserted here so the Send-mode
+                                            // single-'\n' detector in
+                                            // onValueChange does not turn it
+                                            // into a send.
+                                            val next = inputFieldValue.withInsertedNewline()
+                                            inputFieldValue = next
+                                            viewModel.setInputText(next.text)
+                                            true
+                                        }
+                                        ComposerReturnAction.PASS_THROUGH -> false
+                                    }
                                 },
                             textStyle = mergedTextStyle,
                             cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
@@ -7204,7 +7636,18 @@ fun ChatScreen(
                             // Default, Gboard / Sogou / MIUI etc. never
                             // routed Enter through onKeyEvent so the
                             // preference appeared inert.
+                            // [FIX-261122-01] (OpenMinis/OpenMinis#601) Ask
+                            // the keyboard to capitalise the first letter
+                            // of a sentence, as every other chat app's
+                            // message field does. Compose's default is
+                            // None, and this field never set it, so no
+                            // keyboard (Gboard, Samsung, ...) capitalised
+                            // anything here. Sentences only shifts a
+                            // letter typed at the start of the text or
+                            // after ". " / "? " / "! "; a draft that
+                            // starts with "/" or "@" is not touched.
                             keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.Sentences,
                                 imeAction = if (sendOnEnter) ImeAction.Send else ImeAction.Default,
                             ),
                             keyboardActions = KeyboardActions(
@@ -7255,12 +7698,19 @@ fun ChatScreen(
                                         // page turn cross-fades. Usage entries
                                         // of the focus rotation draw the same
                                         // way, from the latest figures.
+                                        // [FEAT-261105-14] Under ar/fa the placeholder sits on
+                                        // the right, where the caret of the empty field is.
                                         Crossfade(
                                             targetState = shownHint?.let { -1 - (it.generation * 2 + usagePage) }
                                                 ?: placeholderIndex,
                                             animationSpec = tween(durationMillis = fadeMs),
                                             label = "composerPlaceholder",
+                                            modifier = if (composerAppRtl) Modifier.fillMaxWidth() else Modifier,
                                         ) { key ->
+                                            Box(
+                                                modifier = if (composerAppRtl) Modifier.fillMaxWidth() else Modifier,
+                                                contentAlignment = if (composerAppRtl) Alignment.TopEnd else Alignment.TopStart,
+                                            ) {
                                             val poolPage = ComposerPlaceholderPool.usagePage(key, contextUsageHint)
                                             if (key < 0 && shownHint != null) {
                                                 UsageHintPageText(
@@ -7288,6 +7738,7 @@ fun ChatScreen(
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
                                                 )
+                                            }
                                             }
                                         }
                                     },
@@ -7318,6 +7769,7 @@ fun ChatScreen(
                                 )
                             },
                         )
+                        }
                     }
 
                     // Button row below text field (iOS layout: + / ... mic send)
@@ -7349,7 +7801,7 @@ fun ChatScreen(
                                 // iOS parity: Take Photo / Choose Photos & Videos / Add File
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.chat_attach_take_photo)) },
-                                    leadingIcon = { Icon(Icons.Default.CameraAlt, contentDescription = null) },
+                                    leadingIcon = { MenuItemIcon(MenuSymbols.CameraAlt) },
                                     onClick = {
                                         showAttachMenu = false
                                         val granted = ContextCompat.checkSelfPermission(
@@ -7365,7 +7817,7 @@ fun ChatScreen(
                                 )
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.chat_attach_choose_photos_videos)) },
-                                    leadingIcon = { Icon(Icons.Default.PhotoLibrary, contentDescription = null) },
+                                    leadingIcon = { MenuItemIcon(MenuSymbols.PhotoLibrary) },
                                     onClick = {
                                         showAttachMenu = false
                                         mediaPickerLauncher.safeLaunchPicker(
@@ -7379,7 +7831,7 @@ fun ChatScreen(
                                 )
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.chat_attach_add_file)) },
-                                    leadingIcon = { Icon(Icons.Default.Description, contentDescription = null) },
+                                    leadingIcon = { MenuItemIcon(MenuSymbols.Description) },
                                     onClick = {
                                         showAttachMenu = false
                                         // OpenMultipleDocuments takes a mime-
@@ -7567,20 +8019,11 @@ fun ChatScreen(
                             val ttsMuted by com.openminis.app.speech.VoiceOutputState
                                 .isMuted.collectAsState()
                             val readReplies = ttsEnabled && !ttsMuted
-                            // [T-android-provider-tts-readaloud] Routes each
-                            // utterance through the resolved Voice Output
-                            // selection (provider TTS, system engine as
-                            // fallback) instead of always using the on-device
-                            // engine, and sanitizes Markdown before speaking.
-                            val replyTts = remember {
-                                com.openminis.app.speech.ReadAloudPlayer(context)
-                            }
-                            // The previous bare TextToSpeechManager() was never
-                            // shut down, leaking an engine binding on every
-                            // entry into the voice panel.
-                            DisposableEffect(replyTts) {
-                                onDispose { replyTts.shutdown() }
-                            }
+                            // [FIX-261104-15] The pill only switches "Read
+                            // replies"; the reading itself runs in the view
+                            // model (startReplyReadAloud), so it works with
+                            // the panel closed and is not shut down when the
+                            // panel goes away.
                             // [T-android-read-replies-pill-metrics] Sizing mirrors
                             // iOS readAloudToolbarToggle: 10/6 padding around a
                             // 5pt-spaced icon+label, on a capsule that HUGS its
@@ -7657,158 +8100,6 @@ fun ChatScreen(
                                     color = if (ttsEnabled) MaterialTheme.colorScheme.primary else ChatColors.secondaryText,
                                 )
                             }
-                            // [T-android-streaming-readaloud] Speak the reply AS
-                            // IT STREAMS. Previously this waited for isStreaming
-                            // to flip false and then spoke the whole finished
-                            // message, so the user heard nothing until
-                            // generation completed — while the sentence-splitting
-                            // machinery built for exactly this sat uncalled.
-                            //
-                            // Now each new chunk of the in-flight assistant
-                            // message is fed to the player, which emits complete
-                            // sentences immediately and flushes the tail at
-                            // stream end (mirrors iOS feedDynamicTTS).
-                            //
-                            // `spokenUpTo` tracks how much of the current
-                            // message has been handed over, so a recomposition
-                            // mid-stream doesn't re-speak the prefix. It resets
-                            // whenever the target message identity changes.
-                            val lastAssistant = messages.lastOrNull { it.role == "assistant" }
-                            val lastAssistantId = lastAssistant?.id
-                            var spokenUpTo by remember(lastAssistantId) { mutableStateOf(0) }
-                            // [T-android-readreplies-sidechannel] Feed the TTS
-                            // from the STREAMING SIDE-CHANNEL, not the messages
-                            // list. The previous effect keyed on
-                            // `lastAssistant?.content` — but under
-                            // T-streaming-side-channel the canonical list stays
-                            // STATIC during a turn (per-token text rides
-                            // streamingById; messages is only rewritten at turn
-                            // end). So the effect fired exactly twice per turn:
-                            //  1. Turn start (empty placeholder): fell through
-                            //     the guard, marked lastSpokenAssistantKey, had
-                            //     no text to feed — spokenUpTo stayed 0.
-                            //  2. Turn end (final content lands): spokenUpTo was
-                            //     still 0, and the key it now compared against
-                            //     was the one IT marked in step 1 —
-                            //     alreadySeen=true, whole message suppressed.
-                            // Net effect: TTS engines bound and initialized on
-                            // every panel entry and speak() was never called
-                            // once — minis-2026-08-16.log has 5 "suppressed"
-                            // lines, 0 "feeding" lines, which is exactly the
-                            // reported "朗读回复开了但没有任何声音". The
-                            // self-poisoning also explains the paradoxical
-                            // `alreadySeen=true streaming=true` entries.
-                            //
-                            // Keys are (id, toggle) ONLY — the effect survives
-                            // the whole turn and collects live deltas inside,
-                            // so the history guard runs once per message
-                            // identity and can no longer poison itself.
-                            LaunchedEffect(lastAssistantId, readReplies) {
-                                if (!readReplies || lastAssistantId == null) return@LaunchedEffect
-                                val key = lastAssistantId.hashCode()
-                                val alreadySeen = com.openminis.app.ui.chat.voice.VoiceModePrefs
-                                    .lastSpokenAssistantKey == key
-                                val liveAtEntry =
-                                    viewModel.streamingById.value.containsKey(lastAssistantId)
-                                // History on entry must not be read aloud: only
-                                // a message that is live right now (or mid-turn
-                                // awaiting its first token) is followed.
-                                if (alreadySeen || (!viewModel.isStreaming.value && !liveAtEntry)) {
-                                    android.util.Log.i(
-                                        "ReadReplies",
-                                        "suppressed: alreadySeen=$alreadySeen " +
-                                            "streamingNow=${viewModel.isStreaming.value} " +
-                                            "(history is never spoken)",
-                                    )
-                                    com.openminis.app.ui.chat.voice.VoiceModePrefs
-                                        .lastSpokenAssistantKey = key
-                                    return@LaunchedEffect
-                                }
-                                com.openminis.app.ui.chat.voice.VoiceModePrefs
-                                    .lastSpokenAssistantKey = key
-                                // [T-android-tts-scope-align] New reply → stop
-                                // the PREVIOUS reply's still-playing speech and
-                                // drop its queue, exactly once per followed
-                                // message. iOS does this on the first text delta
-                                // of a turn (hasClearedTTSForCurrentTurn +
-                                // stopSpeechForThisSession); without it the old
-                                // reply keeps talking and the new one queues
-                                // BEHIND it, minutes late on long replies.
-                                replyTts.stop()
-                                // [T-android-tts-scope-align] Tool-boundary
-                                // flush, from iOS's toolCallStart handler: text
-                                // that streamed just before a tool call and
-                                // never met a terminator must speak BEFORE the
-                                // tool runs, not sit buffered until stream end.
-                                var lastToolCount = 0
-                                kotlinx.coroutines.flow.combine(
-                                    viewModel.streamingById,
-                                    viewModel.isStreaming,
-                                ) { stream, streamingNow ->
-                                    Triple(
-                                        stream[lastAssistantId]?.content,
-                                        streamingNow,
-                                        stream[lastAssistantId]?.toolBlocks ?: emptyList(),
-                                    )
-                                }.collect { (live, streamingNow, toolBlocks) ->
-                                    val toolCount = toolBlocks.size
-                                    if (toolCount > lastToolCount) {
-                                        // Flush first so the half-sentence that
-                                        // preceded the tool call is spoken
-                                        // BEFORE the announcement, not after it.
-                                        replyTts.flush()
-                                        // [T-android-tts-tool-announce] Announce
-                                        // each newly-started tool, mirroring iOS
-                                        // (makeToolSpeech + speakQueued). Without
-                                        // this a listener hears the narration stop
-                                        // dead for however long the tool runs,
-                                        // with no cue as to why — the screen shows
-                                        // a pill, but the whole point of read-aloud
-                                        // is not having to look.
-                                        //
-                                        // Queued, never speak(): that would stop
-                                        // playback and cut off the sentence just
-                                        // flushed above.
-                                        for (i in lastToolCount until toolCount) {
-                                            val b = toolBlocks.getOrNull(i) ?: continue
-                                            replyTts.speakQueued(
-                                                com.openminis.app.speech.ToolSpeech.announcement(
-                                                    name = b.toolName,
-                                                    argsJson = b.toolArgs,
-                                                    title = b.toolTitle.takeIf { it.isNotBlank() },
-                                                )
-                                            )
-                                        }
-                                        lastToolCount = toolCount
-                                    }
-                                    // Turn end drains the side-channel AFTER
-                                    // publishing the final list — fall back to
-                                    // the canonical message so the tail past the
-                                    // last delta still gets spoken.
-                                    val text = live
-                                        ?: viewModel.messages.value
-                                            .lastOrNull { it.id == lastAssistantId }?.content
-                                        ?: return@collect
-                                    if (text.length > spokenUpTo) {
-                                        // [T-android-tts-diag] Kept: a field log
-                                        // must show WHY nothing spoke (or that
-                                        // feeding did happen and the fault is
-                                        // further down, in the player/engine).
-                                        android.util.Log.i(
-                                            "ReadReplies",
-                                            "feeding tts +${text.length - spokenUpTo} chars " +
-                                                "(total=${text.length}) live=${live != null} " +
-                                                "streaming=$streamingNow",
-                                        )
-                                        replyTts.appendText(text.substring(spokenUpTo))
-                                        spokenUpTo = text.length
-                                    }
-                                    // Stream over and side-channel drained —
-                                    // flush the trailing fragment that never got
-                                    // a sentence terminator.
-                                    if (!streamingNow && live == null) replyTts.flush()
-                                }
-                            }
                             // [T-android-read-replies-pill-metrics] Balancing
                             // spacer. There is a weight(1f) spacer BEFORE the
                             // pill but the trailing side only had a fixed 8dp,
@@ -7862,7 +8153,6 @@ fun ChatScreen(
                         // valid message — mirrors iOS where !attachments.isEmpty
                         // satisfies the composer's send guard. Without this an
                         // image-only "look at this" send is impossible.
-                        val hasText = inputText.isNotBlank()
                         // [T-voice-send-waits-for-asr] Voice mode has captured
                         // speech that is not text yet. Send must be tappable
                         // then — tapping it is how the user says "I'm done" —
@@ -7871,7 +8161,7 @@ fun ChatScreen(
                         val voiceOwesText = com.openminis.app.ui.chat.voice.VoiceModePrefs.isVoiceActive &&
                             (sttState != com.openminis.app.speech.RecognitionState.IDLE ||
                                 com.openminis.app.ui.chat.voice.VoiceSendGate.isFinishingForSend)
-                        val hasContent = hasText || attachments.isNotEmpty() || voiceOwesText
+                        val hasContent = ComposerSendRules.hasSendable(inputText, attachments.size, voiceOwesText)
                         // [T-android-showstop-subagent] "Is this conversation
                         // working" is not "is this VM streaming". Once the
                         // parent delegates, it stops streaming and waits for the
@@ -7886,14 +8176,15 @@ fun ChatScreen(
                         // starts or ends, so the button would appear late and
                         // linger after everything stopped.
                         //
-                        // [T-scheduled-active-session-android] Now the tracker's
-                        // one "processing" set - own loop, sub agents, or a
-                        // scheduled task of this chat still due - the same set
-                        // the list spinner and keep-alive follow.
-                        val processingSessions by com.openminis.app.service.SessionActivityTracker
-                            .processingSessions.collectAsState()
+                        // [FIX-261124-06] The list spinner's set: own loop, sub
+                        // agents, or a scheduled fire being run. A chat only
+                        // waiting for its scheduled task shows no Stop (as on
+                        // Windows); its task is paused or cancelled from the
+                        // scheduled-task card at the top of the chat.
+                        val spinningSessions by com.openminis.app.service.SessionActivityTracker
+                            .spinningSessions.collectAsState()
                         val sessionBusy = isStreaming ||
-                            viewModel.currentSessionId in processingSessions
+                            viewModel.currentSessionId in spinningSessions
                         val showStop = sessionBusy && !hasContent
                         if (showStop) {
                             // [T-scheduled-active-session-android] Stop also turns
@@ -7909,13 +8200,16 @@ fun ChatScreen(
                             // was opened for, so its Stop never ends the next.
                             var confirmStop by remember { mutableStateOf(false) }
                             var confirmStopTurn by remember { mutableStateOf<Long?>(null) }
+                            // [FIX-261108-12] The whole-wait set, as the
+                            // processing set above reads it.
                             val scheduledOnly = !isStreaming &&
                                 viewModel.currentSessionId in
-                                com.openminis.app.service.SessionActivityTracker.scheduledSessions.collectAsState().value
+                                com.openminis.app.service.SessionActivityTracker.waitingSessions.collectAsState().value
                             // [T-stop-mode-longpress] Tap stops (or asks first);
                             // long-press picks Stop Immediately / Confirm Before
                             // Stopping, like the Send button's Return-key chooser.
                             ComposerStopButton(
+                                lockedUntil = viewModel.stopTapLockedUntil.collectAsState().value,
                                 contentDescription = if (scheduledOnly) {
                                     stringResource(R.string.chat_stop_scheduled_tasks)
                                 } else {
@@ -8046,29 +8340,11 @@ fun ChatScreen(
                 )
             } // end swipe-to-send Box wrapping the composer Column
 
-            if (showMoveSheet) {
-                MoveToSessionSheet(
-                    currentSessionId = sessionId,
-                    chatRepository = chatRepository,
-                    onDismiss = { showMoveSheet = false },
-                    onSelect = { targetId ->
-                        ChatViewModelStore.stashPendingTransfer(
-                            ChatViewModelStore.PendingTransfer(
-                                inputText = inputText,
-                                attachments = viewModel.attachments.value,
-                                // [T-android-moveto-stash-binding] Bind the stash to
-                                // the chosen target so no other session can drain it.
-                                targetId = targetId,
-                            ),
-                        )
-                        viewModel.setInputText("")
-                        viewModel.clearAttachments()
-                        viewModel.clearShareInjectedFlag()
-                        showMoveSheet = false
-                        onMoveToSession(targetId)
-                    },
-                )
-            }
+            // [FEAT-261116-08] The chat picker, the Append / Replace / Cancel
+            // question and the "Moved to ..." bar with Undo. The share
+            // capsule, the input's long-press menu and an attachment's
+            // long-press menu all open the same picker.
+            ComposerMoveUi(composerMove, sessionId, chatRepository)
 
             // Pre-send context gate (iOS "Context Near Capacity" alert).
             // Raised when the compact threshold is crossed and auto-compact is
@@ -8227,21 +8503,8 @@ fun ChatScreen(
                 )
             }
         }
-        // Top gradient fade: messages fade into the Scaffold background.
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .height(6.dp)
-                .background(
-                    androidx.compose.ui.graphics.Brush.verticalGradient(
-                        colors = listOf(
-                            ChatColors.background,
-                            ChatColors.background.copy(alpha = 0f),
-                        ),
-                    )
-                )
-        )
+        // [FEAT-261111-08] The chat's floating icons, above everything in this pane.
+        FloatingIconLayer(chatBackdrop)
         }
     }
 
@@ -8333,6 +8596,11 @@ fun ChatScreen(
         }
         fun entryById(entryId: String): ModelEntry? =
             config.modelEntries.firstOrNull { it.id == entryId }
+        // [FEAT-261125-40] Recent manual picks, resolved against the current
+        // config (gone / hidden / switched-off models are skipped).
+        val recentStore = com.openminis.app.data.RecentModelsStore.get(androidx.compose.ui.platform.LocalContext.current)
+        val recentKeys by recentStore.keys.collectAsState()
+        val recentEntries = remember(recentKeys, config) { com.openminis.app.data.RecentModels.resolve(recentKeys, config) }
 
         ModelPickerSheet(
             groups = availableGroups,
@@ -8382,9 +8650,12 @@ fun ChatScreen(
                     )
                 } else {
                     viewModel.selectEntry(entryId)
+                    // [FEAT-261125-40] A tap in the picker: the only place a pick is recorded.
+                    entry?.let(recentStore::recordManual)
                     showModelPicker = false
                 }
             },
+            recentEntries = recentEntries,
             onDismiss = { showModelPicker = false },
             // [T-android-modelpicker-group-edit] Close the picker first, then
             // navigate — pushing the management screen on top of an open bottom
@@ -8418,7 +8689,11 @@ fun ChatScreen(
                         is PendingNonTextSelection.Group -> viewModel.selectGroup(sel.groupId)
                         is PendingNonTextSelection.GroupEntry ->
                             viewModel.selectGroupEntry(sel.groupId, sel.entryId)
-                        is PendingNonTextSelection.Entry -> viewModel.selectEntry(sel.entryId)
+                        is PendingNonTextSelection.Entry -> {
+                            viewModel.selectEntry(sel.entryId)
+                            // [FEAT-261125-40] Confirmed in the picker: still a manual pick.
+                            entryById(sel.entryId)?.let(recentStore::recordManual)
+                        }
                     }
                     pendingNonTextSelection = null
                     showModelPicker = false
@@ -8435,6 +8710,8 @@ fun ChatScreen(
         com.openminis.app.ui.components.UrlPreviewSheet(
             url = url,
             onDismiss = { previewUrl = null },
+            // [FEAT-261111-08] Float: the page goes to its icon, same WebView.
+            onFloat = com.openminis.app.ui.floating.FloatingEntry.webFloater,
         )
     }
 
@@ -8448,6 +8725,20 @@ fun ChatScreen(
             htmlPreviewFallbackTitle = ""
             htmlPreviewFullscreen = false
         }
+        // [FEAT-261111-08] Float hands the holder to the floating item (no
+        // destroy): the icon reopens this form on the same page.
+        val onFloatHtml: (() -> Unit)? = if (com.openminis.app.ui.floating.FloatingEntry.canFloat) {
+            {
+                if (com.openminis.app.ui.floating.FloatingEntry.floatWeb(
+                        holder, isHtml = true, fullscreen = htmlPreviewFullscreen, title = htmlPreviewFallbackTitle,
+                    )
+                ) {
+                    htmlPreviewHolder = null
+                    htmlPreviewFallbackTitle = ""
+                    htmlPreviewFullscreen = false
+                }
+            }
+        } else null
         if (htmlPreviewFullscreen) {
             com.openminis.app.ui.preview.WebPreviewFullscreenScreen(
                 holder = holder,
@@ -8457,6 +8748,7 @@ fun ChatScreen(
                     htmlPreviewFullscreen = false
                 },
                 onDismiss = onFullDismiss,
+                onFloat = onFloatHtml,
             )
         } else {
             com.openminis.app.ui.preview.WebPreviewBottomSheet(
@@ -8468,6 +8760,7 @@ fun ChatScreen(
                     htmlPreviewFullscreen = true
                 },
                 onDismiss = onFullDismiss,
+                onFloat = onFloatHtml,
             )
         }
     }
@@ -8489,6 +8782,9 @@ fun ChatScreen(
             items = items,
             startIndex = startIdx,
             onDismiss = { previewImageGallery = null },
+            onFloat = if (com.openminis.app.ui.floating.FloatingEntry.canFloat) {
+                { page -> if (com.openminis.app.ui.floating.FloatingEntry.floatImages(items, page)) previewImageGallery = null }
+            } else null,
         )
     }
 
@@ -8497,11 +8793,17 @@ fun ChatScreen(
     // ![](minis://...) syntax so behaviour is consistent regardless of how
     // the LLM emitted the reference.
     previewVideoFile?.let { file ->
-        com.openminis.app.ui.media.MinisFullscreenVideoPlayer(
+        // [FEAT-261111-08] On a shared player when it may float (same player in
+        // its icon, no reload); the old player when floating is off.
+        com.openminis.app.ui.floating.ChatVideoPreview(
             file = file,
+            sessionId = sessionId,
             onDismiss = { previewVideoFile = null },
         )
     }
+
+    // [FEAT-261111-08] A floating item's original preview, reopened from its icon.
+    com.openminis.app.ui.floating.FloatingPreviewHost()
 
     // T-pwa-2: Add-to-Home-Screen sheet, hosted at screen level so it can
     // outlive the chip that triggered it (the chip Box may scroll out of
@@ -8758,3 +9060,16 @@ private fun SpeedTierNavBadge(tier: com.openminis.app.data.SpeedTier, textSize: 
  */
 internal fun hasMovableShareContent(inputText: String, attachmentCount: Int): Boolean =
     inputText.isNotBlank() || attachmentCount > 0
+
+/**
+ * [FEAT-261121-05] The Retry of [blockId]'s row, when that row is the failed
+ * compaction's notice still offering it.
+ */
+@Composable
+private fun compactRetryAction(viewModel: ChatViewModel, blockId: String): CompactRetryAction? {
+    val offer by viewModel.compactRetryOffer.collectAsState()
+    if (offer?.noticeId != blockId) return null
+    val compacting by viewModel.isCompacting.collectAsState()
+    val streaming by viewModel.isStreaming.collectAsState()
+    return CompactRetryAction(busy = compacting, enabled = !compacting && !streaming, onClick = { viewModel.retryFailedCompact() })
+}

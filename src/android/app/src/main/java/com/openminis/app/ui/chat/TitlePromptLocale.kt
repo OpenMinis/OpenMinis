@@ -17,6 +17,20 @@ internal const val TITLE_GEN_SYSTEM_PROMPT: String =
     "You generate concise titles for conversations. You MUST respond with a single valid JSON object: {\"title\": \"...\", \"category\": \"...\"}. No other text."
 
 /**
+ * [FEAT-261113-06] The fixed head of the title-generation user prompt, shared
+ * by the auto path and the Regenerate path: what to produce, then one line
+ * per session icon and the pairs that get mixed up
+ * (SessionCategoryCatalog.promptSection, the iOS text). It never changes
+ * between requests, so it stays in the prompt's stable prefix.
+ */
+internal object TitlePrompt {
+    val HEAD: String =
+        "Based on the following conversation, generate a short title (max 6 words) that captures the topic. " +
+            "Also pick the one task category that fits it best.\n\n" +
+            com.openminis.app.data.SessionCategoryCatalog.promptSection + "\n\n"
+}
+
+/**
  * Build the bilingual language directive appended to the title-generation
  * user prompt so the model produces a title in the user's UI language even
  * when the conversation contents are in another language.

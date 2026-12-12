@@ -1,0 +1,20 @@
+/* Info.plist permission strings — Magyar */
+
+"NSLocationWhenInUseUsageDescription" = "A Minis akkor használja a helyzetedet, amikor egy feladatnak szüksége van rá, például az időjárás lekérdezéséhez, közeli helyek kereséséhez vagy útvonaltervezéshez. A helyzetedet csak az adott beszélgetéshez választott MI-szolgáltatónak küldjük el.";
+"NSLocationAlwaysAndWhenInUseUsageDescription" = "Engedélyezd, hogy a Minis használja a helyzetedet, amíg a feladatok a háttérben futnak, például olyan ütemezett feladatoknál, amelyekhez a jelenlegi helyzetedre van szükség, mint egy időjárás-emlékeztető. A helyzetedet csak az általad választott MI-szolgáltatónak küldjük el.";
+"NSCalendarsUsageDescription" = "A Minis a naptárhoz való hozzáféréssel lehetővé teszi, hogy az MI-ügynök a nevedben lekérdezze a napirendedet, ellenőrizze, mikor vagy szabad, és eseményeket hozzon létre.";
+"NSCalendarsFullAccessUsageDescription" = "A Minis a naptárhoz való hozzáféréssel lehetővé teszi, hogy az MI-ügynök a nevedben lekérdezze a napirendedet, ellenőrizze, mikor vagy szabad, és eseményeket hozzon létre.";
+"NSRemindersUsageDescription" = "A Minis az emlékeztetőkhöz való hozzáféréssel lehetővé teszi, hogy az MI-ügynök a nevedben lekérdezzen és létrehozzon emlékeztetőket.";
+"NSRemindersFullAccessUsageDescription" = "A Minis az emlékeztetőkhöz való hozzáféréssel lehetővé teszi, hogy az MI-ügynök a nevedben lekérdezzen és létrehozzon emlékeztetőket.";
+"NSCameraUsageDescription" = "A Minisnek hozzá kell férnie a kamerához, hogy fotókat készíthess az MI-beszélgetésekhez.";
+"NSPhotoLibraryUsageDescription" = "A Minisnek hozzá kell férnie a fotókönyvtárhoz, hogy képeket csatolhass az MI-beszélgetésekhez.";
+"NSPhotoLibraryAddUsageDescription" = "A Minisnek engedélyre van szüksége, hogy videókat és képeket mentsen a fotókönyvtáradba.";
+"NSHealthShareUsageDescription" = "A Minis a HealthKit-hozzáféréssel lehetővé teszi, hogy az MI-ügynök a nevedben beolvassa az egészségügyi adataidat, például a lépésszámot, a pulzust, az alvást és az edzéseket.";
+"NSHealthUpdateUsageDescription" = "A Minis a HealthKit írási hozzáféréssel lehetővé teszi, hogy az MI-ügynök a nevedben egészségügyi adatokat rögzítsen, például a lépésszámot, a testsúlyt és a vízfogyasztást.";
+"NSContactsUsageDescription" = "A Minis a kontaktokhoz való hozzáféréssel lehetővé teszi, hogy az MI-ügynök a nevedben keressen a kontaktjaid között, megtekintse és kezelje őket.";
+"NSAppleMusicUsageDescription" = "A Minis a médiakönyvtárhoz való hozzáféréssel lehetővé teszi, hogy az MI-ügynök a nevedben keressen a zenekönyvtáradban és vezérelje a lejátszást.";
+"NSMicrophoneUsageDescription" = "A Minisnek hozzá kell férnie a mikrofonhoz a csevegésben használható hangbevitelhez (beszédből szöveg).";
+"NSSpeechRecognitionUsageDescription" = "A Minis beszédfelismeréssel alakítja át a hangodat szöveges üzenetekké.";
+"NSHomeKitUsageDescription" = "A Minis a HomeKit-hozzáféréssel lehetővé teszi, hogy az MI-ügynök a nevedben lekérdezze és vezérelje az okosotthon-kiegészítőidet.";
+"NSAlarmKitUsageDescription" = "A Minis az AlarmKitet arra használja, hogy az MI-ügynök a nevedben ébresztőket és időzítőket állítson be.";
+"NSLocalNetworkUsageDescription" = "A virtuális gépnek hálózati hozzáférésre van szüksége a SLIRP-hálózatkezeléshez.";

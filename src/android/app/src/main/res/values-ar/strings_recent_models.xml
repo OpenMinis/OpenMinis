@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="model_picker_recent_section">المستخدمة مؤخرًا</string>
+    <string name="model_picker_recent_show_more">عرض %d أخرى</string>
+    <string name="model_picker_recent_show_less">عرض أقل</string>
+</resources>

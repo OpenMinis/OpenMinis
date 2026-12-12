@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="add_to_chat_input">كىرگۈزۈش رامكىسىغا قوشۇش</string>
+    <string name="add_to_chat_input_short">پاراڭغا قوشۇش</string>
+    <string name="add_to_chat_input_already">كىرگۈزۈش رامكىسىدا بار</string>
+    <string name="add_to_chat_input_missing">بۇ ھۆججەت ئەمدى مەۋجۇت ئەمەس</string>
+    <string name="add_to_chat_input_failed">ھۆججەتنى كىرگۈزۈش رامكىسىغا قوشقىلى بولمىدى</string>
+    <string name="add_to_chat_input_added">كىرگۈزۈش رامكىسىغا قوشۇلدى</string>
+</resources>

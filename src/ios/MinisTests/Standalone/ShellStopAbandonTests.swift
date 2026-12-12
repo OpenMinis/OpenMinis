@@ -39,7 +39,9 @@ print("▶️  1. Stop abandons a command that does not exit")
 check("every running command registers an abandon handle; completion and timeout unregister it",
       coord.contains("Self.registerAbandon(myId, sessionId: sessionId, ownerId: ownerId, abandon)")
       && coord.contains("guard claimResume() else { return }\n                timeoutWork?.cancel()\n                Self.unregisterAbandon(myId)")
-      && coord.components(separatedBy: "Self.unregisterAbandon(myId)").count - 1 == 3)
+      // [T-shell-spawn-stall-stop] completion, timeout, abandon, and the
+      // spawn-failure path (which now also has a timeout armed to cancel).
+      && coord.components(separatedBy: "Self.unregisterAbandon(myId)").count - 1 == 4)
 check("abandon resumes exactly once (claimResume), with the partial output and why it stopped",
       coord.contains("func abandon() {\n                guard claimResume() else { return }")
       && coord.contains("[Stopped by user. The command did not exit within")
@@ -55,7 +57,10 @@ check("abandon scoping follows the kill's owner rule (an entry without an owner 
 
 print("\n▶️  2. The timeout cannot be held back by a blocked kill")
 check("timeout is scheduled off killQueue",
-      coord.contains("DispatchQueue.global(qos: .utility).asyncAfter(\n                deadline: .now() + effectiveTimeout,\n                execute: work")
+      // [T-shell-spawn-stall-stop] Two arming sites now: the spawn-stall
+      // guard before the spawn, the command's own timeout once a pid exists.
+      coord.contains("DispatchQueue.global(qos: .utility).asyncAfter(\n                deadline: .now() + max(effectiveTimeout, Self.spawnStallFloor),\n                execute: spawnGuard")
+      && coord.contains("DispatchQueue.global(qos: .utility).asyncAfter(\n                        deadline: .now() + effectiveTimeout,\n                        execute: armedTimeout")
       && !coord.contains("Self.killQueue.asyncAfter"))
 let timeoutBody = coord.components(separatedBy: "// Timeout safety net").last ?? ""
 if let resume = timeoutBody.range(of: "continuation.resume(returning: ISHCommandResult(output: timedOutput, exitCode: -1))"),

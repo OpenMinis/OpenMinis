@@ -225,4 +225,23 @@ class ModelsRefreshWindowTest {
         val count = Regex("refreshAllModelsIfNeeded\\(").findAll(appSrc).count()
         assertTrue("expected both the launch and resume call sites, found $count", count >= 2)
     }
+
+    /**
+     * [PAR-261111-04] iOS 14fac1dd3 (FIX-261106-07) / Windows d32fa5b35: a
+     * provider holding a hand-added model is refreshed too. Android dropped
+     * the "SKIP - user has custom models" check in 2ec8b65f9 (replaceEntries
+     * keeps custom entries); this pins it so it does not come back.
+     */
+    @Test
+    fun `a provider with hand-added models is not skipped by the daily or stale refresh`() {
+        val auto = repoSrc.substringAfter("private suspend fun autoRefreshModels(instance: ProviderInstance) {")
+            .substringBefore("\n    }")
+        assertTrue(auto.contains("refreshModels(instance)"))
+        assertFalse("no custom-model skip", auto.contains("isCustom") || auto.contains("SKIP"))
+        val daily = repoSrc.substringAfter("fun refreshAllModelsIfNeeded(").substringBefore("/** Resolve the models.dev lookup base URL")
+        assertTrue(daily.contains("val enabled = _config.value.instances.filter { it.isEnabled }"))
+        val stale = repoSrc.substringAfter("fun triggerBackgroundRefreshIfStale(").substringBefore("\n    }")
+        assertTrue(stale.contains("_config.value.instances.filter { it.isEnabled && isInstanceStale(it.id) }"))
+        assertFalse(daily.contains("isCustom") || stale.contains("isCustom"))
+    }
 }

@@ -283,6 +283,8 @@ func installSessionFileChangeTracker(kernel: ISHKernel) {
     // Captured at install time; minisBaseURL doesn't change for the
     // lifetime of the app process.
     let minisBaseURL = ChatStore.shared.minisBaseURL
+    // [FIX-261107-02] Host folder behind /var/minis/memory (App Group).
+    let memoryDirURL = AIChatViewModel.minisMemoryPersistentDir
     kernel.installFakefsChangeHandler { events in
         // Block runs on ISHKernel's private serial queue. Each event carries
         // the fs_context u64 that was stamped on the task group that issued
@@ -321,7 +323,53 @@ func installSessionFileChangeTracker(kernel: ISHKernel) {
         if FakefsSkillPathCheck.batchTouchesSkills(events: events, minisBaseURL: minisBaseURL) {
             SkillFilesystemNotifier.shared.notifyChanged()
         }
+
+        // [FIX-261107-02] (INV-261107-01 RC3) Memory side-channel: a shell or
+        // file-tool write to /var/minis/memory/{GLOBAL,SOUL,YYYY-MM-DD}.md is
+        // marked dirty right away. Before, memory events were dropped here and
+        // only the 180 s dirty scanner (whose baseline did not survive a
+        // relaunch) could notice them. Deletes are not synced (no memory
+        // delete record), so only writes count. markDirty only queues: the
+        // record is built from the file at push time, which is deferred while
+        // an agent turn runs.
+        let memoryNames = FakefsMemoryPathCheck.writtenFileNames(
+            events: events, memoryDir: memoryDirURL)
+        if !memoryNames.isEmpty {
+            Task { @MainActor in
+                for name in memoryNames {
+                    guard let r = MemoryFileSyncRules.record(forFileName: name) else { continue }
+                    await ChatStore.shared.markDirty(recordType: r.type, recordId: r.id)
+                }
+            }
+        }
     }
+}
+
+/// [FIX-261107-02] Names of memory files written in a fakefs batch: guest
+/// paths `/var/minis/memory/<name>` and the host App Group path (with or
+/// without iOS's /private prefix). Only top-level files; op 1 (delete) skipped.
+enum FakefsMemoryPathCheck {
+    static func writtenFileNames(events: [ISHFakefsChangeEvent], memoryDir: URL) -> Set<String> {
+        writtenFileNames(paths: events.filter { $0.op != 1 }.map(\.linuxPath),
+                         hostDir: memoryDir.standardizedFileURL.path)
+    }
+
+    // BEGIN FakefsMemoryPathCheck.paths
+    static func writtenFileNames(paths: [String], hostDir: String) -> Set<String> {
+        let host = hostDir.hasSuffix("/") ? String(hostDir.dropLast()) : hostDir
+        var prefixes = ["/var/minis/memory/", host + "/"]
+        if host.hasPrefix("/var/") { prefixes.append("/private" + host + "/") }
+        var out = Set<String>()
+        for p in paths {
+            for prefix in prefixes where p.hasPrefix(prefix) {
+                let rest = String(p.dropFirst(prefix.count))
+                if !rest.isEmpty, !rest.contains("/") { out.insert(rest) }
+                break
+            }
+        }
+        return out
+    }
+    // END FakefsMemoryPathCheck.paths
 }
 
 /// Helper sitting outside the actor so it can be called from the

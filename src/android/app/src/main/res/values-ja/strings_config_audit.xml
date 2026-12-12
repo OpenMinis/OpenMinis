@@ -5,4 +5,22 @@
 <resources>
     <string name="config_audit_detail_status">ステータス</string>
     <string name="config_audit_detail_reverted">元に戻しました</string>
+    <string name="config_audit_summary_header">承認された変更の概要</string>
+    <string name="config_audit_detail_title">変更の詳細</string>
+    <string name="config_audit_detail_changed_by">変更者</string>
+    <string name="config_audit_detail_requested">リクエスト日時</string>
+    <string name="config_audit_detail_resolved">処理日時</string>
+    <string name="config_audit_detail_note">アシスタントからのメモ</string>
+    <string name="config_audit_detail_what_changed">変更内容</string>
+    <string name="config_audit_detail_predates">この記録は読みやすい説明の導入前のものなので、変更の生データのみを表示します。</string>
+    <string name="config_audit_detail_raw">変更の生データ</string>
+    <string name="config_audit_detail_setting">設定</string>
+    <string name="config_audit_detail_before">変更前</string>
+    <string name="config_audit_detail_after">変更後</string>
+    <string name="config_audit_detail_revert">この変更を元に戻す</string>
+    <string name="config_audit_revert_undoes">これにより元に戻る内容:</string>
+    <string name="config_audit_actor_assistant">アシスタント</string>
+    <string name="config_audit_actor_you">あなた</string>
+    <string name="config_audit_actor_assistant_revert">アシスタント（取り消し）</string>
+    <string name="config_audit_actor_you_revert">あなた（取り消し）</string>
 </resources>

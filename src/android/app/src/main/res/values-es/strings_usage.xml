@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="usage_range_today">Hoy</string>
+    <string name="usage_range_7d">7 días</string>
+    <string name="usage_range_30d">30 días</string>
+    <string name="usage_range_all">Todo</string>
+    <string name="usage_range_caption_fmt">%1$s · hora local</string>
+    <string name="usage_total_tokens">Tokens totales (incl. caché)</string>
+    <string name="usage_non_cached_fmt">Sin lecturas de caché %1$s</string>
+    <string name="usage_daily_avg_fmt">Media diaria %1$s</string>
+    <string name="usage_active_days_fmt">Activo %1$d/%2$d días</string>
+    <string name="usage_seg_input">Entrada</string>
+    <string name="usage_seg_cache_write">Escritura en caché</string>
+    <string name="usage_seg_cache_read">Lectura de caché</string>
+    <string name="usage_seg_output">Salida</string>
+    <string name="usage_cache_hit">Tasa de aciertos de caché</string>
+    <string name="usage_cache_basis_fmt">Basado en el %1$s de la entrada</string>
+    <string name="usage_trend">Tendencia</string>
+    <string name="usage_trend_peak_fmt">Pico %1$s</string>
+    <string name="usage_today_short">Hoy</string>
+    <string name="usage_a11y_chart_fmt">Gráfico de uso. Total %1$s tokens, máximo %2$s el %3$s</string>
+    <string name="usage_dim_provider">Proveedores</string>
+    <string name="usage_dim_model">Modelos</string>
+    <string name="usage_merge_models">Combinar el mismo modelo</string>
+    <plurals name="usage_n_models">
+        <item quantity="one">%1$d modelo</item>
+        <item quantity="other">%1$d modelos</item>
+    </plurals>
+    <plurals name="usage_n_providers">
+        <item quantity="one">%1$d proveedor</item>
+        <item quantity="other">%1$d proveedores</item>
+    </plurals>
+    <string name="usage_other_fmt">Otros (%1$d)</string>
+    <string name="usage_removed_instances">Instancias eliminadas</string>
+    <string name="usage_instance_unknown">Instancia no registrada</string>
+    <string name="usage_unknown_provider">Desconocido</string>
+    <string name="usage_unknown_model">Modelo desconocido</string>
+    <string name="usage_raw_ids_fmt">ID sin procesar: %1$s</string>
+    <string name="usage_detail_fresh_input">Entrada nueva</string>
+    <string name="usage_empty_all">Aún no hay datos de uso. El uso de tokens aparece aquí después de chatear.</string>
+    <string name="usage_empty_range">Sin uso en este periodo</string>
+    <string name="usage_show_all">Ver todo el historial</string>
+    <string name="usage_error">No se pudo leer el uso</string>
+    <string name="usage_retry">Reintentar</string>
+    <string name="usage_note_retained">Basado en los chats que aún tienes; los chats eliminados no se cuentan.</string>
+    <string name="usage_note_background">Excluye las llamadas en segundo plano, como la generación de títulos y la compactación de contexto.</string>
+    <string name="usage_counting_header">Recuento</string>
+    <string name="usage_counting_footer">El uso se calcula a partir de tus chats cada vez que se abre esta página. Estas opciones solo cambian lo que se cuenta en este dispositivo; no se elimina ningún chat ni cifra.</string>
+    <string name="usage_new_period">Empezar un nuevo periodo</string>
+    <string name="usage_new_period_hint">Contar desde ahora, p. ej. al inicio de un ciclo de facturación.</string>
+    <string name="usage_counting_since_fmt">Contando desde %1$s. Toca para empezar de nuevo desde ahora.</string>
+    <string name="usage_count_all_again">Volver a contar todo el uso</string>
+    <string name="usage_hide_removed">Ocultar proveedores eliminados</string>
+    <string name="usage_hide_removed_hint">Omite el uso de los proveedores que eliminaste en Ajustes → Proveedores.</string>
+    <string name="usage_new_period_confirm_title">¿Empezar un nuevo periodo?</string>
+    <string name="usage_new_period_confirm_body">El uso anterior a ahora dejará de contarse en esta página. No se elimina nada: “Volver a contar todo el uso” lo recupera.</string>
+    <string name="usage_new_period_confirm">Iniciar</string>
+</resources>

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-WIDGET-V1-ANDROID] Home-screen widgets. -->
+<resources>
+    <string name="widget_chats_name">Sembang</string>
+    <string name="widget_chats_desc">Sembang terbaharu anda, hanya satu ketikan</string>
+    <string name="widget_quick_name">Tindakan Pantas</string>
+    <string name="widget_empty">Belum ada sembang. Ketik + untuk bermula.</string>
+    <string name="widget_updated_ago">Dikemas kini %1$s</string>
+    <string name="widget_voice">Suara</string>
+    <string name="widget_camera">Kamera</string>
+    <string name="widget_hide_content_title">Sembunyikan Kandungan Sembang dalam Widget</string>
+    <string name="widget_hide_content_footer">Widget skrin utama hanya memaparkan tajuk sembang, tanpa pratonton mesej.</string>
+    <!-- [FEAT-WIDGET-V1.5-ANDROID] Usage & Balance widget. -->
+    <string name="widget_usage_name">Penggunaan &amp; Baki</string>
+    <string name="widget_usage_desc">Penggunaan token, atau baki sesuatu pembekal</string>
+    <string name="widget_usage_all_providers">Semua Pembekal</string>
+    <string name="widget_usage_no_balance">Belum ada data baki</string>
+    <string name="widget_usage_no_balance_hint">Hanya pembekal yang bakinya telah dimuatkan oleh Minis boleh dipilih. Buka pembekal dalam Minis untuk memuatkan bakinya. Widget tidak pernah menyambung ke internet dengan sendirinya.</string>
+    <string name="widget_usage_items">Item untuk Dipaparkan</string>
+    <!-- [FEAT-WIDGET-V2-ANDROID] Chats widget: content types and scope. -->
+    <string name="widget_unfinished">Belum Selesai</string>
+    <string name="widget_all_chats">Semua Sembang</string>
+    <string name="widget_unfinished_empty">Tiada yang menunggu anda</string>
+    <string name="widget_pinned_empty">Tiada sembang yang disematkan</string>
+    <!-- [FEAT-WIDGET-USAGE-POLISH-ANDROID] After the change figure on the usage widget. -->
+    <string name="widget_usage_vs_previous">berbanding tempoh sebelumnya</string>
+</resources>

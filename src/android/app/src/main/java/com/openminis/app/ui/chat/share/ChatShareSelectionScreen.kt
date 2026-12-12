@@ -97,6 +97,8 @@ import com.openminis.app.ui.components.MinisMenu
 import com.openminis.app.ui.theme.LocalChatPalette
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import com.openminis.app.ui.components.MenuSymbols
+import com.openminis.app.ui.components.MenuItemIcon
 
 /**
  * [T-multi-select-share] What the picker opens with: the chat's cells, its messages
@@ -422,12 +424,12 @@ private fun ChatShareRow(
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.chat_share_select_all_below)) },
                 onClick = { menu = false; onBelow(true) },
-                leadingIcon = { Icon(Icons.Filled.VerticalAlignBottom, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                leadingIcon = { MenuItemIcon(MenuSymbols.VerticalAlignBottom) },
             )
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.chat_share_deselect_all_below)) },
                 onClick = { menu = false; onBelow(false) },
-                leadingIcon = { Icon(Icons.Outlined.VerticalAlignBottom, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                leadingIcon = { MenuItemIcon(MenuSymbols.VerticalAlignBottom) },
             )
         }
     }

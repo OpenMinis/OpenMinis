@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ئۇيغۇرچە (ug). Machine translation from the English base, awaiting native-speaker review (FEAT-261111-10, OpenMinis/OpenMinis#479). Keep keys in base order. -->
+<resources>
+    <string name="filebrowser_delete_mount_point_refused">\"%1$s\" بولسا Minis بۇ يەرگە ئېگەرلىگەن قىسقۇچ، شۇڭا ئۇنى ھۆججەت باشقۇرغۇچتىن ئۆچۈرگىلى بولمايدۇ. ھېچنېمە ئۆچۈرۈلمىدى. سىرتقى قىسقۇچنى چىقىرىۋېتىش ئۈچۈن تەڭشەكلەر › سىرتقى قىسقۇچلارنى ئېگەرلەشنى ئىشلىتىڭ.</string>
+</resources>

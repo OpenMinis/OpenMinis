@@ -15,11 +15,12 @@ import android.content.Context
  *   minutes; that read as a dead connection and was retried.
  * - The socket read timeout, 600 s until now, is raised to setting + 30 s
  *   when the setting is above it, so the transport never gives up first.
- *   It is never lowered: OkHttp's read timeout counts any bytes, so it is
- *   already the between-pieces limit, and long reasoning silences on some
- *   backends need the 600 s.
- * Unlike iOS there is no stream-event watchdog to feed: hidden reasoning
- * arrives as bytes and resets the read timeout already.
+ *   It is never lowered; the watchdog below ends a silent stream first.
+ * - [FIX-261104-12] (#521) After the headers, StreamSilenceWatch applies
+ *   the iOS rule: the first event within the first-answer budget, then at
+ *   most this many seconds between two lines (any line - an SSE keep-alive
+ *   during hidden reasoning counts). Before, nothing but the 600 s read
+ *   timeout bounded a stream that sent headers and then nothing.
  *
  * Stored per device, keyed by provider instance id; nothing stored means the
  * default, so existing providers behave exactly as before. Not a
@@ -55,6 +56,26 @@ object ResponseIdleTimeoutSetting {
         val e = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
         if (seconds == null || clamp(seconds) == DEFAULT_SECONDS) e.remove(key(instanceId)) else e.putInt(key(instanceId), clamp(seconds))
         e.apply()
+    }
+
+    /**
+     * [FIX-261029-08] The longest the first byte of an answer is waited for,
+     * however large the request (an idle timeout set above it still wins).
+     */
+    const val FIRST_ANSWER_CAP_SECONDS = 600
+
+    /**
+     * [FIX-261029-08] How long to wait for the FIRST byte of an answer to a
+     * request of [promptTokens]: the idle timeout, or 1.2 s per 1000 tokens
+     * when that is longer, up to [FIRST_ANSWER_CAP_SECONDS]. Windows' rule
+     * (cd930ed3e), now on iOS too. Before it answers the server reads the
+     * whole request; without a prompt cache that takes minutes for a long
+     * conversation (GH #503: ~300k tokens, a local server, over 120 s), and a
+     * 120 s budget gave up on every slow read.
+     */
+    fun firstAnswerWaitSeconds(idleSeconds: Int, promptTokens: Int): Int {
+        val read = (promptTokens.coerceAtLeast(0).toLong() * 6 / 5000).toInt()
+        return maxOf(idleSeconds, minOf(read, FIRST_ANSWER_CAP_SECONDS))
     }
 
     /** Socket read timeout a streaming request needs; null = leave the client's 600 s. */

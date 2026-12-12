@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="usage_range_today">Astăzi</string>
+    <string name="usage_range_7d">7 zile</string>
+    <string name="usage_range_30d">30 de zile</string>
+    <string name="usage_range_all">Toate</string>
+    <string name="usage_range_caption_fmt">%1$s · ora locală</string>
+    <string name="usage_total_tokens">Total tokenuri (incl. cache)</string>
+    <string name="usage_non_cached_fmt">Fără citirile din cache %1$s</string>
+    <string name="usage_daily_avg_fmt">Medie zilnică %1$s</string>
+    <string name="usage_active_days_fmt">Activ %1$d/%2$d zile</string>
+    <string name="usage_seg_input">Intrare</string>
+    <string name="usage_seg_cache_write">Scriere în cache</string>
+    <string name="usage_seg_cache_read">Citire din cache</string>
+    <string name="usage_seg_output">Ieșire</string>
+    <string name="usage_cache_hit">Rata de succes a cache-ului</string>
+    <string name="usage_cache_basis_fmt">Pe baza a %1$s de intrare</string>
+    <string name="usage_trend">Tendință</string>
+    <string name="usage_trend_peak_fmt">Vârf %1$s</string>
+    <string name="usage_today_short">Astăzi</string>
+    <string name="usage_a11y_chart_fmt">Grafic de consum. Total %1$s tokenuri, maximum %2$s pe %3$s</string>
+    <string name="usage_dim_provider">Furnizori</string>
+    <string name="usage_dim_model">Modele</string>
+    <string name="usage_merge_models">Îmbină același model</string>
+    <plurals name="usage_n_models">
+        <item quantity="one">%1$d model</item>
+        <item quantity="few">%1$d modele</item>
+        <item quantity="other">%1$d de modele</item>
+    </plurals>
+    <plurals name="usage_n_providers">
+        <item quantity="one">%1$d furnizor</item>
+        <item quantity="few">%1$d furnizori</item>
+        <item quantity="other">%1$d de furnizori</item>
+    </plurals>
+    <string name="usage_other_fmt">Altele (%1$d)</string>
+    <string name="usage_removed_instances">Instanțe eliminate</string>
+    <string name="usage_instance_unknown">Instanță neînregistrată</string>
+    <string name="usage_unknown_provider">Necunoscut</string>
+    <string name="usage_unknown_model">Model necunoscut</string>
+    <string name="usage_raw_ids_fmt">ID-uri brute: %1$s</string>
+    <string name="usage_detail_fresh_input">Intrare nouă</string>
+    <string name="usage_empty_all">Încă nu există date de consum. Consumul de tokenuri apare aici după ce conversezi.</string>
+    <string name="usage_empty_range">Niciun consum în această perioadă</string>
+    <string name="usage_show_all">Arată toată perioada</string>
+    <string name="usage_error">Nu s-a putut citi consumul</string>
+    <string name="usage_retry">Reîncearcă</string>
+    <string name="usage_note_retained">Pe baza conversațiilor pe care le mai ai; conversațiile șterse nu sunt numărate.</string>
+    <string name="usage_note_background">Exclude apelurile din fundal, precum generarea titlurilor și comprimarea contextului.</string>
+    <string name="usage_counting_header">Numărare</string>
+    <string name="usage_counting_footer">Consumul este calculat din conversațiile tale la fiecare deschidere a acestei pagini. Aceste opțiuni schimbă doar ce se numără pe acest dispozitiv; nicio conversație sau cifră nu este ștearsă.</string>
+    <string name="usage_new_period">Începe o perioadă nouă</string>
+    <string name="usage_new_period_hint">Numără de acum încolo, de ex. la începutul unui ciclu de facturare.</string>
+    <string name="usage_counting_since_fmt">Se numără începând cu %1$s. Atinge pentru a relua de acum.</string>
+    <string name="usage_count_all_again">Numără din nou tot consumul</string>
+    <string name="usage_hide_removed">Ascunde furnizorii șterși</string>
+    <string name="usage_hide_removed_hint">Omite consumul furnizorilor pe care i-ai eliminat în Setări → Furnizori.</string>
+    <string name="usage_new_period_confirm_title">Începi o perioadă nouă?</string>
+    <string name="usage_new_period_confirm_body">Consumul de dinainte de acum nu va mai fi numărat pe această pagină. Nimic nu este șters: „Numără din nou tot consumul” îl readuce.</string>
+    <string name="usage_new_period_confirm">Pornește</string>
+</resources>

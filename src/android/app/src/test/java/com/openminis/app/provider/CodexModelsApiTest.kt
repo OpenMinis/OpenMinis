@@ -376,10 +376,13 @@ class CodexImageModelMergeTest {
      * fails on send, or works but is invisible.
      */
     @Test
-    fun `image models are the three codex image SKUs`() {
+    fun `image models are the five codex image SKUs`() {
         val ids = com.openminis.app.provider.openai.OpenAIModelsApi.codexImageModels().map { it.id }
         assertEquals(
-            listOf("gpt-image-2", "gpt-image-2.5-sunburst", "gpt-image-2.5-flare"),
+            listOf(
+                "gpt-image-2", "gpt-image-2.5-sunburst", "gpt-image-2.5-flare",
+                "gpt-image-2.6-sunburst", "gpt-image-2.6-flare",
+            ),
             ids,
         )
     }
@@ -406,8 +409,11 @@ class CodexImageModelMergeTest {
     fun `built-in oauth list still ends with the image models`() {
         val all = com.openminis.app.provider.openai.OpenAIModelsApi.fetchModelsOAuth().map { it.id }
         assertEquals(
-            listOf("gpt-image-2", "gpt-image-2.5-sunburst", "gpt-image-2.5-flare"),
-            all.takeLast(3),
+            listOf(
+                "gpt-image-2", "gpt-image-2.5-sunburst", "gpt-image-2.5-flare",
+                "gpt-image-2.6-sunburst", "gpt-image-2.6-flare",
+            ),
+            all.takeLast(5),
         )
     }
 
@@ -436,7 +442,7 @@ class CodexImageModelMergeTest {
             return discovered + image.map { it.id }.filter { it !in discoveredIds }
         }
 
-        // The normal case: discovery answers with chat SKUs only, so all three
+        // The normal case: discovery answers with chat SKUs only, so all five
         // image models must be appended — this is the regression GH#319's
         // follow-up describes, where a fresh list would otherwise replace the
         // built-in one and delete them.
@@ -451,6 +457,11 @@ class CodexImageModelMergeTest {
         val withOne = merge(listOf("gpt-5.6-terra", "gpt-image-2"))
         assertEquals(withOne.size, withOne.toSet().size)
         for (m in image) assertTrue("${m.id} must survive", m.id in withOne)
+
+        // [FEAT-261106-02] The 2.6 variants survive a successful discovery too.
+        for (id in listOf("gpt-image-2.6-sunburst", "gpt-image-2.6-flare")) {
+            assertTrue("$id must survive discovery", id in chatOnly)
+        }
     }
 }
 

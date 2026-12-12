@@ -364,6 +364,11 @@ struct UnifiedModelPicker: View {
         }
         if let prefs, !prefs.isEmpty {
             if prefs.contains(where: { $0 == .audioInput }) {
+                // [OpenMinis#545] Transcription takes one clip per request; a
+                // realtime model (WebSocket / Realtime API only, asr or omni)
+                // fails there, so it is not offered. This branch is only the
+                // Voice Input pickers (no realtime voice-chat entry uses it).
+                pool.removeAll { CloudASRProtocols.isRealtimeModel($0.model.id) }
                 // Two selectable System ASR models: Online (cloud) leads — higher
                 // accuracy + more languages — then Offline (on-device) for
                 // privacy/offline. The user picks the trade-off explicitly.
@@ -955,7 +960,7 @@ struct UnifiedModelPicker: View {
         }
         .contextMenu {
             Button {
-                UIPasteboard.general.string = "group:\(group.id)"
+                Pasteboard.string = "group:\(group.id)"
                 MinisToast.show(AppLocalized("Copied: \(group.name)"))
             } label: {
                 Label(AppLocalized("Copy Shortcut Model ID"), systemImage: "link")
@@ -1026,13 +1031,6 @@ struct UnifiedModelPicker: View {
         }
         if !entry.displayTraits.requiresCredential { return nil }
         if entry.isHidden { return AppLocalized("Hidden") }
-        // [T-model-absence-grace] The provider has stopped listing this model.
-        // The entry is retained (with its overrides) through the grace window,
-        // but routing must not pick it in the meantime — a request would go to a
-        // model the endpoint no longer serves. Reported like "Hidden" so group
-        // fallback skips it and the row explains itself, rather than the entry
-        // disappearing and taking the user's settings with it.
-        if entry.isUnavailableFromProvider { return AppLocalized("Not listed by provider") }
         guard let instance = store.instance(for: entry.providerInstanceId) else {
             return AppLocalized("Provider not found")
         }
@@ -1201,7 +1199,7 @@ struct UnifiedModelPicker: View {
         }
         .contextMenu {
             Button {
-                UIPasteboard.general.string = "entry:\(entry.compositeKey)"
+                Pasteboard.string = "entry:\(entry.compositeKey)"
                 MinisToast.show(AppLocalized("Copied: \(entry.model.displayName)"))
             } label: {
                 Label(AppLocalized("Copy Shortcut Model ID"), systemImage: "link")
@@ -1524,7 +1522,7 @@ struct UnifiedModelPicker: View {
         }
         .contextMenu {
             Button {
-                UIPasteboard.general.string = "entry:\(entry.compositeKey)"
+                Pasteboard.string = "entry:\(entry.compositeKey)"
                 MinisToast.show(AppLocalized("Copied: \(entry.model.displayName)"))
             } label: {
                 Label(AppLocalized("Copy Shortcut Model ID"), systemImage: "link")

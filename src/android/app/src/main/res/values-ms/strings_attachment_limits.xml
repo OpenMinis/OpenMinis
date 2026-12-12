@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="attachment_too_large">Lampiran yang tidak dihantar kerana terlalu besar: %1$d. Imej boleh sehingga %2$d MB, fail lain sehingga %3$d MB.</string>
+    <string name="attachment_image_as_file">Imej yang tidak dapat dibaca sebagai imej dilampirkan sebagai fail: %1$d.</string>
+</resources>

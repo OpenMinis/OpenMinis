@@ -20,8 +20,16 @@ internal object SkillDiskSignature {
      * Ids of skill directories under [skillsDir] that contain a SKILL.md.
      * One listFiles() plus one stat per directory — O(n).
      */
-    fun skillIdsOnDisk(skillsDir: File): Set<String> {
-        val dirs = skillsDir.listFiles() ?: return emptySet()
+    fun skillIdsOnDisk(skillsDir: File): Set<String> = skillIdsOnDiskOrNull(skillsDir) ?: emptySet()
+
+    /**
+     * [FB-261112-02] Like [skillIdsOnDisk], but null when the directory could
+     * not be listed at all (missing, not a directory, or an I/O error). An
+     * unreadable directory says nothing about which skills exist, so the
+     * caller must not treat its skills as deleted.
+     */
+    fun skillIdsOnDiskOrNull(skillsDir: File): Set<String>? {
+        val dirs = skillsDir.listFiles() ?: return null
         val ids = HashSet<String>(dirs.size)
         for (dir in dirs) {
             if (dir.isDirectory && File(dir, "SKILL.md").isFile) ids.add(dir.name)
@@ -57,8 +65,12 @@ internal object SkillDiskSignature {
 
     /**
      * [T-android-skill-circuit-breaker] True when so many custom skills are
-     * missing at once that the storage is more likely unmounted or mid-restore
-     * than deliberately emptied, so no orphan row may be pruned this load.
+     * missing at once that their rows are kept rather than deleted this load.
+     *
+     * [FB-261112-02] It decides only whether the ROWS survive. The skills
+     * themselves are not on disk either way, so the caller leaves them out of
+     * the published list; a row that is kept gives a skill its settings back
+     * if its directory returns.
      */
     fun breakerTripped(totalCustom: Int, missingCustom: Int): Boolean =
         totalCustom >= BREAKER_MIN_COUNT &&

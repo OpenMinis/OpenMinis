@@ -12,7 +12,6 @@
 //
 
 import Foundation
-import UIKit
 import UserNotifications
 
 @MainActor
@@ -33,6 +32,8 @@ final class UserAskCenter: ObservableObject {
     private let store = UserAskRecordStore()
     private let logger = AppLogger(category: "UserAsk")
     private var observers: [NSObjectProtocol] = []
+    /// [FEAT-261030-08] Debug asks (`beginEphemeralForDebug`): kept in memory only.
+    private var ephemeral: Set<String> = []
 
     private init() {
         // [T-user-ask-no-policy] Drop the stored "Always allow" rules and the
@@ -41,10 +42,10 @@ final class UserAskCenter: ObservableObject {
         if !purged.isEmpty { logger.info("[UserAsk] removed legacy settings \(purged)") }
         registerStaticCategories()
         let nc = NotificationCenter.default
-        observers.append(nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
+        observers.append(nc.addObserver(forName: AppLifecycle.didEnterBackground, object: nil, queue: .main) { _ in
             Task { @MainActor in UserAskCenter.shared.appDidEnterBackground() }
         })
-        observers.append(nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+        observers.append(nc.addObserver(forName: AppLifecycle.didBecomeActive, object: nil, queue: .main) { _ in
             Task { @MainActor in UserAskCenter.shared.appDidBecomeActive() }
         })
     }
@@ -100,7 +101,7 @@ final class UserAskCenter: ObservableObject {
         guard r.ask.state == .pending else { return }
         startTicking()
         // [T-mac-dock-badge] userIsAway: on a Mac UIKit stays .active while another app is in front.
-        if BackgroundKeepAliveManager.shared.userIsAway { postNotification(for: r.ask) }
+        if KeepAlive.userIsAway(fromSession: r.ask.sessionId) { postNotification(for: r.ask) }
     }
 
     /// [T-user-ask-deferred] Start a deferred ask: only one stays open per
@@ -296,6 +297,8 @@ final class UserAskCenter: ObservableObject {
 
     private func persist(_ r: UserAskRecord) {
         records[r.ask.requestId] = r
+        // [FEAT-261030-08] A debug ask is never written to disk.
+        guard !ephemeral.contains(r.ask.requestId) else { return }
         store.save(r)
     }
 
@@ -348,9 +351,12 @@ final class UserAskCenter: ObservableObject {
             logger.info("[UserAsk] NOTIFY skipped req=\(ask.requestId.prefix(8)) q=\(index + 1)/\(ask.questions.count) — already notified for this question")
             return
         }
-        let categoryId = UserAskNotificationPlan.categoryId(for: ask)
+        // [FEAT-261108-12] A locked chat: no question text, no choice buttons.
+        let locked = SessionLockStore.shared.isProtectionActive(for: ask.sessionId)
+        let categoryId = UserAskNotificationPlan.categoryId(for: ask, locked: locked)
         var registeredDynamic = false
-        if let spec = UserAskNotificationPlan.dynamicCategory(for: ask, otherTitle: AppLocalized("Other…"), sendTitle: AppLocalized("Send")),
+        if !locked,
+           let spec = UserAskNotificationPlan.dynamicCategory(for: ask, otherTitle: AppLocalized("Other…"), sendTitle: AppLocalized("Send")),
            categoryId == spec.id {
             categoryRegistry.add(spec)
             NotificationCategoryCenter.shared.register([makeCategory(spec)])
@@ -371,7 +377,9 @@ final class UserAskCenter: ObservableObject {
         // The question is always in the body; whether the lock screen shows
         // it is iOS's preview setting (the category's hidden-preview
         // placeholder covers "When Unlocked" / "Never").
-        content.body = Self.notificationBody(ask)
+        // [FEAT-261108-12] A locked chat's question is not put in a banner
+        // (Mac M-7; on iOS the same rule): the title says an answer is needed.
+        content.body = locked ? AppLocalized("This session is locked") : Self.notificationBody(ask)
         content.sound = sound ? .default : nil
         content.threadIdentifier = "minis.ask.\(ask.sessionId)"
         content.categoryIdentifier = categoryId
@@ -448,6 +456,19 @@ final class UserAskCenter: ObservableObject {
         if action == UNNotificationDefaultActionIdentifier || action == UserAskNotificationPlan.actionOpen {
             return .openApp
         }
+        return answerAction(requestId: requestId, questionIndex: info["userAskQuestionIndex"] as? Int ?? 0,
+                            action: action, text: (response as? UNTextInputNotificationResponse)?.userText)
+    }
+
+    /// [FEAT-261030-08] The answer half of a notification action, by its ids:
+    /// the system notification above and the in-app ask banner both answer
+    /// through here, so they act the same - an option, typed text, Allow /
+    /// Cancel, moving a multi-question ask on, and ignoring an answer for a
+    /// question that is no longer the open one or for an ask already
+    /// resolved elsewhere (first come, first served). `source` is .app for
+    /// the banner (answered inside the app).
+    func answerAction(requestId: String, questionIndex index: Int, action: String, text: String?,
+                      source: UserAskAnswerSource = .notification) -> NotificationOutcome {
         guard var ask = asks[requestId] ?? store.record(requestId)?.ask else {
             removeNotification(requestId: requestId)
             return .handled
@@ -463,10 +484,9 @@ final class UserAskCenter: ObservableObject {
         // notification showed. If that is no longer the open one (answered in
         // the app meanwhile, or a stale notification), ignore it and show the
         // question that is open now.
-        let index = info["userAskQuestionIndex"] as? Int ?? 0
         guard index == UserAskNotificationPlan.notifiedIndex(ask) else {
             logger.info("[UserAsk] notification answer for q\(index + 1) ignored — now on q\((UserAskNotificationPlan.notifiedIndex(ask) ?? -1) + 1)")
-            if BackgroundKeepAliveManager.shared.userIsAway { postNotification(for: ask, sound: false) }
+            if KeepAlive.userIsAway(fromSession: ask.sessionId) { postNotification(for: ask, sound: false) }
             return .handled
         }
         var a = ask.answers[index]
@@ -474,7 +494,7 @@ final class UserAskCenter: ObservableObject {
             a.selected = [idx]
             a.otherText = nil
         } else if action == UserAskNotificationPlan.actionOther,
-                  let text = (response as? UNTextInputNotificationResponse)?.userText,
+                  let text,
                   !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             // An answer typed into the notification — not a dismissal (§11.4 point 6).
             a.otherText = text
@@ -501,11 +521,27 @@ final class UserAskCenter: ObservableObject {
         case .advanced(let next):
             logger.info("[UserAsk] NOTIFICATION q\(index + 1) answered — next q\(next + 1)/\(ask.questions.count)")
             // In the foreground the card is on screen; it is on this question too.
-            if BackgroundKeepAliveManager.shared.userIsAway { postNotification(for: ask, sound: false) }
+            if KeepAlive.userIsAway(fromSession: ask.sessionId) { postNotification(for: ask, sound: false) }
             return .handled
         case .complete:
-            resolveAnswered(requestId: requestId, source: .notification)
+            resolveAnswered(requestId: requestId, source: source)
             return .handled
+        }
+    }
+
+    /// [FEAT-261030-08] DEBUG ONLY (debug.userAsk.begin): a live ask that is
+    /// never saved, so a killed app cannot "recover" it into the conversation,
+    /// with a stand-in for the agent loop that drops it once it resolves.
+    /// Nothing is sent to the model.
+    func beginEphemeralForDebug(_ record: UserAskRecord) {
+        let rid = record.ask.requestId
+        ephemeral.insert(rid)
+        begin(record)
+        let toolCallId = record.ask.toolCallId
+        Task { @MainActor in
+            _ = await self.wait(requestId: rid)
+            self.markDelivered(toolUseIds: [toolCallId])
+            self.ephemeral.remove(rid)
         }
     }
 

@@ -59,4 +59,31 @@ extension ContentView {
         // Navigation is NOT touched here. The normal launch screen logic runs independently.
         // AIChatView will consume the buffer when a new chat session is created (cached.isNew=true).
     }
+
+    /// [FIX-261025-04] The chat on screen that an incoming share goes into,
+    /// as the id its AIChatView answers to (ShareCoordinator.bufferTargets);
+    /// nil when no chat is on screen, and a new session receives it.
+    ///
+    /// The share routing only asked the navigation stack - one column - so in
+    /// two columns (iPad, iPhone Duo's inner screen), where the open chat is
+    /// the detail column's `selectedSessionId` and the stack is always empty,
+    /// every share opened a new session instead of landing in the chat the
+    /// user had open. A remote chat's route id ("remote:<device>:<session>")
+    /// is reduced to the session id its view reports, or the share would be
+    /// addressed to no view and expire.
+    var foregroundShareTarget: String? {
+        let onScreen: String? = isWideLayout
+            ? selectedSessionId
+            : (navigationPath.isEmpty ? nil : currentStackSessionId)
+        guard let id = onScreen else { return nil }
+        return Self.shareTargetId(forRouteId: id)
+    }
+
+    /// [FIX-261025-04] "remote:<device>:<session>" -> "<session>"; any other
+    /// id (a session, a "__new__" draft) as it is.
+    static func shareTargetId(forRouteId id: String) -> String {
+        guard id.hasPrefix("remote:") else { return id }
+        let parts = id.split(separator: ":", maxSplits: 2)
+        return parts.count == 3 ? String(parts[2]) : id
+    }
 }

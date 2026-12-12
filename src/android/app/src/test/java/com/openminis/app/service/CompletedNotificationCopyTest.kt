@@ -36,7 +36,8 @@ class CompletedNotificationCopyTest {
         val withLine = res.listFiles()!!.filter { d ->
             File(d, "strings.xml").takeIf { it.isFile }?.readText()?.contains("name=\"bg_service_notification_text_completed\"") == true
         }
-        assertEquals(23, withLine.size)
+        // values + 25 locales (ar added by FEAT-261105-03, ug by FEAT-261111-10, vi by FEAT-261121-01).
+        assertEquals(26, withLine.size)
         for (d in withLine) {
             val full = Regex("name=\"bg_service_notification_text_completed\">([^<]*)<").find(File(d, "strings.xml").readText())!!.groupValues[1]
             val noCount = Regex("name=\"bg_service_notification_text_completed_no_count\">([^<]*)<")

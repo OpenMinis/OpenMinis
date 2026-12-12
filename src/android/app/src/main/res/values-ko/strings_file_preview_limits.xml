@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="filepreview_truncated_notice">%2$s 중 처음 %1$d KB만 표시합니다</string>
+</resources>

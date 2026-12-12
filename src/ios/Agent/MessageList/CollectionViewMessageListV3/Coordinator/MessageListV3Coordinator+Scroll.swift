@@ -471,12 +471,22 @@ extension CollectionViewMessageListV3.Coordinator {
             if scrollMode == .autoScrolling { scrollToBottomNow(animated: false) }
         }
 
+        /// [FIX-261027-32] How long the glide below takes: a base inset that
+        /// shrank because the composer's vertical-bar drop changed moves with
+        /// the composer - its 0.2 s ease-in-out (`.easeInOut(duration: 0.2)`
+        /// on `verticalBarComposerOffset`, the same curve as
+        /// `kCAMediaTimingFunctionEaseInEaseOut`) - not the 0.25 s used for a
+        /// composer that shrank.
+        static func composerDropGlideDuration(previousDrop: CGFloat, newDrop: CGFloat) -> CFTimeInterval {
+            abs(previousDrop - newDrop) > 0.5 ? 0.2 : 0.25
+        }
+
         /// A pinned list just followed a composer shrink: `contentOffset` is
         /// already at its new value. Show the move as a short glide from
         /// `oldY` instead of a one-frame drop. Additive, so a pin that lands
         /// while it runs is not fought, and presentation-only: nothing is laid
         /// out here (this is called from updateUIViewController).
-        func glideContentDown(fromOffsetY oldY: CGFloat) {
+        func glideContentDown(fromOffsetY oldY: CGFloat, duration: CFTimeInterval = 0.25) {
             guard let cv = viewController?.collectionView, cv.window != nil,
                   !UIAccessibility.isReduceMotionEnabled,
                   !cv.isTracking, !cv.isDecelerating else { return }
@@ -486,7 +496,7 @@ extension CollectionViewMessageListV3.Coordinator {
             glide.isAdditive = true
             glide.fromValue = NSValue(cgPoint: CGPoint(x: 0, y: dy))
             glide.toValue = NSValue(cgPoint: .zero)
-            glide.duration = 0.25
+            glide.duration = duration
             glide.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             cv.layer.add(glide, forKey: "composerShrinkGlide")
         }

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="add_to_chat_input">เพิ่มลงในช่องป้อนข้อความ</string>
+    <string name="add_to_chat_input_short">เพิ่มลงแชต</string>
+    <string name="add_to_chat_input_already">อยู่ในช่องป้อนข้อความแล้ว</string>
+    <string name="add_to_chat_input_missing">ไม่มีไฟล์นี้แล้ว</string>
+    <string name="add_to_chat_input_failed">ไม่สามารถเพิ่มไฟล์ลงในช่องป้อนข้อความได้</string>
+    <string name="add_to_chat_input_added">เพิ่มลงในช่องป้อนข้อความแล้ว</string>
+</resources>

@@ -354,6 +354,19 @@ struct FloatingToolBar: View {
     /// is driven by elapsed time, which no event announces.)
     @ObservedObject private var activity = SessionActivityTracker.shared
     @AppStorage("toolPreviewEnabled") private var toolPreviewEnabled: Bool = true
+    /// [UI-261025-08] The preview thumbnail sits on the bar's trailing side
+    /// (the pager then on the leading side). Set by dragging the thumbnail
+    /// across or from its long-press menu (`setToolPreviewTrailing`).
+    @AppStorage(FloatingToolBar.previewTrailingKey) private var toolPreviewTrailing: Bool = false
+    /// [UI-261025-08] How far the thumbnail is being dragged, in points
+    /// towards the other side (positive = away from the side it rests on).
+    @State private var previewDragOffset: CGFloat = 0
+    /// [FEAT-261025-03] The collapsed bar's frame (global space) and its
+    /// status bar's height, from which `ToolPreviewDock` places the resting
+    /// thumbnail for the message list.
+    @State private var barFrame: CGRect = .zero
+    @State private var statusBarHeight: CGFloat = 0
+    @Environment(\.layoutDirection) private var layoutDirection
     // [T-p2-agent-in-toolbar] A tool that just finished stays on top for a
     // few seconds so its result is seen, then the bar falls back to the
     // background agent block that is still running (kept `.running` by
@@ -543,6 +556,8 @@ struct FloatingToolBar: View {
     }
 
     private static let thumbnailWidth: CGFloat = 100
+    /// How far the thumbnail rests in from its side of the bar.
+    private static let thumbnailSideInset: CGFloat = 10
 
     /// The snapshot corresponding to the currently displayed tool block, matched by ID.
     private var displayedSnapshot: ToolSnapshotItem? {
@@ -806,7 +821,22 @@ extension FloatingToolBar {
     }
 
     private func collapsedBarContent(block: AssistantBlock, idx: Int) -> some View {
-        ZStack(alignment: .bottomLeading) {
+        // [UI-261025-08] The thumbnail rests on the leading side (default) or
+        // the trailing one, and the pager takes the other side.
+        let trailing = toolPreviewTrailing
+        let rightToLeft = layoutDirection == .rightToLeft
+        // `.offset` is physical; leading is the right edge right-to-left.
+        let sideSign: CGFloat = (trailing != rightToLeft) ? -1 : 1
+        // [FEAT-261025-03] Where the thumbnail rests when it is on the
+        // trailing side, for the message list to let a short last line run
+        // down beside it. Nil on the leading side or with the preview off:
+        // the list then keeps its usual inset.
+        let dock: ToolPreviewDock? = toolPreviewEnabled && trailing
+            ? ToolPreviewDock.resting(inBar: barFrame, onRight: trailing != rightToLeft,
+                                      width: Self.thumbnailWidth, sideInset: Self.thumbnailSideInset,
+                                      statusBarHeight: statusBarHeight)
+            : nil
+        return ZStack(alignment: trailing ? .bottomTrailing : .bottomLeading) {
             ToolStatusBar(
                 block: block,
                 toolBlocks: toolBlocks,
@@ -814,8 +844,14 @@ extension FloatingToolBar {
                 expanded: $expanded,
                 selectedIdx: $selectedIdx,
                 selectedAt: $selectedAt,
-                leadingInset: toolPreviewEnabled ? Self.thumbnailWidth + 18 : 0
+                previewInset: toolPreviewEnabled ? Self.thumbnailWidth + 18 : 0,
+                previewTrailing: trailing
             )
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                proxy.size.height
+            } action: { [height = $statusBarHeight] in
+                height.wrappedValue = $0
+            }
 
             if toolPreviewEnabled {
                 ToolPreviewThumbnail(
@@ -830,16 +866,81 @@ extension FloatingToolBar {
                 // inner tool and the menus would nest.
                 .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 8))
                 .contextMenu {
+                    // [UI-261025-08] Move to the other side - the same switch
+                    // as the drag. Worded and drawn by the physical side it
+                    // lands on (the label is computed from the layout
+                    // direction; the arrow glyph mirrors with it).
+                    let toRight = !trailing != rightToLeft
+                    Button {
+                        Self.setToolPreviewTrailing(!trailing)
+                    } label: {
+                        Label(toRight ? AppLocalized("Move Preview to Right") : AppLocalized("Move Preview to Left"),
+                              systemImage: trailing ? "arrow.left.to.line" : "arrow.right.to.line")
+                    }
                     Button(role: .destructive) {
                         Self.closeToolPreview()
                     } label: {
                         Label(AppLocalized("Close Preview Window"), systemImage: "eye.slash")
                     }
                 }
-                .offset(x: 10)
+                // 10 pt in from its side, plus the drag towards the other one.
+                .offset(x: sideSign * (Self.thumbnailSideInset + previewDragOffset))
+                .highPriorityGesture(previewSideDrag(trailing: trailing, rightToLeft: rightToLeft))
             }
         }
         .animation(.easeInOut(duration: 0.15), value: idx)
+        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: toolPreviewTrailing)
+        // The bar's own frame: the thumbnail's drag offset does not move it,
+        // so a drag in progress does not re-publish the dock every frame.
+        .onGeometryChange(for: CGRect.self) { proxy in
+            proxy.frame(in: .global)
+        } action: { [frame = $barFrame] in
+            frame.wrappedValue = $0
+        }
+        .preference(key: ToolPreviewDockKey.self, value: dock)
+    }
+
+    static let previewTrailingKey = "toolPreviewTrailing"
+    /// How far (points, the fling included) the thumbnail has to travel
+    /// towards the other side to move there.
+    private static let previewSwitchDistance: CGFloat = 80
+
+    /// [UI-261025-08] The one switch for the thumbnail's side, shared by the
+    /// drag and the long-press menu: stores the preference with a haptic; the
+    /// bar animates the move (the `.animation(value: toolPreviewTrailing)`
+    /// above). Static and writing the store, so the menu action captures no
+    /// view ([T-ios-crash-objectdestroy-composer-uaf]).
+    static func setToolPreviewTrailing(_ trailing: Bool) {
+        let store = UserDefaults.standard
+        guard store.bool(forKey: previewTrailingKey) != trailing else { return }
+        store.set(trailing, forKey: previewTrailingKey)
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+    }
+
+    /// [UI-261025-08] Dragging the thumbnail: it follows the finger, and on
+    /// release moves to the other side if it travelled (with the fling) far
+    /// enough that way, else springs back. Minimum distance 8, so a tap
+    /// (open the tool) and the long-press menu are left alone - the same
+    /// high-priority drag the speech capsule uses beside its taps. Captures
+    /// the offset Binding only.
+    private func previewSideDrag(trailing: Bool, rightToLeft: Bool) -> some Gesture {
+        // Screen x grows rightwards; "towards the other side" is rightwards
+        // from the left edge - leading left-to-right, trailing right-to-left.
+        let towardsSign: CGFloat = (trailing != rightToLeft) ? -1 : 1
+        return DragGesture(minimumDistance: 8, coordinateSpace: .global)
+            .onChanged { [offset = $previewDragOffset] value in
+                // A little give the wrong way, free travel the right way.
+                offset.wrappedValue = max(-16, towardsSign * value.translation.width)
+            }
+            .onEnded { [offset = $previewDragOffset] value in
+                let travel = towardsSign * value.predictedEndTranslation.width
+                if travel > Self.previewSwitchDistance {
+                    Self.setToolPreviewTrailing(!trailing)
+                }
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+                    offset.wrappedValue = 0
+                }
+            }
     }
 
     /// Turns the preview off and says where to turn it back on. Static and
@@ -870,7 +971,10 @@ private struct CopyableURLCapsule: View {
     @State private var showCopied = false
 
     var body: some View {
-        Text(showCopied ? "Copied!" : url)
+        // [T-copied-bang-ios] Both branches are Strings, so neither goes through
+        // SwiftUI's key lookup: the label is localized explicitly (the catalog's
+        // existing "Copied" key) and the URL is shown verbatim.
+        Text(showCopied ? AppLocalized("Copied") : url)
             .font(.system(size: 12, weight: showCopied ? .semibold : .regular))
             .foregroundStyle(showCopied ? Color.white : Color(white: 0.35))
             .lineLimit(1)
@@ -1115,7 +1219,11 @@ struct ToolLiveSheet: View {
             switch sheet {
             case .takeoverBrowser:
                 if let pool = browserPool {
-                    BrowserSheetView(pool: pool, isAgentBusy: false)
+                    // Opened by the takeover button: the user is taking
+                    // over. Hand Back closes this sheet, whose onDismiss
+                    // resumes the agent (onTakeoverDone).
+                    BrowserSheetView(pool: pool, isTakeoverActive: true,
+                                     onHandBack: { activeSheet = nil })
                 }
             case .linkPreview(let url):
                 MinisLinkPreviewView(url: url, browserPool: browserPool)
@@ -1419,7 +1527,16 @@ struct ToolLiveSheet: View {
         case .userAskTool: Image(systemName: "questionmark.bubble")
         case .info: Image(systemName: "arrow.triangle.2.circlepath")
         case .text: Image(systemName: "text.alignleft")
-        case .thinking: Image("ThinkingIcon")
+        case .thinking:
+            // [T-thinking-icon-size] ThinkingIcon is a bitmap asset (48 pt at
+            // 1x), not an SF Symbol: the `.font(.system(size: 14))` the call
+            // sites apply sizes every other case here but not this one, so
+            // unsized it drew at 48 pt inside the 32 pt circle. Size it like
+            // the asset's other uses (ThinkingBlockView, the level sheet).
+            Image("ThinkingIcon")
+                .resizable()
+                .scaledToFit()
+                .frame(width: 16, height: 16)
         }
     }
 
@@ -3357,11 +3474,16 @@ private struct ToolStatusBar: View {
     /// [T-agent-manual-hold] Stamped when the user picks with the arrows, so
     /// the owner can expire the manual choice after a minute.
     @Binding var selectedAt: Date
-    var leadingInset: CGFloat = 0
+    /// Room kept for the preview thumbnail on its side (0: no thumbnail).
+    var previewInset: CGFloat = 0
+    /// [UI-261025-08] The thumbnail is on the trailing side: the pager moves
+    /// to the leading side and the room is kept at the trailing end.
+    var previewTrailing = false
 
     var body: some View {
         let title = displayTitle
         HStack(spacing: 2) {
+            if previewTrailing { pager }
             HStack(spacing: 2) {
                 statusIcon
 
@@ -3395,6 +3517,19 @@ private struct ToolStatusBar: View {
                 MessageContextMenuPreview(text: title)
             }
 
+            if !previewTrailing { pager }
+        }
+        .padding(.leading, previewInset > 0 && !previewTrailing ? previewInset : 12)
+        .padding(.trailing, previewInset > 0 && previewTrailing ? previewInset : 12)
+        .padding(.vertical, 5)
+        .frame(minHeight: 38)
+        .frame(maxWidth: .infinity)
+        .modifier(ToolStatusBarSurface())
+    }
+
+    /// The pager: "< n/m >", when there is more than one tool call.
+    @ViewBuilder
+    private var pager: some View {
             if toolBlocks.count > 1 {
                 HStack(spacing: 2) {
                     // [T-tool-pager-longpress] Tap steps one, long-press jumps
@@ -3426,14 +3561,9 @@ private struct ToolStatusBar: View {
                         step: { move(to: (selectedIdx ?? displayedIdx) + 1) },
                         jump: { move(to: toolBlocks.count - 1) })
                 }
+                // Clear of the status icon when it leads the bar.
+                .padding(.trailing, previewTrailing ? 6 : 0)
             }
-        }
-        .padding(.leading, leadingInset > 0 ? leadingInset : 12)
-        .padding(.trailing, 12)
-        .padding(.vertical, 5)
-        .frame(minHeight: 38)
-        .frame(maxWidth: .infinity)
-        .modifier(ToolStatusBarSurface())
     }
 
     /// [T-tool-pager-longpress] The one place the pager's manual selection is

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [T-android-hidden-models-group] Provider detail: hidden-models group and the delete warning for API-listed models. Source strings. -->
+<resources>
+    <string name="provider_detail_hidden_models_group">Mô hình ẩn (%1$d)</string>
+    <string name="provider_detail_delete_api_model_confirm">Xóa \"%1$s\"? Nếu nhà cung cấp liệt kê lại mô hình này, việc làm mới danh sách mô hình có thể đưa nó trở lại.</string>
+</resources>

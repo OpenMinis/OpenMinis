@@ -29,14 +29,14 @@ struct RetryRunIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<SendPromptResult> & ProvidesDialog {
-        BackgroundKeepAliveManager.shared.setup()
+        KeepAlive.setup()
 
         // [T-shortcuts-eager-keepalive] Arm keep-alive BEFORE any await so
         // iOS doesn't suspend the AppIntent-woken process before the normal
         // setActive path (buried behind vm.send() → currentTask → await
         // ensureSession()) has a chance to fire. No-op unless the user has
         // enhancedBackgroundEffective on.
-        let eagerResult = BackgroundKeepAliveManager.shared.armEagerlyForShortcut(
+        let eagerResult = KeepAlive.armEagerlyForShortcut(
             sessionId: session.id, caller: "RetryRunIntent")
         // [T-shortcuts-diag-and-pending] Snapshot state and mark pending; the
         // completion path clears it.
@@ -158,14 +158,11 @@ struct RetryRunIntent: AppIntent {
         // Convert intent files to InputAttachments for replacement (if provided)
         var replacementAttachments: [InputAttachment]? = nil
         if let intentFiles = files, !intentFiles.isEmpty {
-            // Stage files via the VM's cache, then detach them for retryFromMessage
-            let countBefore = vm.attachments.count
-            for file in intentFiles {
-                let name = SendPromptIntent.resolvedFileName(for: file)
-                vm.addDataAttachment(data: file.data, fileName: name)
+            // Cached off to the side; the composer's staged files are the
+            // user's and stay untouched (FIX-261018-07).
+            replacementAttachments = intentFiles.compactMap { file in
+                vm.makeDataAttachment(data: file.data, fileName: SendPromptIntent.resolvedFileName(for: file))
             }
-            replacementAttachments = Array(vm.attachments.dropFirst(countBefore))
-            vm.attachments.removeSubrange(countBefore...)
         }
 
         // Retry from that message (replacement attachments override the original ones)

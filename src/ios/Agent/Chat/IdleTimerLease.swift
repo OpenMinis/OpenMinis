@@ -17,7 +17,6 @@
 //  any lease is held. Releasing one owner never affects another.
 //
 
-import UIKit
 
 @MainActor
 enum IdleTimerLease {
@@ -60,8 +59,8 @@ enum IdleTimerLease {
     /// by the system is corrected on the next call.
     private static func apply() {
         let want = !holders.isEmpty
-        guard UIApplication.shared.isIdleTimerDisabled != want else { return }
-        UIApplication.shared.isIdleTimerDisabled = want
+        guard AppLifecycle.isIdleTimerDisabled != want else { return }
+        AppLifecycle.isIdleTimerDisabled = want
         logger.info("[IdleTimerLease] isIdleTimerDisabled=\(want)")
     }
 }

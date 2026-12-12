@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="model_picker_recent_section">Digunakan baru-baru ini</string>
+    <string name="model_picker_recent_show_more">Tunjukkan %d lagi</string>
+    <string name="model_picker_recent_show_less">Tunjukkan kurang</string>
+</resources>

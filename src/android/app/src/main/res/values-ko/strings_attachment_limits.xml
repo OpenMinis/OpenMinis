@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="attachment_too_large">너무 커서 보내지 않은 첨부 파일: %1$d개. 이미지는 %2$d MB, 그 밖의 파일은 %3$d MB까지 가능합니다.</string>
+    <string name="attachment_image_as_file">이미지로 읽을 수 없어 파일로 첨부된 이미지: %1$d개.</string>
+</resources>

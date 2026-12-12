@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261121-07] The Trash for files the assistant deletes in a protected
+     folder: the dialog's extra wording, Settings > Storage > Trash, the page
+     that lists what is in it, and the confirmation for the `trash` command. -->
+<resources>
+    <string name="file_trash_title_cannot">Hindi Mailipat sa Trash</string>
+    <string name="file_trash_consequence_cannot">Hindi mailalagay ang mga file na ito sa Trash (walang sapat na espasyo, lampas sa mga limitasyon, hard link ang mga ito, o nabigo ang pagkopya). Kung papayagan mo, permanente silang buburahin.</string>
+    <string name="file_trash_consequence_trash">Ang mga pinayagang file ay mapupunta sa Trash at itatago sa loob ng %1$s.</string>
+    <string name="file_trash_consequence_cross">Nasa labas ng sariling storage ng app ang folder na ito: kokopyahin ang mga file sa Trash, na maaaring tumagal.</string>
+    <string name="file_trash_move">Ilipat sa Trash</string>
+    <string name="file_trash_delete_permanently">Burahin Nang Permanente</string>
+    <plurals name="file_trash_days">
+        <item quantity="one">%d araw</item>
+        <item quantity="other">%d araw</item>
+    </plurals>
+    <plurals name="file_trash_items">
+        <item quantity="one">%d item</item>
+        <item quantity="other">%d item</item>
+    </plurals>
+    <string name="file_trash_header">Trash</string>
+    <string name="file_trash_keep_for">Itago Nang</string>
+    <string name="file_trash_size_limit">Limitasyon sa Laki</string>
+    <string name="file_trash_no_limit">Walang Limitasyon</string>
+    <string name="file_trash_in_trash">Nasa Trash</string>
+    <string name="file_trash_empty_state">Walang laman</string>
+    <string name="file_trash_items_size">%1$s · %2$s</string>
+    <string name="file_trash_empty_button">Alisin ang Laman ng Trash</string>
+    <string name="file_trash_any_size">anumang laki</string>
+    <string name="file_trash_footer">Kapag naka-on, ang mga file na binura ng assistant sa isang protektadong folder ay ililipat dito pagkatapos mong payagan ang pagbura, at permanenteng aalisin pagkalipas ng oras sa itaas o kapag lumampas ang Trash sa limitasyon nito sa laki. Ang mga file sa external na folder ay kokopyahin sa sariling storage ng app, na gumugugol ng oras at espasyo; nalalapat din sa kanila ang limitasyon sa laki, at ang isang file na mas malaki sa %1$s ay hindi kokopyahin - tatanungin ka kung buburahin ito nang permanente. Nasa device na ito lang ang Trash at hindi bahagi ng mga backup.</string>
+    <string name="file_trash_turn_off_title">I-off ang Trash?</string>
+    <string name="file_trash_turn_off_message">May %1$s ang Trash. Hindi na itatago ang mga bagong pagbura.</string>
+    <string name="file_trash_turn_off_keep">Itago ang mga File Hanggang Mag-expire</string>
+    <string name="file_trash_turn_off_empty">Alisin Na ang Laman ng Trash</string>
+    <string name="file_trash_empty_title">Alisin ang Laman ng Trash?</string>
+    <string name="file_trash_empty_message">Permanenteng buburahin ang %1$s. Hindi ito maaaring i-undo.</string>
+    <string name="file_trash_group_time">Oras</string>
+    <string name="file_trash_group_asker">Hiniling ng</string>
+    <string name="file_trash_group_folder">Folder</string>
+    <string name="file_trash_deleted_files">Mga Binurang File</string>
+    <string name="file_trash_is_empty">Walang laman ang Trash.</string>
+    <string name="file_trash_ended_chat">Isang chat na natapos na</string>
+    <string name="file_trash_unknown">Hindi alam</string>
+    <string name="file_trash_batch_title">Pagbura</string>
+    <string name="file_trash_files">Mga File</string>
+    <plurals name="file_trash_orphans">
+        <item quantity="one">%d file na walang tala (itatago hanggang mag-expire)</item>
+        <item quantity="other">%d file na walang tala (itatago hanggang mag-expire)</item>
+    </plurals>
+    <string name="file_trash_incomplete">Hindi lahat ng binura ng command na ito ay nandito: may ilang file na hindi naitago.</string>
+    <string name="file_trash_restore">I-restore</string>
+    <string name="file_trash_restore_all">I-restore Lahat</string>
+    <string name="file_trash_restore_to_shared">I-restore sa Shared na Folder</string>
+    <string name="file_trash_batch_footer">Ibinabalik ng I-restore ang mga file kung saan sila dati. Ang file na kinuha na ang pangalan ay babalik sa bagong pangalan; walang papalitan. Inilalagay sila ng I-restore sa Shared na Folder sa /var/minis/shared/Restored from Trash.</string>
+    <string name="file_trash_delete_title">Burahin nang permanente?</string>
+    <string name="file_trash_cannot_undo">Hindi ito maaaring i-undo.</string>
+    <plurals name="file_trash_restored">
+        <item quantity="one">%d item ang na-restore.</item>
+        <item quantity="other">%d item ang na-restore.</item>
+    </plurals>
+    <plurals name="file_trash_restored_renamed">
+        <item quantity="one">%d ang binigyan ng bagong pangalan dahil kinuha na ang orihinal.</item>
+        <item quantity="other">%d ang binigyan ng bagong pangalan dahil kinuha na ang mga orihinal.</item>
+    </plurals>
+    <plurals name="file_trash_restore_failed">
+        <item quantity="one">%d ang hindi na-restore: wala na ang folder na pinanggalingan o walang espasyo. Gamitin ang I-restore sa Shared na Folder.</item>
+        <item quantity="other">%d ang hindi na-restore: wala na ang mga folder na pinanggalingan o walang espasyo. Gamitin ang I-restore sa Shared na Folder.</item>
+    </plurals>
+    <!-- [FEAT-261121-08] The offer to turn the Trash on, and a long copy's progress. -->
+    <string name="file_trash_turn_on_allow">I-on ang Trash at Payagan</string>
+    <string name="file_trash_suggest_caption">Itinatago ang mga binurang file sa loob ng %1$s at maaaring ibalik sa Settings › Storage › Trash.</string>
+    <string name="file_trash_allow_without">Payagan Nang Isang Beses Nang Walang Trash</string>
+    <string name="file_trash_dont_suggest">Huwag Nang Imungkahi ang Trash</string>
+    <string name="file_trash_now_on">Naka-on ang Trash. Pamahalaan ito sa Settings › Storage › Trash.</string>
+    <string name="file_trash_moving">Inililipat sa Trash</string>
+    <string name="file_trash_progress_now">%1$d tapos na · %2$s · ngayon %3$s (%4$s sa %5$s)</string>
+    <string name="file_trash_progress">%1$d tapos na · %2$s</string>
+    <string name="file_trash_cli_title">Burahin mula sa Trash?</string>
+    <string name="file_trash_cli_message">Humiling ang assistant na permanenteng burahin ang %1$s (%2$s) mula sa Trash. Hindi ito maaaring i-undo.</string>
+</resources>

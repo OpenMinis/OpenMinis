@@ -11,15 +11,19 @@ private let thinkingLogger = AppLogger(category: "Thinking")
 /// URLSession.shared uses a 60-second timeoutIntervalForRequest which can kill
 /// long-running streams (e.g. large file_write generation). This session gives
 /// the server 10 minutes of idle time before timing out.
-private let geminiStreamingSession: URLSession = {
-    let config = URLSessionConfiguration.default
-    config.timeoutIntervalForRequest = 600  // 10 minutes
-    let session = URLSession(configuration: config)
-    // Evict this session's pooled (possibly stale) connections on network
-    // transitions — see LLMSessionRegistry / Android #740.
-    LLMSessionRegistry.shared.register(session)
-    return session
-}()
+/// [T-net-ios-phase3] One per network tag (provider instance), routed by
+/// Settings > Network; configured exactly as before when the route is direct.
+private func geminiStreamingSession(tag: String) -> URLSession {
+    NetworkSessionFactory.session("gemini-stream", tag: tag, make: {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 600  // 10 minutes
+        return config
+    }, onCreate: { session in
+        // Evict this session's pooled (possibly stale) connections on network
+        // transitions — see LLMSessionRegistry / Android #740.
+        LLMSessionRegistry.shared.register(session)
+    })
+}
 
 /// LLMProvider implementation for Google Gemini models.
 /// Calls the Gemini REST API directly via URLSession (no SDK dependency).
@@ -27,6 +31,9 @@ private let geminiStreamingSession: URLSession = {
 final class GeminiProvider: LLMProvider {
     let name = "Google"
     var model: LLMModel
+    /// [T-net-ios-phase3] Policy tag for Settings > Network ("prov:<instanceId>",
+    /// set by LLMProviderFactory). "default" follows the default route.
+    var networkTag = "default"
 
     private static let defaultBasePath = "https://generativelanguage.googleapis.com/v1beta"
     private let basePath: String
@@ -77,17 +84,10 @@ final class GeminiProvider: LLMProvider {
         temperature: Double?
     ) async throws -> LLMResponse {
         let body = buildRequestBody(messages: messages, systemPrompt: systemPrompt, maxTokens: maxTokens, temperature: temperature)
-        let request = try await buildRequest(path: "generateContent", body: body)
-
-        #if DEBUG
-        logFullRequest(request)
-        #endif
-
         // Use the 600s session — image-generation models (e.g.
         // gemini-3.1-flash-image-preview) routinely take 1–5 min, well past
         // URLSession.shared's 60s timeoutIntervalForRequest.
-        let (data, response) = try await geminiStreamingSession.data(for: request)
-        try checkHTTPResponse(response, data: data)
+        let data = try await fetchData(path: "generateContent", body: body)
 
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
 
@@ -110,17 +110,10 @@ final class GeminiProvider: LLMProvider {
         temperature: Double?
     ) async throws -> AsyncThrowingStream<LLMStreamChunk, Error> {
         let body = buildRequestBody(messages: messages, systemPrompt: systemPrompt, maxTokens: maxTokens, temperature: temperature)
-        let request = try await buildRequest(path: "streamGenerateContent?alt=sse", body: body)
-
-        #if DEBUG
-        logFullRequest(request)
-        #endif
-
-        let (bytes, response) = try await geminiStreamingSession.bytes(for: request)
-        try await checkStreamHTTPResponse(response, bytes: bytes)
+        let bytes = try await openStream(path: "streamGenerateContent?alt=sse", body: body)
 
         return AsyncThrowingStream { continuation in
-            let task = Task { [self] in
+            Task { [self] in
                 var started = false
                 do {
                     for try await line in bytes.lines {
@@ -160,7 +153,18 @@ final class GeminiProvider: LLMProvider {
                     }
                 }
             }
-            continuation.onTermination = { _ in task.cancel() }
+            // [FIX-261103-11] The request's teardown waits its turn in
+            // LLMCancelGate (one at a time, 500 ms apart).
+            // [FIX-261106-01] It cancels the URLSession data task, not the
+            // pump's Swift Task: Task.cancel() runs AsyncBytes' cancellation
+            // handler on the gate's thread, racing the pump inside next(),
+            // which traps on iOS 16. The cancelled data task ends the pump
+            // through the ordinary -999 error path.
+            continuation.onTermination = { termination in
+                // [FIX-261107-01] Diagnostics only: the consumer cancelled this stream.
+                if case .cancelled = termination { NetCancelLog.note(.streamCancelled, site: "gemini.streamMessage.end") }
+                LLMCancelGate.shared.cancel(bytes.task, source: "gemini.streamMessage.end")
+            }
         }
     }
 
@@ -194,20 +198,24 @@ final class GeminiProvider: LLMProvider {
             body["toolConfig"] = ["functionCallingConfig": ["mode": "AUTO"]]
         }
 
-        let request = try await buildRequest(path: "streamGenerateContent?alt=sse", body: body)
-
         #if DEBUG
         logRequest(body)
-        logFullRequest(request)
         #endif
 
-        let (bytes, response) = try await geminiStreamingSession.bytes(for: request)
-        try await checkStreamHTTPResponse(response, bytes: bytes)
+        // [FEAT-261031-01] Record only: the stream's trace (StreamTrace).
+        let trace = StreamTraceRecorder.current
+        let traceHost = URL(string: useCloudCode ? cloudCodeBase : basePath)?.host
+        trace?.configure(prov: "gemini",
+                         ep: useCloudCode ? "cloudcode" : (traceHost == "generativelanguage.googleapis.com" ? "official" : "thirdparty"),
+                         rawTag: networkTag, host: traceHost)
+        let bytes = try await openStream(path: "streamGenerateContent?alt=sse", body: body)
+        trace?.head(status: 200)   // openStream returns only on a 2xx head
 
         return AsyncThrowingStream { continuation in
-            let task = Task {
+            Task {
                 do {
                     for try await line in bytes.lines {
+                        trace?.bytes(line)   // [FEAT-261031-01] record only
                         guard !Task.isCancelled else { break }
                         guard line.hasPrefix("data: ") else { continue }
 
@@ -233,7 +241,18 @@ final class GeminiProvider: LLMProvider {
                     }
                 }
             }
-            continuation.onTermination = { _ in task.cancel() }
+            // [FIX-261103-11] The request's teardown waits its turn in
+            // LLMCancelGate (one at a time, 500 ms apart).
+            // [FIX-261106-01] It cancels the URLSession data task, not the
+            // pump's Swift Task: Task.cancel() runs AsyncBytes' cancellation
+            // handler on the gate's thread, racing the pump inside next(),
+            // which traps on iOS 16. The cancelled data task ends the pump
+            // through the ordinary -999 error path.
+            continuation.onTermination = { termination in
+                // [FIX-261107-01] Diagnostics only: the consumer cancelled this stream.
+                if case .cancelled = termination { NetCancelLog.note(.streamCancelled, site: "gemini.streamWithTools.end") }
+                LLMCancelGate.shared.cancel(bytes.task, source: "gemini.streamWithTools.end")
+            }
         }
     }
 
@@ -263,16 +282,12 @@ final class GeminiProvider: LLMProvider {
             body["toolConfig"] = ["functionCallingConfig": ["mode": "AUTO"]]
         }
 
-        let request = try await buildRequest(path: "generateContent", body: body)
-
         #if DEBUG
         logRequest(body)
-        logFullRequest(request)
         #endif
 
         // Use the 600s session — same image-generation timeout rationale as sendMessage.
-        let (data, response) = try await geminiStreamingSession.data(for: request)
-        try checkHTTPResponse(response, data: data)
+        let data = try await fetchData(path: "generateContent", body: body)
 
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
 
@@ -310,7 +325,7 @@ final class GeminiProvider: LLMProvider {
     }
 
     private func minimalThinkingConfig() -> [String: Any] {
-        let cfg = ThinkingRuleResolver.geminiThinkingConfig(modelId: model.id, level: .off)
+        let cfg = ThinkingRuleResolver.geminiThinkingConfig(modelId: model.id, level: .off, preferred: learnedThinkingFormat)
         thinkingLogger.info("[resolve] provider=gemini model=\(model.id) level=off keys=[\(cfg.keys.sorted().joined(separator: ","))]")
         return cfg
     }
@@ -320,7 +335,7 @@ final class GeminiProvider: LLMProvider {
     /// [T-thinking-rules-phase2] See `minimalThinkingConfig` — the family rules now live
     /// in `ThinkingRuleResolver.geminiThinkingConfig`.
     private func elevatedThinkingConfig(level: ThinkingLevel) -> [String: Any] {
-        let cfg = ThinkingRuleResolver.geminiThinkingConfig(modelId: model.id, level: level)
+        let cfg = ThinkingRuleResolver.geminiThinkingConfig(modelId: model.id, level: level, preferred: learnedThinkingFormat)
         thinkingLogger.info("[resolve] provider=gemini model=\(model.id) level=\(level.rawValue) keys=[\(cfg.keys.sorted().joined(separator: ","))]")
         return cfg
     }
@@ -567,20 +582,13 @@ final class GeminiProvider: LLMProvider {
     /// by every Gemini-protocol endpoint (relays and proxies forward this block
     /// unchanged).
     static func parseUsageMetadata(_ usage: [String: Any]) -> LLMUsage {
-        let promptTokens = usage["promptTokenCount"] as? Int ?? 0
-        let candidatesTokens = usage["candidatesTokenCount"] as? Int ?? 0
-        let thoughtsTokens = usage["thoughtsTokenCount"] as? Int ?? 0
-        // Absent or 0 both mean "no cache to report" — keep nil so a cache-less
-        // chunk is distinguishable from a measured zero.
-        let cachedTokens = (usage["cachedContentTokenCount"] as? Int).flatMap { $0 > 0 ? $0 : nil }
-
-        let totalOutput = candidatesTokens + thoughtsTokens
-        // Clamped: a relay that reports a cache larger than the prompt must not
-        // produce a negative input count.
-        let freshInput = cachedTokens.map { max(0, promptTokens - $0) } ?? promptTokens
-
-        return LLMUsage(inputTokens: freshInput, outputTokens: totalOutput,
-                        cacheCreationInputTokens: nil, cacheReadInputTokens: cachedTokens)
+        // [T-usage-metrics] UsageWire.normalize (spec §2.1): input is
+        // promptTokenCount minus cachedContentTokenCount, clamped at 0 (a relay
+        // that reports a cache larger than the prompt must not go negative);
+        // output is candidates + thoughts, and thoughts is also `reasoning`.
+        // An absent cache stays nil, so a cache-less chunk is distinguishable
+        // from a measured zero; the GH#384 late-cache merge keys on it.
+        LLMUsage(UsageWire.normalize(usage, protocol: .gemini))
     }
 
     /// Parse a single SSE chunk from streaming response into events.
@@ -656,35 +664,106 @@ final class GeminiProvider: LLMProvider {
 
     // MARK: - Helpers
 
-    /// Check streaming response — reads the byte stream to extract error body on non-2xx status.
-    private func checkStreamHTTPResponse(_ response: URLResponse, bytes: URLSession.AsyncBytes) async throws {
-        guard let http = response as? HTTPURLResponse else { return }
-        guard !(200..<300).contains(http.statusCode) else { return }
+    // MARK: - [OpenMinis#470] One retry with the other thinking format
 
-        // Drain the stream to get the error body
+    /// The thinking format a previous retry settled on for this instance and
+    /// model, if any. `networkTag` is "prov:<instanceId>" (LLMProviderFactory).
+    private var learnedThinkingFormat: GeminiThinkingFormat? {
+        GeminiThinkingFormatCache.shared.format(scope: networkTag, modelId: model.id)
+    }
+
+    /// `body` with its thinkingConfig rebuilt in the format a thinking-related
+    /// 400 asks for, or nil when the 400 is not about thinking. Remembers the
+    /// format so later requests from this process send it first.
+    private func thinkingRetryBody(_ body: [String: Any], status: Int, errorText: String) -> [String: Any]? {
+        guard var genConfig = body["generationConfig"] as? [String: Any],
+              let sent = genConfig["thinkingConfig"] as? [String: Any],
+              let format = GeminiThinkingFamily.retryFormat(status: status, errorText: errorText, sentConfig: sent)
+        else { return nil }
+        let level = GeminiThinkingFamily.level(fromSent: sent)
+        let retried = GeminiThinkingFamily.config(modelId: model.id, level: level, preferred: format)
+        var newBody = body
+        if retried.isEmpty { genConfig.removeValue(forKey: "thinkingConfig") } else { genConfig["thinkingConfig"] = retried }
+        newBody["generationConfig"] = genConfig
+        GeminiThinkingFormatCache.shared.remember(format, scope: networkTag, modelId: model.id)
+        let from = sent["thinkingLevel"].map { "thinkingLevel=\($0)" } ?? sent["thinkingBudget"].map { "thinkingBudget=\($0)" } ?? "none"
+        let to = retried["thinkingLevel"].map { "thinkingLevel=\($0)" } ?? retried["thinkingBudget"].map { "thinkingBudget=\($0)" } ?? "none"
+        logger.warning("[GeminiThinkingRetry] model=\(model.id) HTTP \(status): \(from) -> \(to) (format=\(format.rawValue), retrying once, remembered for this process)")
+        return newBody
+    }
+
+    /// Non-streaming request; a thinking-format 400 is retried once.
+    private func fetchData(path: String, body: [String: Any]) async throws -> Data {
+        var body = body
+        var retried = false
+        while true {
+            let request = try await buildRequest(path: path, body: body)
+            #if DEBUG
+            logFullRequest(request)
+            #endif
+            let (data, response) = try await geminiStreamingSession(tag: networkTag).data(for: request)
+            if !retried, let http = response as? HTTPURLResponse, http.statusCode == 400,
+               let next = thinkingRetryBody(body, status: 400, errorText: String(data: data, encoding: .utf8) ?? "") {
+                body = next
+                retried = true
+                continue
+            }
+            try checkHTTPResponse(response, data: data)
+            return data
+        }
+    }
+
+    /// Streaming request; a thinking-format 400 is retried once. The status
+    /// arrives before any event, so nothing has reached the caller yet.
+    private func openStream(path: String, body: [String: Any]) async throws -> URLSession.AsyncBytes {
+        var body = body
+        var retried = false
+        while true {
+            let request = try await buildRequest(path: path, body: body)
+            #if DEBUG
+            logFullRequest(request)
+            #endif
+            let (bytes, response) = try await geminiStreamingSession(tag: networkTag).bytes(for: request)
+            guard let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) else { return bytes }
+            let errorBody = try await drainErrorBody(bytes)
+            if !retried, http.statusCode == 400,
+               let next = thinkingRetryBody(body, status: 400, errorText: errorBody) {
+                body = next
+                retried = true
+                continue
+            }
+            try throwStreamHTTPError(status: http.statusCode, body: errorBody)
+        }
+    }
+
+    private func drainErrorBody(_ bytes: URLSession.AsyncBytes) async throws -> String {
         var bodyData = Data()
         for try await byte in bytes.lines {
             bodyData.append(contentsOf: byte.utf8)
             if bodyData.count > 4096 { break }
         }
-        let body = String(data: bodyData, encoding: .utf8) ?? ""
+        return String(data: bodyData, encoding: .utf8) ?? ""
+    }
+
+    /// Throws the error for a non-2xx streaming response, given its drained body.
+    private func throwStreamHTTPError(status: Int, body: String) throws -> Never {
         #if DEBUG
-        logger.error("Gemini streaming API error \(http.statusCode): \(body.prefix(1000))")
+        logger.error("Gemini streaming API error \(status): \(body.prefix(1000))")
         #else
-        logger.error("Gemini streaming API error \(http.statusCode)")
+        logger.error("Gemini streaming API error \(status)")
         #endif
 
-        if http.statusCode == 401 || http.statusCode == 403 {
-            throw LLMError.invalidAPIKey(detail: "Gemini HTTP \(http.statusCode): \(String(body.prefix(200)))")
+        if status == 401 || status == 403 {
+            throw LLMError.invalidAPIKey(detail: "Gemini HTTP \(status): \(String(body.prefix(200)))")
         }
-        if http.statusCode == 429 {
-            throw LLMError.rateLimited
+        if status == 429 {
+            throw LLMError.rateLimited(.from(response: nil, body: body))
         }
         let transientStatusCodes: Set<Int> = [500, 502, 503, 504, 529]
-        if transientStatusCodes.contains(http.statusCode) {
-            throw LLMError.transientError(message: "Gemini API error \(http.statusCode): \(body.prefix(200))", statusCode: http.statusCode)
+        if transientStatusCodes.contains(status) {
+            throw LLMError.transientError(message: "Gemini API error \(status): \(body.prefix(200))", statusCode: status)
         }
-        throw LLMError.providerError(message: "Gemini API error \(http.statusCode): \(body.prefix(500))")
+        throw LLMError.providerError(message: "Gemini API error \(status): \(body.prefix(500))")
     }
 
     private func checkHTTPResponse(_ response: URLResponse, data: Data?) throws {
@@ -696,7 +775,7 @@ final class GeminiProvider: LLMProvider {
         }
 
         if http.statusCode == 429 {
-            throw LLMError.rateLimited
+            throw LLMError.rateLimited(.from(response: http, body: data.flatMap { String(data: $0, encoding: .utf8) } ?? ""))
         }
 
         guard (200..<300).contains(http.statusCode) else {

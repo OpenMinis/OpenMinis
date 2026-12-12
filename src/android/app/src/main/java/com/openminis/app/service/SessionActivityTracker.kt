@@ -12,6 +12,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
 
 /**
  * Singleton that tracks two independent kinds of "session is alive":
@@ -67,8 +68,11 @@ object SessionActivityTracker {
      * processing" (iOS `busySessions`): its own loop is running
      * ([activeSessions]), a scheduled task of its own is still due
      * ([scheduledSessions]), or sub agents are working for it
-     * ([AgentJobRegistry.parentsWithAgentWork]). The composer's Stop, the list
-     * spinner and the debug `isRunning` read this; keep-alive reads the same
+     * ([AgentJobRegistry.parentsWithAgentWork]). [FIX-261124-06] The list
+     * spinner, the composer's Stop, the widget, Recent and the debug
+     * `isRunning` moved to [spinningSessions] (a waiting chat shows a clock
+     * badge instead); this union stays for the readers that must still count
+     * a waiting chat (storage cleanup, CPU guard). Keep-alive reads its own
      * notion through [shouldRunService]. Republished synchronously on every
      * change of the first two and by a collector for the third (see [init]).
      */
@@ -82,13 +86,114 @@ object SessionActivityTracker {
      */
     fun isProcessing(sessionId: String): Boolean =
         sessionId in _activeSessions.value || sessionId in _scheduledSessions.value ||
-            AgentJobRegistry.hasAgentWork(sessionId)
+            sessionId in _waitingSessions.value || AgentJobRegistry.hasAgentWork(sessionId)
 
     private fun processingUnion(): Set<String> =
-        _activeSessions.value + _scheduledSessions.value + AgentJobRegistry.parentsWithAgentWork.value
+        _activeSessions.value + _scheduledSessions.value + _waitingSessions.value +
+            AgentJobRegistry.parentsWithAgentWork.value
+
+    /**
+     * [FIX-261108-12] Chats their own scheduled task keeps active for the
+     * WHOLE wait (ScheduledSessionHold.observeWaiting, iOS
+     * `sessionsKeptActiveBySchedule`), regardless of Settings > Background's
+     * countdown lead. Part of [processingSessions] and, minus the chats
+     * working now, of [awaitingScheduleSessions] (the list's clock badge,
+     * FIX-261124-06) - and never of keep-alive:
+     * [scheduledSessions] (lead-gated) is still what holds the foreground
+     * service and the notification, so a task due hours away does not keep
+     * them up (FIX-261025-03).
+     */
+    private val _waitingSessions = MutableStateFlow<Set<String>>(emptySet())
+    val waitingSessions: StateFlow<Set<String>> = _waitingSessions.asStateFlow()
+
+    /** [FIX-261108-12] See [waitingSessions]. No service side effects. */
+    fun setWaitingSessions(sessions: Set<String>) {
+        if (_waitingSessions.value == sessions) return
+        _waitingSessions.value = sessions
+        publishProcessing()
+        Log.d(TAG, "Waiting sessions: ${sessions.size} [${sessions.joinToString(",") { it.take(8) }}]")
+    }
+
+    /**
+     * [FIX-261124-06] Chats a scheduled task's fire is being run for right now
+     * (ScheduledSessionHold.observeFiring: runHold of the runs in flight).
+     * Covers the handoff before the fire's turn starts and the last fire of a
+     * task the alarm already disabled. Part of [spinningSessions] only; no
+     * service side effects.
+     */
+    private val _firingSessions = MutableStateFlow<Set<String>>(emptySet())
+    val firingSessions: StateFlow<Set<String>> = _firingSessions.asStateFlow()
+
+    /** [FIX-261124-06] See [firingSessions]. */
+    fun setFiringSessions(sessions: Set<String>) {
+        if (_firingSessions.value == sessions) return
+        _firingSessions.value = sessions
+        publishProcessing()
+    }
+
+    /**
+     * [FIX-261124-06] Chats that are working right now - their own loop runs
+     * ([activeSessions]), sub agents work for them, or a scheduled fire is
+     * being run for them ([firingSessions]). What the session list spins for,
+     * the widget calls running, Recent treats as running and the debug
+     * `isRunning` reports (Windows sidebar `RowActivity::Running`, commit
+     * 00664843a). A chat only WAITING for its scheduled task is not here: it
+     * is in [awaitingScheduleSessions] and shows a still clock badge.
+     * Keep-alive does not read this ([shouldRunService] is unchanged).
+     */
+    private val _spinningSessions = MutableStateFlow<Set<String>>(emptySet())
+    val spinningSessions: StateFlow<Set<String>> = _spinningSessions.asStateFlow()
+
+    /**
+     * [FIX-261125-04] Chats with a scheduled task of their own still planned
+     * (ScheduledSessionHold.observePlanned). Feeds [awaitingScheduleSessions]
+     * only; no service side effects.
+     */
+    private val _plannedSessions = MutableStateFlow<Set<String>>(emptySet())
+
+    /** [FIX-261125-04] See [_plannedSessions]. */
+    fun setPlannedSessions(sessions: Set<String>) {
+        if (_plannedSessions.value == sessions) return
+        _plannedSessions.value = sessions
+        publishProcessing()
+    }
+
+    /**
+     * [FIX-261124-06] The list's clock badge. [FIX-261125-04] Chats with a
+     * scheduled task still planned, spinning or not (iOS cb12eb381): a chat
+     * that works while its loop has more fires to come spins AND keeps the
+     * clock. It used to be [waitingSessions] minus [spinningSessions], so the
+     * clock vanished whenever the chat ran. A one-shot's only run has nothing
+     * planned after it: spinner only. Not a keep-alive set.
+     */
+    private val _awaitingScheduleSessions = MutableStateFlow<Set<String>>(emptySet())
+    val awaitingScheduleSessions: StateFlow<Set<String>> = _awaitingScheduleSessions.asStateFlow()
+
+    /** [FIX-261124-06] Synchronous form of [spinningSessions] for one chat. */
+    fun isSpinning(sessionId: String): Boolean =
+        sessionId in _activeSessions.value || sessionId in _firingSessions.value ||
+            AgentJobRegistry.hasAgentWork(sessionId)
+
+    /** [FIX-261124-06] Synchronous form of [awaitingScheduleSessions] for one chat. */
+    fun isAwaitingSchedule(sessionId: String): Boolean = sessionId in _plannedSessions.value
+
+    /** [FIX-261124-06] The spinning rule, pure for tests. */
+    internal fun spinningUnion(active: Set<String>, agentWork: Set<String>, firing: Set<String>): Set<String> =
+        active + agentWork + firing
+
+    /**
+     * [FIX-261125-04] The clock-badge rule, pure for tests: the planned set,
+     * independent of the spinning one (they are no longer exclusive).
+     */
+    internal fun clockBadge(planned: Set<String>): Set<String> = planned
 
     private fun publishProcessing() {
         _processingSessions.value = processingUnion()
+        val spinning = spinningUnion(
+            _activeSessions.value, AgentJobRegistry.parentsWithAgentWork.value, _firingSessions.value,
+        )
+        _spinningSessions.value = spinning
+        _awaitingScheduleSessions.value = clockBadge(_plannedSessions.value)
     }
 
     private val _currentToolStatus = MutableStateFlow("Idle")
@@ -437,7 +542,7 @@ object SessionActivityTracker {
      * [T-android-fgs-start-after-stop] Public read of the same predicate, for
      * [com.openminis.app.service.AgentForegroundService]'s GH#329 backstop.
      *
-     * Deliberately NOT taking `serviceLock`: this is called from
+     * Deliberately NOT taking the gate's lock: this is called from
      * `onStartCommand` on the main thread, and a start that raced a stop is
      * exactly the case it must catch. A momentarily stale `false` costs one
      * promote/demote cycle; a stale `true` just runs the normal path, which
@@ -499,6 +604,133 @@ object SessionActivityTracker {
      * the session is "active" but has no canceller.
      */
     private val streamCancellers = mutableMapOf<String, () -> Unit>()
+
+    /** [FIX-261129-03] Diagnostics only: the ids holding a stream canceller. */
+    internal fun streamCancellerIdsForDiag(): Set<String> =
+        synchronized(streamCancellers) { streamCancellers.keys.toSet() }
+
+    // --- [FIX-261129-04] Real progress, for the wake lock's no-progress cap ---
+
+    /** Stream chunks and shell lines arrive at token / line rate: the stamp
+     *  moves at most this often. Far below the 45-minute cap. */
+    internal const val PROGRESS_THROTTLE_MS = 10_000L
+
+    @Volatile
+    private var lastProgressAtMsField = 0L
+
+    /** elapsedRealtime of the last real progress (0 = none yet). */
+    val lastProgressAtMs: Long get() = lastProgressAtMsField
+
+    /** Set by the service while its wake lock is let go; fired (once) by the
+     *  next progress so the lock is taken back at once, not at the next tick. */
+    private val progressWaiter = java.util.concurrent.atomic.AtomicReference<((Long) -> Unit)?>(null)
+
+    internal fun setProgressWaiter(waiter: ((Long) -> Unit)?) { progressWaiter.set(waiter) }
+
+    /**
+     * [FIX-261129-04] Something actually moved: a stream chunk, a tool
+     * starting or finishing, a thinking edge, a run starting, a shell line.
+     * Cheap on purpose (a clock read, a throttled volatile write, a volatile
+     * read): it is called per stream chunk. Never "a session is active" - see
+     * [WakeLockProgressCap].
+     */
+    fun noteProgress(nowMs: Long = SystemClock.elapsedRealtime()) {
+        if (nowMs - lastProgressAtMsField >= PROGRESS_THROTTLE_MS) lastProgressAtMsField = nowMs
+        if (progressWaiter.get() != null) progressWaiter.getAndSet(null)?.invoke(nowMs)
+    }
+
+    /**
+     * [FIX-261129-04] What the wake lock's cap measures idleness from: the
+     * later of the last real progress and the service's start. Never "now
+     * because a session is active" - a stale active id must not renew it.
+     */
+    internal fun lastProgressForCap(serviceStartedAtMs: Long, nowMs: Long): Long =
+        maxOf(lastProgressAtMsField, serviceStartedAtMs)
+
+    /**
+     * [FIX-261210-04] Whether anything is running that needs the CPU: a
+     * session in a run, or a tool call in flight. Presence, a chat waiting on
+     * its scheduled task and a pending completion capsule are not work - they
+     * keep the SERVICE, not the wake lock. A stale active id still answers
+     * true here, which keeps it on the 45-minute cap as before.
+     */
+    internal fun hasWorkForWakeLock(): Boolean =
+        _activeSessions.value.isNotEmpty() || inFlightTools.get() > 0 || wakeWorkHolders.isNotEmpty()
+
+    /** Things outside a run that need the CPU behind the lock screen (read-aloud playback). */
+    private val wakeWorkHolders: MutableSet<Any> =
+        java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap())
+
+    /**
+     * [FIX-261210-04] [holder] starts or stops needing the CPU. Idempotent.
+     * Starting is progress, so a lock the idle grace let go is taken back;
+     * stopping is too, so the grace runs from the end of the work. It only
+     * selects the 45-minute window over the idle grace: a holder that is
+     * never cleared cannot keep the lock past that cap.
+     */
+    fun setWakeWork(holder: Any, working: Boolean) {
+        val changed = if (working) wakeWorkHolders.add(holder) else wakeWorkHolders.remove(holder)
+        if (changed) noteProgress()
+    }
+
+    internal fun resetProgressForTest() {
+        wakeWorkHolders.clear()
+        lastProgressAtMsField = 0L
+        progressWaiter.set(null)
+    }
+
+    // --- [FIX-261129-04] Swipe-away reconcile ---
+
+    /**
+     * The active ids with no live work behind them. [hasWorkInFlight] answers
+     * for one id from its ChatViewModel: null when no view model is cached
+     * for it, else `ChatViewModel.hasWorkInFlight()` (streaming, a live stream
+     * job, a sub agent's own job incl. PENDING, queued prompts). Only a
+     * definite "no view model" or `false` is stale; a lookup that throws keeps
+     * the id - when unsure, keep running.
+     *
+     * Not runningSessions (sub agents never take a slot), not the cancellers
+     * (they live and die with the active entry), not AgentJobRegistry (it
+     * knows parents and child jobs, not a chat's own turn).
+     */
+    internal fun staleActiveIds(active: Set<String>, hasWorkInFlight: (String) -> Boolean?): Set<String> =
+        active.filterTo(LinkedHashSet()) { id ->
+            val work = try { hasWorkInFlight(id) } catch (_: Exception) { true }
+            work != true
+        }
+
+    /**
+     * [FIX-261129-04] Drop [ids] from [activeSessions] SILENTLY: no completion
+     * listener, no overlay slot change, no outcome flags - the run they stood
+     * for ended long ago (or never had a body), and announcing it now would
+     * tell the user a task "completed" that did not. Only the active set and
+     * the ids' cancellers change (the derived processing / spinning sets are
+     * republished from it). Returns the ids actually removed.
+     */
+    internal fun pruneStale(ids: Set<String>): Set<String> {
+        if (ids.isEmpty()) return emptySet()
+        val removed = _activeSessions.getAndUpdate { it - ids }.intersect(ids)
+        if (removed.isEmpty()) return removed
+        synchronized(streamCancellers) { removed.forEach { streamCancellers.remove(it) } }
+        publishProcessing()
+        com.openminis.app.logging.AppLogger.warning(
+            TAG, "[StaleActive] pruned ${removed.size} stale active id(s) with no live work: ${removed.joinToString(",")}",
+        )
+        return removed
+    }
+
+    /**
+     * [FIX-261129-04] The swipe-away reconcile: prune the stale ids, then
+     * settle the service the usual way (through FgsStartGate) - stopped when
+     * nothing else needs it, refreshed otherwise. Ids with live work stay.
+     * Called once, from onTaskRemoved; there is no periodic watchdog.
+     */
+    internal fun reconcileOnTaskRemoved(hasWorkInFlight: (String) -> Boolean?): Set<String> {
+        val pruned = pruneStale(staleActiveIds(_activeSessions.value, hasWorkInFlight))
+        if (pruned.isEmpty()) return pruned
+        if (!shouldRunService()) stopService() else updateService()
+        return pruned
+    }
 
     /**
      * T180-bg-notif: per-session "task is finishing — was it cancelled?"
@@ -611,8 +843,9 @@ object SessionActivityTracker {
      * or the user opening a chat ([setPresent]).
      */
     fun setScheduledSessions(sessions: Set<String>) {
-        if (_scheduledSessions.value == sessions) return
-        _scheduledSessions.value = sessions
+        // [FIX-261129-03] Atomic swap: of two racing writers of the same set
+        // only one does the service work.
+        if (_scheduledSessions.getAndUpdate { sessions } == sessions) return
         publishProcessing()
         Log.d(TAG, "Scheduled sessions: ${sessions.size} [${sessions.joinToString(",") { it.take(8) }}]")
         if (!shouldRunService()) {
@@ -685,11 +918,18 @@ object SessionActivityTracker {
         // [T-android-live-update-completed] Capture BEFORE mutating: a run
         // "begins" only on the empty → non-empty edge. A second concurrent
         // session joining an in-flight run must not restart the clock.
-        val wasRunIdle = _activeSessions.value.isEmpty()
         // [T-bgnotif-outcome] A fresh run never inherits the last one's outcome.
         synchronized(pendingErrorFlag) { pendingErrorFlag.remove(sessionId) }
         synchronized(pendingInterruptFlag) { pendingInterruptFlag.remove(sessionId) }
-        _activeSessions.value = _activeSessions.value + sessionId
+        // [FIX-261129-03] Atomic add. The old `value = value + id` was a
+        // read-modify-write raced by setInactive on another thread (the stream
+        // job's finally runs on IO, cancelStream / switch-model on main): a
+        // write based on a stale read put a just-removed id back, and that
+        // stale id kept the service and its wake lock up with nothing running
+        // (field report: activeSessions=1, slots 0/6, KEEP-ALIVE, no suspend).
+        // `wasRunIdle` comes from the value this add replaced, not a separate
+        // read.
+        val wasRunIdle = _activeSessions.getAndUpdate { it + sessionId }.isEmpty()
         publishProcessing()
         if (onStop != null) {
             synchronized(streamCancellers) { streamCancellers[sessionId] = onStop }
@@ -713,6 +953,7 @@ object SessionActivityTracker {
             _currentRunStartedAtMs.value = SystemClock.elapsedRealtime()
         }
         Log.d(TAG, "Session activated: $sessionId (total: ${_activeSessions.value.size})")
+        noteProgress()
 
         if (wasIdle) {
             startServiceIfNeeded()
@@ -727,8 +968,10 @@ object SessionActivityTracker {
      * chat.
      */
     fun setInactive(sessionId: String) {
-        val wasActive = sessionId in _activeSessions.value
-        _activeSessions.value = _activeSessions.value - sessionId
+        // [FIX-261129-03] Atomic remove; `wasActive` is read from the value
+        // this remove replaced, so of two racing setInactive calls for one id
+        // exactly one sees it active - the completion listener fires once.
+        val wasActive = sessionId in _activeSessions.getAndUpdate { it - sessionId }
         publishProcessing()
         // [T-android-overlay-multitask] The run is over but the capsule may
         // still be showing this task, so the slot stays (and keeps its number)
@@ -819,10 +1062,13 @@ object SessionActivityTracker {
     fun setPresent(sessionId: String) {
         if (sessionId in _presentSessions.value) return
         val wasIdle = !shouldRunService()
-        _presentSessions.value = _presentSessions.value + sessionId
+        // [FIX-261129-03] Atomic add; a concurrent setPresent of the same id
+        // that won the race already did the service work.
+        if (sessionId in _presentSessions.getAndUpdate { it + sessionId }) return
         Log.d(TAG, "Presence set: $sessionId (present total: ${_presentSessions.value.size})")
         if (wasIdle) {
-            startServiceIfNeeded()
+            // [FIX-261113-12] Presence alone: wait out a set-then-clear flicker.
+            schedulePresenceStart()
         } else {
             updateService()
         }
@@ -835,8 +1081,8 @@ object SessionActivityTracker {
      * is paused.
      */
     fun setAbsent(sessionId: String) {
-        if (sessionId !in _presentSessions.value) return
-        _presentSessions.value = _presentSessions.value - sessionId
+        // [FIX-261129-03] Atomic remove.
+        if (sessionId !in _presentSessions.getAndUpdate { it - sessionId }) return
         Log.d(TAG, "Presence cleared: $sessionId (present total: ${_presentSessions.value.size})")
         if (!shouldRunService()) {
             stopService()
@@ -853,8 +1099,8 @@ object SessionActivityTracker {
      * is the entire scenario this exists to protect against.
      */
     fun clearPresence() {
-        if (_presentSessions.value.isEmpty()) return
-        _presentSessions.value = emptySet()
+        // [FIX-261129-03] Atomic swap.
+        if (_presentSessions.getAndUpdate { emptySet() }.isEmpty()) return
         Log.d(TAG, "Presence cleared (all)")
         if (!shouldRunService()) {
             stopService()
@@ -923,6 +1169,7 @@ object SessionActivityTracker {
      * the per-tool label (existing behavior).
      */
     fun updateToolStatus(status: String, toolName: String?, isRunning: Boolean, toolTitle: String?) {
+        noteProgress() // [FIX-261129-04] a tool reporting a step
         _currentToolStatus.value = status
         _currentToolName.value = toolName
         _currentToolTitle.value = toolTitle?.takeIf { it.isNotBlank() }
@@ -960,7 +1207,7 @@ object SessionActivityTracker {
     private val inFlightTools = java.util.concurrent.atomic.AtomicInteger(0)
 
     /** [T-android-concurrent-tools] Called when a tool call starts. */
-    fun toolStarted() { inFlightTools.incrementAndGet() }
+    fun toolStarted() { inFlightTools.incrementAndGet(); noteProgress() }
 
     /**
      * [T-android-concurrent-tools] Called from the dispatcher's `finally` when
@@ -971,6 +1218,7 @@ object SessionActivityTracker {
      */
     fun toolFinished() {
         if (inFlightTools.decrementAndGet() < 0) inFlightTools.set(0)
+        noteProgress()
     }
 
     /**
@@ -981,6 +1229,7 @@ object SessionActivityTracker {
     fun setThinking(thinking: Boolean) {
         if (_isThinking.value == thinking) return
         _isThinking.value = thinking
+        noteProgress()
         if (_activeSessions.value.isNotEmpty()) {
             updateService()
         }
@@ -1034,13 +1283,46 @@ object SessionActivityTracker {
      * crash, and why it only reproduces when cancelling (the only moment the
      * two paths overlap).
      *
-     * The lock makes decide-and-dispatch atomic, and [serviceWanted] lets a
-     * start that lost the race be dropped instead of resurrecting the service.
+     * [FgsStartGate] makes decide-and-dispatch atomic (it re-reads
+     * [shouldRunService] under its lock), so a start that lost the race is
+     * dropped instead of resurrecting the service.
+     *
+     * [FIX-261113-12] The gate also covers the opposite order - a stop decided
+     * while a start is still unanswered - which this guard never did.
      */
-    private val serviceLock = Any()
+    private val serviceGate = FgsStartGate(object : FgsStartGate.Driver {
+        override fun dispatchStart(): Boolean = serviceDriver.dispatchStart()
+        override fun isLivePromoted(): Boolean = serviceDriver.isLivePromoted()
+        override fun hasLive(): Boolean = serviceDriver.hasLive()
+        override fun refreshLive() = serviceDriver.refreshLive()
+        override fun stopLiveIfNoStartInFlight(): Boolean = serviceDriver.stopLiveIfNoStartInFlight()
+    })
 
-    /** Last dispatched intent: true = running, false = stopped. */
-    private var serviceWanted = false
+    /** The real service behind [serviceGate]. */
+    private val realServiceDriver = object : FgsStartGate.Driver {
+        override fun dispatchStart(): Boolean {
+            val context = appContext ?: return false
+            return AgentForegroundService.startService(
+                context,
+                sessionCountForNotification(),
+                statusForNotification(),
+            )
+        }
+        override fun isLivePromoted(): Boolean = AgentForegroundService.isLivePromoted
+        override fun hasLive(): Boolean = AgentForegroundService.isAlive
+        override fun refreshLive() = AgentForegroundService.refreshLive()
+        override fun stopLiveIfNoStartInFlight(): Boolean = AgentForegroundService.stopLiveIfNoStartInFlight()
+    }
+
+    /** Replaced by JVM tests, which have no service and no Context. */
+    @Volatile
+    internal var serviceDriver: FgsStartGate.Driver = realServiceDriver
+
+    internal fun resetServiceDriverForTest() {
+        serviceDriver = realServiceDriver
+    }
+
+    private fun canDriveService(): Boolean = appContext != null || serviceDriver !== realServiceDriver
 
     /**
      * [T-fgs-start-not-allowed-guard] The last start was refused by the system
@@ -1050,15 +1332,13 @@ object SessionActivityTracker {
     var startRefused: Boolean = false
         private set
 
-    /** Dispatch a start / refresh and record whether the system accepted it. */
-    private fun dispatchStart(context: Context) {
-        val started = AgentForegroundService.startService(
-            context,
-            sessionCountForNotification(),
-            statusForNotification(),
-        )
-        startRefused = !started
-        if (!started) serviceWanted = false
+    /** Record whether the system accepted the start or refresh just dispatched. */
+    private fun noteStartOutcome(outcome: FgsStartGate.Outcome) {
+        when (outcome) {
+            FgsStartGate.Outcome.STARTED, FgsStartGate.Outcome.REFRESHED -> startRefused = false
+            FgsStartGate.Outcome.REFUSED -> startRefused = true
+            else -> Unit
+        }
     }
 
     /**
@@ -1078,37 +1358,93 @@ object SessionActivityTracker {
     }
 
     private fun startServiceIfNeeded() {
-        val context = appContext ?: run {
+        if (!canDriveService()) {
             Log.w(TAG, "Context not initialized, cannot start service")
             return
         }
-        synchronized(serviceLock) {
-            // Re-read INSIDE the lock. A caller that decided to start while the
-            // cancel path was emptying the set would otherwise start a service
-            // for nothing left to run.
-            if (!shouldRunService()) {
-                Log.d(TAG, "start requested but nothing needs the service — skipped")
-                return
-            }
-            serviceWanted = true
-            dispatchStart(context)
+        // shouldRunService is re-read INSIDE the gate's lock. A caller that
+        // decided to start while the cancel path was emptying the set would
+        // otherwise start a service for nothing left to run.
+        val outcome = serviceGate.start(::shouldRunService)
+        if (outcome == FgsStartGate.Outcome.SKIPPED) {
+            Log.d(TAG, "start requested but nothing needs the service — skipped")
         }
+        noteStartOutcome(outcome)
     }
 
     private fun updateService() {
-        val context = appContext ?: return
-        synchronized(serviceLock) {
-            // An update is only ever a notification refresh for a service that
-            // should be running. Once the stop has been dispatched, "update"
-            // would mean START — the exact resurrection GH#329 crashes on.
-            if (!shouldRunService()) {
-                Log.d(TAG, "update requested after the service was stopped — skipped")
-                return
-            }
-            serviceWanted = true
-            dispatchStart(context)
+        if (!canDriveService()) return
+        // An update is only ever a notification refresh for a service that
+        // should be running. Once the stop has been decided, "update" would
+        // mean START — the exact resurrection GH#329 crashes on.
+        // [FIX-261113-12] A service already in the foreground is refreshed in
+        // place (no start command); only one that is not running is started.
+        val outcome = serviceGate.update(::shouldRunService)
+        if (outcome == FgsStartGate.Outcome.SKIPPED) {
+            Log.d(TAG, "update requested after the service was stopped — skipped")
+        }
+        noteStartOutcome(outcome)
+    }
+
+    /**
+     * [FIX-261113-12] How long a start that only presence asks for waits.
+     * An Activity being destroyed can set presence and clear it 8-33 ms later
+     * (6 of the 14 field crashes); a start for that flicker is a service
+     * created only to be stopped. Long enough to cover it, short enough that
+     * opening a chat still protects the process before the user can leave.
+     *
+     * [FIX-261114-34] A cold start that restores a chat and leaves it again
+     * does the same with a longer gap: 43 ms on a Galaxy S25 (1.16-beta.5),
+     * which crashed that install on every launch. The wait must stay several
+     * times that gap; PresenceFlickerAtLaunchTest holds it there.
+     */
+    internal const val PRESENCE_START_DEBOUNCE_MS = 150L
+
+    /** Runs [block] on the main thread after the delay. Replaced by tests. */
+    @Volatile
+    internal var presenceStartScheduler: (Long, () -> Unit) -> Unit = { delayMs, block ->
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ block() }, delayMs)
+    }
+
+    private fun schedulePresenceStart() {
+        presenceStartScheduler(PRESENCE_START_DEBOUNCE_MS) {
+            // Presence gone again: nothing to start. Anything else that came
+            // to need the service meanwhile has started it itself, and then
+            // this is only a refresh.
+            if (_presentSessions.value.isNotEmpty()) updateService()
         }
     }
+
+    /** [FIX-261113-12] See [FgsStartGate.onStartAnswered]. Called by the service. */
+    internal fun onServiceStartAnswered(serviceWantsStop: Boolean): Boolean {
+        val stopped = serviceGate.onStartAnswered(serviceWantsStop, ::shouldRunService)
+        if (stopped && !serviceWantsStop) {
+            com.openminis.app.logging.AppLogger.info(TAG, "[FgsGate] deferred stop carried out after the start was answered")
+        }
+        return stopped
+    }
+
+    /** [FIX-261114-36] startForeground() failed for a delivered start. */
+    internal fun onServiceStartUnanswerable() = serviceGate.onStartUnanswerable()
+
+    /** [FIX-261113-12] The service's in-place notify, serialised with stop. */
+    internal fun <T> withServiceLock(block: () -> T): T = serviceGate.locked(block)
+
+    /** [FIX-261113-12] The service decided to stop itself (task removed). */
+    internal fun stopServiceFromService() = stopService()
+
+    /**
+     * [FIX-261113-12] The scheduled runner's start, which comes before the
+     * session is marked active. Counted like the tracker's own, so a stop that
+     * lands before the service answers it is deferred.
+     */
+    fun startServiceUnconditionally(context: Context, sessionCount: Int, toolStatus: String): Boolean =
+        serviceGate.startUnconditionally {
+            AgentForegroundService.startService(context, sessionCount, toolStatus)
+        }
+
+    internal val pendingServiceStarts: Int get() = serviceGate.pendingStarts
+    internal val serviceStopDeferred: Boolean get() = serviceGate.stopDeferred
 
     /**
      * Notification session count = streaming sessions if any, otherwise
@@ -1166,15 +1502,25 @@ object SessionActivityTracker {
         }
     }
 
+    /**
+     * [FIX-261113-12] Never Context.stopService(): with a start the service
+     * has not answered yet, that is the ForegroundServiceDidNotStartInTime
+     * crash. The gate stops the live instance only when no start is on its
+     * way, and otherwise leaves the stop to the service ([onServiceStartAnswered]).
+     */
     private fun stopService() {
-        val context = appContext ?: run {
+        if (!canDriveService()) {
             Log.w(TAG, "Context not initialized, cannot stop service")
             return
         }
-        synchronized(serviceLock) {
-            serviceWanted = false
-            AgentForegroundService.stopService(context)
-            Log.d(TAG, "All sessions complete, service stopped")
+        when (serviceGate.stop()) {
+            FgsStartGate.Outcome.STOPPED -> Log.d(TAG, "All sessions complete, service stopped")
+            FgsStartGate.Outcome.DEFERRED -> com.openminis.app.logging.AppLogger.info(
+                TAG,
+                "[FgsGate] stop deferred: a start is unanswered (pendingStarts=${serviceGate.pendingStarts}) - " +
+                    "the service stops itself after answering it",
+            )
+            else -> Log.d(TAG, "All sessions complete, no service to stop")
         }
     }
 }

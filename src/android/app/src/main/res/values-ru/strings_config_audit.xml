@@ -3,6 +3,24 @@
      dialog's batch summary. Wording and translations mirror iOS
      ConfigAuditDetailView / ConfigConfirmSheet. -->
 <resources>
+    <string name="config_audit_summary_header">Сводка утверждённых изменений</string>
+    <string name="config_audit_detail_title">Детали изменения</string>
     <string name="config_audit_detail_status">Статус</string>
+    <string name="config_audit_detail_changed_by">Кто изменил</string>
+    <string name="config_audit_detail_requested">Запрошено</string>
+    <string name="config_audit_detail_resolved">Обработано</string>
+    <string name="config_audit_detail_note">Примечание ассистента</string>
+    <string name="config_audit_detail_what_changed">Что изменилось</string>
+    <string name="config_audit_detail_predates">Эта запись старше понятных описаний, поэтому показано только исходное изменение.</string>
+    <string name="config_audit_detail_raw">Исходное изменение</string>
+    <string name="config_audit_detail_setting">Настройка</string>
+    <string name="config_audit_detail_before">Было</string>
+    <string name="config_audit_detail_after">Стало</string>
+    <string name="config_audit_detail_revert">Отменить это изменение</string>
     <string name="config_audit_detail_reverted">Изменение отменено</string>
+    <string name="config_audit_revert_undoes">Это отменяет:</string>
+    <string name="config_audit_actor_assistant">Ассистент</string>
+    <string name="config_audit_actor_you">Вы</string>
+    <string name="config_audit_actor_assistant_revert">Ассистент (отмена)</string>
+    <string name="config_audit_actor_you_revert">Вы (отмена)</string>
 </resources>

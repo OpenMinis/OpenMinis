@@ -1,6 +1,7 @@
 package com.openminis.app.ui.sessions
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,6 +15,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOff
 import androidx.compose.material.icons.filled.Warning
@@ -32,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -41,6 +44,9 @@ import com.openminis.app.data.db.FolderEntity
 import com.openminis.app.ui.components.MinisSmallButton
 import com.openminis.app.ui.components.SectionDesign
 import com.openminis.app.ui.components.SectionTextField
+import com.openminis.app.ui.settings.SettingsSwitch
+import com.openminis.app.ui.settings.rememberGlobalAutoGrouping
+import com.openminis.app.ui.settings.setAutoGroupingEnabled
 
 /**
  * [T-android-session-grouping] What the user chose in the group picker.
@@ -52,7 +58,10 @@ import com.openminis.app.ui.components.SectionTextField
 sealed interface GroupChoice {
     data class Existing(val folderId: String) : GroupChoice
 
-    data class Create(val name: String, val description: String?) : GroupChoice
+    data class Create(
+        val name: String,
+        val description: String?,
+    ) : GroupChoice
 
     /** "No Group" — detach the session(s) from whatever group they are in. */
     data object RemoveFromGroup : GroupChoice
@@ -106,6 +115,12 @@ fun GroupPickerSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var newName by remember { mutableStateOf("") }
     var newDesc by remember { mutableStateOf("") }
+    // [FIX-261108-02] [FEAT-261108-18] The global switch - the ONLY
+    // auto-grouping switch now (no per-group one) - is the first row of the
+    // Groups list. Same key as Settings and minis-config `chat.autoGrouping`,
+    // observed.
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val globalAutoGrouping by rememberGlobalAutoGrouping()
 
     // A create suggestion PREFILLS the fields and waits for the user's Create
     // tap — it never files anything on its own. Keyed on the suggestion so a
@@ -165,7 +180,6 @@ fun GroupPickerSheet(
                 containerColor = SectionDesign.screenBackgroundColor(),
                 contentHorizontalPadding = 16.dp,
             )
-
             if (duplicate != null) {
                 // Not a hard block: the warning doubles as a shortcut into the
                 // group that already exists, which is what the user almost
@@ -283,10 +297,12 @@ fun GroupPickerSheet(
             }
 
             // ── Existing groups ────────────────────────────────────────────
-            // "No Group" leads the list as its FIRST row (user request): it is
-            // a peer filing choice, not a destructive action, and trailing the
-            // whole group list buried it below the fold once the list grew.
-            if (folders.isNotEmpty() || anyFiled) {
+            // [FIX-261108-02] Always rendered: its first row is the global
+            // auto-grouping switch, so the section is never empty. "No Group"
+            // is the first DESTINATION row, right under it (user request): it
+            // is a peer filing choice, not a destructive action, and trailing
+            // the whole group list buried it below the fold once it grew.
+            run {
                 Text(
                     text = stringResource(R.string.group_section_header),
                     style = MaterialTheme.typography.labelMedium,
@@ -294,6 +310,12 @@ fun GroupPickerSheet(
                     modifier = Modifier.padding(start = 20.dp, top = 8.dp, bottom = 4.dp),
                 )
                 LazyColumn(Modifier.heightIn(max = 320.dp)) {
+                    item(key = "global_auto_grouping") {
+                        GlobalAutoGroupingRow(
+                            checked = globalAutoGrouping,
+                            onCheckedChange = { setAutoGroupingEnabled(context, it) },
+                        )
+                    }
                     if (anyFiled) {
                         item(key = "no_group") {
                             val label = stringResource(R.string.group_none)
@@ -362,5 +384,42 @@ private fun GroupRow(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+    }
+}
+
+/**
+ * [FIX-261108-02] The global auto-grouping switch as the first row of the
+ * picker's Groups list (iOS GlobalAutoGroupingRow). Says "global" outright so
+ * it is not read as a setting of the group being created above it.
+ */
+@Composable
+internal fun GlobalAutoGroupingRow(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            Icons.Filled.Bolt,
+            contentDescription = null,
+            tint = if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(24.dp),
+        )
+        Spacer(Modifier.size(16.dp))
+        Column(Modifier.weight(1f)) {
+            Text(stringResource(R.string.group_global_auto_grouping_title), style = MaterialTheme.typography.bodyLarge)
+            Text(
+                stringResource(R.string.group_global_auto_grouping_subtitle),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Spacer(Modifier.size(12.dp))
+        SettingsSwitch(checked = checked, onCheckedChange = null)
     }
 }

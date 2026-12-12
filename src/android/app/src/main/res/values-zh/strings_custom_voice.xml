@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="custom_voice_add">添加自定义音色</string>
+    <string name="custom_voice_voice_id">音色 ID</string>
+    <string name="custom_voice_display_name_footer">留空则使用音色 ID 作为显示名称。</string>
+    <string name="custom_voice_detail_footer">可在语音服务里用“添加自定义音色”添加自定义音色。</string>
+</resources>

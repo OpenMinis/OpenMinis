@@ -4,4 +4,11 @@
     <string name="chat_search_no_results">結果なし</string>
     <string name="chat_search_clear">クリア</string>
     <string name="chat_search_done">完了</string>
+    <string name="chat_search_in_chat">チャット内を検索</string>
+    <string name="chat_search_placeholder">このチャットを検索</string>
+    <string name="chat_search_wrapped_first">最初の結果に戻りました</string>
+    <string name="chat_search_wrapped_last">最後の結果に移動しました</string>
+    <string name="chat_search_previous">前の結果</string>
+    <string name="chat_search_next">次の結果</string>
+    <string name="chat_search_result_of">結果 %1$d / %2$d</string>
 </resources>

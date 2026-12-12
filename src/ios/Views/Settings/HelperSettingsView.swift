@@ -12,7 +12,7 @@ struct HelperSettingsView: View {
     /// Legacy key of the switch this page used to own. No longer read by the
     /// tool gate; kept only so an old value never resurrects a toggle, and so
     /// `AgentToolSwitch.migrateLegacyIfNeeded()` can still consult it.
-    static let legacyEnabledKey = "agent.helpers.enabled"
+    static let legacyEnabledKey = AgentToolSwitch.legacyHelpersKey
 
     @AppStorage(AgentToolSwitch.agents.key) private var agentsEnabled: Bool = AgentToolSwitch.agents.defaultValue
     @ObservedObject private var store = SubAgentStore.shared

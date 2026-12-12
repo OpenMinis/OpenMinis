@@ -59,7 +59,8 @@ class ConfigOffloadHandler : NativeOffloadHandler {
                 "                               background, speech, scheduled, updates,\n" +
                 "                               backup), the agent's optional tools\n" +
                 "                               (chat.tools.*, agentTools.userAsk.*) and the\n" +
-                "                               sub agent roster (subagents).\n" +
+                "                               sub agent roster (subagents) and MCP servers\n" +
+                "                               (mcp; run tools with minis-mcp-cli).\n" +
                 "\n" +
                 "PATHS:\n" +
                 "  <topic>.<field> or <topic>.<entry_id>.<field>. Use entry_id exactly as\n" +

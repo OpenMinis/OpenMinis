@@ -201,8 +201,11 @@ internal object ChatMutationMethods {
             put("sessionId", sessionId)
             put("title", s.title ?: JSONObject.NULL)
             put("modelName", resolveDisplay(context, s.modelId))
-            // [T-scheduled-active-session-android] Processing; isStreaming = the loop alone.
-            put("isRunning", com.openminis.app.service.SessionActivityTracker.isProcessing(sessionId))
+            // [FIX-261124-06] isRunning = working now (the list spinner's set);
+            // awaitingSchedule = only waiting for its scheduled task.
+            // isStreaming = the loop alone.
+            put("isRunning", com.openminis.app.service.SessionActivityTracker.isSpinning(sessionId))
+            put("awaitingSchedule", com.openminis.app.service.SessionActivityTracker.isAwaitingSchedule(sessionId))
             put("isStreaming", com.openminis.app.service.SessionActivityTracker.isActive(sessionId))
             put("messageCount", msgs.size)
             put("lastMessageRole", lastMsg?.role ?: JSONObject.NULL)

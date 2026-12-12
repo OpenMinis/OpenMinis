@@ -35,6 +35,11 @@ class ScheduledTaskAlarmReceiver : BroadcastReceiver() {
         val taskId = intent.getStringExtra(ScheduledTaskManager.EXTRA_TASK_ID) ?: return
 
         AppLogger.info(TAG, "fire received: task=$taskId")
+        // [FIX-261210-04] A fire is a run starting. The service may be up
+        // with its wake lock let go (a chat waiting on this very task): take
+        // it back now, while the alarm still holds the device awake, so the
+        // CPU cannot sleep between this broadcast and the run's first step.
+        com.openminis.app.service.SessionActivityTracker.noteProgress()
 
         val pending = goAsync()
         val appContext = context.applicationContext

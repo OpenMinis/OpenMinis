@@ -127,7 +127,7 @@ class ProviderEntryRulesTest {
             val window = lines.subList(i, minOf(lines.size, i + 25)).joinToString("\n")
             val before = lines.subList(maxOf(0, i - 3), i).joinToString("\n")
             val isDownload = line.contains("dlReq")
-            val isCodex = before.contains("isOAuth && !forceChatCompletions") || window.contains("Chatgpt-Account-Id") ||
+            val isCodex = before.contains("if (isCodexOAuth)") || window.contains("Chatgpt-Account-Id") ||
                 lines.subList(i, minOf(lines.size, i + 12)).any { it.contains("codex") || it.contains("Codex") }
             if (isDownload || isCodex) continue
             checked++

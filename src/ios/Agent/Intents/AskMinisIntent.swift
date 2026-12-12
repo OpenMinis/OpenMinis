@@ -25,17 +25,20 @@ struct AskMinisIntent: AppIntent {
     @Parameter(title: "Session", description: "Existing session to continue. Leave empty to start a new session.")
     var session: SessionEntity?
 
+    @Parameter(title: "Read Replies", description: "Automatic follows the app's Read replies setting. On reads this run aloud even when that setting is off. Off keeps this run silent.", default: .auto)
+    var speechMode: ShortcutSpeechMode
+
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
         // Same eager keep-alive discipline as SendPromptIntent: arm before any
         // await so an intent-woken process isn't suspended before the send path
         // flips isActive. No-op unless enhancedBackgroundEffective is on.
-        BackgroundKeepAliveManager.shared.setup()
+        KeepAlive.setup()
         let placeholderSid: String? = (session == nil) ? "intent-eager:\(UUID().uuidString)" : nil
         let eagerInitialSid = session?.id ?? placeholderSid ?? ""
         var eagerArmed = false
         if !eagerInitialSid.isEmpty {
-            eagerArmed = BackgroundKeepAliveManager.shared.armEagerlyForShortcut(
+            eagerArmed = KeepAlive.armEagerlyForShortcut(
                 sessionId: eagerInitialSid, caller: "AskMinisIntent").armed
         }
         defer {
@@ -55,9 +58,9 @@ struct AskMinisIntent: AppIntent {
         } else {
             vm = ViewModelCache.shared.createDraft()
             vm.sessionSource = "siri"
-            await vm.ensureSessionReturningId()
+            await vm.ensureSessionReturningId(reason: .intent)
             if let placeholder = placeholderSid, let realSid = vm.sessionId {
-                BackgroundKeepAliveManager.shared.armEagerlyForShortcut(
+                KeepAlive.armEagerlyForShortcut(
                     sessionId: realSid, caller: "AskMinisIntent.swap")
                 SessionActivityTracker.shared.setInactive(placeholder,
                     source: "AskMinisIntent.eager.placeholderSwap")
@@ -72,7 +75,7 @@ struct AskMinisIntent: AppIntent {
 
         // [T-programmatic-prompt-no-composer] Existing sessions reuse the
         // user's cached vm — never route the prompt through their composer.
-        vm.send(overrideText: prompt)
+        vm.send(overrideText: prompt, speech: speechMode.turnOverride)
 
         let sid = vm.sessionId ?? session?.id ?? ""
         logger.info("AskMinis send sid=\(sid.prefix(8)) new=\(session == nil)")
@@ -90,5 +93,15 @@ struct AskMinisIntent: AppIntent {
         }
 
         return .result(dialog: "On it — opening Minis.")
+    }
+
+    // [T-shortcut-speech-mode] This intent had no summary; one is needed so the
+    // optional Read Replies choice sits under "Show More" instead of beside the
+    // prompt. `prompt` stays the inline field, as before.
+    static var parameterSummary: some ParameterSummary {
+        Summary("Ask Minis \(\.$prompt)") {
+            \.$session
+            \.$speechMode
+        }
     }
 }

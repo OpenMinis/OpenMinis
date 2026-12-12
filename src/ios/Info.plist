@@ -156,6 +156,12 @@
 		<string>ro</string>
 		<string>pt-BR</string>
 		<string>hr</string>
+		<string>nl</string>
+		<string>it</string>
+		<string>hu</string>
+		<string>cs</string>
+		<string>fa</string>
+		<string>ar</string>
 	</array>
 	<key>CFBundleURLTypes</key>
 	<array>
@@ -203,6 +209,47 @@
 	<string>Minis uses Bluetooth so the AI agent can scan for, connect to, and communicate with nearby BLE devices on your behalf.</string>
 	<key>NSBluetoothPeripheralUsageDescription</key>
 	<string>Minis uses Bluetooth so the AI agent can scan for, connect to, and communicate with nearby BLE devices on your behalf.</string>
+	<key>NSBonjourServices</key>
+	<!-- The only Bonjour types iOS lets Minis browse or advertise (minis-bonjour).
+	     Grouped by category; categories and descriptions shown by
+	     `minis-bonjour types` live in PeerBridgeRules.typeCatalog. -->
+	<array>
+		<!-- Remote control and Apple device pairing (minis-bonjour since FEAT-261018-12) -->
+		<string>_ictrl._tcp</string>
+		<string>_remotepairing-pairable-host._tcp</string>
+		<string>_remotepairing._tcp</string>
+		<string>_remoted._tcp</string>
+		<!-- Smart home -->
+		<string>_hap._tcp</string>
+		<string>_matter._tcp</string>
+		<string>_matterc._udp</string>
+		<string>_hue._tcp</string>
+		<!-- Media -->
+		<string>_airplay._tcp</string>
+		<string>_googlecast._tcp</string>
+		<string>_raop._tcp</string>
+		<string>_spotify-connect._tcp</string>
+		<string>_daap._tcp</string>
+		<string>_dpap._tcp</string>
+		<string>_companion-link._tcp</string>
+		<!-- Printing and scanning -->
+		<string>_ipp._tcp</string>
+		<string>_ipps._tcp</string>
+		<string>_printer._tcp</string>
+		<string>_uscan._tcp</string>
+		<string>_scanner._tcp</string>
+		<!-- File sharing -->
+		<string>_smb._tcp</string>
+		<string>_afpovertcp._tcp</string>
+		<string>_nfs._tcp</string>
+		<string>_webdav._tcp</string>
+		<!-- General -->
+		<string>_http._tcp</string>
+		<string>_https._tcp</string>
+		<string>_ssh._tcp</string>
+		<string>_sftp-ssh._tcp</string>
+		<string>_workstation._tcp</string>
+	</array>
 	<key>NSCalendarsFullAccessUsageDescription</key>
 	<string>Minis uses calendar access so the AI agent can query your schedule, check availability, and create events on your behalf.</string>
 	<key>NSCalendarsUsageDescription</key>
@@ -220,9 +267,9 @@
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Minis uses local network access for the debug server and to let the AI agent communicate with locally-hosted services.</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
-	<string>Minis uses background location to keep agent tasks running when the app is in the background. Location data is only used to record session connection history.</string>
+	<string>Allow Minis to use your location while tasks run in the background, such as scheduled tasks that need your current location, like a weather reminder. Your location is sent only to the AI provider you've chosen.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Minis uses your location to record where agent sessions are started for your session history.</string>
+	<string>Minis uses your location when a task needs it, such as checking the weather, finding places nearby, or planning a route. Your location is sent only to the AI provider you've chosen for that conversation.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Minis needs microphone access for voice-to-text input in chat.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>

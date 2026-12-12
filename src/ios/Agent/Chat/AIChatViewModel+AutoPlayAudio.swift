@@ -16,7 +16,6 @@ import CryptoKit
 import Foundation
 import ImageIO
 import SQLite3
-import UIKit
 import os.log
 
 private let logger = AppLogger(category: "AIChatVM")
@@ -80,7 +79,7 @@ extension AIChatViewModel {
         // Global directories resolve without session ID
         let globalDirs = ["memory", "skills", "shared"]
         if globalDirs.contains(host) {
-            let library = fm.urls(for: .libraryDirectory, in: .userDomainMask).first!
+            let library = AppDirectories.library
             for subPath in subPaths {
                 let globalURL = library.appendingPathComponent("MinisChat/\(host)", isDirectory: true)
                     .appendingPathComponent(subPath)

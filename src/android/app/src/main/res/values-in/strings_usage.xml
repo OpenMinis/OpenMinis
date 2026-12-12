@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="usage_range_today">Hari ini</string>
+    <string name="usage_range_7d">7 Hari</string>
+    <string name="usage_range_30d">30 Hari</string>
+    <string name="usage_range_all">Semua</string>
+    <string name="usage_range_caption_fmt">%1$s · waktu lokal</string>
+    <string name="usage_total_tokens">Total token (termasuk cache)</string>
+    <string name="usage_non_cached_fmt">Tanpa pembacaan cache %1$s</string>
+    <string name="usage_daily_avg_fmt">Rata-rata harian %1$s</string>
+    <string name="usage_active_days_fmt">Aktif %1$d/%2$d hari</string>
+    <string name="usage_seg_input">Masukan</string>
+    <string name="usage_seg_cache_write">Tulis cache</string>
+    <string name="usage_seg_cache_read">Baca cache</string>
+    <string name="usage_seg_output">Keluaran</string>
+    <string name="usage_cache_hit">Rasio hit cache</string>
+    <string name="usage_cache_basis_fmt">Berdasarkan %1$s input</string>
+    <string name="usage_trend">Tren</string>
+    <string name="usage_trend_peak_fmt">Puncak %1$s</string>
+    <string name="usage_today_short">Hari ini</string>
+    <string name="usage_a11y_chart_fmt">Grafik penggunaan. Total %1$s token, tertinggi %2$s pada %3$s</string>
+    <string name="usage_dim_provider">Penyedia</string>
+    <string name="usage_dim_model">Model</string>
+    <string name="usage_merge_models">Gabungkan model yang sama</string>
+    <plurals name="usage_n_models">
+        <item quantity="one">%1$d model</item>
+        <item quantity="other">%1$d model</item>
+    </plurals>
+    <plurals name="usage_n_providers">
+        <item quantity="one">%1$d penyedia</item>
+        <item quantity="other">%1$d penyedia</item>
+    </plurals>
+    <string name="usage_other_fmt">Lainnya (%1$d)</string>
+    <string name="usage_removed_instances">Instans yang dihapus</string>
+    <string name="usage_instance_unknown">Instans tidak tercatat</string>
+    <string name="usage_unknown_provider">Tidak diketahui</string>
+    <string name="usage_unknown_model">Model tidak diketahui</string>
+    <string name="usage_raw_ids_fmt">ID mentah: %1$s</string>
+    <string name="usage_detail_fresh_input">Input baru</string>
+    <string name="usage_empty_all">Belum ada data penggunaan. Penggunaan token muncul di sini setelah Anda chat.</string>
+    <string name="usage_empty_range">Tidak ada penggunaan pada periode ini</string>
+    <string name="usage_show_all">Tampilkan semua waktu</string>
+    <string name="usage_error">Tidak dapat membaca penggunaan</string>
+    <string name="usage_retry">Coba Lagi</string>
+    <string name="usage_note_retained">Berdasarkan chat yang masih Anda miliki; chat yang dihapus tidak dihitung.</string>
+    <string name="usage_note_background">Tidak termasuk panggilan latar belakang seperti pembuatan judul dan pemadatan konteks.</string>
+    <string name="usage_counting_header">Penghitungan</string>
+    <string name="usage_counting_footer">Penggunaan dihitung dari chat Anda setiap kali halaman ini dibuka. Pilihan ini hanya mengubah apa yang dihitung di perangkat ini; tidak ada chat atau angka yang dihapus.</string>
+    <string name="usage_new_period">Mulai periode baru</string>
+    <string name="usage_new_period_hint">Hitung mulai sekarang, mis. di awal siklus tagihan.</string>
+    <string name="usage_counting_since_fmt">Dihitung sejak %1$s. Ketuk untuk memulai lagi dari sekarang.</string>
+    <string name="usage_count_all_again">Hitung semua penggunaan lagi</string>
+    <string name="usage_hide_removed">Sembunyikan penyedia yang dihapus</string>
+    <string name="usage_hide_removed_hint">Abaikan penggunaan penyedia yang Anda hapus di Pengaturan → Penyedia.</string>
+    <string name="usage_new_period_confirm_title">Mulai periode baru?</string>
+    <string name="usage_new_period_confirm_body">Penggunaan sebelum sekarang tidak lagi dihitung di halaman ini. Tidak ada yang dihapus: “Hitung semua penggunaan lagi” mengembalikannya.</string>
+    <string name="usage_new_period_confirm">Mulai</string>
+</resources>

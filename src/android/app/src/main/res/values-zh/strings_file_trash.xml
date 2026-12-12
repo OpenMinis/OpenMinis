@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [FEAT-261121-07] The Trash for files the assistant deletes in a protected
+     folder: the dialog's extra wording, Settings > Storage > Trash, the page
+     that lists what is in it, and the confirmation for the `trash` command. -->
+<resources>
+    <string name="file_trash_title_cannot">无法移到回收站</string>
+    <string name="file_trash_consequence_cannot">这些文件无法放入回收站（空间不足、超出限制、是硬链接，或复制失败）。如果你允许，它们将被永久删除。</string>
+    <string name="file_trash_consequence_trash">允许后，文件将移到回收站，并保留 %1$s。</string>
+    <string name="file_trash_consequence_cross">此文件夹在应用自身存储之外：文件会被复制到回收站，可能需要一些时间。</string>
+    <string name="file_trash_move">移到回收站</string>
+    <string name="file_trash_delete_permanently">永久删除</string>
+    <plurals name="file_trash_days">
+        <item quantity="other">%d 天</item>
+    </plurals>
+    <plurals name="file_trash_items">
+        <item quantity="other">%d 项</item>
+    </plurals>
+    <string name="file_trash_header">回收站</string>
+    <string name="file_trash_keep_for">保留时间</string>
+    <string name="file_trash_size_limit">大小上限</string>
+    <string name="file_trash_no_limit">无限制</string>
+    <string name="file_trash_in_trash">回收站中</string>
+    <string name="file_trash_empty_state">空</string>
+    <string name="file_trash_items_size">%1$s · %2$s</string>
+    <string name="file_trash_empty_button">清空回收站</string>
+    <string name="file_trash_any_size">不限大小</string>
+    <string name="file_trash_footer">开启后，助手在受保护文件夹中删除的文件会在你允许删除后移到这里，并在上述时间过后或回收站超出大小上限时被彻底删除。外部文件夹中的文件会被复制到应用自身存储，这需要时间和空间；大小上限同样适用于它们，单个超过 %1$s 的文件不会被复制，此时会询问你是否永久删除。回收站仅存在于此设备，不包含在备份中。</string>
+    <string name="file_trash_turn_off_title">关闭回收站？</string>
+    <string name="file_trash_turn_off_message">回收站中有 %1$s。之后删除的文件将不再保留。</string>
+    <string name="file_trash_turn_off_keep">保留文件直到过期</string>
+    <string name="file_trash_turn_off_empty">立即清空回收站</string>
+    <string name="file_trash_empty_title">清空回收站？</string>
+    <string name="file_trash_empty_message">%1$s 将被永久删除。此操作无法撤销。</string>
+    <string name="file_trash_group_time">时间</string>
+    <string name="file_trash_group_asker">请求来源</string>
+    <string name="file_trash_group_folder">文件夹</string>
+    <string name="file_trash_deleted_files">已删除的文件</string>
+    <string name="file_trash_is_empty">回收站是空的。</string>
+    <string name="file_trash_ended_chat">已结束的聊天</string>
+    <string name="file_trash_unknown">未知</string>
+    <string name="file_trash_batch_title">删除详情</string>
+    <string name="file_trash_files">文件</string>
+    <plurals name="file_trash_orphans">
+        <item quantity="other">%d 个文件没有记录（保留到过期）</item>
+    </plurals>
+    <string name="file_trash_incomplete">此命令删除的内容并未全部在这里：有些文件无法保留。</string>
+    <string name="file_trash_restore">恢复</string>
+    <string name="file_trash_restore_all">全部恢复</string>
+    <string name="file_trash_restore_to_shared">恢复到共享文件夹</string>
+    <string name="file_trash_batch_footer">“恢复”会将文件放回原来的位置。如果原名称已被占用，文件会以新名称放回，不会替换任何文件。“恢复到共享文件夹”会将它们放到 /var/minis/shared/Restored from Trash。</string>
+    <string name="file_trash_delete_title">永久删除？</string>
+    <string name="file_trash_cannot_undo">此操作无法撤销。</string>
+    <plurals name="file_trash_restored">
+        <item quantity="other">已恢复 %d 项。</item>
+    </plurals>
+    <plurals name="file_trash_restored_renamed">
+        <item quantity="other">有 %d 项因原名称已被占用而被重命名。</item>
+    </plurals>
+    <plurals name="file_trash_restore_failed">
+        <item quantity="other">有 %d 项无法恢复：原文件夹已不存在或没有空间。请使用“恢复到共享文件夹”。</item>
+    </plurals>
+    <!-- [FEAT-261121-08] The offer to turn the Trash on, and a long copy's progress. -->
+    <string name="file_trash_turn_on_allow">开启回收站并允许</string>
+    <string name="file_trash_suggest_caption">已删除的文件会保留 %1$s，可在设置 › 存储 › 回收站中恢复。</string>
+    <string name="file_trash_allow_without">仅这一次允许，不使用回收站</string>
+    <string name="file_trash_dont_suggest">不再建议使用回收站</string>
+    <string name="file_trash_now_on">回收站已开启。可在设置 › 存储 › 回收站中管理。</string>
+    <string name="file_trash_moving">正在移至回收站</string>
+    <string name="file_trash_progress_now">已完成 %1$d 个 · %2$s · 当前 %3$s（%4$s / %5$s）</string>
+    <string name="file_trash_progress">已完成 %1$d 个 · %2$s</string>
+    <string name="file_trash_cli_title">从回收站中删除？</string>
+    <string name="file_trash_cli_message">助手请求从回收站中永久删除 %1$s（%2$s）。此操作无法撤销。</string>
+</resources>

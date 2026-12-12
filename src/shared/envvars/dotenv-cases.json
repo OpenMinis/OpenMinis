@@ -1,0 +1,360 @@
+{
+ "specVersion": 1,
+ "_about": "Shared vectors for src/shared/envvars/import-spec.md (OpenMinis/OpenMinis#548). Each case: input text, format (env|json), expected entries in file order (key already uppercased, value decoded), each with status and warnings, plus optional fileError. Values marked 'base64:' in the input must be decoded before comparison.",
+ "cases": [
+  {
+   "name": "plain single line",
+   "format": "env",
+   "input": "FOO=bar\n",
+   "expect": [
+    {
+     "key": "FOO",
+     "value": "bar",
+     "status": "new",
+     "warnings": []
+    }
+   ]
+  },
+  {
+   "name": "blank lines and comments",
+   "format": "env",
+   "input": "\n# hello\nFOO=bar\n   \n#tail\n",
+   "expect": [
+    {
+     "key": "FOO",
+     "value": "bar",
+     "status": "new",
+     "warnings": []
+    }
+   ]
+  },
+  {
+   "name": "export prefix",
+   "format": "env",
+   "input": "export FOO=bar\n",
+   "expect": [
+    {
+     "key": "FOO",
+     "value": "bar",
+     "status": "new",
+     "warnings": []
+    }
+   ]
+  },
+  {
+   "name": "lowercase key is uppercased",
+   "format": "env",
+   "input": "openai_key=sk-x\n",
+   "expect": [
+    {
+     "key": "OPENAI_KEY",
+     "value": "sk-x",
+     "status": "new",
+     "warnings": []
+    }
+   ]
+  },
+  {
+   "name": "first equals only",
+   "format": "env",
+   "input": "TOKEN=a=b=c\n",
+   "expect": [
+    {
+     "key": "TOKEN",
+     "value": "a=b=c",
+     "status": "new",
+     "warnings": []
+    }
+   ]
+  },
+  {
+   "name": "unquoted inline comment stripped",
+   "format": "env",
+   "input": "FOO=bar # a comment\n",
+   "expect": [
+    {
+     "key": "FOO",
+     "value": "bar",
+     "status": "new",
+     "warnings": []
+    }
+   ]
+  },
+  {
+   "name": "double quoted escapes",
+   "format": "env",
+   "input": "FOO=\"a\\nb\\t\\\"c\\\"\"\n",
+   "expect": [
+    {
+     "key": "FOO",
+     "value": "a\nb\t\"c\"",
+     "status": "sanitized",
+     "warnings": []
+    }
+   ]
+  },
+  {
+   "name": "double quoted multiline",
+   "format": "env",
+   "input": "PEM=\"line1\nline2\"\n",
+   "expect": [
+    {
+     "key": "PEM",
+     "value": "line1\nline2",
+     "status": "sanitized",
+     "warnings": []
+    }
+   ]
+  },
+  {
+   "name": "single quoted literal",
+   "format": "env",
+   "input": "FOO='a\\nb'\n",
+   "expect": [
+    {
+     "key": "FOO",
+     "value": "a\\nb",
+     "status": "new",
+     "warnings": []
+    }
+   ]
+  },
+  {
+   "name": "base64 value decoded",
+   "format": "env",
+   "input": "KEY=base64:c2stYWJj\n",
+   "expect": [
+    {
+     "key": "KEY",
+     "value": "sk-abc",
+     "status": "new",
+     "warnings": []
+    }
+   ]
+  },
+  {
+   "name": "base64 with padding optional",
+   "format": "env",
+   "input": "KEY=base64:c2stYWJjZA\n",
+   "expect": [
+    {
+     "key": "KEY",
+     "value": "sk-abcd",
+     "status": "new",
+     "warnings": []
+    }
+   ]
+  },
+  {
+   "name": "base64 decodes to newline -> sanitized",
+   "format": "env",
+   "input": "KEY=base64:bGluZTEKbGluZTI=\n",
+   "expect": [
+    {
+     "key": "KEY",
+     "value": "line1\nline2",
+     "status": "sanitized",
+     "warnings": []
+    }
+   ]
+  },
+  {
+   "name": "base64 decode failure",
+   "format": "env",
+   "input": "KEY=base64:!!!notb64\n",
+   "expect": [
+    {
+     "key": "KEY",
+     "value": "",
+     "status": "invalid_value",
+     "warnings": []
+    }
+   ]
+  },
+  {
+   "name": "invalid key",
+   "format": "env",
+   "input": "1BAD=x\n",
+   "expect": [
+    {
+     "key": "1BAD",
+     "value": "x",
+     "status": "invalid_key",
+     "warnings": []
+    }
+   ]
+  },
+  {
+   "name": "no equals sign",
+   "format": "env",
+   "input": "JUSTAWORD\n",
+   "expect": [
+    {
+     "key": "JUSTAWORD",
+     "value": "",
+     "status": "invalid_key",
+     "warnings": []
+    }
+   ]
+  },
+  {
+   "name": "empty value",
+   "format": "env",
+   "input": "FOO=\n",
+   "expect": [
+    {
+     "key": "FOO",
+     "value": "",
+     "status": "empty",
+     "warnings": []
+    }
+   ]
+  },
+  {
+   "name": "duplicate in file last wins",
+   "format": "env",
+   "input": "FOO=one\nFOO=two\n",
+   "expect": [
+    {
+     "key": "FOO",
+     "value": "one",
+     "status": "duplicate_in_file",
+     "warnings": []
+    },
+    {
+     "key": "FOO",
+     "value": "two",
+     "status": "new",
+     "warnings": []
+    }
+   ]
+  },
+  {
+   "name": "no variable expansion",
+   "format": "env",
+   "input": "A=${B}/x\n",
+   "expect": [
+    {
+     "key": "A",
+     "value": "${B}/x",
+     "status": "new",
+     "warnings": [
+      "no_expansion"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "crlf normalised",
+   "format": "env",
+   "input": "FOO=bar\r\nBAZ=qux\r\n",
+   "expect": [
+    {
+     "key": "FOO",
+     "value": "bar",
+     "status": "new",
+     "warnings": []
+    },
+    {
+     "key": "BAZ",
+     "value": "qux",
+     "status": "new",
+     "warnings": []
+    }
+   ]
+  },
+  {
+   "name": "non ascii value is sanitized",
+   "format": "env",
+   "input": "NAME=café\n",
+   "expect": [
+    {
+     "key": "NAME",
+     "value": "café",
+     "status": "sanitized",
+     "warnings": []
+    }
+   ]
+  },
+  {
+   "name": "json strings",
+   "format": "json",
+   "input": "{\"FOO\":\"bar\",\"openai_key\":\"sk-x\"}",
+   "expect": [
+    {
+     "key": "FOO",
+     "value": "bar",
+     "status": "new",
+     "warnings": []
+    },
+    {
+     "key": "OPENAI_KEY",
+     "value": "sk-x",
+     "status": "new",
+     "warnings": []
+    }
+   ]
+  },
+  {
+   "name": "json number coerced",
+   "format": "json",
+   "input": "{\"N\":42}",
+   "expect": [
+    {
+     "key": "N",
+     "value": "42",
+     "status": "new",
+     "warnings": [
+      "coerced"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "json null invalid",
+   "format": "json",
+   "input": "{\"N\":null}",
+   "expect": [
+    {
+     "key": "N",
+     "value": "",
+     "status": "invalid_value",
+     "warnings": []
+    }
+   ]
+  },
+  {
+   "name": "json array invalid",
+   "format": "json",
+   "input": "{\"N\":[1,2]}",
+   "expect": [
+    {
+     "key": "N",
+     "value": "",
+     "status": "invalid_value",
+     "warnings": []
+    }
+   ]
+  },
+  {
+   "name": "json top level array is a file error",
+   "format": "json",
+   "input": "[1,2,3]",
+   "expect": [],
+   "fileError": "top_level_not_object"
+  },
+  {
+   "name": "json base64 value",
+   "format": "json",
+   "input": "{\"KEY\":\"base64:c2stYWJj\"}",
+   "expect": [
+    {
+     "key": "KEY",
+     "value": "sk-abc",
+     "status": "new",
+     "warnings": []
+    }
+   ]
+  }
+ ]
+}

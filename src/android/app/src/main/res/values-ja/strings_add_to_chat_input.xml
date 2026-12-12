@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="add_to_chat_input">入力欄に追加</string>
+    <string name="add_to_chat_input_short">入力欄に追加</string>
+    <string name="add_to_chat_input_already">すでに入力欄にあります</string>
+    <string name="add_to_chat_input_missing">このファイルは存在しません</string>
+    <string name="add_to_chat_input_failed">このファイルを入力欄に追加できませんでした</string>
+    <string name="add_to_chat_input_added">入力欄に追加しました</string>
+</resources>

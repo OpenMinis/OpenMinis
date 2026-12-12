@@ -47,8 +47,34 @@ data class AgentCallback(
      */
     val siblings: String? = null,
     val body: String,
+    /**
+     * [FEAT-261028-04] `expiring` only: time left before the wrap-up turn
+     * ("45s"), the budget in force including extensions, and how many
+     * extensions it has had. `time_left` rather than `remaining`, which the
+     * iOS scheduled envelope already uses for its fire count.
+     */
+    val timeLeft: String? = null,
+    val maxMinutes: Int? = null,
+    val extensions: Int? = null,
+    /** [FEAT-261028-04] `expiring` only: what the parent can do about it. */
+    val options: String? = null,
 ) {
-    enum class Kind(val wire: String) { PROGRESS("progress"), FINISHED("finished") }
+    /**
+     * [FEAT-261028-04] EXPIRING: a sub agent's time budget is about to run out.
+     * Sent once per deadline while the run keeps going, so the parent can
+     * extend it, ask the user, or let it wrap up. Shaped like a progress report.
+     */
+    enum class Kind(val wire: String) {
+        PROGRESS("progress"), FINISHED("finished"), EXPIRING("expiring"),
+        /**
+         * [FEAT-261028-04] After a restart: a sub agent the app cut off when it
+         * was killed. Not resumed automatically; the parent decides.
+         */
+        INTERRUPTED("interrupted"),
+    }
+
+    /** [FEAT-261028-04] A report about a run still going: progress, or the time warning. */
+    val isLiveReport: Boolean get() = kind == Kind.PROGRESS || kind == Kind.EXPIRING
 
     val xml: String
         get() {
@@ -63,6 +89,9 @@ data class AgentCallback(
             if (!tool.isNullOrEmpty()) attrs += "tool" to tool
             if (!activity.isNullOrEmpty()) attrs += "activity" to activity
             if (turn != null && turn > 0) attrs += "turn" to turn.toString()
+            if (!timeLeft.isNullOrEmpty()) attrs += "time_left" to timeLeft
+            if (maxMinutes != null && maxMinutes > 0) attrs += "max_minutes" to maxMinutes.toString()
+            if (extensions != null && extensions >= 0 && kind == Kind.EXPIRING) attrs += "extensions" to extensions.toString()
             val open = "<$TAG " + attrs.joinToString(" ") { "${it.first}=\"${escapeAttr(it.second)}\"" } + ">"
             val lines = mutableListOf(open)
             if (!summary.isNullOrEmpty()) lines += "<summary>${escapeText(summary)}</summary>"
@@ -71,6 +100,7 @@ data class AgentCallback(
             lines += "<$bodyTag>"
             lines += body
             lines += "</$bodyTag>"
+            if (!options.isNullOrEmpty()) lines += "<options>${escapeText(options)}</options>"
             lines += "</$TAG>"
             return lines.joinToString("\n")
         }
@@ -107,6 +137,8 @@ data class AgentCallback(
             val kind = when (attrs["kind"]) {
                 "progress" -> Kind.PROGRESS
                 "finished" -> Kind.FINISHED
+                "expiring" -> Kind.EXPIRING
+                "interrupted" -> Kind.INTERRUPTED
                 else -> return null
             }
             val jobId = attrs["job"] ?: return null
@@ -129,6 +161,10 @@ data class AgentCallback(
                 summary = element("summary", inner)?.let(::unescapeText),
                 siblings = element("other_sub_agents", inner)?.let(::unescapeText),
                 body = element(bodyTag, inner) ?: inner.trim(),
+                timeLeft = attrs["time_left"],
+                maxMinutes = attrs["max_minutes"]?.toIntOrNull(),
+                extensions = attrs["extensions"]?.toIntOrNull(),
+                options = element("options", inner)?.let(::unescapeText),
             )
         }
 
@@ -174,6 +210,10 @@ data class AgentCallback(
 object AgentCallbackLabels {
     @Volatile var result: String = "Agent result"
     @Volatile var progress: String = "Agent progress"
+    /** [FEAT-261028-04] Noun for a time warning's preview line. */
+    @Volatile var expiring: String = "Agent time warning"
+    /** [FEAT-261028-04] Noun for an interrupted run's preview line. */
+    @Volatile var interrupted: String = "Agent interrupted"
     /** [T-preview-scheduled-tag-leak] Noun for a scheduled fire's preview line. */
     @Volatile var scheduled: String = "Scheduled task"
     @Volatile var status: Map<String, String> = emptyMap()
@@ -182,6 +222,8 @@ object AgentCallbackLabels {
         val r = context.applicationContext.resources
         result = r.getString(com.openminis.app.R.string.agent_callback_result)
         progress = r.getString(com.openminis.app.R.string.agent_callback_progress)
+        expiring = r.getString(com.openminis.app.R.string.agent_callback_expiring)
+        interrupted = r.getString(com.openminis.app.R.string.agent_callback_interrupted)
         scheduled = r.getString(com.openminis.app.R.string.scheduled_card_label)
         status = mapOf(
             "running" to r.getString(com.openminis.app.R.string.helper_status_running),
@@ -190,6 +232,7 @@ object AgentCallbackLabels {
             "timeout" to r.getString(com.openminis.app.R.string.helper_status_timeout),
             "failed" to r.getString(com.openminis.app.R.string.helper_status_failed),
             "rejected" to r.getString(com.openminis.app.R.string.helper_status_rejected),
+            "interrupted" to r.getString(com.openminis.app.R.string.helper_status_interrupted),
         )
     }
 
@@ -197,5 +240,10 @@ object AgentCallbackLabels {
 
     /** One-line stand-in for session previews, where the raw XML would be noise. */
     fun previewLine(cb: AgentCallback): String =
-        "${if (cb.kind == AgentCallback.Kind.FINISHED) result else progress} · ${cb.title} · ${localizedStatus(cb.status)}"
+        "${when (cb.kind) {
+            AgentCallback.Kind.FINISHED -> result
+            AgentCallback.Kind.PROGRESS -> progress
+            AgentCallback.Kind.EXPIRING -> expiring
+            AgentCallback.Kind.INTERRUPTED -> interrupted
+        }} · ${cb.title} · ${localizedStatus(cb.status)}"
 }

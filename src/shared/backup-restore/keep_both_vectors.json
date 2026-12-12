@@ -1,0 +1,384 @@
+{
+  "doc": "FIX-261105-10 keep_both vectors, see keep_both.md. Ids are package ids; N stands for the copy's new id. Times are ISO-8601 whole seconds; createdAtMs is given where it matters.",
+  "cases": {
+    "keep_both_existing_session": {
+      "local": {
+        "sessions": [
+          {
+            "id": "S1",
+            "title": "Trip",
+            "updatedAt": "2027-01-15T09:00:00Z"
+          }
+        ],
+        "messages": [
+          {
+            "id": "L1",
+            "sessionId": "S1",
+            "role": "user",
+            "text": "local only",
+            "sortOrder": 0,
+            "createdAt": "2027-01-15T09:00:00Z"
+          }
+        ]
+      },
+      "package": {
+        "sessions": [
+          {
+            "id": "S1",
+            "title": "Trip",
+            "updatedAt": "2027-01-15T08:00:03Z",
+            "folderId": null
+          }
+        ],
+        "messages": [
+          {
+            "id": "M1",
+            "sessionId": "S1",
+            "role": "user",
+            "sortOrder": 0,
+            "createdAt": "2027-01-15T08:00:00Z",
+            "createdAtMs": 1800000000100,
+            "parts": [
+              {
+                "type": "text",
+                "value": "photo"
+              },
+              {
+                "type": "mediaRef",
+                "value": {
+                  "id": "P1",
+                  "relativePath": "S1/attachments/p1.png",
+                  "mimeType": "image/png"
+                }
+              }
+            ]
+          },
+          {
+            "id": "M2",
+            "sessionId": "S1",
+            "role": "assistant",
+            "sortOrder": 1,
+            "createdAt": "2027-01-15T08:00:00Z",
+            "createdAtMs": 1800000000300,
+            "parts": [
+              {
+                "type": "toolUse",
+                "value": {
+                  "toolUseId": "toolu_1",
+                  "name": "shell",
+                  "input": "{}"
+                }
+              }
+            ]
+          },
+          {
+            "id": "M3",
+            "sessionId": "S1",
+            "role": "user",
+            "sortOrder": 2,
+            "createdAt": "2027-01-15T08:00:00Z",
+            "createdAtMs": 1800000000500,
+            "parts": [
+              {
+                "type": "toolResult",
+                "value": {
+                  "toolUseId": "toolu_1",
+                  "output": "ok",
+                  "success": true
+                }
+              }
+            ]
+          },
+          {
+            "id": "M4",
+            "sessionId": "S1",
+            "role": "assistant",
+            "sortOrder": 3,
+            "createdAt": "2027-01-15T08:00:01Z",
+            "createdAtMs": 1800000001000,
+            "parts": [
+              {
+                "type": "text",
+                "value": "done"
+              }
+            ]
+          }
+        ],
+        "compactMarkers": [
+          {
+            "id": "C1",
+            "sessionId": "S1",
+            "lastCompactedMessageId": "M2",
+            "firstKeptMessageId": "M3",
+            "version": 2
+          }
+        ],
+        "files": [
+          "chats/S1/attachments/p1.png"
+        ]
+      },
+      "options": {
+        "perItem": {
+          "S1": "keep_both"
+        }
+      },
+      "expect": {
+        "localUnchanged": {
+          "sessionId": "S1",
+          "title": "Trip",
+          "messageIds": [
+            "L1"
+          ]
+        },
+        "copy": {
+          "titleSuffix": {
+            "en": "Trip (from backup)",
+            "zh-Hans": "Trip（来自备份）",
+            "zh-Hant": "Trip（來自備份）"
+          },
+          "updatedAt": "2027-01-15T08:00:03Z",
+          "lineage": {
+            "kind": "keep_both",
+            "sourceSessionId": "S1"
+          },
+          "messageKinds": [
+            "userText+media",
+            "toolUse",
+            "toolResult",
+            "assistantText"
+          ],
+          "messageIdsAllNew": true,
+          "createdAtMs": [
+            1800000000100,
+            1800000000300,
+            1800000000500,
+            1800000001000
+          ],
+          "mediaRelativePath": "N/attachments/p1.png",
+          "toolUseIdsUnchanged": [
+            "toolu_1"
+          ],
+          "marker": {
+            "count": 1,
+            "lastCompactedIs": "copy of M2",
+            "firstKeptIs": "copy of M3"
+          },
+          "file": "N/attachments/p1.png"
+        },
+        "report": {
+          "keptBoth": [
+            {
+              "id": "S1"
+            }
+          ]
+        }
+      }
+    },
+    "keep_both_absent_session_is_plain_insert": {
+      "local": {
+        "sessions": [],
+        "messages": []
+      },
+      "package": {
+        "sessions": [
+          {
+            "id": "S2",
+            "title": "New",
+            "updatedAt": "2027-01-15T08:00:00Z"
+          }
+        ],
+        "messages": [
+          {
+            "id": "M9",
+            "sessionId": "S2",
+            "role": "user",
+            "sortOrder": 0,
+            "createdAt": "2027-01-15T08:00:00Z",
+            "parts": [
+              {
+                "type": "text",
+                "value": "hi"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "perItem": {
+          "S2": "keep_both"
+        }
+      },
+      "expect": {
+        "sessionIds": [
+          "S2"
+        ],
+        "title": "New",
+        "messageIds": [
+          "M9"
+        ],
+        "lineage": null,
+        "report": {
+          "keptBoth": []
+        }
+      }
+    },
+    "skip_leaves_everything": {
+      "local": {
+        "sessions": [
+          {
+            "id": "S3",
+            "title": "Mine",
+            "updatedAt": "2027-01-15T07:00:00Z"
+          }
+        ],
+        "messages": []
+      },
+      "package": {
+        "sessions": [
+          {
+            "id": "S3",
+            "title": "Theirs",
+            "updatedAt": "2027-01-15T08:00:00Z"
+          }
+        ],
+        "messages": [
+          {
+            "id": "M7",
+            "sessionId": "S3",
+            "role": "user",
+            "sortOrder": 0,
+            "createdAt": "2027-01-15T08:00:00Z",
+            "parts": [
+              {
+                "type": "text",
+                "value": "x"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "perItem": {
+          "S3": "skip"
+        }
+      },
+      "expect": {
+        "title": "Mine",
+        "messageIds": [],
+        "sessionCount": 1
+      }
+    },
+    "unknown_mode_reads_as_merge": {
+      "options": {
+        "perItem": {
+          "S4": "replace"
+        }
+      },
+      "expect": {
+        "mode": "merge"
+      }
+    },
+    "lineage_wire": {
+      "backupSessionRecordLineage": {
+        "kind": "keep_both",
+        "sourceSessionId": "S1",
+        "futureKey": 7
+      },
+      "expect": {
+        "storedTextParsesTo": {
+          "kind": "keep_both",
+          "sourceSessionId": "S1",
+          "futureKey": 7
+        }
+      },
+      "unparsable": "not-an-object",
+      "expectUnparsable": null
+    },
+    "env_overwrite": {
+      "local": {
+        "envVars": [
+          {
+            "key": "API_TOKEN",
+            "value": "old",
+            "note": "mine",
+            "enabled": true
+          },
+          {
+            "key": "OTHER",
+            "value": "keep",
+            "note": null,
+            "enabled": true
+          }
+        ]
+      },
+      "package": {
+        "envVars": [
+          {
+            "key": "api_token",
+            "value": "new",
+            "note": "theirs",
+            "enabled": false
+          },
+          {
+            "key": "OTHER",
+            "value": "pkg",
+            "note": null,
+            "enabled": true
+          },
+          {
+            "key": "FRESH",
+            "value": "f",
+            "note": null,
+            "enabled": true
+          }
+        ]
+      },
+      "options": {
+        "overwrite": [
+          "env:API_TOKEN",
+          "mcp:x",
+          "bogus"
+        ]
+      },
+      "expect": {
+        "values": {
+          "API_TOKEN": "old -> new",
+          "OTHER": "keep",
+          "FRESH": "f"
+        },
+        "API_TOKEN": {
+          "value": "new",
+          "note": "mine",
+          "enabled": true
+        },
+        "updated": 1,
+        "imported": 1
+      }
+    },
+    "env_no_overwrite_default": {
+      "local": {
+        "envVars": [
+          {
+            "key": "API_TOKEN",
+            "value": "old"
+          }
+        ]
+      },
+      "package": {
+        "envVars": [
+          {
+            "key": "API_TOKEN",
+            "value": "new"
+          }
+        ]
+      },
+      "options": {},
+      "expect": {
+        "values": {
+          "API_TOKEN": "old"
+        },
+        "updated": 0
+      }
+    }
+  }
+}

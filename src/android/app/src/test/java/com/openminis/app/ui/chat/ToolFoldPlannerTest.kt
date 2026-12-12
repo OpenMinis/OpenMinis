@@ -33,10 +33,11 @@ class ToolFoldPlannerTest {
         }
     }
 
-    private fun show(s: String, enabled: Boolean = true, horizon: Int = s.length): String {
+    /** [ended]: plan as a message whose turn is over (FEAT-261105-07); default: the running turn's. */
+    private fun show(s: String, enabled: Boolean = true, horizon: Int = s.length, ended: Boolean = false): String {
         val chars = s.take(horizon)
         val inputs = ToolFoldPlanner.markingNotes(parse(chars)) { chars[it] == 'o' }
-        val g = ToolFoldPlanner.plan(inputs, enabled)
+        val g = ToolFoldPlanner.plan(inputs, enabled, turnEnded = ended)
         if (g.isEmpty()) return "none"
         return g.joinToString(",") { "${it.range.first}-${it.range.last}:${it.toolCount}/${it.failedCount}/${it.cancelledCount}" }
     }
@@ -57,7 +58,10 @@ class ToolFoldPlannerTest {
         "noReplyEmpty" to ("TTTe" to "none"),
         "running" to ("TTTRt" to "none"),
         "runningFirst" to ("RTTTt" to "1-3:3/0/0"),
-        "failCancel" to ("TFCTt" to "0-3:4/1/1"),
+        // [PAR-261101-04] A cancelled call ends the run and stays visible.
+        "failCancel" to ("TFCTt" to "none"),
+        "afterCancel" to ("CTTt" to "1-2:2/0/0"),
+        "noteThenCancel" to ("TToCt" to "0-2:2/0/0"),
         "twoRuns" to ("TTTtTTTTt" to "0-2:3/0/0,4-7:4/0/0"),
         "trailingThink" to ("TTTKt" to "0-2:3/0/0"),
         "allThinking" to ("KKKt" to "none"),
@@ -80,11 +84,49 @@ class ToolFoldPlannerTest {
         "leadThinkNote" to ("KoTTt" to "2-3:2/0/0"),
         "leadThinkBarrier" to ("KBTTt" to "2-3:2/0/0"),
         "leadThinkRunning" to ("KRTTt" to "2-3:2/0/0"),
+        // [FEAT-261105-07] sub agent cards between runs (the owner's PPT turn)
+        "subagentTurn" to ("KTTTBTTBTTt" to "8-9:2/0/0"),
+        "barrierThenOne" to ("TTBT" to "none"),
+        "oneThenBarrier" to ("TBTB" to "none"),
+        "endTrailingThink" to ("TTK" to "none"),
+    )
+
+    /**
+     * [FEAT-261105-07] The same blocks once the turn is over, where that
+     * changes the result (iOS FEAT-261105-06 `end_*`): every run of 2+
+     * finished tools folds whole, whatever ends it. Every other case folds
+     * as it does while the turn runs.
+     */
+    private val endedCases = mapOf(
+        "subagentTurn" to "0-3:3/0/0,5-6:2/0/0,8-9:2/0/0",
+        "infoMid" to "0-1:2/0/0,3-4:2/0/0",
+        "delegateSplit" to "0-2:3/0/0,4-6:3/0/0",
+        "noReply" to "1-4:4/0/0",
+        "noReplyEmpty" to "0-2:3/0/0",
+        "noteNoReply" to "0-4:4/0/0",
+        "noteAfterSoftEnd" to "0-4:4/0/0",
+        "running" to "0-2:3/0/0",
+        "failCancel" to "0-1:2/1/0",
+        "barrierThenOne" to "0-1:2/0/0",
+        "endTrailingThink" to "0-1:2/0/0",
     )
 
     @Test
     fun `every iOS planner case gives the same groups`() {
         for ((name, c) in cases) assertEquals(name, c.second, show(c.first))
+    }
+
+    @Test
+    fun `after the turn every run of two or more finished tools folds, whatever ends it`() {
+        for ((name, c) in cases) {
+            assertEquals("ended $name", endedCases[name] ?: c.second, show(c.first, ended = true))
+        }
+        // The real message path: a finished message folds the run before a
+        // sub agent card; the same blocks still streaming do not.
+        val a = tool(); val b = tool(); val sub = tool(name = "subagent_task"); val reply = text("Done.\nAll good.")
+        val msg = ChatMessage(id = "m", role = "assistant", content = "", isStreaming = false, toolBlocks = listOf(a, b, sub, reply))
+        assertEquals(listOf(listOf(a.id, b.id)), ToolFoldPlanner.foldedRuns(msg).map { it.memberIds })
+        assertEquals(emptyList<Any>(), ToolFoldPlanner.foldedRuns(listOf(a, b, sub, reply), turnEnded = false))
     }
 
     @Test
@@ -172,21 +214,22 @@ class ToolFoldPlannerTest {
     }
 
     @Test
-    fun `folded runs carry the first tool's id as key, members and summed time`() {
+    fun `folded runs carry the first tool's call identity as key, members and summed time`() {
         val k = think()
         val a = tool(ms = 1200)
         val b = tool(ToolBlockStatus.FAILED, ms = 800)
         val reply = text("Done.\nAll good.")
-        val runs = ToolFoldPlanner.foldedRuns(listOf(k, a, b, reply))
+        val runs = ToolFoldPlanner.foldedRuns(listOf(k, a, b, reply), turnEnded = true)
         assertEquals(1, runs.size)
         val r = runs[0]
-        assertEquals(a.id, r.key)
+        assertEquals(ToolFoldPlanner.callIdentity(a.toolName, a.toolArgs), r.key)
+        assertEquals(a.id, r.firstToolId)
         assertEquals(k.id, r.firstBlockId)
         assertEquals(listOf(k.id, a.id, b.id), r.memberIds)
         assertEquals(2000L, r.durationMs)
         assertEquals(1, r.group.failedCount)
         // No recorded time at all: no duration.
-        assertEquals(null, ToolFoldPlanner.foldedRuns(listOf(tool(), tool(), reply)).single().durationMs)
+        assertEquals(null, ToolFoldPlanner.foldedRuns(listOf(tool(), tool(), reply), turnEnded = true).single().durationMs)
     }
 
     @Test
@@ -207,9 +250,11 @@ class ToolFoldPlannerTest {
         val t3 = running.copy(toolStatus = ToolBlockStatus.SUCCESS)
         val next = text("Checking")
         assertEquals(4, ToolFoldPlanner.liveHorizon(listOf(t1, t2, long, t3, next)))
-        // A running message is planned up to its horizon; an ended one whole.
+        // [PAR-261117-01] A running message is no longer planned up to that
+        // horizon: a run that is over folds at once (ToolFoldLiveTest), so the
+        // second run folds with the reply's second line, as when it has ended.
         val msg = ChatMessage(id = "m", role = "assistant", content = "", isStreaming = true, toolBlocks = listOf(t1, t2, long, t3, tool(), text("Done.\nOk.")))
-        assertEquals(1, ToolFoldPlanner.foldedRuns(msg).size)
+        assertEquals(2, ToolFoldPlanner.foldedRuns(msg).size)
         assertEquals(2, ToolFoldPlanner.foldedRuns(msg.copy(isStreaming = false)).size)
     }
 
@@ -222,18 +267,19 @@ class ToolFoldPlannerTest {
         val k = think(); val a = tool(ms = 1000); val b = tool(ms = 2000); val reply = text("Done.\nAll good.")
         val m = ChatMessage(id = "m", role = "assistant", content = "", toolBlocks = listOf(k, a, b, reply))
         val rows = rowsFor(m)
-        val runs = mapOf("m" to ToolFoldPlanner.foldedRuns(m.toolBlocks))
+        val runs = mapOf("m" to ToolFoldPlanner.foldedRuns(m.toolBlocks, turnEnded = true))
+        val group = "toolgroup:m:${runs.getValue("m").single().key}"
         val folded = applyToolFolds(rows, runs, emptySet())
         val keys = folded.map { it.key }
-        assertTrue(keys.toString(), "toolgroup:m:${a.id}" in keys)
+        assertTrue(keys.toString(), group in keys)
         assertFalse("thinking:m:${k.id}" in keys || "tool:m:${a.id}" in keys || "tool:m:${b.id}" in keys)
         assertTrue(keys.any { it.startsWith("mdblock:m:${reply.id}") })
-        assertEquals(keys.indexOf("toolgroup:m:${a.id}"), rows.indexOfFirst { it.key == "thinking:m:${k.id}" })
+        assertEquals(keys.indexOf(group), rows.indexOfFirst { it.key == "thinking:m:${k.id}" })
         val g = folded.filterIsInstance<FlatChatItem.AssistantToolGroup>().single()
         assertEquals(2, g.toolCount); assertEquals(3000L, g.durationMs); assertFalse(g.expanded)
 
-        val open = applyToolFolds(rows, runs, setOf(a.id)).map { it.key }
-        val gi = open.indexOf("toolgroup:m:${a.id}")
+        val open = applyToolFolds(rows, runs, setOf(runs.getValue("m").single().key)).map { it.key }
+        val gi = open.indexOf(group)
         assertEquals(listOf("thinking:m:${k.id}", "tool:m:${a.id}", "tool:m:${b.id}"), open.subList(gi + 1, gi + 4))
         // Nothing to fold: the same list instance.
         assertSame(rows, applyToolFolds(rows, emptyMap(), emptySet()))
@@ -251,8 +297,9 @@ class ToolFoldPlannerTest {
         assertTrue(shownUnfolded.fold(rows, listOf(m), emptyList()).any { it is FlatChatItem.AssistantToolGroup })
 
         val d = ToolFoldController().apply { enabled = true }
-        // While the task runs its rows are shown unfolded (horizon 0)...
-        val live = m.copy(isStreaming = true, toolBlocks = listOf(a, b, text("Done.\nAll")))
+        // While the task runs its rows are shown unfolded: the reply has one
+        // line so far ([PAR-261117-01] its second line would fold the run)...
+        val live = m.copy(isStreaming = true, toolBlocks = listOf(a, b, text("Done.")))
         assertFalse(d.fold(rowsFor(live), listOf(live), listOf(live)).any { it is FlatChatItem.AssistantToolGroup })
         // ...the task ends while the user is scrolled up: held, still rows.
         d.browsing = true
@@ -264,7 +311,7 @@ class ToolFoldPlannerTest {
         assertTrue(d.fold(rows, listOf(m), emptyList()).any { it is FlatChatItem.AssistantToolGroup })
         // A tap opens it in place and ticks `changes`.
         val before = d.changes.value
-        d.toggle(a.id)
+        d.toggle(ToolFoldPlanner.callIdentity(a.toolName, a.toolArgs))
         assertTrue(d.changes.value > before)
         assertTrue(d.fold(rows, listOf(m), emptyList()).any { it.key == "tool:m:${a.id}" })
     }
@@ -281,7 +328,67 @@ class ToolFoldPlannerTest {
         val live = stored.copy(toolBlocks = listOf(a, b, sep, c))
         val d = ToolFoldController().apply { enabled = true }
         val out = d.fold(rowsFor(live), listOf(stored), listOf(live))
-        assertTrue(out.map { it.key }.toString(), out.any { it is FlatChatItem.AssistantToolGroup && it.runKey == a.id })
+        assertTrue(out.map { it.key }.toString(), out.any { it is FlatChatItem.AssistantToolGroup && it.runKey == ToolFoldPlanner.callIdentity(a.toolName, a.toolArgs) })
+    }
+
+    // --- [PAR-261101-04] The expanded-state key ------------------------------
+
+    private fun call(args: String) =
+        AssistantBlock(id = "tu${n++}", kind = "tool_use", toolStatus = ToolBlockStatus.SUCCESS, toolName = "shell_execute", toolArgs = args)
+
+    @Test
+    fun `the input hash is FNV-1a over sorted keys`() {
+        val a = ToolFoldPlanner.normalizedInputHash("""{"command":"ls -la","tool_title":"List"}""")
+        val b = ToolFoldPlanner.normalizedInputHash("""{"tool_title":"List",  "command": "ls -la"}""")
+        val c = ToolFoldPlanner.normalizedInputHash("""{"command":"ls -l","tool_title":"List"}""")
+        assertEquals(a, b)
+        assertFalse(a == c)
+        assertEquals("nested objects too",
+            ToolFoldPlanner.normalizedInputHash("""{"a":{"x":1,"y":[{"p":1,"q":2}]}}"""),
+            ToolFoldPlanner.normalizedInputHash("""{"a":{"y":[{"q":2,"p":1}],"x":1}}"""))
+        // The published FNV-1a 64 test value, and iOS's ToolFoldPlannerTests.
+        assertEquals("af63dc4c8601ec8c", ToolFoldPlanner.normalizedInputHash("a"))
+        assertEquals("not JSON: the raw text", ToolFoldPlanner.normalizedInputHash("{broken"), ToolFoldPlanner.normalizedInputHash("{broken"))
+        assertEquals(16, ToolFoldPlanner.normalizedInputHash("").length)
+    }
+
+    @Test
+    fun `numbering tells two runs of one call apart, across messages`() {
+        val reply = text("Done.\nAll good.")
+        val one = ToolFoldPlanner.foldedRuns(listOf(call("{}"), call("{}"), reply), turnEnded = true)
+        val two = ToolFoldPlanner.foldedRuns(listOf(call("{}"), call("{}"), reply), turnEnded = true)
+        val seen = HashMap<String, Int>()
+        val first = ToolFoldPlanner.numbered(one, seen).single().key
+        val second = ToolFoldPlanner.numbered(two, seen).single().key
+        assertEquals(one.single().key, first)
+        assertEquals("${one.single().key}#2", second)
+    }
+
+    @Test
+    fun `an opened group stays open when a re-run sends the same call under a new id`() {
+        val reply = text("Done.\nAll good.")
+        val before = ChatMessage(id = "m", role = "assistant", content = "", toolBlocks = listOf(call("""{"a":1}"""), call("{}"), reply))
+        val d = ToolFoldController().apply { enabled = true }
+        val folded = d.fold(rowsFor(before), listOf(before), emptyList())
+        val key = folded.filterIsInstance<FlatChatItem.AssistantToolGroup>().single().runKey
+        d.toggle(key)
+        // The same calls again, with new block ids.
+        val after = before.copy(toolBlocks = listOf(call("""{"a":1}"""), call("{}"), reply))
+        val out = d.fold(rowsFor(after), listOf(after), emptyList())
+        assertTrue(out.filterIsInstance<FlatChatItem.AssistantToolGroup>().single().expanded)
+        assertTrue(out.any { it.key == "tool:m:${after.toolBlocks[0].id}" })
+    }
+
+    @Test
+    fun `search still finds the numbered run of a block`() {
+        val reply = text("Done.\nAll good.")
+        val m1 = ChatMessage(id = "m1", role = "assistant", content = "", toolBlocks = listOf(call("{}"), call("{}"), reply))
+        val m2 = ChatMessage(id = "m2", role = "assistant", content = "", toolBlocks = listOf(call("{}"), call("{}"), reply))
+        val d = ToolFoldController().apply { enabled = true }
+        val out = d.fold(rowsFor(m1) + rowsFor(m2), listOf(m1, m2), emptyList())
+        val groups = out.filterIsInstance<FlatChatItem.AssistantToolGroup>()
+        assertEquals(2, groups.map { it.runKey }.toSet().size)
+        assertEquals(groups[1].runKey, d.runKeyContaining("m2", m2.toolBlocks[0].id))
     }
 
     // --- Wiring ----------------------------------------------------------------

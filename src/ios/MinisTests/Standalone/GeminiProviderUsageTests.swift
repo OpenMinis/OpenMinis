@@ -232,23 +232,30 @@ do {
     check("GeminiProvider source was read", !gem.isEmpty)
     check("AntigravityProvider source was read", !anti.isEmpty)
 
-    check("the parser reads thoughtsTokenCount", gem.contains("usage[\"thoughtsTokenCount\"]"))
-    check("the parser reads cachedContentTokenCount", gem.contains("usage[\"cachedContentTokenCount\"]"))
+    // [T-usage-metrics] The parser body moved into the shared UsageWire block
+    // (Providers/LLMTypes.swift), which every provider now goes through and
+    // which the shared usage vectors (UsageMetricsVectorTests, P06) exercise.
+    let wire = source("Providers/LLMTypes.swift")
+    check("GeminiProvider parses through UsageWire", gem.contains("LLMUsage(UsageWire.normalize(usage, protocol: .gemini))"))
+    check("the parser reads thoughtsTokenCount", wire.contains("count(u[\"thoughtsTokenCount\"])"))
+    check("the parser reads cachedContentTokenCount", wire.contains("count(u[\"cachedContentTokenCount\"])"))
     check("output sums candidates and thoughts",
-          gem.contains("let totalOutput = candidatesTokens + thoughtsTokens"))
+          wire.contains("c.output = (candidates ?? 0) + (thoughts ?? 0)"))
     check("input subtracts the cache, clamped",
-          gem.contains("cachedTokens.map { max(0, promptTokens - $0) } ?? promptTokens"))
+          wire.contains("c.input = count(u[\"promptTokenCount\"]).map { max(0, $0 - (cached ?? 0)) }"))
     check("cacheReadInputTokens is no longer hardcoded nil",
-          gem.contains("cacheReadInputTokens: cachedTokens"))
-    check("a zero cache is normalized to nil", gem.contains("$0 > 0 ? $0 : nil"))
+          wire.contains("c.cacheRead = cached") && wire.contains("cacheReadInputTokens: c.cacheRead"))
+    // A reported 0 is now kept as a measured zero (it marks cacheReported); it
+    // still cannot trigger the GH#384 supersede, which needs a LARGER read.
+    check("a zero cache cannot supersede the input", wire.contains("let newly = c.cacheRead.map { $0 > (cacheRead ?? 0) } ?? false"))
 
     // The duplicate is the reason this bug shipped twice; it must now share one
     // implementation rather than be fixed twice and drift again.
     // The aggregation half — without it the parser fix is undone downstream.
     let models = source("Agent/Chat/ChatModels.swift")
     check("TokenUsage.add lets a newly reported cache supersede the input",
-          models.contains("let cacheNewlyReported = (u.cacheReadInputTokens ?? 0) > cacheReadTokens")
-          && models.contains("inputTokens = cacheNewlyReported ? u.inputTokens : max(inputTokens, u.inputTokens)"))
+          models.contains("wire.merge(chunk)")
+          && wire.contains("if let i = c.input { input = newly ? i : max(input ?? 0, i) }"))
 
     check("Antigravity delegates to the shared parser",
           anti.contains("GeminiProvider.parseUsageMetadata(usage)"))

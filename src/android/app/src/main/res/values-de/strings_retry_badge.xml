@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="retry_badge_a11y">Neuer Versuch, Versuch %1$d von %2$d. Tippe, um die Wiederholungen zu sehen.</string>
+    <string name="retry_sheet_title">Automatische Wiederholungen</string>
+    <string name="retry_sheet_subtitle">Während dieser Aufgabe wiederholte Anfragen. Die Liste wird geleert, wenn die Antwort endet.</string>
+    <string name="retry_sheet_empty">Keine Wiederholungen in dieser Aufgabe.</string>
+    <string name="retry_record_title">Wiederholung %1$d von %2$d</string>
+    <string name="retry_record_error">Fehler: %1$s</string>
+    <string name="retry_record_model">Modell: %1$s</string>
+    <string name="retry_record_endpoint">Endpunkt: %1$s</string>
+    <string name="retry_record_delay">%1$d s vor der Wiederholung gewartet</string>
+    <string name="retry_record_switched">Anderes Modell als bei der vorherigen Wiederholung</string>
+</resources>

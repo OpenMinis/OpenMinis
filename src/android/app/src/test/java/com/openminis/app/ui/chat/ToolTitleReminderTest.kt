@@ -51,6 +51,25 @@ class ToolTitleReminderTest {
         )
     }
 
+    /** [FIX-261031-16] `title` is read when `tool_title` is absent or blank. */
+    @Test fun titleFallsBackToTitleKey() {
+        assertEquals("A", ToolTitleReminder.titleOf(JSONObject().put("tool_title", "A").put("title", "B")))
+        assertEquals("List files", ToolTitleReminder.titleOf(JSONObject().put("title", "List files").put("command", "ls")))
+        assertEquals("B", ToolTitleReminder.titleOf(JSONObject().put("tool_title", " ").put("title", "B")))
+        assertEquals(null, ToolTitleReminder.titleOf(JSONObject().put("title", "  ")))
+        assertEquals("List files", ToolTitleReminder.titleOf("""{"title":"List files","command":"ls"}"""))
+        assertEquals(null, ToolTitleReminder.titleOf("{not json"))
+    }
+
+    @Test fun wrongKeyDetectionAndNote() {
+        assertTrue(ToolTitleReminder.usesWrongKey(JSONObject().put("title", "T").put("command", "ls")))
+        assertFalse(ToolTitleReminder.usesWrongKey(JSONObject().put("tool_title", "A").put("title", "B")))
+        assertFalse(ToolTitleReminder.usesWrongKey(JSONObject().put("command", "ls")))
+        val with = ToolTitleReminder.appending("out", ToolTitleReminder.WRONG_KEY_TEXT)
+        assertEquals("out\n\n" + ToolTitleReminder.WRONG_KEY_TEXT, with)
+        assertEquals("out", ToolTitleReminder.stripForDisplay(with))
+    }
+
     /** Same text and marker as iOS, so a synced session is recognised on both. */
     @Test fun textMatchesIOS() {
         val ios = File("../../ios/Agent/Chat/AIChatViewModel+ConcurrentTools.swift")
@@ -60,5 +79,8 @@ class ToolTitleReminderTest {
         val iosText = Regex("static let text = \"(.*)\"").find(src)!!.groupValues[1]
             .replace("\\(marker)", ToolTitleReminder.MARKER)
         assertEquals(iosText, ToolTitleReminder.TEXT)
+        val iosWrongKey = Regex("static let wrongKeyText = \"(.*)\"").find(src)!!.groupValues[1]
+            .replace("\\(marker)", ToolTitleReminder.MARKER)
+        assertEquals(iosWrongKey, ToolTitleReminder.WRONG_KEY_TEXT)
     }
 }

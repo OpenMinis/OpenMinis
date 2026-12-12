@@ -21,6 +21,30 @@ try:
 except ImportError:  # pragma: no cover - the sh wrapper installs httpx first
     httpx = None
 
+# Shown when httpx cannot be imported; the prefix stays greppable.
+HTTPX_MISSING = ("httpx unavailable: install it in the shell with "
+                 "`apk add py3-httpx` (or `pip install httpx`), then retry")
+
+
+def _load_httpx():
+    """The httpx module, imported again if it was missing at start-up.
+
+    [FIX-261027-11] The daemon is long-lived: when it started before httpx
+    was installed (a python3 from `apk add python3` has no pip, so the sh
+    wrapper could not install it), every HTTP request kept failing until
+    `minis-mcp-cli shutdown`. Retrying the import here lets a later install
+    take effect on the next request.
+    """
+    global httpx
+    if httpx is None:
+        import importlib
+        importlib.invalidate_caches()
+        try:
+            httpx = importlib.import_module("httpx")
+        except ImportError:
+            return None
+    return httpx
+
 TIMEOUT_SECONDS = 300  # 5 min
 
 # $VAR and $$VAR both expand from the process env; the UI picker emits $$VAR to
@@ -28,6 +52,35 @@ TIMEOUT_SECONDS = 300  # 5 min
 # same match (no double-expansion), so $$VAR / $${VAR} resolve identically to
 # $VAR / ${VAR}.
 _ENV_RE = re.compile(r"\$\$?\{?([A-Za-z_][A-Za-z0-9_]*)\}?")
+
+
+# [FEAT-261021-14 G3] Settings > Network "MCP" scope. While its local entry
+# runs, the app exports MINIS_MCP_PROXY = the entry's HTTP front with the
+# `mcp` tag (http://mcp:<password>@127.0.0.1:<port>); the entry then sends
+# each request direct, through the tailnet or through a proxy, as the MCP
+# route says. The shell's own proxy variables are ignored for MCP traffic
+# then: the MCP scope decides, not the shell's. Unset (the entry is off, or
+# an older app) = exactly as before. A server on this device's loopback is
+# never proxied.
+MCP_PROXY_ENV = "MINIS_MCP_PROXY"
+
+
+def proxy_kwargs(url, env=None):
+    """httpx keyword arguments routing a request to `url` per the MCP scope."""
+    proxy = (os.environ if env is None else env).get(MCP_PROXY_ENV, "").strip()
+    if not proxy:
+        return {}
+    from urllib.parse import urlsplit
+    try:
+        host = (urlsplit(url).hostname or "").lower()
+    except ValueError:
+        host = ""
+    if host in ("localhost", "::1") or host.startswith("127."):
+        return {"trust_env": False}
+    version = tuple(int(p) for p in re.findall(r"\d+", getattr(httpx, "__version__", "0"))[:2]) if httpx else (0,)
+    # `proxy=` since httpx 0.26; `proxies=` before (removed in 0.28).
+    key = "proxy" if version >= (0, 26) else "proxies"
+    return {key: proxy, "trust_env": False}
 
 
 class MCPError(Exception):
@@ -225,7 +278,7 @@ class HTTPTransport:
         refresh_token = tokens.get("refresh_token")
         token_endpoint = tokens.get("token_endpoint")
         client_id = tokens.get("client_id")
-        if not (refresh_token and token_endpoint and client_id) or httpx is None:
+        if not (refresh_token and token_endpoint and client_id) or _load_httpx() is None:
             return None
         form = {
             "grant_type": "refresh_token",
@@ -240,7 +293,8 @@ class HTTPTransport:
         if tokens.get("resource"):
             form["resource"] = tokens["resource"]
         try:
-            resp = httpx.post(token_endpoint, data=form, timeout=30)
+            resp = httpx.post(token_endpoint, data=form, timeout=30,
+                              **proxy_kwargs(token_endpoint))
         except httpx.HTTPError:
             return None
         if resp.status_code >= 400:
@@ -267,8 +321,8 @@ class HTTPTransport:
         return new_tokens
 
     def _post(self, method, params=None, notify=False, _oauth_retried=False):
-        if httpx is None:
-            raise MCPError("CONNECTION_ERROR", "httpx unavailable")
+        if _load_httpx() is None:
+            raise MCPError("CONNECTION_ERROR", HTTPX_MISSING)
         body = {"jsonrpc": "2.0", "method": method}
         if not notify:
             body["id"] = self._next_id()
@@ -297,7 +351,8 @@ class HTTPTransport:
             headers["Mcp-Session-Id"] = self._session_id
         try:
             resp = httpx.post(
-                self.url, json=body, headers=headers, timeout=TIMEOUT_SECONDS
+                self.url, json=body, headers=headers, timeout=TIMEOUT_SECONDS,
+                **proxy_kwargs(self.url)
             )
         except httpx.TimeoutException:
             raise MCPError("TIMEOUT", "request timed out after %ds" % TIMEOUT_SECONDS)

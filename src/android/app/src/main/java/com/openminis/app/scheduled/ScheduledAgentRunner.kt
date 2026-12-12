@@ -4,12 +4,12 @@ import android.content.Context
 import com.openminis.app.MinisApp
 import com.openminis.app.debug.HeadlessChatRunner
 import com.openminis.app.logging.AppLogger
-import com.openminis.app.service.AgentForegroundService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * [T-android-scheduled-tasks-design] Headless agent launch for scheduled
@@ -37,6 +37,8 @@ object ScheduledAgentRunner {
      * budget; short enough that a stuck parent does not pin a fire forever.
      */
     internal const val CHILD_SLOT_WAIT_MS = 30 * 60 * 1000L
+    /** [OpenMinis#647] How long a fire waits for the provider config to load. */
+    internal const val CONFIG_LOAD_WAIT_MS = 10_000L
 
     /**
      * [T-new-limits] Whether a fire of [task] must wait for a sub agent slot:
@@ -120,7 +122,9 @@ object ScheduledAgentRunner {
         // Kick the FGS so the agent loop survives Doze / screen-off. The
         // existing service is idempotent and reused by chat UI; we pass a
         // generic status string so it shows up in the ongoing notification.
-        AgentForegroundService.startService(
+        // [FIX-261113-12] Through the tracker, so this start is counted and a
+        // stop that lands before the service answers it is deferred.
+        com.openminis.app.service.SessionActivityTracker.startServiceUnconditionally(
             context = app,
             sessionCount = 1,
             toolStatus = "Scheduled: ${task.label.ifBlank { "task" }}",
@@ -181,18 +185,13 @@ object ScheduledAgentRunner {
         // its loop ends, so its chat stays processing through the handoff and
         // through the last fire of a task the alarm already disabled.
         ScheduledSessionHold.beginRun(task.id)
+        // [FEAT-261111-05] After beginRun, so `minis-scheduled result` never
+        // sees a started record that is not held (it reads that as an
+        // interrupted run).
+        runCatching { ScheduledTaskManager(app).markStarted(task.id, sessionId, firedAt) }
+            .onFailure { AppLogger.warning(TAG, "task ${task.id}: markStarted failed: ${it.message}") }
         if (waitForCompletion) {
-            val result = try {
-                dispatch(app, task, sessionId, wait = true, firedAt = firedAt, scheduledFire = scheduledFire)
-            } finally {
-                ScheduledSessionHold.endRun(task.id)
-            }
-            // [T-port-sched-notif-single] Blank -> null: the detail sheet hides
-            // an empty preview, where the old hard-coded placeholder showed as
-            // untranslated English.
-            val preview = (result.responseText ?: "").take(200).ifBlank { null }
-            val ok = result.status != "Error" && result.status != "Timeout" && result.status != "Rejected"
-            ScheduledTaskManager(app).markFired(task.id, sessionId, preview, ok = ok, firedAt = firedAt)
+            val result = runAndRecord(app, task, sessionId, firedAt, scheduledFire)
             // [T-android-scheduled-triggers] Tasks waiting on this one run
             // once its whole schedule is over.
             if (scheduledFire) ScheduledCompletionTriggers.onScheduledRunFinished(app, task.id, result.responseText)
@@ -206,22 +205,47 @@ object ScheduledAgentRunner {
         // "task started" without blocking on the agent loop. Leaving the editor
         // can't cancel it because bgScope outlives the screen.
         bgScope.launch {
-            val result = try {
-                dispatch(app, task, sessionId, wait = true, firedAt = firedAt, scheduledFire = scheduledFire)
-            } finally {
-                ScheduledSessionHold.endRun(task.id)
-            }
-            // [T-port-sched-notif-single] Blank -> null: the detail sheet hides
-            // an empty preview, where the old hard-coded placeholder showed as
-            // untranslated English.
-            val preview = (result.responseText ?: "").take(200).ifBlank { null }
-            val ok = result.status != "Error" && result.status != "Timeout" && result.status != "Rejected"
-            ScheduledTaskManager(app).markFired(task.id, sessionId, preview, ok = ok, firedAt = firedAt)
+            val result = runAndRecord(app, task, sessionId, firedAt, scheduledFire)
             // [T-android-scheduled-triggers] Tasks waiting on this one run
             // once its whole schedule is over.
             if (scheduledFire) ScheduledCompletionTriggers.onScheduledRunFinished(app, task.id, result.responseText)
         }
         return sessionId
+    }
+
+    /**
+     * Dispatch the fire, wait for its turn to end and record it. The record
+     * is written BEFORE [ScheduledSessionHold.endRun] ([FEAT-261111-05]): a
+     * `minis-scheduled result` in between must see either a held run or a
+     * finished one, never a started record nobody holds.
+     */
+    private suspend fun runAndRecord(
+        app: MinisApp,
+        task: ScheduledTask,
+        sessionId: String,
+        firedAt: Long,
+        scheduledFire: Boolean,
+    ): HeadlessChatRunner.PromptResult = try {
+        val result = dispatch(app, task, sessionId, wait = true, firedAt = firedAt, scheduledFire = scheduledFire)
+        // [T-port-sched-notif-single] Blank -> null: the detail sheet hides
+        // an empty preview, where the old hard-coded placeholder showed as
+        // untranslated English.
+        val preview = (result.responseText ?: "").take(200).ifBlank { null }
+        val ok = result.status != "Error" && result.status != "Timeout" && result.status != "Rejected"
+        ScheduledTaskManager(app).markFired(
+            task.id, sessionId, preview, ok = ok, firedAt = firedAt, error = failureReason(result),
+        )
+        result
+    } finally {
+        ScheduledSessionHold.endRun(task.id)
+    }
+
+    /** [FEAT-261111-05] A short reason for a failed fire, null for a good one. */
+    internal fun failureReason(result: HeadlessChatRunner.PromptResult): String? = when (result.status) {
+        "Timeout" -> "timeout"
+        "Rejected" -> "rejected" + (result.responseText?.takeIf { it.isNotBlank() }?.let { ": ${it.take(160)}" } ?: "")
+        "Error" -> result.responseText?.removePrefix("Error: ")?.takeIf { it.isNotBlank() }?.take(200) ?: "error"
+        else -> null
     }
 
     /**
@@ -346,11 +370,18 @@ object ScheduledAgentRunner {
                 //      pin to that entry, no binding.
                 //   3. default primary group → write a group binding so the
                 //      session boots through the user's default group.
-                //   4. first visible entry → last-resort fallback.
+                //   4. nothing configured → abort. [OpenMinis#647] An
+                //      unattended run never guesses a model: the old
+                //      first-visible-entry fallback billed a model the user
+                //      never chose, all night.
                 // [OpenMinis#445] A task created by an older `minis-scheduled
                 // --model` holds the raw flag in modelId; `entry:<id>`,
                 // `group:<id>` or a bare entry id is honoured here as the
                 // binding it names. A bare model id keeps the legacy path.
+                // [OpenMinis#647] A fire right after a cold start must see
+                // the real config, not the empty placeholder: with no default
+                // group yet the run would abort below for nothing.
+                runCatching { withTimeoutOrNull(CONFIG_LOAD_WAIT_MS) { app.providerRepository.awaitConfigLoaded() } }
                 val healed = if (task.modelBinding == null) {
                     task.modelId?.let { raw ->
                         val cfg = app.providerRepository.config.value
@@ -395,9 +426,17 @@ object ScheduledAgentRunner {
                                 // the auth error.
                                 ?.let { g -> app.providerRepository.availableMemberEntries(g).firstOrNull()?.model?.id }
                     }
-                    ?: app.providerRepository.allVisibleEntries().firstOrNull()?.baseModel?.id
                     ?: run {
-                        AppLogger.warning(TAG, "task ${task.id}: no provider — abort")
+                        // [OpenMinis#647] No pinned model, and the binding
+                        // (the task's own, or the app default group) names
+                        // nothing usable - or no default is set at all.
+                        // Abort; never seed the first visible entry.
+                        val why = when {
+                            explicitBinding != null -> "its model binding resolves to no usable model"
+                            defaultGroupId != null -> "the default model group has no usable member"
+                            else -> "it uses the app default and no default model group is set"
+                        }
+                        AppLogger.warning(TAG, "task ${task.id}: $why - abort, no model is guessed")
                         return null
                     }
                 val title = task.label.ifBlank { "Scheduled task" }

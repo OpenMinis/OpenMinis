@@ -82,11 +82,14 @@ final class BackupBlobStore {
     /// does not contain.
     func rehydrate(fromFileIndexAt url: URL) {
         guard let data = try? Data(contentsOf: url) else { return }
-        let decoder = JSONDecoder()
         var restored = 0
-        for line in data.split(separator: 0x0A) where !line.isEmpty {
-            guard let entry = try? decoder.decode(BackupFileIndexEntry.self, from: Data(line)),
-                  let sha = entry.sha256, entry.skipped == nil, entry.isDirectory != true
+        // [FIX-261030-04] Counted, not silently skipped.
+        let index = BackupFileIndexEntry.decodeLines(data)
+        if !index.rejected.isEmpty {
+            logger.warning("[Backup] resume: \(index.rejected.count) files.index line(s) unreadable: \(BackupFileIndexEntry.summary(index.rejected.map(\.reason.rawValue)))")
+        }
+        for entry in index.entries {
+            guard let sha = entry.sha256, entry.skipped == nil, entry.isDirectory != true
             else { continue }
             guard !seen.contains(sha) else { continue }
             let blob = blobURL(for: sha)

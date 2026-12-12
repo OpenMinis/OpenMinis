@@ -150,7 +150,7 @@ if hr.isEmpty { print("  ⏭  source not readable") } else {
     // The resume path sets the name on the job before starting the background
     // helper, so a SECOND interruption is also recoverable.
     let resumeIdx = hr.range(of: "job.subAgentName = subAgent.name", options: .backwards)!.lowerBound
-    let startIdx = hr.range(of: "_ = startBackgroundHelper(job: job", options: .backwards)!.lowerBound
+    let startIdx = hr.range(of: "let started = startBackgroundHelper(job: job", options: .backwards)!.lowerBound
     check("a resumed run records its own name before restarting", resumeIdx < startIdx)
 
     let loc = source("Localizable.xcstrings")

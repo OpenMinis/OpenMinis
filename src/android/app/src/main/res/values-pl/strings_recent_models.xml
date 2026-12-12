@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="model_picker_recent_section">Ostatnio używane</string>
+    <string name="model_picker_recent_show_more">Pokaż jeszcze %d</string>
+    <string name="model_picker_recent_show_less">Pokaż mniej</string>
+</resources>

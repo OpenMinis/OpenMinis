@@ -1,5 +1,6 @@
 package com.openminis.app.ui.preview
 
+import androidx.compose.material.icons.outlined.PictureInPictureAlt
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
@@ -52,6 +53,8 @@ import com.openminis.app.R
 import com.openminis.app.logging.AppLogger
 import com.openminis.app.ui.theme.ChatColors
 import kotlinx.coroutines.delay
+import com.openminis.app.ui.components.MenuSymbols
+import com.openminis.app.ui.components.MenuItemIcon
 
 /**
  * Fullscreen variant of the in-chat HTML preview. Hosts the same
@@ -72,6 +75,8 @@ fun WebPreviewFullscreenScreen(
     onDismiss: () -> Unit,
     onCollapseToSheet: (() -> Unit)? = null,
     fallbackTitle: String = "",
+    /** [FEAT-261111-08] Non-null shows "Floating Window" in the menu. */
+    onFloat: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -179,8 +184,13 @@ fun WebPreviewFullscreenScreen(
         var toolbarVisible by remember { mutableStateOf(true) }
         var interactionTick by remember { mutableStateOf(0) }
 
-        LaunchedEffect(toolbarVisible, interactionTick) {
-            if (toolbarVisible) {
+        // [FIX-261103-05] The download pane takes the touches the WebView
+        // would have used to call the toolbar back, so it stays up there.
+        val showingDownload = holder.download != null
+        LaunchedEffect(toolbarVisible, interactionTick, showingDownload) {
+            if (showingDownload) {
+                toolbarVisible = true
+            } else if (toolbarVisible) {
                 delay(AUTO_HIDE_MS)
                 toolbarVisible = false
             }
@@ -206,6 +216,12 @@ fun WebPreviewFullscreenScreen(
                 },
                 modifier = Modifier.fillMaxSize(),
             )
+            holder.download?.let {
+                WebPreviewDownloadPane(
+                    holder, it,
+                    Modifier.padding(WindowInsets.statusBars.asPaddingValues()),
+                )
+            }
 
             val navInset = WindowInsets.navigationBars.asPaddingValues()
                 .calculateBottomPadding()
@@ -249,6 +265,9 @@ fun WebPreviewFullscreenScreen(
                             it()
                         }
                     },
+                    onFloat = onFloat,
+                    // [FEAT-261112-07] A sandbox / cached HTML page is a file.
+                    onAddToChatInput = com.openminis.app.ui.chat.AddToChatInput.action(context, holder.currentUrl, close = onDismiss),
                 )
             }
         }
@@ -263,6 +282,8 @@ private fun FloatingMenuButton(
     onStop: () -> Unit,
     onOpenExternal: () -> Unit,
     onCollapse: (() -> Unit)?,
+    onFloat: (() -> Unit)? = null,
+    onAddToChatInput: (() -> Unit)? = null,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     Box {
@@ -292,7 +313,7 @@ private fun FloatingMenuButton(
                 androidx.compose.material3.DropdownMenuItem(
                     text = { androidx.compose.material3.Text(stringResource(R.string.webapp_action_exit_fullscreen)) },
                     leadingIcon = {
-                        Icon(Icons.Outlined.FullscreenExit, contentDescription = null)
+                        MenuItemIcon(MenuSymbols.FullscreenExit)
                     },
                     onClick = {
                         menuOpen = false
@@ -300,11 +321,23 @@ private fun FloatingMenuButton(
                     },
                 )
             }
+            if (onFloat != null) {
+                androidx.compose.material3.DropdownMenuItem(
+                    text = { androidx.compose.material3.Text(stringResource(R.string.floating_window)) },
+                    leadingIcon = {
+                        MenuItemIcon(androidx.compose.material.icons.Icons.Outlined.PictureInPictureAlt)
+                    },
+                    onClick = {
+                        menuOpen = false
+                        onFloat()
+                    },
+                )
+            }
             if (isLoading) {
                 androidx.compose.material3.DropdownMenuItem(
                     text = { androidx.compose.material3.Text(stringResource(R.string.webpreview_stop)) },
                     leadingIcon = {
-                        Icon(Icons.Outlined.Stop, contentDescription = null)
+                        MenuItemIcon(MenuSymbols.Stop)
                     },
                     onClick = {
                         menuOpen = false
@@ -315,7 +348,7 @@ private fun FloatingMenuButton(
                 androidx.compose.material3.DropdownMenuItem(
                     text = { androidx.compose.material3.Text(stringResource(R.string.webpreview_reload)) },
                     leadingIcon = {
-                        Icon(Icons.Outlined.Refresh, contentDescription = null)
+                        MenuItemIcon(MenuSymbols.Refresh)
                     },
                     onClick = {
                         menuOpen = false
@@ -326,13 +359,25 @@ private fun FloatingMenuButton(
             androidx.compose.material3.DropdownMenuItem(
                 text = { androidx.compose.material3.Text(stringResource(R.string.webpreview_open_external)) },
                 leadingIcon = {
-                    Icon(Icons.Outlined.OpenInBrowser, contentDescription = null)
+                    MenuItemIcon(MenuSymbols.OpenInBrowser)
                 },
                 onClick = {
                     menuOpen = false
                     onOpenExternal()
                 },
             )
+            if (onAddToChatInput != null) {
+                androidx.compose.material3.DropdownMenuItem(
+                    text = { androidx.compose.material3.Text(stringResource(R.string.add_to_chat_input)) },
+                    leadingIcon = {
+                        MenuItemIcon(MenuSymbols.AttachFileAdd)
+                    },
+                    onClick = {
+                        menuOpen = false
+                        onAddToChatInput()
+                    },
+                )
+            }
             com.openminis.app.ui.components.MinisMenuDivider()
             androidx.compose.material3.DropdownMenuItem(
                 text = {
@@ -342,11 +387,7 @@ private fun FloatingMenuButton(
                     )
                 },
                 leadingIcon = {
-                    Icon(
-                        Icons.Outlined.Close,
-                        contentDescription = null,
-                        tint = androidx.compose.material3.MaterialTheme.colorScheme.error,
-                    )
+                    MenuItemIcon(MenuSymbols.Close, tint = androidx.compose.material3.MaterialTheme.colorScheme.error)
                 },
                 onClick = {
                     menuOpen = false

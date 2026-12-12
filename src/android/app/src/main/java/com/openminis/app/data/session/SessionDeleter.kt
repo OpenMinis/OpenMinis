@@ -44,6 +44,13 @@ object SessionDeleter {
         repo: ChatRepository,
         rootId: String,
         reason: String,
+        /**
+         * [FIX-261127-03] Publish the deleted ids to [SessionDeletionEvents].
+         * A caller deleting several roots passes false and publishes the whole
+         * batch once, so the two-pane detail never lands on a chat the same
+         * batch deletes next.
+         */
+        announce: Boolean = true,
     ): Report = withContext(Dispatchers.IO) {
         val storage = SessionStorage(context.applicationContext.filesDir)
         val ids = SessionTree.subtreeDeepestFirst(rootId) { repo.dao.childSessionIds(it) }
@@ -81,18 +88,35 @@ object SessionDeleter {
             runCatching { HeadlessChatRunner.cancel(context, id) }
             // 2. Drop the live ViewModel (cancels its scope) — on Main, it owns
             //    a ViewModelStore.
-            withContext(Dispatchers.Main) { ChatViewModelStore.release(id) }
+            withContext(Dispatchers.Main) {
+                ChatViewModelStore.release(id)
+                // [FEAT-261111-08] Its floating items (a playing video stops)
+                // and the minis-open URLs still waiting for it.
+                com.openminis.app.ui.floating.FloatingStore.destroySession(id, "deleted:$reason")
+                com.openminis.app.terminal.MinisOpenUrlBroker.forgetSession(id)
+                com.openminis.app.offload.MediaPlayerManager.stopForChat(id, com.openminis.app.ui.floating.FloatingStore::key)
+            }
             HeadlessChatRunner.forget(id)
+            // [FEAT-261121-06] What the chat was allowed to delete is forgotten with it.
+            com.openminis.app.fileguard.FileGuardWiring.sessionDidEnd(id)
             // 3. DB rows. deleteSessionOnly is the non-cascading primitive; the
             //    cascade is this loop, which already walked the subtree.
             repo.deleteSessionOnly(id)
             // 4. Files, then badges.
             freed += storage.deleteFiles(id)
             SessionBadgeStore.clear(id)
+            // [PAR-261028-08] The unread state is saved now; drop it with the chat.
+            com.openminis.app.service.SessionUnreadStore.forget(listOf(id))
             // [T-android-browser-cli-own-pool] A pool minis-browser-use made
             // for this session while it had no live view model.
             com.openminis.app.sandbox.offload.BrowserCliPools.release(id)
+            // [FIX-261111-02, #540] Its "allow / deny in this session" answers
+            // for android-a11y-cli, android-shizuku-cli and the other ASK_ONCE
+            // tools. Nothing else ever removed them, so they lived until the
+            // process died.
+            com.openminis.app.offload.OffloadPermissionManager.clearSessionGrants(id)
         }
+        if (announce && SessionDeletionEvents.announces(reason)) SessionDeletionEvents.markDeleted(ids)
         AppLogger.info(
             TAG,
             "deleteTree root=${rootId.take(8)} reason=$reason sessions=${ids.size} " +

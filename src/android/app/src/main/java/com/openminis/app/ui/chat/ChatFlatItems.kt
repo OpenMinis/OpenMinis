@@ -293,6 +293,12 @@ internal sealed class FlatChatItem {
     class UserBubble(
         val message: ChatMessage,
         val precededByUser: Boolean = false,
+        /**
+         * [UI-261101-06] The blank between a reply's last text and this
+         * bubble before any shift ([replyBlankAboveBubbleDp]); 0 when the row
+         * above is not reply text. A hidden usage row in between has no height.
+         */
+        val replyBlankDp: Float = 0f,
     ) : FlatChatItem() {
         override val key = "user:${message.id}"
         override val contentType = "user"
@@ -301,9 +307,11 @@ internal sealed class FlatChatItem {
             if (other !is UserBubble) return false
             // ChatMessage is a data class; reuse its equals (cheap for user
             // bubbles which carry short content and small attachment lists).
-            return message == other.message && precededByUser == other.precededByUser
+            return message == other.message && precededByUser == other.precededByUser &&
+                replyBlankDp == other.replyBlankDp
         }
-        override fun hashCode(): Int = message.hashCode() * 31 + precededByUser.hashCode()
+        override fun hashCode(): Int =
+            (message.hashCode() * 31 + precededByUser.hashCode()) * 31 + replyBlankDp.hashCode()
     }
 
     data class AssistantHeader(val messageId: String) : FlatChatItem() {
@@ -680,6 +688,29 @@ internal fun ChatMessage.rendersAsUserBubble(): Boolean {
     return true
 }
 
+/**
+ * [UI-261101-06] The gap above a user bubble depends on how the reply ends: a
+ * paragraph keeps 4dp below it, a code block, table or quote 8dp, a list 8dp
+ * plus 2dp per row, and the last line's own leading adds to that. Returns that
+ * blank in dp, measured on a Pixel 6 with the bubble unshifted, read off the
+ * last line of [markdown] so a row does not have to be parsed to lay out the
+ * next one.
+ */
+internal fun replyBlankAboveBubbleDp(markdown: String): Float {
+    val last = markdown.trimEnd().substringAfterLast('\n').trimStart()
+    return when {
+        last.startsWith("```") || last.startsWith("~~~") -> 16.5f
+        last.startsWith("|") || last.startsWith(">") -> 16.5f
+        // [FIX-261104-06] Only a marker or digit can start a list line; check
+        // that before building a Matcher (this runs once per reply row).
+        last.isNotEmpty() && (last[0] == '-' || last[0] == '*' || last[0] == '+' || last[0].isDigit()) &&
+            REPLY_LIST_LINE.containsMatchIn(last) -> 20.5f
+        else -> 12.5f
+    }
+}
+
+private val REPLY_LIST_LINE = Regex("""^([-*+]|\d+[.)])\s""")
+
 internal fun buildFlatChatItems(
     messages: List<ChatMessage>,
     // [T-android-perf-logging] Optional — when supplied, emit a progress
@@ -711,7 +742,7 @@ internal fun buildFlatChatItems(
         var n = 2
         while (!usedKeys.add("${item.key}#$n")) n++
         return when (item) {
-            is FlatChatItem.UserBubble -> FlatChatItem.UserBubble(item.message.copy(id = "${item.message.id}#$n"), item.precededByUser)
+            is FlatChatItem.UserBubble -> FlatChatItem.UserBubble(item.message.copy(id = "${item.message.id}#$n"), item.precededByUser, item.replyBlankDp)
             is FlatChatItem.AgentCallbackCard -> FlatChatItem.AgentCallbackCard(item.message.copy(id = "${item.message.id}#$n"), item.callback)
             is FlatChatItem.ScheduledTaskCardItem -> FlatChatItem.ScheduledTaskCardItem(item.message.copy(id = "${item.message.id}#$n"), item.marker)
             is FlatChatItem.AssistantHeader -> item.copy(messageId = "${item.messageId}#$n")
@@ -798,7 +829,13 @@ internal fun buildFlatChatItems(
             // gap — back-to-back candidate / queued sends otherwise have no
             // AssistantHeader between them and visually merge.
             val prevIsUser = idx > 0 && messages[idx - 1].role == "user"
-            out.add(dedupe(FlatChatItem.UserBubble(message, precededByUser = prevIsUser)))
+            val above = out.lastOrNull { it !is FlatChatItem.AssistantUsage }
+            val replyBlank = when (above) {
+                is FlatChatItem.AssistantText -> replyBlankAboveBubbleDp(above.block.content)
+                is FlatChatItem.AssistantMarkdownBlock -> replyBlankAboveBubbleDp(above.rawText)
+                else -> 0f
+            }
+            out.add(dedupe(FlatChatItem.UserBubble(message, precededByUser = prevIsUser, replyBlankDp = replyBlank)))
             continue
         }
         // System messages (slash-command notices, compact divider, etc.) render
@@ -857,7 +894,8 @@ internal fun buildFlatChatItems(
         blocks.forEachIndexed { index, block ->
             when (block.kind) {
                 "text" -> {
-                    if (block.content.isNotEmpty()) {
+                    // [PAR-261111-03] "[]()" alone takes no row (AssistantTextVisibility).
+                    if (!AssistantTextVisibility.rendersNothing(block.content)) {
                         val isLastText = index == lastTextIdx
                         // Pattern A: split this text block's content into
                         // independent markdown fragments so each becomes its
@@ -1015,11 +1053,11 @@ internal fun buildFlatChatItems(
         // A null thinkingLevel snapshot falls back to the chat's CURRENT
         // level in the renderer, which this pure builder can't read — treat
         // it as visible (legacy messages; conservative, old behavior).
-        val hasVisibleContent = message.content.isNotEmpty() || blocks.any {
+        val hasVisibleContent = !AssistantTextVisibility.rendersNothing(message.content) || blocks.any {
             when (it.kind) {
                 "info" -> false
                 "thinking" -> message.thinkingLevel?.isEnabled ?: true
-                "text" -> it.content.isNotEmpty()
+                "text" -> !AssistantTextVisibility.rendersNothing(it.content)
                 else -> true // tool_use pills render immediately
             }
         }

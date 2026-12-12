@@ -40,12 +40,24 @@ object GeminiThinkingRetry {
      * The MINIMAL check comes first: "Thinking level MINIMAL is not supported"
      * also contains "thinking level" + "not supported", and switching that model
      * to a budget would be wrong — it takes levels, just not that one.
+     *
+     * [FIX-261123-GEMINI] An "xhigh" refused (Google's enum error reads "Invalid
+     * value at 'generation_config.thinking_config.thinking_level' ... \"xhigh\"";
+     * a relay may say "not supported") retries as LEVEL_NO_XHIGH: the same level
+     * shape capped at "high". Before the budget switch - Gemini 4 rejects
+     * thinkingBudget, so that would fail again. A body that never carried
+     * "xhigh" resends the same config, which the caller does not retry.
      */
     fun formatFor(errorBody: String): GeminiThinkingFormat? {
         val text = errorBody.lowercase()
         return when {
             "thinking_level_minimal" in text || "minimal is not supported" in text ->
                 GeminiThinkingFormat.LEVEL_NO_MINIMAL
+            // Keyed on the word "xhigh" itself, not on "thinking level": a plain
+            // "Thinking level is not supported" must still reach BUDGET below.
+            "xhigh" in text &&
+                ("invalid" in text || "not supported" in text || "unsupported" in text) ->
+                GeminiThinkingFormat.LEVEL_NO_XHIGH
             "thinking budget" in text &&
                 ("not supported" in text || "use thinking level" in text || "deprecated" in text) ->
                 GeminiThinkingFormat.LEVEL

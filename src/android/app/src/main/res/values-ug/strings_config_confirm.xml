@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ئۇيغۇرچە (ug). Machine translation from the English base, awaiting native-speaker review (FEAT-261111-10, OpenMinis/OpenMinis#479). Keep keys in base order. -->
+<resources>
+    <string name="config_confirm_title_one">ئۆزگىرىشنى جەزملەش</string>
+    <string name="config_confirm_title_many">%1$d ئۆزگىرىشنى جەزملەش</string>
+    <string name="config_confirm_cancel">بىكار قىلىش</string>
+    <string name="config_confirm_apply">قوللىنىش</string>
+    <string name="config_confirm_reject_all">ھەممىنى رەت قىلىش</string>
+    <string name="config_confirm_risk_destructive">بۇ كېيىنكى قورال چاقىرىقلىرىغا تەسىر يەتكۈزۈشى مۇمكىن.</string>
+    <string name="config_confirm_risk_sensitive">ئەسلىگە قايتۇرغىلى بولىدۇ، ئەمما بىر قاراپ قويۇشقا ئەرزىيدۇ.</string>
+</resources>

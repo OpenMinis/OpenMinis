@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [PAR-261112-02] Add Provider > Auth Method: what each method is. -->
+<resources>
+    <string name="auth_desc_api_key_account">Használj API-kulcsot a %1$s-fiókodból</string>
+    <string name="auth_desc_api_key_xai">Használj API-kulcsot az xAI Console-ból (api.x.ai)</string>
+    <string name="auth_desc_api_key_openai">Támogatja a hivatalos OpenAI API-t és a kompatibilis külső végpontokat</string>
+    <string name="auth_desc_api_key_responses">Támogatja az OpenAI Responses API-t és a kompatibilis végpontokat</string>
+    <string name="auth_desc_copilot_requires_github">A GitHub Copilothoz GitHub-bejelentkezés szükséges</string>
+    <string name="auth_desc_unsupported">Ez a szolgáltatótípus Androidon nem támogatott</string>
+    <string name="auth_desc_oauth_xai">Bejelentkezés xAI-fiókkal (SuperGrok vagy X Premium+ szükséges)</string>
+    <string name="auth_desc_oauth_kimi">Bejelentkezés Kimi-fiókkal (Coding Plan)</string>
+    <string name="auth_desc_oauth_github">Bejelentkezés GitHubbal (Copilot-előfizetés szükséges)</string>
+    <string name="auth_desc_oauth_claude">Jelentkezz be a Claude-fiókoddal</string>
+    <string name="auth_desc_oauth_google">Bejelentkezés Google-lal a Cloud Code Assisthez</string>
+    <string name="auth_desc_oauth_codex">Bejelentkezés OpenAI Codexszel</string>
+    <string name="auth_desc_oauth_openrouter">Bejelentkezés OpenRouterrel</string>
+</resources>

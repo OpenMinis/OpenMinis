@@ -1,5 +1,4 @@
 import Foundation
-import UIKit
 
 /// The app's default outbound User-Agent for LLM provider requests.
 ///
@@ -23,10 +22,10 @@ enum MinisUserAgent {
     static var `default`: String {
         if let cached { return cached }
         let version = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "?"
-        let device = UIDevice.current
-        let osVersion = device.systemVersion          // e.g. "26.5"
-        let model = device.model                        // "iPhone" / "iPad"
-        let ua = "Minis/\(version) (iOS \(osVersion); \(model))"
+        let osVersion = DeviceInfo.systemVersion      // e.g. "26.5"
+        let model = DeviceInfo.model                    // "iPhone" / "iPad" / "Mac"
+        let os = DeviceInfo.isNativeMac ? "macOS" : "iOS"
+        let ua = "Minis/\(version) (\(os) \(osVersion); \(model))"
         cached = ua
         return ua
     }

@@ -30,6 +30,14 @@ final class TerminalEmulator: ObservableObject {
         isAlternateActive ? alternateBuffer : primaryBuffer
     }
 
+    /// [T-terminal-copy-all] (Issue #451) Everything "Copy All" copies: the
+    /// active buffer's scrollback and screen. Inside vim / htop (alternate
+    /// screen, no scrollback) that is the full-screen app's screen only - what
+    /// the user is looking at; the shell history comes back after quitting it.
+    func copyableText() -> String {
+        activeBuffer.plainText()
+    }
+
     // MARK: - Parser
 
     private let parser = ANSIParser()
@@ -55,6 +63,10 @@ final class TerminalEmulator: ObservableObject {
     /// Callback to send responses back to the TTY (e.g. DSR cursor position report).
     /// Set by the view model that owns this emulator.
     var onResponse: ((Data) -> Void)?
+
+    /// Where an OSC 1337 `MinisOpenURL` link goes when set (main queue);
+    /// nil hands it to `MinisOpenURLBroker`, as the iOS terminal does.
+    var onOpenURL: ((URL) -> Void)?
 
     // MARK: - Current SGR State
 
@@ -583,11 +595,19 @@ final class TerminalEmulator: ObservableObject {
 
     private func handleITermOSC(payload: String) {
         // Payload is `key=value` — we only recognise `MinisOpenURL=<url>`,
-        // emitted by `/usr/local/bin/minis-open` in the rootfs overlay.
+        // emitted by `/usr/local/bin/minis-open` in the rootfs overlay, and
+        // its `--float` form `MinisOpenFloat=<url>` ([FEAT-261108-03]); the
+        // terminal belongs to no chat, so a floating request opens as usual.
         guard let eq = payload.firstIndex(of: "="),
-              payload[..<eq] == "MinisOpenURL" else { return }
+              payload[..<eq] == "MinisOpenURL" || payload[..<eq] == "MinisOpenFloat" else { return }
         let urlString = String(payload[payload.index(after: eq)...])
         guard !urlString.isEmpty, let url = URL(string: urlString) else { return }
+        // The native Mac terminal takes the URL itself (its tabs open web
+        // links in the browser); everything else goes through the broker.
+        if let onOpenURL {
+            onOpenURL(url)
+            return
+        }
         // The broker is @MainActor. `feed()` is already called on the main
         // queue from ISHTerminalViewModel's output callback, but hopping
         // through a `Task { @MainActor }` keeps the compiler happy without

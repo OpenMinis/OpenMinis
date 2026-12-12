@@ -135,7 +135,11 @@ internal class StorageUsageViewModel(
 
     data class UiState(
         val isLoading: Boolean = true,
+        /** The rootfs without its /tmp, which [shellTempSize] shows on its own row. */
         val shellSize: Long = 0L,
+        /** [PAR-261028-05] The guest's /tmp. */
+        val shellTempSize: Long = 0L,
+        val isClearingTemp: Boolean = false,
         val dbSize: Long = 0L,
         val logsCachesSize: Long = 0L,
         val rows: List<SessionStorageInfo> = emptyList(),
@@ -197,9 +201,11 @@ internal class StorageUsageViewModel(
                         childCount = SessionTree.membersOf(session.id, parentOf).size - 1,
                     )
                 }
+                val (shell, shellTemp) = measureShell()
                 UiState(
                     isLoading = false,
-                    shellSize = SessionStorage.directorySize(File(appContext.filesDir, "alpine-rootfs")),
+                    shellSize = shell,
+                    shellTempSize = shellTemp,
                     dbSize = databaseSize(appContext),
                     logsCachesSize = LogsAndCachesCleaner.size(appContext),
                     orphanBytes = orphanScan.totalBytes,
@@ -219,11 +225,40 @@ internal class StorageUsageViewModel(
         if (!shellStale) return
         shellStale = false
         viewModelScope.launch {
-            val size = withContext(Dispatchers.IO) {
-                SessionStorage.directorySize(File(appContext.filesDir, "alpine-rootfs"))
-            }
-            _state.update { it.copy(shellSize = size) }
+            val (shell, shellTemp) = withContext(Dispatchers.IO) { measureShell() }
+            _state.update { it.copy(shellSize = shell, shellTempSize = shellTemp) }
         }
+    }
+
+    /**
+     * [PAR-261028-05] The Shell Container's size without its /tmp, and /tmp's,
+     * so the overview rows still add up to the rootfs.
+     */
+    private fun measureShell(): Pair<Long, Long> {
+        val rootfs = SessionStorage.directorySize(File(appContext.filesDir, "alpine-rootfs"))
+        val tmp = ShellTempCleaner.size(ShellTempCleaner.tmpDir(appContext))
+        return (rootfs - tmp).coerceAtLeast(0L) to tmp
+    }
+
+    /** [PAR-261028-05] Outcome of "Clear Temporary Files", shown once as a dialog. */
+    private val _tempResult = MutableStateFlow<ShellTempCleaner.Result?>(null)
+    val tempResult: StateFlow<ShellTempCleaner.Result?> = _tempResult.asStateFlow()
+
+    fun clearTemporaryFiles() {
+        if (_state.value.isClearingTemp) return
+        _state.update { it.copy(isClearingTemp = true) }
+        viewModelScope.launch {
+            val (result, sizes) = withContext(Dispatchers.IO) {
+                ShellTempCleaner.clear(ShellTempCleaner.tmpDir(appContext)) to measureShell()
+            }
+            AppLogger.info(TAG, "temp clear: ${result.freedBytes}B freed, ${result.keptCount} kept, ${result.failedCount} failed")
+            _state.update { it.copy(isClearingTemp = false, shellSize = sizes.first, shellTempSize = sizes.second) }
+            _tempResult.value = result
+        }
+    }
+
+    fun consumeTempResult() {
+        _tempResult.value = null
     }
 
     fun onRootfsOpened() {

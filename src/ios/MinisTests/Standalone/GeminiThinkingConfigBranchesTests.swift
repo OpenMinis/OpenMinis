@@ -175,11 +175,14 @@ print("▶️  4. shipping source still carries the pinned lines")
 do {
     let res = source("Providers/Thinking/ThinkingRuleResolver.swift")
     if res.isEmpty { print("  ⏭  resolver not readable") } else {
-        check("specialized-id test runs FIRST, above level.isEnabled", res.range(of: "let noThinkingSuffixes = [\"-tts\", \"-image\", \"-embedding\", \"-vision\"]")!.lowerBound < res.range(of: "if level.isEnabled {\n            if id.contains(\"gemini-3\")")!.lowerBound)
+        // [OpenMinis#470] The rules moved into GeminiThinkingFamily (version-keyed);
+        // GeminiThinkingLevelFamilyTests compiles that block and runs the table.
+        check("specialized-id test runs FIRST, above the family/format switch",
+              res.range(of: "if rejectsThinking(modelId) { return [:] }")!.lowerBound < res.range(of: "switch preferred ?? (usesThinkingLevel(modelId) ? .level : .budget)")!.lowerBound)
         check("Flash branch excludes lite explicitly", res.contains("if id.contains(\"2.5-flash\") && !id.contains(\"lite\") {"))
         check("Flash Lite off → empty", res.contains("if id.contains(\"2.5-flash-lite\") { return [:] }"))
-        check("3.7+ Flash floor uses the version threshold, not an id list", res.contains("&& (Self.geminiDottedMinorVersion(of: id).map { $0 < 7 } ?? true)"))
-        check("minimal vs low decided by flashAcceptsMinimal", res.contains("return flashAcceptsMinimal ? [\"thinkingLevel\": \"minimal\"] : [\"thinkingLevel\": \"low\"]"))
+        check("3.7+ Flash floor uses the version threshold, not an id list", res.contains("return modelId.lowercased().contains(\"flash\") && (v.minor.map { $0 < 7 } ?? true)"))
+        check("minimal vs low decided by acceptsMinimal", res.contains("return [\"thinkingLevel\": allowMinimal && acceptsMinimal(modelId) ? \"minimal\" : \"low\"]"))
         check("2.5-pro off floor is 128", res.contains("if id.contains(\"2.5-pro\") { return [\"thinkingBudget\": 128] }"))
     }
 }

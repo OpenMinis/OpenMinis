@@ -66,12 +66,19 @@ object LocaleWrap {
     /**
      * [T-fa-locale] Keep the UI laid out left-to-right in every language.
      *
-     * Persian is the app's first right-to-left language, and with
+     * Persian and Arabic are the app's right-to-left languages, and with
      * `supportsRtl="true"` Android and Compose would mirror every screen for
-     * it. The screens were never designed or checked mirrored, so a Persian
-     * user gets Persian text in today's layout instead. Each paragraph still
-     * picks its own text direction from its content, so Persian sentences read
-     * right to left inside their boxes.
+     * them. The screens were never designed or checked mirrored, so a Persian
+     * or Arabic user gets their text in today's layout instead. Each paragraph
+     * still picks its own text direction from its content, so their sentences
+     * read right to left inside their boxes.
+     *
+     * The check is the configuration's layout direction, not a language list,
+     * so it covers fa and ar (FEAT-261105-03) and any later RTL language alike.
+     *
+     * [FEAT-261105-12] Settings-type screens are mirrored back for ar/fa,
+     * per route, inside Compose - see SettingsRtl. This stays the app-wide
+     * default for everything else.
      *
      * One place covers everything: every Activity wraps its base context
      * here, the Configuration's layout direction is what Views resolve

@@ -46,40 +46,69 @@ enum ForceSyncHelper {
         return 0
     }
 
-    /// Convenience for record types whose local rows live in a single
-    /// place we can enumerate from this file (singletons + memory dir).
-    /// Returns the number of rows newly marked.
+    /// Mark every synced memory file dirty: GLOBAL.md, SOUL.md and every
+    /// `YYYY-MM-DD.md` daily log. Returns the number of rows newly marked.
+    ///
+    /// [FIX-261107-02] (INV-261107-01 RC4) No 30-day window any more - daily
+    /// logs older than that were never enqueued, so a second device never
+    /// received them. Records are small (one per day) and merge by union, so
+    /// re-sending is harmless; files are marked in chunks of
+    /// `memoryMarkChunk`, yielding between chunks, so a large folder does not
+    /// hold the main actor.
     @MainActor
     @discardableResult
     static func markMemoryDirty() async -> Int {
-        let fm = FileManager.default
+        await markMemoryFiles().marked
+    }
+
+    static let memoryMarkChunk = 50
+
+    /// (files found, rows marked). `marked < found` means markDirty refused
+    /// some (sync not initialised, or the category is off).
+    @MainActor
+    static func markMemoryFiles(includeSingletons: Bool = true) async -> (found: Int, marked: Int) {
         let memDir = AIChatViewModel.minisMemoryPersistentDir
-        var count = 0
-        // GLOBAL.md
-        let globalURL = memDir.appendingPathComponent("GLOBAL.md")
-        if fm.fileExists(atPath: globalURL.path) {
-            await ChatStore.shared.markDirty(recordType: "MemoryGlobalV2",
-                                             recordId: "memory-global")
-            count += 1
+        let names = ((try? FileManager.default.contentsOfDirectory(atPath: memDir.path)) ?? []).sorted()
+        let records = names.compactMap(MemoryFileSyncRules.record(forFileName:))
+            .filter { includeSingletons || !backfillSkippedTypes.contains($0.type) }
+        var marked = 0
+        for (i, r) in records.enumerated() {
+            if await ChatStore.shared.markDirty(recordType: r.type, recordId: r.id) { marked += 1 }
+            if (i + 1) % memoryMarkChunk == 0 { await Task.yield() }
         }
-        // Daily logs within the 30-day window (same rule as
-        // SyncDirtyScanner.scanMemoryFiles).
-        let fmt = DateFormatter(); fmt.dateFormat = "yyyy-MM-dd"
-        let cutoff = Calendar.current.date(byAdding: .day, value: -30, to: Date()) ?? Date()
-        if let entries = try? fm.contentsOfDirectory(at: memDir,
-                                                     includingPropertiesForKeys: nil,
-                                                     options: [.skipsHiddenFiles]) {
-            for url in entries where url.pathExtension == "md"
-                && url.lastPathComponent != "GLOBAL.md" {
-                let stem = (url.lastPathComponent as NSString).deletingPathExtension
-                if let fileDate = fmt.date(from: stem), fileDate >= cutoff {
-                    await ChatStore.shared.markDirty(recordType: "MemoryDailyV2",
-                                                     recordId: stem)
-                    count += 1
-                }
-            }
+        return (records.count, marked)
+    }
+
+    /// [FIX-261107-02] (INV-261107-01 RC4) Once per install: queue every
+    /// local memory file for upload. The historical backfill
+    /// (markAllLocalForReupload) only covers chats, and memory used to be
+    /// enqueued only by memory_write / the Settings editor / a 30-day force
+    /// sync, so most existing daily logs, and edits made outside the app,
+    /// never reached iCloud. Done only when every file was accepted by
+    /// markDirty; if sync is not initialised yet it retries on a later launch.
+    static let memoryBackfillDoneKey = "cloudSync.v2.memoryBackfill.v1.done"
+
+    /// [FIX-261107-11] (INV-261107-04) The backfill leaves SOUL.md and
+    /// GLOBAL.md out. They are singletons decided by last-writer-wins on the
+    /// file mtime, and the backfill runs the first time a device turns sync
+    /// on: an edit made there while sync was off, days ago, then outranked a
+    /// customized Soul the user's main device had kept for weeks, and
+    /// replaced it everywhere (Duo lost "Pikachu" to a test phone's "Minis").
+    /// Such a device now takes the iCloud copy first; its own copy goes up
+    /// only when it is edited after sync is on (memory_write, Settings, the
+    /// dirty scanner). Daily logs merge by union, so they stay in. The
+    /// Memory screen's Force iCloud Sync, a deliberate tap, still sends all.
+    static let backfillSkippedTypes: Set<String> = ["SoulV2", "MemoryGlobalV2"]
+
+    @MainActor
+    static func markAllMemoryForBackfillIfNeeded() async {
+        let defaults = UserDefaults.standard
+        guard !defaults.bool(forKey: memoryBackfillDoneKey) else { return }
+        let result = await markMemoryFiles(includeSingletons: false)
+        if result.marked == result.found {
+            defaults.set(true, forKey: memoryBackfillDoneKey)
         }
-        return count
+        AppLogger(category: "ForceSync").info("[MemoryBackfill] queued \(result.marked)/\(result.found) memory files\(result.marked == result.found ? " - done" : " - incomplete, retrying next launch")")
     }
 
     /// Mark the ProviderConfig singleton dirty (covers both providers

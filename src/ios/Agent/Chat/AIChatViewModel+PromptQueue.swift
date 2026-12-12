@@ -15,7 +15,6 @@ import CryptoKit
 import Foundation
 import ImageIO
 import SQLite3
-import UIKit
 import os.log
 
 private let logger = AppLogger(category: "AIChatVM")
@@ -193,6 +192,7 @@ extension AIChatViewModel {
             // send/retry/resume, so a prompt drained after the muted turn ended
             // broke out after its first tool round and was never answered.
             self.delegationResultsMuted = false
+            self.stopKeepsBackgroundWork = false  // [T-stop-scope] new turn
 
             let queuedIds = Set(queued.map(\.id))
             for msg in self.messages where msg.isQueued {
@@ -263,7 +263,11 @@ extension AIChatViewModel {
             }
 
             if let drainReminder { combinedParts.append(.text(drainReminder)) }
-            let queueAgentMsg = AgentMessage(role: .user, parts: combinedParts)
+            var queueAgentMsg = AgentMessage(role: .user, parts: combinedParts)
+            // [FIX-261029-09] Stamped at delivery when any prompt in it is the
+            // user's (a sub agent's report alone is not) and the last stamp is
+            // over 15 minutes old (FIX-261029-22); see UserMessageTime.
+            if self.queuedPromptsGetSentTime(queued) { queueAgentMsg.sentTime = self.sentTimeIfDue() }
             let qIdx = self.agentHistory.count
             self.agentHistory.append(queueAgentMsg)
             // [T-edit-anchor-link] Every drained bubble links to the one entry.
@@ -355,6 +359,33 @@ extension AIChatViewModel {
         case prompts
         /// One scheduled job's fire (plus any coalesced older fires).
         case scheduledFire
+    }
+
+    /// [FIX-261029-09] Whether a delivered batch of queued prompts carries the
+    /// send time: never in a sub agent's own session, otherwise when any
+    /// prompt is one a person wrote or a scheduled task's fire
+    /// ([PAR-261107-01]) and has text ([FIX-261029-23]: a queued image or file
+    /// alone does not count; [FIX-261107-09]: for a fire, the task's own
+    /// prompt). A fire is delivered alone (QueueDeliveryPlanner), so a batch
+    /// with a person's text is decided exactly as before.
+    func queuedPromptsGetSentTime(_ queued: [QueuedPrompt]) -> Bool {
+        !isHelper && queued.contains {
+            let callback = AgentCallback.parse($0.text)
+            return UserMessageTime.hasText(UserMessageTime.stampText($0.text, callbackKind: callback?.kind.rawValue,
+                                                                     callbackBody: callback?.body))
+                && UserMessageTime.stamps(callbackKind: callback?.kind.rawValue)
+        }
+    }
+
+    /// [FIX-261029-22] The sentTime for a prompt that may carry one, or nil
+    /// when the session's last stamp is 15 minutes old or less
+    /// (UserMessageTime.isDue). Every stamping path asks here: typed sends and
+    /// edits re-sent (send()), both queue deliveries, and so Shortcuts / CLI
+    /// and scheduled-task fires ([PAR-261107-01]), which arrive through those.
+    func sentTimeIfDue() -> String? {
+        let now = UserMessageTime.now()
+        let last = UserMessageTime.lastStamp(in: agentHistory.map { ($0.role == .user, $0.sentTime) })
+        return UserMessageTime.isDue(now: now, lastStamp: last) ? UserMessageTime.stamp(now) : nil
     }
 
     func injectQueuedPromptsAsNewTurn(
@@ -454,7 +485,9 @@ extension AIChatViewModel {
             qCombinedParts.append(.text(RawMessage.queuedInterruptReminderText))
         }
 
-        let queueMsg = AgentMessage(role: .user, parts: qCombinedParts)
+        var queueMsg = AgentMessage(role: .user, parts: qCombinedParts)
+        // [FIX-261029-09] As for the idle drain above.
+        if queuedPromptsGetSentTime(queued) { queueMsg.sentTime = sentTimeIfDue() }
         let queueIdx = agentHistory.count
         agentHistory.append(queueMsg)
         // [T-edit-anchor-link] Every injected bubble links to the one entry.

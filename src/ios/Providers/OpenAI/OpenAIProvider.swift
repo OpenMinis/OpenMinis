@@ -36,51 +36,46 @@ private func resolvedAPIBase(_ base: String, appendV1: Bool) -> String {
 /// they benefit from connection reuse and never sit idle holding a stream
 /// open. The SSE streaming path deliberately does NOT use this session — see
 /// `makeStreamingSession()`.
-private let streamingSession: URLSession = {
-    let config = URLSessionConfiguration.default
-    config.timeoutIntervalForRequest = 600  // 10 minutes
-    let session = URLSession(configuration: config)
-    // Evict this session's pooled (possibly stale) connections on network
-    // transitions — see LLMSessionRegistry / Android #740.
-    LLMSessionRegistry.shared.register(session)
-    return session
-}()
+/// [T-net-ios-phase3] One shared session per network tag (provider instance):
+/// the tag picks the route in Settings > Network, so each instance may go
+/// direct, through Tailscale, or through a proxy. For a direct route the
+/// session is configured exactly as before.
+private func sharedSession(tag: String) -> URLSession {
+    NetworkSessionFactory.session("openai-shared", tag: tag, make: {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 600  // 10 minutes
+        return config
+    }, onCreate: { session in
+        // Evict this session's pooled (possibly stale) connections on network
+        // transitions — see LLMSessionRegistry / Android #740.
+        LLMSessionRegistry.shared.register(session)
+    })
+}
 
-/// [T-ios-stream-connection-reuse] A FRESH session for one SSE stream, torn
-/// down when that stream ends.
+/// [T-ios-stream-connection-reuse] A fresh `URLSession` for ONE SSE stream,
+/// invalidated when that stream ends (every exit: `openStream` failing, an
+/// error body, and `continuation.onTermination` for normal end, thrown error
+/// and consumer cancellation alike). URLSession has no per-request "don't
+/// reuse" switch, so a dedicated session is the only way to guarantee a stream
+/// never inherits a stale connection (e42a32d37: a process-wide session kept
+/// HTTP/2 connections 20+ minutes and a relay's silent drop stalled the next
+/// request).
 ///
-/// Why per-request rather than the shared pool above: the shared session is a
-/// process-level singleton, so its pooled HTTP/2 connections to the provider
-/// survive for as long as the app runs — observed on device holding a single
-/// connection open for 20+ minutes while backgrounded. HTTP/2 multiplexes
-/// streams over one connection, so when a relay silently drops or wedges the
-/// stream carrying our request, the socket stays healthy and CFNetwork has
-/// nothing to report: the read simply never produces another byte. That is
-/// exactly the shape of the 2026-08-18 22:11 field stall — connection
-/// established normally (1.87s), 47 events inside the first 50ms, then 120.0s
-/// of perfect silence with no transport-level error at all.
-///
-/// URLSession exposes no per-request "don't reuse" switch (HTTP/2 forbids the
-/// `Connection` header, and there is no pool-age API), so the only way to
-/// guarantee a stream never inherits a stale multiplexed connection is to give
-/// it its own session and invalidate that session when the stream finishes.
-///
-/// This mirrors what the Anthropic path already does in practice: SwiftAnthropic
-/// routes through a `URLProtocol`, which Foundation instantiates once PER
-/// REQUEST, and each instance lazily creates its own inner `URLSession`. There
-/// the per-request session is a side effect of needing to rewrite auth headers
-/// on a SDK whose request type is module-internal; here we own the code, so we
-/// get the same connection behaviour directly, without the interception layer.
+/// [FIX-261031-03] Back after the short-lease pool (b038b7bf2, 10-27): the
+/// pool handed the next agent step the idle HTTP/1.1 connection the previous
+/// step had just finished on, and a user's relay had already dropped it -
+/// 20 requests in two days waited ~300 s for nothing.
 ///
 /// Deliberately NOT registered with `LLMSessionRegistry`: that registry exists
 /// to evict long-lived pooled connections on network-interface changes, and a
 /// session that lives for exactly one stream has nothing to evict.
-private func makeStreamingSession() -> URLSession {
+private func makeStreamingSession(tag: String) -> URLSession {
     let config = URLSessionConfiguration.default
     config.timeoutIntervalForRequest = 600  // 10 minutes — matches the shared session
     // One stream per session, so there is no second connection to pool.
     config.httpMaximumConnectionsPerHost = 1
-    return URLSession(configuration: config)
+    // [T-net-ios-phase3] Route per Settings > Network (unchanged when direct).
+    return NetworkSessionFactory.makeSession(tag: tag, config: config)
 }
 
 /// LLMProvider implementation for OpenAI models.
@@ -147,6 +142,9 @@ final class OpenAIProvider: LLMProvider {
     var appendV1Suffix: Bool
     /// Extra HTTP headers to include in every request (e.g. OpenRouter attribution).
     var extraHeaders: [String: String] = [:]
+    /// [T-net-ios-phase3] Policy tag for Settings > Network ("prov:<instanceId>",
+    /// set by LLMProviderFactory). "default" follows the default route.
+    var networkTag = "default"
 
     /// [T-copilot-per-request-headers] Headers that depend on the REQUEST, not
     /// the provider — given the outgoing body so they can be derived from it.
@@ -294,9 +292,11 @@ final class OpenAIProvider: LLMProvider {
     }
 
     /// Whether this provider points at Alibaba DashScope (supports Qwen cache_control).
+    /// [FIX-261103-12] Includes Bailian's per-workspace `maas.aliyuncs.com` domains.
+    /// [FEAT-261104-08] A template endpoint answers with its own flag; any
+    /// other URL (every instance made by hand) keeps the substring rule.
     var isDashScope: Bool {
-        guard let base = customBaseURL?.lowercased() else { return false }
-        return base.contains("dashscope")
+        ProviderEndpointTraits.isDashScope(baseURL: customBaseURL)
     }
 
     /// [T-ios-cerebras-reasoning-400] Whether this is Cerebras' inference API
@@ -649,12 +649,12 @@ final class OpenAIProvider: LLMProvider {
             stream: false
         )
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await NetworkSessionFactory.plain(tag: networkTag).data(for: request)
         let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
 
         guard (200..<300).contains(statusCode) else {
             let body = String(data: data, encoding: .utf8) ?? ""
-            throw mapHTTPError(statusCode: statusCode, body: body)
+            throw mapHTTPError(statusCode: statusCode, body: body, response: response)
         }
 
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
@@ -714,31 +714,32 @@ final class OpenAIProvider: LLMProvider {
         )
 
         // [T-ios-stream-connection-reuse] Own session for this stream; see
-        // `makeStreamingSession()`. Invalidated on every exit path below so the
-        // connection is torn down rather than returned to a long-lived pool.
-        let session = makeStreamingSession()
-        let byteStream: URLSession.AsyncBytes
-        let response: URLResponse
-        do {
-            (byteStream, response) = try await session.bytes(for: request)
-        } catch {
-            session.finishTasksAndInvalidate()
-            throw error
-        }
+        // `makeStreamingSession()`. Invalidated on every exit path below.
+        let (session, byteStream, response, trace) = try await openStream(request)
         let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
 
         if !(200..<300).contains(statusCode) {
             var body = ""
-            for try await line in byteStream.lines { body += line }
-            session.finishTasksAndInvalidate()
-            throw mapHTTPError(statusCode: statusCode, body: body)
+            do {
+                for try await line in byteStream.lines { body += line }
+            } catch {
+                LLMCancelGate.shared.finishAndInvalidate(session, source: "openai.stream.http-error")   // [FIX-261103-11]
+                throw error
+            }
+            LLMCancelGate.shared.finishAndInvalidate(session, source: "openai.stream.http-error")   // [FIX-261103-11]
+            throw mapHTTPError(statusCode: statusCode, body: body, response: response)
         }
 
+        let streamTrace = trace.streamTrace   // [FEAT-261031-01] record only
+        let dataTask = byteStream.task
         return AsyncThrowingStream { continuation in
-            let task = Task {
+            Task {
                 do {
                     continuation.yield(.started)
+                    var sawFirstLine = false
                     for try await line in byteStream.lines {
+                        streamTrace?.bytes(line)   // [FEAT-261031-01] record only
+                        if !sawFirstLine { sawFirstLine = true; trace.markFirstLine() }   // [FEAT-261027-20]
                         // Tolerate `data:` with or without the optional space
                         // — see OpenAIAgentProvider.ssePayload for context
                         // (China Telecom's deepseek-v4-oc endpoint omits it).
@@ -777,12 +778,53 @@ final class OpenAIProvider: LLMProvider {
             }
             // [T-ios-stream-connection-reuse] Cancel the pump AND tear down
             // this stream's session. Fires on normal finish, thrown error, and
-            // consumer cancellation alike, so the connection is never returned
-            // to a pool that could hand it to a later request.
-            continuation.onTermination = { _ in
-                task.cancel()
-                session.finishTasksAndInvalidate()
+            // consumer cancellation alike, so the connection is never handed
+            // to a later request.
+            // [FIX-261103-11] Both steps wait their turn in LLMCancelGate (one
+            // teardown at a time, 500 ms apart). The consumer is already gone,
+            // so what the pump still reads meanwhile goes nowhere.
+            // [FIX-261106-01] Cancel the URLSession data task, not the pump's
+            // Swift Task: Task.cancel() runs AsyncBytes' cancellation handler
+            // on the gate's thread while the pump may be inside next() on
+            // another, and on iOS 16 that race traps in an os_unfair_lock
+            // (1.16 build 21, iPhone12,1 / iPhone14,3). A cancelled data task
+            // ends the pump through the ordinary -999 error path instead.
+            // [FIX-261106-02] ...and not while its TLS handshake is still running.
+            continuation.onTermination = { termination in
+                // [FIX-261107-01] Diagnostics only: the consumer cancelled this stream.
+                if case .cancelled = termination { NetCancelLog.note(.streamCancelled, site: "OpenAIProvider.stream") }
+                LLMCancelGate.shared.enqueue("openai.stream.end", afterHandshakeOf: dataTask) {
+                    dataTask.cancel()
+                    session.finishTasksAndInvalidate()
+                }
             }
+        }
+    }
+
+    // MARK: - Streaming session  [FIX-261031-03]
+
+    /// Opens `request` as a byte stream on a new session of its own
+    /// (`makeStreamingSession`), with its request trace as the task delegate.
+    /// A request that fails before the head tears the session down here; the
+    /// caller invalidates it on every other exit.
+    private func openStream(_ request: URLRequest) async throws -> (URLSession, URLSession.AsyncBytes, URLResponse, LLMRequestTrace) {
+        let host = request.url?.host ?? "default"
+        // [FEAT-261031-01] Record only: which endpoint this stream went to.
+        let streamTrace = StreamTraceRecorder.current
+        streamTrace?.configure(prov: usesChatCompletionsAPI ? "openai-chat" : "openai-responses",
+                               ep: (isOAuth && !forceResponsesAPI && customBaseURL == nil) ? "codex" : (host == "api.openai.com" ? "official" : "thirdparty"),
+                               rawTag: networkTag, host: host)
+        streamTrace?.request(attempt: 1)
+        let session = makeStreamingSession(tag: networkTag)
+        let trace = LLMRequestTrace(id: LLMRequestTrace.newId(), attempt: 1, tag: networkTag, host: host, session: session)
+        do {
+            let (bytes, response) = try await session.bytes(for: request, delegate: trace)
+            trace.markHead(status: (response as? HTTPURLResponse)?.statusCode ?? -1)
+            return (session, bytes, response, trace)
+        } catch {
+            LLMCancelGate.shared.finishAndInvalidate(session, source: "openai.open.fail")   // [FIX-261103-11]
+            trace.finish(error: error)
+            throw error
         }
     }
 
@@ -807,11 +849,6 @@ final class OpenAIProvider: LLMProvider {
     /// inlined base64 images, which the token estimator badly under-counts and
     /// which are exactly what pushed the reported crash over the edge.
     private static let maxRequestBodyBytes = 32 * 1024 * 1024
-
-    /// Ceiling for the DEBUG-only on-wire body capture, which copies the whole
-    /// serialized body into a String. Well below the request ceiling because this
-    /// copy is pure diagnostics — nothing about the request depends on it.
-    private static let maxDebugCaptureBytes = 8 * 1024 * 1024
 
     /// Approximate the serialized JSON size of a request body WITHOUT serializing it.
     ///
@@ -912,7 +949,7 @@ final class OpenAIProvider: LLMProvider {
         // that would have cost a few hundred KB to serialize anyway.
         let headroomFloor = 4 * 1024 * 1024
         if estimated > headroomFloor {
-            let available = Int(os_proc_available_memory())
+            let available = DeviceInfo.availableMemory
             // os_proc_available_memory() returns 0 when the limit is unknown
             // (e.g. some extension/simulator contexts) — treat that as "no
             // information", never as "no memory".
@@ -1030,21 +1067,12 @@ final class OpenAIProvider: LLMProvider {
         // Capture the actual on-wire body bytes for debug.llmRequests, so parity
         // checks can compare exactly what DeepSeek received (byte-for-byte).
         //
-        // Skip the capture on very large bodies: this makes a full second copy of
-        // the serialized request as a String, so on a long conversation it doubles
-        // the very allocation that D.2 crashes on. Release is unaffected (the whole
-        // block is DEBUG-only), but a debug build should not OOM where the shipped
-        // build would not. Byte-parity checks are done on ordinary-sized requests.
+        // Stored as the on-wire bytes, which share the request's buffer: a String
+        // copy would double the very allocation that D.2 crashes on on a long
+        // conversation, so that copy is only made when debug.llmRequests reads the
+        // entry. Kept whole at any size [FIX-261031-15]; the ring bounds the total.
         if let onWireBody = request.httpBody {
-            if onWireBody.count <= Self.maxDebugCaptureBytes,
-               let bodyStr = String(data: onWireBody, encoding: .utf8) {
-                LastAPIRequestBody.shared.set(bodyStr, provider: "OpenAI")
-            } else {
-                LastAPIRequestBody.shared.set(
-                    "<body omitted: \(onWireBody.count) bytes exceeds the debug capture limit>",
-                    provider: "OpenAI"
-                )
-            }
+            LastAPIRequestBody.shared.set(data: onWireBody, provider: "OpenAI")
         }
         let maskedHeaders: [String: String] = (request.allHTTPHeaderFields ?? [:]).reduce(into: [:]) { acc, pair in
             acc[pair.key] = pair.key == "Authorization" ? "Bearer ***" : pair.value
@@ -1059,25 +1087,17 @@ final class OpenAIProvider: LLMProvider {
 
         // [T-sse-idle-timeout] A provider whose response idle timeout is set
         // above the session's 600 s needs the transport to wait as long, or
-        // URLSession ends the stream first. Chat Completions only; a provider
-        // with no setting (the default) is not touched.
-        if !isResponsesAPI,
-           let longer = ResponseIdleTimeoutSetting.requestTimeout(
+        // URLSession ends the stream first. Both API paths (FIX-261029-08);
+        // a provider with no setting (the default) is not touched.
+        if let longer = ResponseIdleTimeoutSetting.requestTimeout(
                forIdleSeconds: ResponseIdleTimeoutSetting.seconds(forInstanceId: providerInstanceId)) {
             request.timeoutInterval = longer
         }
         // [T-ios-stream-connection-reuse] Own session for this stream; see
-        // `makeStreamingSession()`. This is the agent loop's request path — the
-        // one the 22:11 stall happened on.
-        let session = makeStreamingSession()
-        let byteStream: URLSession.AsyncBytes
-        let response: URLResponse
-        do {
-            (byteStream, response) = try await session.bytes(for: request)
-        } catch {
-            session.finishTasksAndInvalidate()
-            throw error
-        }
+        // `makeStreamingSession()`. This is the agent loop's request path —
+        // the one the 22:11 stall (e42a32d37) happened on. Invalidated on
+        // every exit path below.
+        let (session, byteStream, response, trace) = try await openStream(request)
         let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
         // [T-quota-codex-subscription] Passive usage: the Codex backend reports the
         // subscription's windows on every reply, errors (429) included.
@@ -1087,15 +1107,25 @@ final class OpenAIProvider: LLMProvider {
 
         if !(200..<300).contains(statusCode) {
             var body = ""
-            for try await line in byteStream.lines { body += line }
-            session.finishTasksAndInvalidate()
-            throw mapHTTPError(statusCode: statusCode, body: body)
+            do {
+                for try await line in byteStream.lines { body += line }
+            } catch {
+                LLMCancelGate.shared.finishAndInvalidate(session, source: "openai.raw.http-error")   // [FIX-261103-11]
+                throw error
+            }
+            LLMCancelGate.shared.finishAndInvalidate(session, source: "openai.raw.http-error")   // [FIX-261103-11]
+            throw mapHTTPError(statusCode: statusCode, body: body, response: response)
         }
 
+        let streamTrace = trace.streamTrace   // [FEAT-261031-01] record only
+        let dataTask = byteStream.task
         let lineStream = AsyncThrowingStream<String, Error> { continuation in
-            let task = Task {
+            Task {
                 do {
+                    var sawFirstLine = false
                     for try await line in byteStream.lines {
+                        streamTrace?.bytes(line)   // [FEAT-261031-01] record only
+                        if !sawFirstLine { sawFirstLine = true; trace.markFirstLine() }   // [FEAT-261027-20]
                         continuation.yield(line)
                     }
                     continuation.finish()
@@ -1105,11 +1135,25 @@ final class OpenAIProvider: LLMProvider {
             }
             // [T-ios-stream-connection-reuse] Cancel the pump AND tear down
             // this stream's session. Fires on normal finish, thrown error, and
-            // consumer cancellation alike, so the connection is never returned
-            // to a pool that could hand it to a later request.
-            continuation.onTermination = { _ in
-                task.cancel()
-                session.finishTasksAndInvalidate()
+            // consumer cancellation alike, so the connection is never handed
+            // to a later request.
+            // [FIX-261103-11] Both steps wait their turn in LLMCancelGate (one
+            // teardown at a time, 500 ms apart). The consumer is already gone,
+            // so what the pump still reads meanwhile goes nowhere.
+            // [FIX-261106-01] Cancel the URLSession data task, not the pump's
+            // Swift Task: Task.cancel() runs AsyncBytes' cancellation handler
+            // on the gate's thread while the pump may be inside next() on
+            // another, and on iOS 16 that race traps in an os_unfair_lock
+            // (1.16 build 21, iPhone12,1 / iPhone14,3). A cancelled data task
+            // ends the pump through the ordinary -999 error path instead.
+            // [FIX-261106-02] ...and not while its TLS handshake is still running.
+            continuation.onTermination = { termination in
+                // [FIX-261107-01] Diagnostics only: the consumer cancelled this stream.
+                if case .cancelled = termination { NetCancelLog.note(.streamCancelled, site: "OpenAIProvider.raw") }
+                LLMCancelGate.shared.enqueue("openai.raw.end", afterHandshakeOf: dataTask) {
+                    dataTask.cancel()
+                    session.finishTasksAndInvalidate()
+                }
             }
         }
 
@@ -1617,37 +1661,20 @@ final class OpenAIProvider: LLMProvider {
     // MARK: - Usage Parsing
 
     private func parseChatCompletionsUsage(_ usage: [String: Any]) -> LLMUsage {
-        // DeepSeek reports cache hits at `usage.prompt_cache_hit_tokens` instead
-        // of the OpenAI-native `prompt_tokens_details.cached_tokens`.
-        let cacheRead = (usage["prompt_tokens_details"] as? [String: Any])?["cached_tokens"] as? Int
-            ?? (usage["prompt_cache_hit_tokens"] as? Int)
         // OpenAI/DeepSeek `prompt_tokens` is the FULL input (cached + fresh), so
-        // subtract the cached portion to keep `inputTokens` meaning fresh-only —
+        // the cached portion comes out to keep `inputTokens` meaning fresh-only —
         // matching the Anthropic convention. Otherwise the cached tokens get
         // counted twice in `input + cacheRead` (deflates the cache-hit rate).
-        // Guard: only subtract when it stays non-negative; no cache field → unchanged.
-        let promptTokens = usage["prompt_tokens"] as? Int ?? 0
-        let freshInput = (cacheRead.map { promptTokens - $0 }).flatMap { $0 >= 0 ? $0 : nil } ?? promptTokens
-        return LLMUsage(
-            inputTokens: freshInput,
-            outputTokens: usage["completion_tokens"] as? Int ?? 0,
-            cacheCreationInputTokens: nil,
-            cacheReadInputTokens: cacheRead
-        )
+        // [T-usage-metrics] Shared with the agent path (UsageWire.normalize): the
+        // read is the largest of OpenAI / DeepSeek / Kimi's names, an OpenRouter
+        // cache write is subtracted too, never below zero.
+        LLMUsage(UsageWire.normalize(usage, protocol: .openAIChat))
     }
 
     private func parseResponsesAPIUsageDict(_ usage: [String: Any]) -> LLMUsage {
-        let cacheRead = (usage["input_tokens_details"] as? [String: Any])?["cached_tokens"] as? Int
-        // `input_tokens` is the FULL input (cached subset included); subtract the
-        // cached portion so `inputTokens` is fresh-only (see parseChatCompletionsUsage).
-        let totalInput = usage["input_tokens"] as? Int ?? 0
-        let freshInput = (cacheRead.map { totalInput - $0 }).flatMap { $0 >= 0 ? $0 : nil } ?? totalInput
-        return LLMUsage(
-            inputTokens: freshInput,
-            outputTokens: usage["output_tokens"] as? Int ?? 0,
-            cacheCreationInputTokens: nil,
-            cacheReadInputTokens: cacheRead
-        )
+        // `input_tokens` is the FULL input (cached subset included); the cached
+        // portion comes out so `inputTokens` is fresh-only (UsageWire.normalize).
+        LLMUsage(UsageWire.normalize(usage, protocol: .openAIResponses))
     }
 
     // MARK: - Image Generation (/images/generations)
@@ -1744,7 +1771,7 @@ final class OpenAIProvider: LLMProvider {
         }
         #endif
 
-        let (data, response) = try await streamingSession.data(for: request)
+        let (data, response) = try await sharedSession(tag: networkTag).data(for: request)
         let http = response as? HTTPURLResponse
         return RawPassthroughResult(
             data: data,
@@ -1863,7 +1890,7 @@ final class OpenAIProvider: LLMProvider {
             // even when the coordinator/CLI budget was 300s. The longer
             // request timeout on streamingSession lets the generation
             // finish.
-            let (data, response) = try await streamingSession.data(for: request)
+            let (data, response) = try await sharedSession(tag: networkTag).data(for: request)
             let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
 
             #if DEBUG
@@ -1931,7 +1958,7 @@ final class OpenAIProvider: LLMProvider {
                 // generated image URL can be a large asset and the 60s
                 // default on URLSession.shared can truncate the download.
                 do {
-                    let (imageData, urlResponse) = try await streamingSession.data(from: url)
+                    let (imageData, urlResponse) = try await sharedSession(tag: networkTag).data(from: url)
                     let contentType = (urlResponse as? HTTPURLResponse)?
                         .value(forHTTPHeaderField: "Content-Type")
                     let mime = hintMime ?? contentType ?? Self.detectImageMime(imageData)
@@ -2063,7 +2090,7 @@ final class OpenAIProvider: LLMProvider {
         // [T-image-gen-timeout] streamingSession (10-min request timeout)
         // — /images/edits is as slow as /images/generations; the 60s
         // default on URLSession.shared aborts long edits with -1001.
-        let (data, response) = try await streamingSession.data(for: request)
+        let (data, response) = try await sharedSession(tag: networkTag).data(for: request)
         let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
 
         #if DEBUG
@@ -2078,7 +2105,7 @@ final class OpenAIProvider: LLMProvider {
 
         guard (200..<300).contains(statusCode) else {
             let responseBody = String(data: data, encoding: .utf8) ?? ""
-            throw mapHTTPError(statusCode: statusCode, body: responseBody)
+            throw mapHTTPError(statusCode: statusCode, body: responseBody, response: response)
         }
 
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
@@ -2105,6 +2132,232 @@ final class OpenAIProvider: LLMProvider {
     }
 
     // MARK: - Image Generation (Codex OAuth image_generation tool)
+
+    // MARK: - Codex OAuth image routing [FIX-261105-17]
+
+    /// Which Codex backend endpoint an image request uses.
+    ///
+    /// - `imagesEndpoint`: `/backend-api/codex/images/generations`, the
+    ///   Images-API shape the official Codex client and magpie send. No outer
+    ///   text model at all.
+    /// - `responses`: `/backend-api/codex/responses` with the image_generation
+    ///   tool. Needs an outer text model the account can use.
+    /// - `auto` (default): the images endpoint, then `/codex/responses` when it
+    ///   fails in a way the other endpoint might not
+    ///   (`codexImagesEndpointShouldTryResponses`).
+    ///
+    /// Measured on Android (Pixel 6, FIX-261105-16): both endpoints produced
+    /// images for gpt-image-2, 2.5-sunburst and 2.5-flare; the images endpoint
+    /// was about 6 s faster and has no outer model to be refused.
+    enum CodexImageRoute: String {
+        case auto
+        case imagesEndpoint = "images"
+        case responses
+    }
+
+    /// Debug override of the route; production always uses `.auto`.
+    var codexImageRoute: CodexImageRoute = .auto
+
+    static let codexImagesEndpointURL = URL(string: "https://chatgpt.com/backend-api/codex/images/generations")!
+
+    /// Last resort when the instance lists no usable text model.
+    static let codexImageFallbackTopLevel = "gpt-5.5"
+
+    /// How many outer models one Responses image request may try.
+    static let codexImageMaxTopLevelAttempts = 3
+
+    /// The outer model that last carried a Codex image request, per provider
+    /// instance. Process lifetime only: a model the account loses later is
+    /// refused once and the next candidate takes over.
+    private static var codexImageTopLevelCache: [String: String] = [:]
+    private static let codexImageTopLevelLock = NSLock()
+
+    static func cachedCodexImageTopLevel(instanceId: String) -> String? {
+        codexImageTopLevelLock.lock(); defer { codexImageTopLevelLock.unlock() }
+        return codexImageTopLevelCache[instanceId]
+    }
+
+    static func rememberCodexImageTopLevel(instanceId: String, model: String) {
+        codexImageTopLevelLock.lock(); defer { codexImageTopLevelLock.unlock() }
+        codexImageTopLevelCache[instanceId] = model
+    }
+
+    /// Body for POST /codex/images/generations: exactly `{model, prompt, n}`.
+    /// No reasoning, no complexity (gpt-image-2 / 2.5 reject it), no stream,
+    /// store or tool fields.
+    static func codexImagesEndpointBody(imageModel: String, prompt: String) -> [String: Any] {
+        ["model": imageModel, "prompt": prompt, "n": 1]
+    }
+
+    /// Headers for POST /codex/images/generations, as the Codex client sends
+    /// them. The two x-codex ids are fresh per request.
+    static func codexImagesEndpointHeaders(token: String, accountId: String?,
+                                           requestId: String = UUID().uuidString,
+                                           turnId: String = UUID().uuidString) -> [String: String] {
+        var h: [String: String] = [
+            "Authorization": "Bearer \(token)",
+            "Version": codexClientVersion,
+            "OpenAI-Beta": "responses=experimental",
+            "User-Agent": "codex_cli_rs/\(codexClientVersion) (iOS; arm64)",
+            "Originator": "codex_cli_rs",
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+            "x-codex-imagegen-request-id": requestId,
+            "x-codex-image-turn-id": turnId,
+        ]
+        if let accountId, !accountId.isEmpty { h["Chatgpt-Account-Id"] = accountId }
+        return h
+    }
+
+    /// Whether an HTTP failure of /codex/images/generations is worth a second
+    /// try on /codex/responses: the endpoint missing or refused for this plan
+    /// (403 / 404 / 405) or another 4xx. Not an expired login (401) or a rate
+    /// limit (429) - the other endpoint shares both - and not a 5xx.
+    static func codexImagesEndpointShouldTryResponses(statusCode: Int) -> Bool {
+        (400...499).contains(statusCode) && statusCode != 401 && statusCode != 429
+    }
+
+    /// The Codex backend's refusal of the outer model for this account. Only
+    /// this error moves on to the next candidate.
+    static func isCodexTopLevelModelRejected(_ error: Error) -> Bool {
+        let text: String
+        switch error {
+        case LLMError.providerError(let message): text = message
+        case LLMError.invalidAPIKey(let detail): text = detail
+        default: text = "\(error)"
+        }
+        return text.lowercased().contains("not supported when using codex with a chatgpt account")
+    }
+
+    /// The outer (`model`) values a Responses image request tries, in order.
+    /// `rankedTextModels` are the instance's text models, best first (see
+    /// ModelUseOffloadBridge.codexImageTopLevelRanking); the one that worked
+    /// last time goes first, "gpt-5.5" only when nothing else is known, at most
+    /// `codexImageMaxTopLevelAttempts` entries. Same as Android
+    /// `codexImageTopLevelCandidates`.
+    static func codexImageTopLevelCandidates(rankedTextModels: [String], cached: String?) -> [String] {
+        var ordered: [String] = []
+        for id in [cached].compactMap({ $0 }) + rankedTextModels where !id.isEmpty && !ordered.contains(id) {
+            ordered.append(id)
+        }
+        if ordered.isEmpty { ordered = [codexImageFallbackTopLevel] }
+        return Array(ordered.prefix(codexImageMaxTopLevelAttempts))
+    }
+
+    /// A failure of /codex/images/generations that `.auto` answers by trying
+    /// /codex/responses. Anything else the images endpoint throws is final.
+    struct CodexImagesEndpointFallback: Error {
+        let underlying: LLMError
+    }
+
+    /// Generate (or edit) one image for a Codex OAuth instance.
+    ///
+    /// Text-to-image goes to /codex/images/generations first; image-to-image
+    /// goes straight to /codex/responses (the images endpoint takes no input
+    /// image). On the Responses path the outer model is tried from
+    /// `topLevelCandidates`, moving on only when the backend refuses it for
+    /// this account; the one that works is remembered per instance.
+    func generateImageViaCodex(
+        prompt: String,
+        inputImages: [LLMMessage.ImageAttachment] = [],
+        topLevelCandidates: [String],
+        imageModel: String,
+        instanceId: String
+    ) async throws -> LLMResponse {
+        if inputImages.isEmpty && codexImageRoute != .responses {
+            do {
+                return try await generateImageViaCodexImagesEndpoint(prompt: prompt, imageModel: imageModel)
+            } catch let fallback as CodexImagesEndpointFallback {
+                guard codexImageRoute == .auto else { throw fallback.underlying }
+                logger.warning("[ModelUseRoute] codex images endpoint failed (\(String(describing: fallback.underlying).prefix(200))); trying /codex/responses")
+            }
+        }
+
+        let candidates = topLevelCandidates.isEmpty ? [Self.codexImageFallbackTopLevel] : topLevelCandidates
+        for (i, top) in candidates.enumerated() {
+            do {
+                logger.info("[ModelUseRoute] route=codex-responses-image model=\(imageModel) topLevel=\(top) (\(i + 1)/\(candidates.count))")
+                let response = try await generateImageViaCodexResponses(
+                    prompt: prompt, inputImages: inputImages,
+                    topLevelModel: top, imageModel: imageModel)
+                Self.rememberCodexImageTopLevel(instanceId: instanceId, model: top)
+                return response
+            } catch where i < candidates.count - 1 && Self.isCodexTopLevelModelRejected(error) {
+                logger.warning("[ModelUseRoute] codex image: outer model \(top) refused for this account, trying \(candidates[i + 1]) (\(i + 2)/\(candidates.count))")
+            }
+        }
+        // Unreachable: the last candidate's error is thrown by the loop.
+        throw LLMError.providerError(message: "Codex image generation failed")
+    }
+
+    /// One image from /codex/images/generations. Synchronous JSON reply
+    /// `{"data":[{"b64_json":"..."}]}` (a `url` item is downloaded).
+    /// Throws `CodexImagesEndpointFallback` for a 4xx other than 401 / 429 and
+    /// for a reply without image data; login, rate-limit, 5xx and network
+    /// failures are thrown as is.
+    private func generateImageViaCodexImagesEndpoint(prompt: String, imageModel: String) async throws -> LLMResponse {
+        let token = try await getToken()
+        var request = URLRequest(url: Self.codexImagesEndpointURL)
+        request.httpMethod = "POST"
+        // [T-image-gen-timeout] Renders routinely take 70-120 s.
+        request.timeoutInterval = 600
+        for (k, v) in Self.codexImagesEndpointHeaders(token: token, accountId: codexAccountId) {
+            request.setValue(v, forHTTPHeaderField: k)
+        }
+        for (k, v) in extraHeaders { request.setValue(v, forHTTPHeaderField: k) }
+        let body = Self.codexImagesEndpointBody(imageModel: imageModel, prompt: prompt)
+        request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
+
+        #if DEBUG
+        if let onWireBody = request.httpBody, let bodyStr = String(data: onWireBody, encoding: .utf8) {
+            LastAPIRequestBody.shared.set(bodyStr, provider: "OpenAI")
+        }
+        let maskedHeaders: [String: String] = (request.allHTTPHeaderFields ?? [:]).reduce(into: [:]) { acc, pair in
+            acc[pair.key] = pair.key == "Authorization" ? "Bearer ***" : pair.value
+        }
+        LastAPIRequestBody.shared.setRequestMeta(
+            url: Self.codexImagesEndpointURL.absoluteString, method: "POST", headers: maskedHeaders)
+        #endif
+
+        logger.info("[ModelUseRoute] route=codex-images-endpoint url=\(Self.codexImagesEndpointURL.absoluteString) model=\(imageModel)")
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await sharedSession(tag: networkTag).data(for: request)
+        } catch {
+            throw mapError(error)
+        }
+        let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
+        if let http = response as? HTTPURLResponse {
+            QuotaObservationSink.recordCodexResponse(instanceId: quotaInstanceId, response: http)
+        }
+        logger.info("[ModelUseRoute] codex images endpoint status=\(statusCode) bodyLen=\(data.count)")
+        #if DEBUG
+        LastAPIRequestBody.shared.setHTTPResponse(statusCode: statusCode, headers: nil)
+        if let preview = String(data: data.prefix(8 * 1024), encoding: .utf8) {
+            LastAPIRequestBody.shared.appendResponseBody(preview)
+        }
+        #endif
+
+        guard (200..<300).contains(statusCode) else {
+            let text = String(data: data, encoding: .utf8) ?? ""
+            let error = mapHTTPError(statusCode: statusCode, body: text, response: response)
+            if Self.codexImagesEndpointShouldTryResponses(statusCode: statusCode) {
+                throw CodexImagesEndpointFallback(underlying: error)
+            }
+            throw error
+        }
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw CodexImagesEndpointFallback(underlying: .providerError(
+                message: "Unreadable image reply: \(String(data: data.prefix(200), encoding: .utf8) ?? "")"))
+        }
+        let result = try await parseImageGenerationsResult(json)
+        guard !result.mediaAttachments.isEmpty else {
+            throw CodexImagesEndpointFallback(underlying: .providerError(
+                message: "No image data in Codex response: \(String(data: data.prefix(200), encoding: .utf8) ?? "")"))
+        }
+        return result
+    }
 
     /// Generate (or edit) an image through the Codex OAuth `image_generation`
     /// tool. Codex OAuth only — the caller (ModelUseOffloadBridge) must ensure
@@ -2136,9 +2389,16 @@ final class OpenAIProvider: LLMProvider {
     ) async throws -> LLMResponse {
         // The verified request shape (summary §4.1): a plain-text instruction
         // that asks the model to use the image_generation tool, the bare tool
-        // entry, string tool_choice="auto", low reasoning effort. size/quality
-        // are not part of this shape — the codex backend only does "auto"; the
-        // caller logs that they're ignored.
+        // entry, string tool_choice="auto". size/quality are not part of this
+        // shape — the codex backend only does "auto"; the caller logs that
+        // they're ignored.
+        //
+        // [FIX-261105-14] No `reasoning` field. Since GPT Image 2.6 (2026-11-04)
+        // an image_generation tool without `complexity` inherits the outer
+        // reasoning.effort as its complexity, and gpt-image-2 / 2.5 accept no
+        // complexity at all: the former hard-coded effort "low" came back as
+        // 400 "Complexity 'low' is not supported for this image model". Leaving
+        // the field out works before and after that change (INV-261105-04).
         let userContent = "Use the image generation tool to create: \(prompt)"
         var input: [[String: Any]]
         if inputImages.isEmpty {
@@ -2173,7 +2433,6 @@ final class OpenAIProvider: LLMProvider {
             "input": input,
             "store": false,
             "tools": [imageTool],
-            "reasoning": ["effort": "low"],
             "include": [],
             "tool_choice": "auto",
             "parallel_tool_calls": true,
@@ -2299,9 +2558,10 @@ final class OpenAIProvider: LLMProvider {
         return .providerError(message: error.localizedDescription)
     }
 
-    func mapHTTPError(statusCode: Int, body: String) -> LLMError {
+    /// `response` supplies the Retry-After header of a 429 (FIX-261029-08).
+    func mapHTTPError(statusCode: Int, body: String, response: URLResponse? = nil) -> LLMError {
         if statusCode == 401 || statusCode == 403 { return .invalidAPIKey(detail: "HTTP \(statusCode): \(String(body.prefix(200)))") }
-        if statusCode == 429 { return .rateLimited }
+        if statusCode == 429 { return .rateLimited(.from(response: response, body: body)) }
 
         // Transient server errors: retry same model, do not trigger group fallback.
         let transientStatusCodes: Set<Int> = [500, 502, 503, 504, 529]

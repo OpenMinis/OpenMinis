@@ -64,6 +64,9 @@ struct BridgedAssistantFooterV3: View {
                     }
                     TypingIndicator()
                 }
+                // [FEAT-261025-03] Measurable as the last line, for the
+                // tool preview tuck.
+                .background(TailLineMarker())
             }
 
             // Inline error
@@ -96,7 +99,7 @@ struct BridgedAssistantFooterV3: View {
                     // Gated on showUsage too, so it reveals and hides with the
                     // capsule rather than lingering on its own after a tap.
                     if bridge.showUsage, let completedAt = message.completedAt {
-                        Text(Self.completedAtFormatter.string(from: completedAt))
+                        Text(CompletedAtFormat.string(from: completedAt))
                             .font(.system(size: 10, design: .monospaced))
                             .foregroundStyle(ChatColors.tertiaryText)
                             .opacity(bridge.usageContentVisible ? 1 : 0)
@@ -210,7 +213,9 @@ struct BridgedAssistantFooterV3: View {
             }
             Spacer()
             if bridge.autoRetryAttempt > 0 {
-                Text("Retry in \(bridge.autoRetryCountdown)s (\(bridge.autoRetryAttempt)/\(AIChatViewModel.retryDelays.count))")
+                // [FIX-261106-07] The running ladder's length, not the static 5.
+                let total = bridge.autoRetryMax > 0 ? bridge.autoRetryMax : AIChatViewModel.retryDelays.count
+                Text("Retry in \(bridge.autoRetryCountdown)s (\(bridge.autoRetryAttempt)/\(total))")
                     .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                     .padding(.horizontal, 12).padding(.vertical, 6)
                     .background(Color.secondary.opacity(0.12)).clipShape(Capsule())
@@ -253,18 +258,6 @@ struct BridgedAssistantFooterV3: View {
         .background(Color.orange.opacity(0.08)).clipShape(RoundedRectangle(cornerRadius: 10))
     }
 
-    /// [T-usage-capsule-time] 24-hour HH:mm, locale-pinned.
-    ///
-    /// `en_US_POSIX` is not cosmetic: a bare `dateFormat = "HH:mm"` is still
-    /// resolved against the device locale, and a region on a 12-hour clock
-    /// renders it as 12-hour. Static so the DateFormatter alloc is not paid
-    /// per message per render pass. Mirrors ChatMessageRow's formatter.
-    private static let completedAtFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = "HH:mm"
-        return f
-    }()
 
     @ViewBuilder
     private func usageCapsule(_ usage: TokenUsage) -> some View {
@@ -289,5 +282,58 @@ struct BridgedAssistantFooterV3: View {
     }
     private func fmtTok(_ c: Int) -> String {
         c >= 1000 ? (c >= 10000 ? "\(c/1000)k" : String(format: "%.1fk", Double(c)/1000)) : "\(c)"
+    }
+}
+
+// MARK: - Reply time [FIX-261108-08]
+
+/// The time a reply finished, shown next to the usage capsule when the user
+/// taps the blank area under the last reply: month and day, then the time,
+/// e.g. "11月8日 17:15", "Nov 8, 17:15", "8. Nov., 17:15".
+///
+/// - Month and day follow the app's language (Settings > Appearance >
+///   Language, `appLanguage`), falling back to the system locale, through
+///   `setLocalizedDateFormatFromTemplate`, so each language gets its own
+///   order and month form.
+/// - The time stays 24-hour in every locale, as it was ([T-usage-capsule-
+///   time]): the template asks for "HH", which is honoured even where the
+///   region's clock is 12-hour, so "22:30" never shows as "10:30".
+///
+/// One formatter per locale identifier, built once (this runs per message per
+/// render pass); a language change picks a new one.
+enum CompletedAtFormat {
+    static let template = "MMMdHHmm"
+
+    private static var cache: (id: String, formatter: DateFormatter)?
+    private static let lock = NSLock()
+
+    static func string(from date: Date) -> String {
+        formatter(for: locale()).string(from: date)
+    }
+
+    static func locale() -> Locale {
+        let lang = UserDefaults.standard.string(forKey: "appLanguage") ?? ""
+        return lang.isEmpty ? .current : Locale(identifier: lang)
+    }
+
+    static func formatter(for locale: Locale) -> DateFormatter {
+        lock.lock(); defer { lock.unlock() }
+        if let c = cache, c.id == locale.identifier { return c.formatter }
+        let f = DateFormatter()
+        f.locale = locale
+        f.setLocalizedDateFormatFromTemplate(template)
+        f.dateFormat = compact(f.dateFormat ?? "MMM d HH:mm")
+        cache = (locale.identifier, f)
+        return f
+    }
+
+    /// Some locales join date and time with a word ("Nov 8 'at' 22:30",
+    /// "8 nov. 'à' 22:30"); a comma is enough here. Locales without a quoted
+    /// literal (zh, ja, ko, de, ...) keep their pattern as it is.
+    static func compact(_ pattern: String) -> String {
+        guard let re = try? NSRegularExpression(pattern: #"\s*'[^']+'\s*"#) else { return pattern }
+        let range = NSRange(pattern.startIndex..., in: pattern)
+        return re.stringByReplacingMatches(in: pattern, range: range, withTemplate: ", ")
+            .replacingOccurrences(of: ",,", with: ",")
     }
 }

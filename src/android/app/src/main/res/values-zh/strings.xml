@@ -85,6 +85,11 @@
     <string name="resume_banner_title">已中断 - 点击「继续」以恢复</string>
     <string name="resume_action">继续</string>
     <string name="search_chats_placeholder">搜索会话…</string>
+    <string name="search_quick_filter_placeholder">按标题或最后一条消息过滤…</string>
+    <string name="search_mode_quick">快速搜索</string>
+    <string name="search_mode_quick_detail">快速过滤会话标题和最后一条消息</string>
+    <string name="search_mode_full">全文检索</string>
+    <string name="search_mode_full_detail">检索消息的全部内容</string>
     <string name="search_no_results">未找到 \"%1$s\" 的结果</string>
     <string name="stop_tool">停止工具</string>
     <string name="mic_permission_title">需要麦克风权限</string>
@@ -131,6 +136,45 @@
     <string name="a11y_repair_failed">恢复失败——请到系统设置中开启</string>
     <string name="a11y_repair_footer_shizuku">每次应用被强行停止，Android 都会移除无障碍授权，且不会自动恢复。Shizuku 可以直接写回该授权。</string>
     <string name="a11y_repair_footer_manual">每次应用被强行停止，Android 都会移除无障碍授权，且不会自动恢复。安装并授权 Shizuku 后，今后可一键恢复。</string>
+    <string name="a11y_repair_footer_direct">每次应用被强行停止，Android 都会移除无障碍授权，且不会自动恢复。Minis 可以用你允许的授权恢复。</string>
+    <string name="a11y_stuck_dialog_title">无障碍没有运行</string>
+    <string name="a11y_stuck_dialog_message">Android 显示 Minis 已开启，但服务没有运行。可以用 Shizuku 立即重启，其他无障碍服务不受影响。</string>
+    <string name="a11y_restart_row">重启无障碍服务</string>
+    <string name="a11y_restart_row_sub">Android 显示 Minis 已开启，但服务没有运行</string>
+    <string name="a11y_restart_failed">重启失败，请在设置里关闭再打开 Minis</string>
+    <string name="a11y_restart_footer">Shizuku 会移除 Minis 的条目再加回，让 Android 重新启动服务。其他无障碍服务不受影响。</string>
+    <string name="a11y_restart_footer_direct">Minis 会用你允许的授权移除自己的条目再加回，让 Android 重新启动服务。其他无障碍服务不受影响。</string>
+    <string name="a11y_keep_online_title">让 Minis 保持无障碍在线</string>
+    <string name="a11y_keep_online_state_on">已开启</string>
+    <string name="a11y_keep_online_state_off">已关闭</string>
+    <string name="a11y_keep_online_subtitle">被系统意外关闭时自动恢复，Agent 不再卡在“无障碍未运行”。</string>
+    <string name="a11y_keep_online_learn_more">了解更多</string>
+    <string name="a11y_keep_online_show_less">收起</string>
+    <string name="a11y_keep_online_dialog_title">保持无障碍在线？</string>
+    <string name="a11y_keep_online_benefits">好处</string>
+    <string name="a11y_keep_online_benefit_shizuku">不依赖 Shizuku 在线：授权一次后，即使 Shizuku 重启或停止也能自动恢复。</string>
+    <string name="a11y_keep_online_benefit_no_tap">无需每次手动点“修复”：无障碍被系统清理或卡死时，Minis 在后台自动重试，最多 2 次。</string>
+    <string name="a11y_keep_online_benefit_interruptions">更少中断：定时任务和 Agent 执行过程中更少因无障碍掉线而失败。</string>
+    <string name="a11y_keep_online_benefit_only_minis">只改 Minis 自己：不会动 TalkBack 等其他无障碍服务。</string>
+    <string name="a11y_keep_online_benefit_turn_off">随时可关：关闭开关会撤销该授权。</string>
+    <string name="a11y_keep_online_notes">需要知道</string>
+    <string name="a11y_keep_online_note_permission">会授予“修改安全设置”权限，这是系统级权限；Minis 只用它恢复自己的无障碍条目。</string>
+    <string name="a11y_keep_online_note_your_choice">你自己关闭后不会被自动打开；若应用被强行停止，重启后最多恢复一次并通知你。</string>
+    <string name="a11y_keep_online_note_notified">每次自动恢复都会通知你。</string>
+    <string name="a11y_keep_online_allow">允许并开启</string>
+    <string name="a11y_keep_online_no_shizuku">Shizuku 不可用。请启动 Shizuku 后重试。</string>
+    <string name="a11y_keep_online_unavailable_no_shizuku">需要 Shizuku，当前未运行或未授权。</string>
+    <string name="a11y_keep_online_unavailable_first_use">开启过一次无障碍服务后可用。</string>
+    <string name="a11y_keep_online_refused">Android 拒绝了授权。小米手机需要在开发者选项里打开“USB 调试（安全设置）”后重试。手动修复仍然可用。</string>
+    <string name="a11y_keep_online_revoke_pending">待撤销授权：授权仍保留，下次连接 Shizuku 时撤销，或卸载时清除。Minis 已停止使用。</string>
+    <string name="a11y_keep_online_channel">无障碍恢复</string>
+    <string name="a11y_keep_online_restored">Minis 的无障碍已自动恢复。</string>
+    <string name="a11y_keep_online_failed">无障碍自动恢复失败</string>
+    <string name="a11y_keep_online_restored_body">无障碍服务被移除或停止后，已重新连上。点此查看。</string>
+    <string name="a11y_keep_online_failed_body">点此手动修复。</string>
+    <string name="a11y_keep_online_stopped">已停止自动恢复</string>
+    <string name="a11y_keep_online_action_view">查看</string>
+    <string name="a11y_keep_online_action_stop">不再自动恢复</string>
     <string name="bg_service_notification_title">Minis Agent 运行中</string>
     <string name="bg_service_notification_text">%1$s | %2$s | %3$s</string>
     <string name="bg_service_notification_text_running">%1$s | %2$s</string>
@@ -153,6 +197,7 @@
     <string name="browser_settings_ua_not_set">未设置</string>
     <string name="settings_back">返回</string>
     <string name="settings_title">设置</string>
+    <string name="settings_split_placeholder">从左侧选择一项设置。</string>
     <string name="settings_section_llm_providers">LLM 提供商</string>
     <string name="settings_section_llm_providers_footer">配置 Agent 使用的模型,管理每个提供商的 API key 与 OAuth,并创建模型组用于回退或负载均衡。</string>
     <string name="settings_manage_providers">管理提供商</string>
@@ -164,6 +209,15 @@
     <string name="settings_section_appearance">外观</string>
     <string name="settings_appearance_subtitle">主题、字号与显示</string>
     <string name="settings_section_agent_runtime">Agent 运行时</string>
+    <string name="settings_proot_compat_footer">检测到本机内核兼容层不支持 PRoot 的 seccomp 快速路径，沙盒已自动切换到兼容模式。命令照常可用，但大量小量读写的命令会变慢。点击“PRoot 兼容模式”可以恢复默认。</string>
+    <string name="settings_proot_compat_ineffective_footer">系统调用返回“Function not implemented”，沙盒已尝试 PRoot 兼容模式，但在本机上无效。请通过“反馈问题 &gt; 提交 GitHub Issue”报告此问题。</string>
+    <string name="settings_proot_compat_title">PRoot 兼容模式</string>
+    <string name="settings_proot_compat_state_on">已开启（自动检测）</string>
+    <string name="settings_proot_compat_state_ineffective">已关闭：在本机上无效</string>
+    <string name="settings_proot_compat_reset_title">重置兼容模式？</string>
+    <string name="settings_proot_compat_reset_message">沙盒将恢复使用 PRoot 默认的快速路径。如果之后命令再次出现“Function not implemented”错误，Minis 会重新检测并自动切换回来。</string>
+    <string name="settings_proot_compat_reset">重置</string>
+    <string name="settings_proot_seccomp_status">PRoot seccomp 状态：%1$s</string>
     <string name="settings_skills">技能</string>
     <string name="settings_skills_subtitle">管理 Minis Agent 的技能与指令</string>
     <string name="settings_memory">记忆</string>
@@ -265,7 +319,7 @@
     <string name="soul_section_preview">预览</string>
     <string name="soul_section_identity">身份</string>
     <string name="soul_section_personality">人格提示词</string>
-    <string name="soul_personality_footer">编辑 SOUL.md 的 Markdown 正文。长度上限按语言判定：中文 ≤ 1600 字符 或 英文 ≤ 1000 词（按正文主导语言选规则）。超长正文保存时会被拒绝，构建系统提示词时会被忽略。</string>
+    <string name="soul_personality_footer">编辑 SOUL.md 的 Markdown 正文。长度上限 %1$d token，按应用自己的规则计数：每个中日韩文字或全角标点算 1，其他文字每个词算 1。超长正文保存时会被拒绝，构建系统提示词时会被忽略。</string>
     <string name="soul_field_name">名称</string>
     <string name="soul_field_style">风格</string>
     <string name="soul_field_lang">语言</string>
@@ -274,11 +328,9 @@
     <string name="soul_lang_en">English</string>
     <string name="soul_body_placeholder">描述助手的语气、思考方式和行为偏好…</string>
     <string name="soul_length_indicator">%1$d 字符</string>
-    <string name="soul_count_zero">0 字</string>
-    <string name="soul_count_chars">%1$d / %2$d 字</string>
-    <string name="soul_count_words">%1$d / %2$d 词</string>
-    <string name="soul_over_limit_chinese">已超出上限：%1$d / %2$d 字。中文不超过 %2$d 字，或英文不超过 %3$d 词。</string>
-    <string name="soul_over_limit_english">已超出上限：%1$d / %2$d 词。中文不超过 %3$d 字，或英文不超过 %2$d 词。</string>
+    <string name="soul_count_zero">0 token</string>
+    <string name="soul_count_tokens">%1$d / %2$d token</string>
+    <string name="soul_over_limit_tokens">已超出上限：%1$d / %2$d token。</string>
     <string name="soul_save">保存</string>
     <string name="soul_cancel">取消</string>
     <string name="soul_ok">好</string>
@@ -292,8 +344,24 @@
     <string name="soul_save_error_title">保存失败</string>
     <string name="soul_icon_choose_emoji">选择表情</string>
     <string name="soul_icon_choose_image">选择图片</string>
-    <string name="soul_icon_image_hint">会裁剪为方形并做圆角</string>
+    <string name="soul_icon_image_hint">任何图片都可以。你可以自己选取正方形区域，头像会以圆形显示。</string>
+    <string name="soul_icon_crop_title">移动和缩放</string>
+    <string name="soul_icon_crop_hint">拖动可移动，双指捏合可缩放。</string>
+    <string name="soul_icon_crop_choose">选取</string>
+    <string name="soul_icon_crop_reset">还原</string>
     <string name="soul_icon_use_default">恢复默认</string>
+    <string name="soul_user_section">你</string>
+    <string name="soul_user_picture">头像</string>
+    <string name="soul_user_picture_not_set">未设置</string>
+    <string name="soul_user_display_name">显示名称</string>
+    <string name="soul_user_call_me">称呼</string>
+    <string name="soul_user_optional">可选</string>
+    <string name="soul_user_remove_picture">移除头像</string>
+    <string name="soul_user_footer">称呼会随每次对话发送给你选择的模型提供商，以便助手称呼你。头像只保存在本机与备份里，不会发给模型。</string>
+    <string name="soul_user_your_picture">你的头像</string>
+    <string name="soul_user_edit_in_settings">在设置中编辑…</string>
+    <string name="soul_user_assistant_calls_you">助手称呼你：%1$s</string>
+    <string name="soul_user_emoji_title">你的头像</string>
     <string name="soul_icon_emoji_title">身份图标</string>
     <string name="soul_icon_emoji_field">或输入一个表情</string>
     <string name="soul_icon_set">设置</string>
@@ -325,6 +393,14 @@
     <string name="move_to_sheet_title">移动到…</string>
     <string name="move_to_sheet_empty">没有其他可用的会话。</string>
     <string name="move_to_sheet_untitled">未命名会话</string>
+    <string name="composer_move_to">移动到…</string>
+    <string name="composer_move_merge_title">这个对话已有草稿</string>
+    <string name="composer_move_merge_body">「追加」会把移动的内容接在它后面；「替换」会丢弃原有草稿。</string>
+    <string name="composer_move_merge_append">追加</string>
+    <string name="composer_move_merge_replace">替换</string>
+    <string name="composer_move_done">已移到 %1$s</string>
+    <string name="composer_move_undo">撤销</string>
+    <string name="composer_move_failed">无法移动，内容没有变动。</string>
     <string name="time_just_now">刚刚</string>
     <string name="time_minutes_ago">%1$d 分钟前</string>
     <string name="time_hours_ago">%1$d 小时前</string>
@@ -417,6 +493,10 @@
     <string name="webpreview_open_external">在外部浏览器中打开</string>
     <string name="webpreview_open_external_failed">没有可用应用来打开</string>
     <string name="webpreview_open_in_browser">在浏览器中打开</string>
+    <string name="webpreview_downloading_file">正在下载 %1$s… %2$s</string>
+    <string name="webpreview_cannot_preview_file">无法在这里显示 %1$s。</string>
+    <string name="webpreview_download_failed">无法下载 %1$s：%2$s</string>
+    <string name="webpreview_back_to_page">返回网页</string>
     <string name="webpreview_open_fullscreen">全屏打开</string>
     <string name="webpreview_more">更多</string>
     <string name="webpreview_collapse">收起</string>
@@ -485,6 +565,15 @@
     <string name="group_new_name_hint">新分组名称</string>
     <string name="group_name_hint">分组名称</string>
     <string name="group_desc_hint">描述（可选，用于指导自动分组）</string>
+    <string name="group_global_auto_grouping_title">全局自动分组</string>
+    <string name="group_global_auto_grouping_subtitle">自动把新会话归入匹配的分组，设置中也可切换</string>
+    <string name="session_auto_filed">由自动分组放入</string>
+    <string name="session_auto_filed_remove">移出分组</string>
+    <string name="session_preview_photo">图片</string>
+    <string name="session_preview_video">视频</string>
+    <string name="session_preview_audio">音频</string>
+    <string name="session_preview_file">文件</string>
+    <string name="session_preview_file_named">文件：%1$s</string>
     <string name="group_create">创建</string>
     <string name="group_section_header">分组</string>
     <string name="group_none">暂不分组</string>
@@ -507,6 +596,7 @@
     <string name="group_move_action">移动</string>
     <string name="group_collapse">收起分组</string>
     <string name="group_expand">展开分组</string>
+    <string name="group_select_count_spoken">已选 %1$d/%2$d</string>
     <string name="sessionlist_settings">设置</string>
     <string name="sessionlist_shell">Shell</string>
     <string name="sessionlist_shell_terminal">Shell 终端</string>
@@ -518,6 +608,12 @@
     <string name="sessionlist_export">导出</string>
     <string name="sessionlist_export_json">JSON</string>
     <string name="sessionlist_export_plain">纯文本</string>
+    <!-- [FEAT-261126-02] Long-press > Schedule submenu -->
+    <string name="sessionlist_schedule">定时执行</string>
+    <string name="sessionlist_schedule_followup">追加到此会话</string>
+    <string name="sessionlist_schedule_rerun">重试此会话中的消息</string>
+    <string name="sessionlist_schedule_agent">子会话执行并回传</string>
+    <string name="sessionlist_schedule_new">每次新建会话</string>
     <string name="export_summary_format">导出格式</string>
     <string name="export_summary_format_value_json">JSON</string>
     <string name="export_summary_format_value_txt">纯文本</string>
@@ -536,8 +632,12 @@
     <string name="sessionlist_edit_title_category">编辑标题和分类</string>
     <string name="sessionlist_regenerate_title">重新生成标题</string>
     <string name="sessionlist_regenerating_title">正在重新生成标题…</string>
+    <string name="sessionlist_regenerate_icon">重新生成图标</string>
+    <string name="sessionedit_icons_recent">最近</string>
+    <string name="sessionedit_icons_all">全部图标</string>
     <string name="sessionlist_duplicate">复制</string>
     <string name="sessionlist_search_action">搜索</string>
+    <string name="sessionlist_new_chat_with_group">选择模型组新建对话</string>
     <string name="sessionlist_dismiss">关闭</string>
     <string name="sessionlist_delete_one_title">删除该对话？</string>
     <string name="sessionlist_delete_n_title">删除 %1$d 个对话？</string>
@@ -556,6 +656,7 @@
     <string name="browser_reload">重新加载</string>
     <string name="browser_minis_browsing">Minis 正在浏览</string>
     <string name="chat_typing_indicator">%1$s 正在思考</string>
+    <string name="chat_first_token_wait">已连接 · 等待首个回复 · %1$d 秒</string>
     <string name="read_aloud_unavailable">朗读失败：没有可用的语音引擎。请检查语音输出设置，或安装系统语音引擎。</string>
     <string name="chat_error_stream_dropped_partial">连接中断，此回复可能不完整。点击重试以继续。</string>
     <string name="chat_input_placeholder">发消息给 %1$s（@ 提及文件）</string>
@@ -564,6 +665,10 @@
     <string name="chat_input_placeholder_hint_3">试试把文本拖进对话即可发送</string>
     <string name="chat_input_placeholder_hint_4">长按回复的任意位置，可全选并复制</string>
     <string name="browser_takeover">接管</string>
+    <string name="browser_in_control">由你操作中</string>
+    <string name="browser_minis_paused">Minis 已暂停</string>
+    <string name="browser_hand_back">交还</string>
+    <string name="browser_takeover_pending">完成这一步后暂停…</string>
     <string name="browser_settings_done">完成</string>
     <string name="browser_settings_user_agent">用户代理</string>
     <string name="browser_settings_ua_mobile_chrome">移动 Chrome (Android)</string>
@@ -647,6 +752,15 @@
     <string name="appearance_theme_system">跟随系统</string>
     <string name="appearance_theme_light">浅色</string>
     <string name="appearance_theme_dark">深色</string>
+    <string name="appearance_section_glass">玻璃效果</string>
+    <string name="appearance_glass_off">关闭</string>
+    <string name="appearance_glass_subtle">轻微</string>
+    <string name="appearance_glass_standard">标准</string>
+    <string name="appearance_glass_strong">强烈</string>
+    <string name="appearance_glass_footer">作用于聊天和首页。选择“关闭”可使用简洁外观，GPU 占用最低。部分系统设置 App 无法读取。</string>
+    <string name="appearance_glass_following_system">已跟随系统设置关闭。</string>
+    <string name="appearance_glass_requires_13">需要 Android 13</string>
+    <string name="appearance_glass_unsupported">此设备不支持</string>
     <string name="appearance_section_launch">启动会话</string>
     <string name="appearance_launch_footer">选择应用启动时显示的内容。\"自动\"会在上次会话超过 15 分钟时打开新对话。</string>
     <string name="appearance_launch_auto">自动</string>
@@ -666,9 +780,35 @@
     <string name="appearance_show_chat_title_footer">滚动浏览历史消息时，在聊天顶部以悬浮胶囊形式显示当前会话标题。</string>
     <string name="chat_title_pill_session_default">未命名会话</string>
     <string name="appearance_section_grouping">分组</string>
-    <string name="appearance_auto_grouping">自动归类</string>
-    <string name="appearance_auto_grouping_subtitle">新会话自动归入匹配的分组</string>
-    <string name="appearance_auto_grouping_footer">首次生成会话标题时，同时把它归入匹配的现有分组。每个会话只运行一次，只使用你已创建的分组，没有匹配时保持未分组。</string>
+    <string name="appearance_auto_grouping">全局自动分组</string>
+    <string name="appearance_auto_grouping_subtitle">自动把新会话归入匹配的分组</string>
+    <string name="appearance_auto_grouping_footer">首次生成会话标题时，同时把它归入最匹配的现有分组。每个会话只运行一次，没有匹配时保持未分组。与“移入分组”面板第一行是同一个开关。</string>
+    <!-- [PAR-261028-08] Unread section -->
+    <string name="appearance_unread_section">显示未读分区</string>
+    <string name="appearance_unread_section_size">未读分区条数</string>
+    <string name="appearance_unread_section_footer">有新回复的对话也会显示在列表顶部，原来的位置也保留。置顶和分组超过 4 个时才会出现。读过后会以淡色在顶部保留 30 分钟。</string>
+    <string name="unread_section_title">未读</string>
+    <!-- [FEAT-261107-09] Recent section (temporary, HomeSection.RECENT) -->
+    <string name="recent_section_title">最近</string>
+    <string name="appearance_recent_section">显示最近分区</string>
+    <string name="appearance_recent_section_size">最近分区条数</string>
+    <string name="appearance_recent_section_footer">未读、正在运行以及最近 1 小时内活跃过的对话也会显示在列表顶部，同时保留在原来的位置。已读的对话会变暗留在那里，直到最后一次活跃的 1 小时后。只有置顶对话和分组合计超过 4 个时才会显示这个分区。</string>
+    <string name="unread_section_mark_all">全部已读</string>
+    <string name="unread_mark_read">标为已读</string>
+    <string name="unread_mark_unread">标为未读</string>
+    <string name="unread_undo">撤销</string>
+    <plurals name="unread_section_show_more">
+        <item quantity="one">再显示 %1$d 个</item>
+        <item quantity="other">再显示 %1$d 个</item>
+    </plurals>
+    <plurals name="unread_marked_all">
+        <item quantity="one">已将 %1$d 个对话标为已读</item>
+        <item quantity="other">已将 %1$d 个对话标为已读</item>
+    </plurals>
+    <plurals name="unread_section_count">
+        <item quantity="one">%1$d 个对话</item>
+        <item quantity="other">%1$d 个对话</item>
+    </plurals>
     <string name="appearance_section_tool_preview">工具状态栏</string>
     <string name="appearance_tool_preview_footer">在 Agent 执行期间，于工具状态栏旁显示实时预览缩略图。</string>
     <string name="appearance_tool_preview_title">工具预览窗口</string>
@@ -695,6 +835,56 @@
     <string name="appearance_app_icon_light">浅色</string>
     <string name="appearance_app_icon_dark">深色</string>
     <string name="env_var_title">环境变量</string>
+    <string name="env_var_import">导入</string>
+    <string name="env_var_import_paste">粘贴</string>
+    <string name="env_var_import_file">选择文件</string>
+    <string name="env_var_import_paste_title">粘贴 .env 或 JSON</string>
+    <string name="env_var_import_paste_hint">每行一个 KEY=value，或一个 JSON 对象。</string>
+    <string name="env_var_import_preview">预览</string>
+    <string name="env_var_import_read_failed">无法读取文件</string>
+    <string name="env_var_import_title">导入环境变量</string>
+    <string name="env_var_import_nothing">未找到变量。</string>
+    <string name="env_var_import_summary">%1$d 条：%2$d 新增 / %3$d 冲突 / %4$d 无效</string>
+    <string name="env_var_import_policy_skip">跳过</string>
+    <string name="env_var_import_policy_overwrite">覆盖</string>
+    <string name="env_var_import_button">导入 %1$d 条</string>
+    <string name="env_var_import_done">已导入 %1$d 条，跳过 %2$d 条，失败 %3$d 条</string>
+    <string name="env_var_import_reveal">显示值</string>
+    <string name="env_var_import_compare">与现有值对比</string>
+    <string name="env_var_import_conflict_detail">现有 %1$s → 新 %2$s</string>
+    <string name="env_var_import_warn_no_expansion">变量引用不会展开</string>
+    <string name="env_var_import_warn_coerced">已转换为文本</string>
+    <string name="env_var_import_status_new">新增</string>
+    <string name="env_var_import_status_conflict">冲突</string>
+    <string name="env_var_import_status_identical">相同</string>
+    <string name="env_var_import_status_invalid_key">名称无效</string>
+    <string name="env_var_import_status_invalid_value">值无效</string>
+    <string name="env_var_import_status_sanitized">Minis 不支持多行值</string>
+    <string name="env_var_import_status_empty">空值</string>
+    <string name="env_var_import_status_duplicate">文件内重复</string>
+    <string name="env_var_import_error_too_large">文件超过 1 MB。</string>
+    <string name="env_var_import_error_too_many">文件超过 500 条。</string>
+    <string name="env_var_import_error_invalid_json">文件不是有效的 JSON。</string>
+    <string name="env_var_import_error_not_object">JSON 顶层必须是对象。</string>
+    <string name="env_var_export">导出</string>
+    <string name="env_var_export_title">导出环境变量</string>
+    <string name="env_var_export_count">将导出 %1$d 条。</string>
+    <string name="env_var_export_empty">没有可导出的变量。</string>
+    <string name="env_var_export_mode_base64">Base64（推荐）</string>
+    <string name="env_var_export_mode_base64_desc">所有值以 base64 编码，导回 Minis 时不丢失任何内容。</string>
+    <string name="env_var_export_mode_plain">明文</string>
+    <string name="env_var_export_mode_plain_desc">值允许时写成 KEY=value，可直接用于 docker、dotenv 和 source；其余值仍为 base64。</string>
+    <string name="env_var_export_mode_template">模板（仅名称）</string>
+    <string name="env_var_export_mode_template_desc">只有名称和备注，不含任何值，不含密钥。</string>
+    <string name="env_var_export_save">保存为文件</string>
+    <string name="env_var_export_copy">复制到剪贴板</string>
+    <string name="env_var_export_confirm_title">导出密钥？</string>
+    <string name="env_var_export_confirm_message">导出内容含 %1$d 个可用密钥。base64 只是编码，不是加密：拿到文件或剪贴板内容的人都能读出它们。</string>
+    <string name="env_var_export_confirm_message_plain">导出内容含 %1$d 个可用密钥，且为明文：拿到文件或剪贴板内容的人都能直接读出这些密钥。</string>
+    <string name="env_var_export_confirm_ok">导出</string>
+    <string name="env_var_export_saved">已导出。</string>
+    <string name="env_var_export_save_failed">无法写入文件。</string>
+    <string name="env_var_export_copied">已复制，剪贴板将在 2 分钟后清除。</string>
     <string name="env_var_add">添加</string>
     <string name="env_var_privacy_header">隐私</string>
     <string name="env_var_privacy_toggle">隐私模式</string>
@@ -728,6 +918,11 @@
     <string name="log_no_files">无日志文件</string>
     <string name="log_section_storage">存储</string>
     <string name="log_section_storage_footer">日志存储总量: %1$s</string>
+    <string name="log_cpu_guard_notice_title">有线程长时间占用高 CPU，查看记录</string>
+    <string name="log_cpu_guard_notice_dismiss">忽略</string>
+    <string name="log_cpu_guard_notice_footer">Minis 发现自己的一个后台线程长时间在同一处全速运行。没有停止任何任务。记录里只有线程名和代码位置，不含聊天内容；反馈问题时可以在记录页面分享它。</string>
+    <string name="log_section_cpu_guard">CPU 记录</string>
+    <string name="log_section_cpu_guard_footer">后台线程长时间在同一处占用高 CPU 时写入，保留最近 5 份。</string>
     <string name="log_delete_all_title">删除所有日志</string>
     <string name="log_delete_confirm_title">删除所有日志？</string>
     <string name="log_delete_confirm_text">这将删除 %1$s 的日志文件。此操作无法撤销。</string>
@@ -758,6 +953,7 @@
     <string name="perm_level_ask_once">本次启动询问</string>
     <string name="perm_level_not_allowed">不允许</string>
     <string name="perm_section_config_tool">配置工具</string>
+    <string name="perm_section_agent_self_config">Agent 自我配置</string>
     <string name="perm_tool_a11y_cli">android-a11y-cli</string>
     <string name="perm_tool_shizuku_cli">android-shizuku-cli</string>
     <string name="perm_section_a11y">无障碍</string>
@@ -774,6 +970,7 @@
     <string name="perm_allow_minis_config">允许 minis-config</string>
     <string name="perm_minis_config_desc">禁用后，Agent 将无法通过 minis-config 读取或修改任何设置。日志 → 配置变更 中的变更历史仍可查看。Agent 会收到 permission_denied 错误，并通过深度链接引导你操作。</string>
     <string name="perm_section_privacy">隐私</string>
+    <string name="perm_section_privacy_data">隐私与数据</string>
     <string name="perm_section_media">媒体</string>
     <string name="perm_section_system">系统</string>
     <string name="perm_tool_calendar">日历</string>
@@ -842,6 +1039,8 @@
     <string name="shizuku_grant_btn">授权 Minis</string>
     <string name="shizuku_grant_subtitle">弹出授权对话框</string>
     <string name="perm_section_privileged_backend">特权后端</string>
+    <string name="perm_section_device_control">设备控制</string>
+    <string name="perm_background_keepalive">后台保活设置</string>
     <string name="perm_privileged_cli_description">允许 Agent 通过特权后端（Shizuku 或 AXManager）执行 ADB 级系统命令</string>
     <string name="skill_title">技能</string>
     <string name="skill_add">添加 Skill</string>
@@ -873,6 +1072,9 @@
     <string name="skill_detail_label_version">版本</string>
     <string name="skill_detail_label_modified">上次修改</string>
     <string name="skill_detail_label_source">来源</string>
+    <string name="skill_detail_label_triggers">触发词</string>
+    <string name="skill_prompt_limits_note_title">Agent 如何读取技能</string>
+    <string name="skill_prompt_limits_note_body">Agent 加载技能清单时，只会读取每个技能描述的前 %1$d 个字符和触发词的前 %2$d 个字符，更长的部分不会进入模型。请把关键的使用场景写在前面。</string>
     <string name="skill_copy_source_url">复制来源 URL</string>
     <string name="skill_source_url_copied">已复制来源 URL</string>
     <string name="skill_detail_update_url">从 URL 更新</string>
@@ -928,11 +1130,28 @@
     <string name="storage_overview_logs_caches">日志与缓存</string>
     <string name="storage_clear_logs_caches_button">清除日志与缓存</string>
     <string name="storage_clear_logs_caches_footer">删除所有日志（包括崩溃报告）以及模型列表、旧的分享文件等缓存数据。超过 15 天的日志也会自动删除。对话、文件和设置不受影响。</string>
+    <!-- [PAR-261028-05] Clear Temporary Files -->
+    <string name="storage_overview_shell_temp">Shell 临时文件</string>
+    <string name="storage_clear_temp_button">清理临时文件</string>
+    <string name="storage_clear_temp_footer">删除 Shell 容器 /tmp 中的文件。正在运行的程序所用的套接字，以及最近 10 分钟内改动过的文件会保留。对话、文件和设置不受影响。</string>
+    <string name="storage_clear_temp_confirm_title">清理临时文件？</string>
+    <string name="storage_clear_temp_confirm_message">部分临时文件可能仍在使用中。清理后可能影响正在运行的任务，例如后台服务、代理、正在写入的日志，以及进行中的备份、导出或分享。建议先停止相关任务。</string>
+    <string name="storage_clear_temp_done">临时文件已清理。</string>
+    <string name="storage_clear_temp_freed">已释放 %1$s</string>
+    <plurals name="storage_clear_temp_kept">
+        <item quantity="one">已保留 %1$d 项仍在使用中的文件。</item>
+        <item quantity="other">已保留 %1$d 项仍在使用中的文件。</item>
+    </plurals>
+    <plurals name="storage_clear_temp_failed">
+        <item quantity="one">%1$d 项无法删除。</item>
+        <item quantity="other">%1$d 项无法删除。</item>
+    </plurals>
     <string name="storage_clear_logs_caches_confirm_title">清除日志与缓存？</string>
     <string name="storage_clear_logs_caches_confirm_message">崩溃报告也会一并删除，如有需要请先发送。对话、文件和设置不受影响。</string>
     <string name="storage_clear_logs_caches_confirm">清除</string>
     <string name="storage_clear_partial_failure">有 %1$d 个文件无法删除，例如 %2$s。它们可能是只读的，请参考沙盒清理步骤。</string>
     <string name="storage_clear_confirm_text">这将删除 %1$s 的文件。此操作无法撤销。</string>
+    <string name="storage_media_row">媒体</string>
     <string name="storage_clear_confirm_button">清除 %1$s</string>
     <!-- [T-android-storage-usage-cache] Storage multi-select batch actions -->
     <string name="storage_batch_clear_button">清除文件</string>
@@ -985,6 +1204,8 @@
     <string name="rootfs_status_section">状态</string>
     <string name="rootfs_installed_label">已安装</string>
     <string name="rootfs_size_label">大小</string>
+    <string name="rootfs_size_calculate">计算</string>
+    <string name="rootfs_size_calculating">正在计算…</string>
     <string name="rootfs_path_label">路径</string>
     <string name="rootfs_browse_section">浏览</string>
     <string name="rootfs_browse_files_label">浏览文件</string>
@@ -1012,7 +1233,7 @@
     <string name="provider_list_add_provider">添加 AI 服务商</string>
     <string name="provider_list_no_providers_configured">未配置 AI 服务商</string>
     <string name="provider_list_add_a_provider_to_get_started">添加一个 AI 服务商以开始使用。</string>
-    <string name="provider_list_import_provider">Import Provider</string>
+    <string name="provider_list_import_provider">导入服务商</string>
     <string name="share_provider_json_title">检测到服务商配置</string>
     <string name="share_expired_toast">分享内容已过期，请重新分享。</string>
     <string name="share_added_new_chat">已添加到新对话</string>
@@ -1035,7 +1256,7 @@
     <string name="provider_detail_custom_user_agent">自定义 User-Agent</string>
     <string name="provider_detail_custom_user_agent_placeholder">留空使用默认值</string>
     <string name="provider_detail_save_url_settings">保存 URL 设置</string>
-    <string name="provider_detail_api_format">API Format</string>
+    <string name="provider_detail_api_format">API 格式</string>
     <string name="provider_detail_api_format_footer_chat">标准的 /v1/chat/completions 格式，兼容大多数 OpenAI 兼容服务。</string>
     <string name="provider_detail_api_format_footer_responses">使用 /v1/responses 端点格式。部分仅支持 Responses API 的服务需要这个格式。</string>
     <string name="provider_detail_chat_completions">Chat Completions</string>
@@ -1053,6 +1274,10 @@
     <string name="provider_refresh_result_kept">刷新失败：%1$s。已保留当前列表。</string>
     <string name="provider_refresh_result_builtin">无法获取服务商的模型列表（%1$s），已补上 Minis 内置的 %2$d 个模型。</string>
     <string name="provider_refresh_result_fallback">服务商的模型列表不可用（%1$s），已改用公开目录：%2$d 个模型。</string>
+    <plurals name="provider_refresh_result_removed">
+        <item quantity="other">已移除 %1$d 个供应商不再提供的模型。</item>
+    </plurals>
+    <string name="provider_refresh_result_incomplete">供应商返回的列表不完整，因此没有移除任何模型。</string>
     <string name="provider_detail_add_custom_model">添加自定义模型</string>
     <string name="provider_detail_delete_provider">删除 AI 服务商</string>
     <string name="provider_detail_delete_model">Delete Model</string>
@@ -1157,7 +1382,6 @@
     <string name="model_group_detail_unavailable">不可用</string>
     <string name="model_group_detail_stale_member">模型已不存在</string>
     <string name="model_group_detail_drag_to_reorder">拖动以重新排序</string>
-    <string name="model_not_listed_by_provider">供应商未列出</string>
     <string name="model_group_detail_more_options">更多选项</string>
     <string name="model_group_detail_remove_from_group">从分组中移除</string>
     <string name="model_group_detail_add_models">添加模型</string>
@@ -1271,6 +1495,8 @@
         <item quantity="other">提前 %d 分钟</item>
     </plurals>
     <string name="settings_dynamic_island_unsupported">当前系统版本暂不支持实时更新（需 Android 16 及以上并已开启该功能）。</string>
+    <string name="settings_dynamic_island_not_allowed">系统已是 Android 16，但不允许 Minis 显示实时更新：可能是 Minis 的实时更新开关已关闭，或此系统未向应用开放实时更新。</string>
+    <string name="settings_dynamic_island_open_settings">打开实时更新设置</string>
     <string name="agent_loop_section_title">Minis 运行时可调用的模型</string>
     <string name="agent_loop_section_footer">在 Minis 任务中，Agent 会调用这些模型来完成生图、总结等子任务 —— 也就是它自身模型做不到的工作。也可在终端通过 minis-model-use 调用。只有这些对 Agent 可见。</string>
     <string name="agent_loop_section_empty_hint">尚未添加模型或分组</string>
@@ -1325,6 +1551,7 @@
     <string name="chat_speed_fast">快速</string>
     <string name="chat_speed_ultrafast">Ultrafast</string>
     <string name="chat_menu_auto_compact">自动压缩</string>
+    <string name="chat_menu_speak_responses">朗读回复</string>
     <string name="context_near_capacity_title">上下文接近上限</string>
     <string name="context_near_capacity_message">对话上下文即将占满。发送前可先压缩历史以释放空间。启用自动压缩后，之后将自动完成此操作。</string>
     <string name="context_compact_and_send">压缩并发送</string>
@@ -1509,7 +1736,7 @@
     <string name="backup_yes">是</string>
     <string name="backup_no">否</string>
     <string name="backup_section_restore">恢复</string>
-    <string name="backup_restore_footer">合并：按 id 匹配条目。仅当备份中的副本更新时才替换已有条目。不会删除任何内容。</string>
+    <string name="backup_restore_footer">合并：不会删除本机的任何内容。对话按 id 匹配，保留较新的副本。服务商、模型和分组采用备份中的设置，备份里的文件会覆盖本机的同名文件。</string>
     <string name="backup_count_chats">%1$d 条消息 · %2$d 个文件 · %3$s</string>
     <string name="backup_count_items">%1$d 项 · %2$s</string>
     <string name="backup_count_skills">%1$d 个技能 · %2$d 个文件 · %3$s</string>
@@ -1530,12 +1757,16 @@
     <string name="backup_report_missing_files">缺失文件</string>
     <string name="backup_report_issues">问题</string>
     <string name="backup_report_notices_footer">以下内容在创建备份时就未被包含——因为超出了单文件大小限制，或在源设备上尚未下载。恢复过程本身没有出错。</string>
+    <string name="restore_provider_look_alike">服务商：备份中的“%1$s”与本机已有的“%2$s”看起来相同（类型和地址一致）。两者都已保留，各自带有自己的模型。如果不需要多出的那个，可在“设置 → 服务商”中删除。</string>
     <string name="backup_report_notices">备份时未包含</string>
     <string name="backup_report_failed">%1$s：%2$s</string>
     <string name="backup_report_size_skipped">%1$s：备份时有 %2$d 个文件因超出大小限制被跳过</string>
     <string name="backup_report_not_downloaded">%1$s：%2$d 个文件未包含在备份中（源设备上尚未下载）</string>
     <string name="backup_report_missing_from_package">%1$s：备份中列出了 %2$d 个文件但包里没有——该备份不完整</string>
     <string name="backup_report_unreadable">%1$s：%2$d 个条目无法读取</string>
+    <string name="backup_report_rejected_paths">%1$s：%2$d 个文件未还原（路径不安全）</string>
+    <string name="backup_report_write_failed">%1$s：%2$d 个文件无法写入本机</string>
+    <string name="backup_report_index_lines">备份的文件列表中有 %1$d 行无法读取</string>
     <string name="backup_creds_restored">已为 %1$d 个服务商恢复 API 密钥及其设置。本设备上已有的密钥予以保留。若 OAuth 登录的令牌已过期，可能仍需重新登录。</string>
     <string name="backup_creds_kept">已保留你现有的 API 密钥——备份中的密钥与本设备上已有的凭据一致，因此无需覆盖。</string>
     <string name="backup_creds_none">此备份未包含 API 密钥，因此恢复的服务商没有凭据——请在使用前逐个输入 API 密钥或重新登录。</string>
@@ -1599,6 +1830,8 @@
     <string name="backup_dest_edit_connection_title">编辑连接</string>
     <string name="backup_dest_configuration">配置信息</string>
     <string name="backup_dest_detail_footer">点击名称或文件夹即可修改；如需更改地址或密码，请编辑连接。</string>
+    <string name="backup_dest_detail_footer_url_folder">轻点名称可修改；地址（含其中的文件夹）和密码在“编辑连接”里修改。</string>
+    <string name="backup_dest_webdav_url_hint">完整的 WebDAV 地址，包含 https:// 和存放备份的文件夹。文件夹不存在时会自动创建。</string>
     <string name="backup_dest_type">类型</string>
     <string name="backup_dest_name">名称</string>
     <string name="backup_dest_backup_folder">备份文件夹</string>
@@ -1652,9 +1885,21 @@
     <string name="mount_detail_name_invalid">挂载名称不能为空，不能包含 \'/\'，也不能是 \'.\' 或 \'..\'</string>
     <string name="mount_path_unavailable">路径不可用</string>
     <string name="mount_add_failed">无法添加挂载，名称可能已被使用或无效。</string>
+    <!-- [PAR-261028-06] Mounts that need their folder picked again -->
+    <string name="mount_needs_reauth">需要重新授权</string>
+    <string name="mount_reselect_folder">重新选择文件夹</string>
+    <string name="mount_reauth_banner_message">文件夹的访问权限不会随换机或恢复备份一起迁移。轻点“重新选择文件夹”，再选一次同一个文件夹即可；挂载名称和设置都会保留。</string>
+    <plurals name="mount_reauth_banner_title">
+        <item quantity="one">有 %1$d 个文件夹需要重新选择</item>
+        <item quantity="other">有 %1$d 个文件夹需要重新选择</item>
+    </plurals>
     <string name="slash_compact_subtitle">压缩对话历史为摘要</string>
-    <string name="slash_memory_writes_on">写入已开启 — 点击切换</string>
-    <string name="slash_memory_writes_off">写入已关闭 — 点击切换</string>
+    <string name="slash_memory_on">记忆已开启：本对话会读取和写入记忆。轻点关闭。</string>
+    <string name="slash_memory_off">记忆已关闭：本对话不读取也不写入记忆。轻点开启。</string>
+    <string name="memory_toggle_on_notice">本对话已开启记忆：会读取记忆，也可以写入。</string>
+    <string name="memory_toggle_off_notice">本对话已关闭记忆：不再读取也不再写入记忆。</string>
+    <string name="appearance_section_context">上下文</string>
+    <string name="appearance_auto_compact_footer">对话接近模型的上下文上限时，直接把较早的消息压缩成摘要并发送，不再询问。默认关闭：Minis 会先询问。「%1$s」按钮会打开此项。</string>
     <string name="slash_thinking_subtitle">思考 %1$s — 点击切换</string>
     <string name="slash_thinking_unsupported">当前模型不支持</string>
     <string name="slash_clear_subtitle">清空当前会话的所有消息</string>
@@ -1708,6 +1953,8 @@
     <string name="voice_panel_tip_double_tap_edit">双击文字可编辑</string>
     <string name="voice_panel_tip_tap_to_continue">点击话筒继续</string>
     <string name="voice_panel_tip_hold_delete">长按 ⌫ 删除</string>
+    <string name="voice_panel_paste">粘贴</string>
+    <string name="voice_panel_clear_all">全部清除</string>
     <string name="voice_panel_recognizing">识别中…</string>
     <string name="voice_panel_editing">编辑中 — 点击话筒继续</string>
     <string name="voice_panel_exit_edit">退出</string>
@@ -1778,11 +2025,14 @@
     <string name="system_permissions_a11y_restricted_header">开关是灰的？（「受限设置」）</string>
     <string name="system_permissions_a11y_restricted_footer">对于通过下载的 APK 文件安装的应用，Android 会锁定无障碍开关。这是系统的安全策略，不是 Minis 的问题，你的安装包没有损坏。「允许受限设置」只是把开关解锁，本身不授予任何权限，是否开启该服务仍由你决定。</string>
     <string name="system_permissions_a11y_restricted_manual">允许受限设置</string>
-    <string name="system_permissions_a11y_restricted_manual_sub">应用详情 → 右上角 ⋮ 菜单 → 允许受限设置</string>
+    <string name="system_permissions_a11y_restricted_manual_steps">先到无障碍里打开 Minis。被系统拦下后，看提示里有没有“允许受限制的设置”；没有的话到应用信息页查找，可能在 ⋮ 菜单里，也可能要往下滚动。</string>
+    <string name="system_permissions_a11y_restricted_manual_open">打开应用信息页</string>
     <string name="system_permissions_a11y_restricted_shizuku">通过 Shizuku 允许受限设置</string>
     <string name="system_permissions_a11y_restricted_shizuku_sub">一键解除，无需离开 Minis</string>
     <string name="system_permissions_a11y_restricted_working">正在解除…</string>
     <string name="system_permissions_a11y_restricted_failed">解除失败 — 请按下方步骤手动操作</string>
+    <string name="system_permissions_a11y_restricted_possible">如果 Minis 的开关是灰色的，可能是因为这份应用从下载的 APK 文件安装，Android 拦住了它。如果开关可以打开，忽略这条提示即可。</string>
+    <string name="system_permissions_a11y_restricted_already">已经允许过了？到“设置 → 无障碍”打开 Minis 即可。服务打开后，这条提示会消失。</string>
     <string name="a11y_service_label">Minis 无障碍</string>
     <string name="a11y_service_description">让 Minis 代表调用 android-a11y-cli 的 Agent 读取屏幕 UI 结构、执行点击与手势，并接收系统事件。</string>
     <string name="a11y_service_summary">Minis 的 UI 层自动化后端</string>
@@ -1813,6 +2063,8 @@
     <string name="webapp_sheet_cta">添加到桌面</string>
     <string name="webapp_pin_success">已添加到桌面</string>
     <string name="webapp_source_missing_title">源文件已不存在</string>
+    <string name="attachment_file_missing">文件已不存在。</string>
+    <string name="attachment_image_original_missing">原图已不存在，这里显示的是发给模型的缩小图。</string>
     <string name="webapp_source_missing_body">该快捷方式所指向的文件已被移动或删除。</string>
     <string name="webapp_open_in_minis">在 Minis 中打开</string>
     <string name="webapp_action_close">关闭</string>
@@ -1828,6 +2080,9 @@
     <string name="import_zip_summary">已导入 %2$d 个文件中的 %1$d 个</string>
     <string name="image_input_rejected_hint">本次请求附带了 %1$d 张图片，而该模型可能不支持图片输入——请改用支持视觉的模型，或在模型详情中关闭它的“图片输入”。</string>
     <string name="image_budget_total_exceeded">图片总大小超过 25MB，已丢弃后续图片</string>
+    <plurals name="attachment_save_failed">
+        <item quantity="other">%d 个附件无法保存，未发送</item>
+    </plurals>
     <string name="composer_swipe_release_to_send">松开发送</string>
     <string name="composer_swipe_release_to_queue">松开排队</string>
     <string name="chat_message_large_collapsed_title">内容较大（%1$s）</string>
@@ -2002,6 +2257,10 @@
     <string name="appearance_font_scale_large">大</string>
     <string name="split_no_conversation_title">未选择会话</string>
     <string name="split_no_conversation_subtitle">选择一个会话，或开始新对话</string>
+    <string name="folder_drop_failed">无法将这些文件添加到新对话</string>
+    <string name="chat_questions_waiting">待回答问题：%1$d</string>
+    <string name="split_no_conversations_subtitle">开始新对话吧</string>
+    <string name="split_loading_conversations">正在加载会话…</string>
     <string name="external_link_blocked">已拦截跳转到外部应用的链接（%1$s）</string>
     <string name="external_link_no_app">没有可以打开此链接的应用。</string>
     <string name="selection_copy_full_text">复制全文</string>
@@ -2024,7 +2283,19 @@
     <string name="helper_status_rejected">已拒绝</string>
     <string name="agent_callback_result">代理任务结果</string>
     <string name="agent_callback_progress">代理任务进度</string>
+    <string name="agent_callback_expiring">代理时间预警</string>
+    <string name="agent_callback_interrupted">代理已中断</string>
     <string name="agent_callback_turn">第 %1$d 轮</string>
+    <string name="agent_progress_n_earlier">已收起 %1$d 条</string>
+    <string name="agent_progress_hide_earlier">收起</string>
+    <string name="agent_progress_show_earlier_spoken">显示更早的 %1$d 条进度报告</string>
+    <string name="agent_progress_hide_earlier_spoken">收起更早的进度报告</string>
+    <string name="sub_agent_pill_a11y_title">子代理</string>
+    <string name="sub_agent_pill_running_for">已运行 %1$s</string>
+    <string name="sub_agent_pill_list_hint">显示所有运行中的子代理</string>
+    <string name="sub_agent_pill_list_title">运行中的子代理（%1$d）</string>
+    <string name="sub_agent_pill_list_empty">没有运行中的子代理。</string>
+    <string name="sub_agent_pill_running">运行中</string>
     <string name="agent_open_detail">打开代理任务详情</string>
     <string name="settings_agent_tools">可用工具</string>
     <string name="settings_agent_tools_subtitle">允许助手使用哪些可选工具</string>
@@ -2121,9 +2392,13 @@
     <string name="agent_control_resumed">恢复了一个子代理</string>
     <string name="agent_control_steered">发送了一次纠偏</string>
     <string name="agent_control_stopped">停止了一个子代理</string>
+    <string name="agent_control_extended_n">已为子代理延长 %1$d 分钟</string>
+    <string name="agent_control_extend_asked">请求延长子代理</string>
     <string name="agent_control_generic">子代理控制</string>
     <string name="agent_detail_interaction">交互方式</string>
     <string name="agent_detail_interaction_progress">进度汇报</string>
+    <string name="agent_detail_interaction_expiring">时间预警</string>
+    <string name="agent_detail_interaction_interrupted">已中断</string>
     <string name="agent_detail_interaction_final">最终结果</string>
     <string name="agent_detail_job">任务</string>
     <!-- [T-subagent-detail-rich] sub agent detail card: chips, task, timeline, actions -->
@@ -2313,6 +2588,7 @@
     <string name="quota_prepaid_no_percent">预付费余额没有总额上限，因此不显示百分比。</string>
     <string name="quota_account_rejected">服务商表示此账号当前无法处理请求。</string>
     <string name="quota_no_limit">无上限</string>
+    <string name="quota_pool_no_key_balance">该 Key 无独立余额</string>
     <string name="quota_of_used">已用 %1$s / %2$s</string>
     <string name="quota_console_link">在服务商官网查看用量 / 余额</string>
     <string name="quota_console_link_hint">在应用内浏览器中打开</string>
@@ -2436,6 +2712,12 @@
     <string name="user_ask_setting_footer">允许助手在对话中用卡片请你在几个方案中选择，或在执行有风险的操作前请你确认。只在你参与的对话中使用，子代理、快捷指令和定时任务不会用到。关闭后，助手会自行决定，且在你明确同意前不会执行有风险的操作。</string>
     <!-- [T-android-user-ask-notify] user_ask background notification. -->
     <string name="user_ask_setting_notify">在后台时发通知</string>
+    <string name="user_ask_notify_waiting">等待授权中…</string>
+    <string name="user_ask_notify_unsent">有提问没发出去：通知权限未开启。</string>
+    <string name="user_ask_notify_no_permission">通知权限未开启，目前发不出通知。</string>
+    <string name="user_ask_notify_open_settings">去系统设置</string>
+    <string name="notif_permission_title">通知已关闭</string>
+    <string name="notif_permission_message">Minis 需要通知权限才能发送通知。请打开设置允许。</string>
     <string name="user_ask_notif_high_risk">需要你授权 · 高风险</string>
     <string name="user_ask_notif_open_app">打开 App</string>
     <string name="user_ask_notif_hidden_body">有一个问题等你回答</string>
@@ -2459,6 +2741,8 @@
     <string name="response_idle_timeout_seconds_field">秒数（30–3600）</string>
     <!-- [ISS-038] Suffix word of a duplicated session's title: "Foo (Copy)", "Foo (Copy 2)". The word only. -->
     <string name="session_duplicate_suffix">副本</string>
+    <!-- [FIX-261105-10] Title suffix of a chat restored as a copy beside the existing one. -->
+    <string name="restore_keep_both_title_suffix">（来自备份）</string>
     <!-- [T-storage-orphan-cleanup] Settings > Storage: orphaned session files -->
     <string name="storage_overview_orphaned">孤立会话文件</string>
     <string name="storage_orphan_clean_button">清理孤立会话文件</string>
@@ -2473,6 +2757,8 @@
     <string name="storage_orphan_result_none">没有找到孤立会话文件。</string>
     <string name="storage_orphan_footer">孤立会话文件是已不存在的会话留下的残留，例如被旧版本应用删除的会话。它们不会出现在下方列表中。清理它们不会影响你的对话、技能、记忆或共享文件。</string>
     <!-- [T-tool-preview-longpress-close] Long-press the tool status bar preview -->
+    <string name="tool_preview_move_right">将预览移到右侧</string>
+    <string name="tool_preview_move_left">将预览移到左侧</string>
     <string name="tool_preview_close_menu">关闭预览小窗</string>
     <string name="tool_preview_closed_toast">已关闭预览小窗，可在 设置 &gt; 外观 中重新开启。</string>
     <!-- [T-restore-progress-localized] Restore progress lines -->
@@ -2520,4 +2806,119 @@
     <string name="mcp_dcr_registration_unreadable">无法读取注册响应。</string>
     <string name="mcp_dcr_http_status">%1$s 返回了 HTTP %2$d。</string>
     <string name="mcp_dcr_unreadable">%1$s 返回的数据无法读取。</string>
+    <!-- [FIX-261029-04] GH #485: a request refused as too large -->
+    <string name="request_too_large_images_reduced">服务商以请求过大为由拒绝了请求，之后发给模型的图片会减少（上限 %1$s）。对话里的图片都还在。</string>
+    <string name="request_too_large_image_dropped">服务商拒绝了一张过大的图片，之后超过 %1$s 的图片不再发给模型。对话里的图片都还在。</string>
+    <string name="request_too_large_final_error">即使省略了图片，这个请求对服务商来说仍然太大。请移除对话里较早的图片，或开新会话。</string>
+    <!-- [FEAT-261104-05] Custom (vendor-cloned) voices -->
+    <string name="custom_voice_error">%1$s 语音错误 %2$s：%3$s</string>
+    <string name="custom_voice_reason_voice_not_found">该账号下不存在这个音色 ID，请检查填写的 ID。</string>
+    <string name="custom_voice_reason_voice_denied">该账号无权使用这个音色。</string>
+    <string name="custom_voice_reason_concurrency">当前套餐的并发请求过多，请稍后再试。</string>
+    <string name="custom_voice_reason_balance">账号余额或额度不足。</string>
+    <string name="custom_voice_reason_bad_key">API Key 无效。</string>
+    <string name="custom_voice_reason_timeout">会话超时，请重试。</string>
+    <string name="custom_voice_reason_elevenlabs_voice_not_found">该账号下不存在这个音色 ID，请到 elevenlabs.io 的 Voices 重新复制 voice_id。</string>
+    <string name="custom_voice_reason_elevenlabs_paid">需要 ElevenLabs 付费订阅。</string>
+    <string name="custom_voice_reason_model_denied">该账号无权使用这个模型。</string>
+    <string name="custom_voice_reason_minimax_2042">只有创建这个音色的账号才能使用它。</string>
+    <string name="custom_voice_reason_minimax_2043">这个模型不支持该音色 ID。</string>
+    <string name="custom_voice_reason_minimax_2038">账号尚未完成实名认证。</string>
+    <string name="custom_voice_reason_doubao_mismatch">音色与资源不匹配。复刻音色（S_…）需训练完成且属于该账号。</string>
+    <string name="custom_voice_reason_text_too_long">单次请求的文本过长。</string>
+    <string name="custom_voice_reason_xunfei_26004">res_id 无效。它只能配合训练时所用的 App ID 使用。</string>
+    <string name="custom_voice_reason_xunfei_10010">没有该服务的授权，或授权已用完。</string>
+    <string name="custom_voice_reason_xunfei_11200">该 App ID 未开通此功能。</string>
+    <string name="custom_voice_reason_xunfei_11201">该 App ID 已达到每日调用上限。</string>
+    <string name="custom_voice_reason_xunfei_10313">App ID 与 API Key 不匹配。</string>
+    <string name="custom_voice_reason_xunfei_401">签名被拒绝，请检查 API Key 和 API Secret。</string>
+    <string name="custom_voice_reason_xunfei_403">请求被拒绝，请检查设备时间和 IP 白名单。</string>
+    <string name="custom_voice_hint_elevenlabs">自定义音色：粘贴 elevenlabs.io 的 Voices 中的 voice_id，然后为这个模型打开“音频输出”。</string>
+    <string name="custom_voice_hint_minimax">自定义音色：填写克隆音色时自定义的 voice_id，然后为这个模型打开“音频输出”。</string>
+    <string name="custom_voice_hint_doubao">自定义音色：填写声音复刻音色 ID（S_ 开头），然后为这个模型打开“音频输出”。</string>
+    <string name="custom_voice_hint_alibaba">自定义音色：填写创建音色时返回的 voice_id（模型名-前缀-标识），然后为这个模型打开“音频输出”。合成时会使用创建该音色时指定的模型。</string>
+    <string name="custom_voice_hint_zhipu">自定义音色：填写音色复刻接口返回的 voice，然后为这个模型打开“音频输出”。</string>
+    <string name="custom_voice_hint_xunfei">自定义音色：填写 x5_clone:&lt;res_id&gt;（标准版）或 x6_clone:&lt;res_id&gt;（多风格版），然后为这个模型打开“音频输出”。</string>
+    <string name="custom_voice_reason_fish_400">音色 ID 无效，请检查填写的 ID；不能使用 nova 等预设音色名。</string>
+    <string name="custom_voice_reason_fish_402">该模型在账号中没有额度。请改用 fish-audio/s2.1-pro-free，或到 fish.audio 充值 API 额度。</string>
+    <string name="custom_voice_reason_fish_429">并发请求超限（Starter 档最多 5 个），请稍后再试。</string>
+    <string name="custom_voice_reason_deepseek_rejected">DeepSeek 拒绝了这段内容（内容审核）。</string>
+    <string name="custom_voice_reason_deepseek_too_long">音频过长或过大，超出了 DeepSeek 的限制。</string>
+    <string name="custom_voice_reason_deepseek_429">并发请求或请求频率超限，请稍后再试。</string>
+    <string name="custom_voice_hint_fishaudio">自定义音色：粘贴 Fish 音色 ID（在 fish.audio 音色库复制，或克隆后复制 ID），然后为这个模型打开“音频输出”。免费模型：fish-audio/s2.1-pro-free。</string>
+    <string name="custom_voice_minimax_id_warning">MiniMax 音色 ID 为 8–256 位字母、数字、- 或 _，以字母开头，且不以 - 或 _ 结尾。如果朗读失败，请检查这个 ID。</string>
+    <string name="backup_dest_details">服务器详情</string>
+    <!-- [FEAT-261115-06] 匿名使用统计：首次启动告知与 设置 → 隐私。 -->
+    <string name="stats_notice_title">关于匿名使用统计</string>
+    <string name="stats_notice_body">为持续改进 Minis 的产品体验与稳定性，官方版本会收集少量匿名使用数据，包括：启动次数与大致使用时长、新建与活跃会话的大致数量、对话轮次、闪退次数，以及应用与系统版本、语言和国家或地区。我们不会收集你的对话内容、文件、密钥或 IP 地址。你可以随时在「设置 → 隐私 → 匿名使用统计」中查看、调整或关闭该项功能。</string>
+    <string name="stats_notice_body_consent">为持续改进 Minis 的产品体验与稳定性，我们希望你允许官方版本发送少量匿名使用数据，包括：启动次数与大致使用时长、新建与活跃会话的大致数量、对话轮次、闪退次数，以及应用与系统版本、语言和国家或地区。我们不会收集你的对话内容、文件、密钥或 IP 地址。你可以随时在「设置 → 隐私 → 匿名使用统计」中更改；在你做出选择之前，不会发送任何数据。</string>
+    <string name="stats_banner_body">为持续改进 Minis 的产品体验与稳定性，官方版本会收集少量匿名使用数据，如启动次数、大致使用时长和闪退次数。我们不会收集你的对话内容、文件、密钥或 IP 地址。</string>
+    <string name="stats_banner_body_consent">为持续改进 Minis 的产品体验与稳定性，我们希望你允许官方版本发送少量匿名使用数据，如启动次数、大致使用时长和闪退次数。在你做出选择之前，不会发送任何数据。</string>
+    <string name="stats_notice_got_it">我知道了</string>
+    <string name="stats_notice_go_to_turn_off">前往关闭</string>
+    <string name="stats_notice_agree">同意并开启</string>
+    <string name="stats_notice_decline">不开启</string>
+    <string name="stats_section_title">隐私</string>
+    <string name="stats_switch_title">匿名使用统计</string>
+    <string name="stats_switch_subtitle">发送活跃时长、会话活跃大致数量与闪退次数，不含对话和文件内容</string>
+    <string name="stats_switch_optout_note">为了解有多少用户关闭了该功能，我们会在关闭时发送一条最小的关闭记录（仅包含日期、平台、应用版本和渠道，不含任何使用数据），此后不再发送任何数据。</string>
+    <string name="stats_view_data">查看将要发送的数据</string>
+    <string name="stats_preview_title">将要发送的数据</string>
+    <string name="stats_reset_id">重置匿名标识</string>
+    <string name="stats_reset_done">将使用新的匿名标识。</string>
+    <string name="stats_delete">删除我的统计数据</string>
+    <string name="stats_delete_confirm">将删除服务器上与当前标识对应的记录。分析明细会在约 90 天内自动过期。</string>
+    <string name="stats_delete_action">删除</string>
+    <string name="stats_delete_done">已删除你的统计数据。</string>
+    <string name="stats_delete_failed">无法连接服务器，未删除任何数据，请稍后重试。</string>
+    <string name="stats_notice_learn_more">了解更多</string>
+    <string name="stats_learn_more_body">我们收集什么\n• 一个随机生成的安装标识（不是设备序列号，也不是广告标识），只用于避免重复统计同一台设备\n• 每天的使用概况，只记录粗略区间：启动次数、前台时长、新建与活跃的会话数量、对话轮次\n• 当天的闪退次数\n• 应用版本、系统主版本、分发渠道和界面语言；国家或地区由服务端推断\n\n我们不收集什么\n• 你的对话、提示词、文件、文件名或路径\n• API Key、自定义模型端点、账号信息\n• IP 地址、设备序列号、广告标识\n\n每日使用概况保留 90 天。你可以随时在「设置 → 隐私 → 匿名使用统计」中查看、关闭、重置或删除这些数据。</string>
+    <string name="stats_privacy_policy">完整隐私政策</string>
+    <string name="stats_privacy_policy_pending">完整隐私政策的链接将在此提供。</string>
+    <string name="stats_preview_raw">查看原始数据</string>
+    <string name="stats_preview_list">查看字段列表</string>
+    <string name="stats_preview_empty">暂时没有要发送的数据。</string>
+    <string name="stats_field_date">日期</string>
+    <string name="stats_field_launches">启动次数</string>
+    <string name="stats_field_usage_time">使用时长</string>
+    <string name="stats_field_new_chats">新建会话</string>
+    <string name="stats_field_active_chats">活跃会话</string>
+    <string name="stats_field_chat_turns">对话轮次</string>
+    <string name="stats_field_crashes">闪退次数</string>
+    <string name="stats_field_app_version">应用版本</string>
+    <string name="stats_field_channel">渠道</string>
+    <string name="stats_field_os">系统</string>
+    <string name="stats_field_language">语言</string>
+    <string-array name="stats_tier_launches">
+        <item>0 次</item>
+        <item>1–2 次</item>
+        <item>3–5 次</item>
+        <item>6–10 次</item>
+        <item>11+ 次</item>
+    </string-array>
+    <string-array name="stats_tier_usage_time">
+        <item>少于 1 分钟</item>
+        <item>1–5 分钟</item>
+        <item>5–30 分钟</item>
+        <item>30–120 分钟</item>
+        <item>超过 2 小时</item>
+    </string-array>
+    <string-array name="stats_tier_chats">
+        <item>0 个</item>
+        <item>1 个</item>
+        <item>2–3 个</item>
+        <item>4–10 个</item>
+        <item>11+ 个</item>
+    </string-array>
+    <string-array name="stats_tier_turns">
+        <item>0 次</item>
+        <item>1–5 次</item>
+        <item>6–20 次</item>
+        <item>21–50 次</item>
+        <item>51+ 次</item>
+    </string-array>
+    <string name="empty_chat_hint_title">Minis 工作目录结构</string>
+    <string name="empty_chat_hint_per_chat">每个会话独立拥有 **workspace**、**attachments**、**offloads**、**browser** 目录 — 会话结束时清理。</string>
+    <string name="empty_chat_hint_shared">所有会话共用 **shared**、**skills**、**memory**、**mounts** — 跨会话持久保留。</string>
+    <string name="chat_link_session_missing">该会话已不存在</string>
 </resources>

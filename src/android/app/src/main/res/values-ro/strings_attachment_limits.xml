@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="attachment_too_large">Atașamente netrimise deoarece sunt prea mari: %1$d. Imaginile pot avea cel mult %2$d MB, iar celelalte fișiere cel mult %3$d MB.</string>
+    <string name="attachment_image_as_file">Imaginile care nu au putut fi citite ca imagini au fost atașate ca fișiere: %1$d.</string>
+</resources>

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="add_to_chat_input">Sohbet girişine ekle</string>
+    <string name="add_to_chat_input_short">Sohbete ekle</string>
+    <string name="add_to_chat_input_already">Zaten girişte</string>
+    <string name="add_to_chat_input_missing">Bu dosya artık yok</string>
+    <string name="add_to_chat_input_failed">Dosya girişe eklenemedi</string>
+    <string name="add_to_chat_input_added">Sohbet girişine eklendi</string>
+</resources>

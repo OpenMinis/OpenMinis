@@ -114,6 +114,13 @@ struct VoiceASRSkippedError: LocalizedError {
     }
 }
 
+/// Mic levels for the recording waveform, observed only by the waveform view so
+/// level updates never invalidate the views that own `VoiceInputViewModel`.
+@MainActor
+final class VoiceWaveformLevels: ObservableObject {
+    @Published var levels: [Float] = Array(repeating: 0.1, count: 20)
+}
+
 @MainActor
 final class VoiceInputViewModel: ObservableObject {
 
@@ -135,7 +142,17 @@ final class VoiceInputViewModel: ObservableObject {
         }
     }
     @Published var transcript: String = ""
-    @Published var waveformLevels: [Float] = Array(repeating: 0.1, count: 20)
+    /// Live mic levels for the recording waveform. Kept OUT of this object's
+    /// `@Published` set on purpose: `AIChatView` owns this view model as a
+    /// `@StateObject`, so every publish here re-evaluates the whole chat screen.
+    /// The tap delivered ~93 level updates/s, which held the main thread at
+    /// ~36% for as long as the mic was open (Minis-1.16-1.trace). Only the
+    /// waveform view observes `waveform`.
+    let waveform = VoiceWaveformLevels()
+    /// Last time `waveform` was published; see `voiceActivityDidUpdate`.
+    private var lastWaveformPublish: TimeInterval = 0
+    /// ~30 Hz is plenty for seven bars that spring-animate over 0.18 s.
+    private static let waveformMinInterval: TimeInterval = 1.0 / 30.0
     @Published var rippleScale: [CGFloat] = [1.0, 1.0, 1.0]
     /// Inline mode: user double-tapped the transcript to correct it by keyboard.
     /// While editing, VAD is paused so new speech doesn't clobber manual edits.
@@ -1435,7 +1452,12 @@ extension VoiceInputViewModel: VoiceActivityDelegate {
     }
 
     func voiceActivityDidUpdate(pcmData: Data) {
-        waveformLevels = Self.computeWaveformLevels(from: pcmData)
+        // The waveform is only drawn while recording; other states show an icon.
+        guard state == .recording else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastWaveformPublish >= Self.waveformMinInterval else { return }
+        lastWaveformPublish = now
+        waveform.levels = Self.computeWaveformLevels(from: pcmData)
     }
 
     /// Capture was interrupted (call/Siri/route) and couldn't auto-resume — reset
