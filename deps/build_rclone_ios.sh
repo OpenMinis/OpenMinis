@@ -48,8 +48,8 @@ build_slice() {
 
 echo "==> $(go version) tags='${GO_TAGS}'"
 
-build_slice iphoneos          "-miphoneos-version-min=16.0"        device
-build_slice iphonesimulator   "-mios-simulator-version-min=16.0"   simulator
+build_slice iphoneos          "-miphoneos-version-min=15.0"        device
+build_slice iphonesimulator   "-mios-simulator-version-min=15.0"   simulator
 
 # c-archive emits librclone.h next to each .a; both slices share one header.
 for t in device simulator; do
