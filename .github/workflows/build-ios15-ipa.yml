@@ -4,18 +4,26 @@ name: Build iOS 15 IPA (TrollStore)
 # source and can take most of an hour on a macOS runner.
 on:
   workflow_dispatch:
+  push:
+    branches: [ios15-iphone13-15.1]
+  # GitHub's macOS arm64 pool is capacity-constrained (jobs that get no
+  # runner in ~15 min are cancelled). Retry on a schedule as a lottery
+  # until a runner picks the job up; remove once a build succeeds.
+  schedule:
+    - cron: '7,27,47 * * * *'
 
 permissions:
   contents: read
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 180
     steps:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
+          ref: ios15-iphone13-15.1
           submodules: recursive
 
       - name: Show toolchain
