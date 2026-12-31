@@ -82,3 +82,11 @@ extended-virtual-addressing. What survives depends on install method:
    for app + extensions in the packaging step output.
 4. Install on the iPhone 13 / 15.1 and smoke-test: launch, provider
    setup, chat, iSH shell start, share extension, file provider.
+
+## CI log (2026-12-31)
+
+- Runs #4/#5 got runners and failed in native deps: iSH vdso needs
+  `lld` (`clang: error: invalid linker name in argument '-fuse-ld=lld'`).
+  Workflow now installs `lld` and prints build log tails on failure.
+- Run #6 queued 15 min and was cancelled without a runner (macOS arm64
+  capacity). Push/schedule retries continue.
