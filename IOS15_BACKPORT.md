@@ -92,3 +92,4 @@ extended-virtual-addressing. What survives depends on install method:
   capacity). Push/schedule retries continue.
 
 - Run #7 also queued 15 min, cancelled without a runner (2026-12-31).
+- Runs #8/#9 also queued 15 min, cancelled without a runner (2026-12-31).
