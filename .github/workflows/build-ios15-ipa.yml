@@ -10,13 +10,20 @@ on:
   # runner in ~15 min are cancelled). Retry on a schedule as a lottery
   # until a runner picks the job up; remove once a build succeeds.
   schedule:
-    - cron: '7,27,47 * * * *'
+    - cron: '3,13,23,33,43,53 * * * *'
 
 permissions:
   contents: read
 
 jobs:
   build:
+    # Matrix = parallel lottery tickets for a scarce macOS runner.
+    # First ticket that gets a runner does the real build; artifact
+    # names carry the ticket number so parallel winners don't clash.
+    strategy:
+      fail-fast: false
+      matrix:
+        ticket: [1, 2, 3, 4]
     runs-on: macos-26
     timeout-minutes: 180
     steps:
@@ -140,7 +147,7 @@ jobs:
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
-          name: Minis-iOS15-TrollStore-ipa
+          name: Minis-iOS15-TrollStore-ipa-${{ matrix.ticket }}
           path: ${{ runner.temp }}/Minis-iOS15-TrollStore.ipa
           if-no-files-found: error
 
@@ -148,7 +155,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: build-logs
+          name: build-logs-${{ matrix.ticket }}
           path: |
             build-*.log
           if-no-files-found: ignore
