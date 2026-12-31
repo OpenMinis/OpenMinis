@@ -90,3 +90,5 @@ extended-virtual-addressing. What survives depends on install method:
   Workflow now installs `lld` and prints build log tails on failure.
 - Run #6 queued 15 min and was cancelled without a runner (macOS arm64
   capacity). Push/schedule retries continue.
+
+- Run #7 also queued 15 min, cancelled without a runner (2026-12-31).
