@@ -35,7 +35,7 @@ jobs:
 
       - name: Install build tools
         run: |
-          brew install ninja llvm libarchive pkg-config go
+          brew install ninja llvm lld libarchive pkg-config go
           python3 -m pip install --break-system-packages meson || python3 -m pip install meson
           go version
           meson --version
@@ -127,6 +127,15 @@ jobs:
           (cd "$RUNNER_TEMP" && zip -qry Minis-iOS15-TrollStore.ipa Payload)
           shasum -a 256 "$RUNNER_TEMP/Minis-iOS15-TrollStore.ipa"
           ls -lh "$RUNNER_TEMP/Minis-iOS15-TrollStore.ipa"
+
+      - name: Print log tails on failure
+        if: failure()
+        run: |
+          for f in build-*.log; do
+            [ -f "$f" ] || continue
+            echo "===== tail of $f ====="
+            tail -n 120 "$f"
+          done
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
