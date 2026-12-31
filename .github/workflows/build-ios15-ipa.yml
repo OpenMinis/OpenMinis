@@ -1,0 +1,161 @@
+name: Build iOS 15 IPA (TrollStore)
+
+# Manual only: a full build compiles iSH, FFmpeg, LAME and rclone from
+# source and can take most of an hour on a macOS runner.
+on:
+  workflow_dispatch:
+  push:
+    branches: [ios15-iphone13-15.1]
+  # GitHub's macOS arm64 pool is capacity-constrained (jobs that get no
+  # runner in ~15 min are cancelled). Retry on a schedule as a lottery
+  # until a runner picks the job up; remove once a build succeeds.
+  schedule:
+    - cron: '3,13,23,33,43,53 * * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # Matrix = parallel lottery tickets for a scarce macOS runner.
+    # First ticket that gets a runner does the real build; artifact
+    # names carry the ticket number so parallel winners don't clash.
+    strategy:
+      fail-fast: false
+      matrix:
+        ticket: [1, 2, 3, 4]
+    runs-on: macos-26
+    timeout-minutes: 180
+    steps:
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          ref: ios15-iphone13-15.1
+          submodules: recursive
+
+      - name: Show toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          ls /Applications | grep -i xcode || true
+
+      - name: Install build tools
+        run: |
+          brew install ninja llvm lld libarchive pkg-config go
+          python3 -m pip install --break-system-packages meson || python3 -m pip install meson
+          go version
+          meson --version
+
+      - name: Metal toolchain (FFmpeg probes for it)
+        run: xcodebuild -downloadComponent MetalToolchain || true
+
+      - name: Provider customization template
+        run: |
+          cp src/ios/Configs/ProviderCustomization.xcconfig.example \
+             src/ios/Configs/ProviderCustomization.xcconfig
+
+      - name: Build native dependencies
+        run: |
+          set -o pipefail
+          ./deps/build_lame.sh 2>&1 | tee build-lame.log
+          ./deps/build_ffmpeg.sh 2>&1 | tee build-ffmpeg.log
+          ./deps/build_ish.sh 2>&1 | tee build-ish.log
+          ./deps/prepare_alpine_rootfs.sh 2>&1 | tee build-rootfs.log
+          ./deps/build_rclone_ios.sh 2>&1 | tee build-rclone.log
+
+      - name: Archive app (unsigned, iOS 15 deployment target)
+        run: |
+          set -o pipefail
+          xcodebuild archive \
+            -project src/ios/Minis.xcodeproj \
+            -scheme Minis \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/Minis.xcarchive" \
+            IPHONEOS_DEPLOYMENT_TARGET=15.0 \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            2>&1 | tee build-xcode.log
+
+      # TrollStore target: an unsigned archive carries no entitlements, and
+      # TrollStore can only preserve entitlements that are embedded in the
+      # binary. Ad-hoc sign inside-out with each target's own entitlements
+      # file so HealthKit / HomeKit / iCloud / App Groups / NFC /
+      # extended-virtual-addressing survive installation.
+      - name: Ad-hoc sign with entitlements (TrollStore)
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/Minis.xcarchive/Products/Applications/Minis.app"
+          test -d "$APP"
+          sign() { codesign --force --sign - --timestamp=none "$@"; }
+          # Frameworks and loose dylibs first (no entitlements).
+          find "$APP" -depth \( -name '*.framework' -o -name '*.dylib' \) -print0 |
+            while IFS= read -r -d '' item; do sign "$item"; done
+          # Extensions with their own entitlements, matched by bundle id.
+          for appex in "$APP"/PlugIns/*.appex; do
+            [ -d "$appex" ] || continue
+            bid=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$appex/Info.plist")
+            case "$bid" in
+              *.ShareExtension) ent="src/ios/ShareExtension/ShareExtension.entitlements" ;;
+              *.FileProvider)   ent="src/ios/FileProvider/FileProvider.entitlements" ;;
+              *.AgentWidget)    ent="src/ios/AgentWidget/AgentWidget.entitlements" ;;
+              *) echo "unknown extension $bid, signing without entitlements"; ent="" ;;
+            esac
+            echo "signing $appex ($bid) entitlements=${ent:-none}"
+            if [ -n "$ent" ]; then sign --entitlements "$ent" "$appex"; else sign "$appex"; fi
+          done
+          # Main app last.
+          sign --entitlements src/ios/Minis.entitlements "$APP"
+          echo "== embedded entitlements (main app) =="
+          codesign -d --entitlements :- "$APP" 2>/dev/null || codesign -d --entitlements - "$APP"
+
+      - name: Package IPA and verify MinimumOSVersion
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/Minis.xcarchive/Products/Applications/Minis.app"
+          test -d "$APP"
+          echo "== Info.plist =="
+          /usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist"
+          echo "== embedded extensions =="
+          find "$APP/PlugIns" -maxdepth 2 -name Info.plist -print 2>/dev/null | while read -r plist; do
+            echo "$plist"
+            /usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$plist" || true
+          done
+          echo "== main executable =="
+          file "$APP/Minis"
+          otool -l "$APP/Minis" | grep -A3 LC_BUILD_VERSION || true
+          mkdir -p "$RUNNER_TEMP/Payload"
+          cp -R "$APP" "$RUNNER_TEMP/Payload/"
+          (cd "$RUNNER_TEMP" && zip -qry Minis-iOS15-TrollStore.ipa Payload)
+          shasum -a 256 "$RUNNER_TEMP/Minis-iOS15-TrollStore.ipa"
+          ls -lh "$RUNNER_TEMP/Minis-iOS15-TrollStore.ipa"
+
+      - name: Print log tails on failure
+        if: failure()
+        run: |
+          for f in build-*.log; do
+            [ -f "$f" ] || continue
+            echo "===== tail of $f ====="
+            tail -n 120 "$f"
+          done
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Minis-iOS15-TrollStore-ipa-${{ matrix.ticket }}
+          path: ${{ runner.temp }}/Minis-iOS15-TrollStore.ipa
+          if-no-files-found: error
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs-${{ matrix.ticket }}
+          path: |
+            build-*.log
+          if-no-files-found: ignore
